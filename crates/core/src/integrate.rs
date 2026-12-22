@@ -60,6 +60,8 @@ pub struct Peak {
     pub resolution: Option<f64>,
     /// USP signal to noise, twice the height over peak-to-peak noise nearby.
     pub signal_to_noise: Option<f64>,
+    /// Length of the noise stretch behind it, in widths at half height.
+    pub noise_widths: Option<f64>,
     pub retention_factor: Option<f64>,
     pub area_percent: f64,
     pub warnings: Vec<String>,
@@ -137,7 +139,10 @@ fn finish(sig: &Signal, set: &Settings, peaks: &mut [Peak], void_min: Option<f64
         p.area_percent = if total > 0.0 { p.area.max(0.0) / total * 100.0 } else { 0.0 };
         p.retention_factor = void_min.filter(|t| *t > 0.0).map(|t| (p.retention_min - t) / t);
         p.resolution = before.and_then(|(t, w)| Some(1.18 * (p.retention_min - t) / (w? + p.width_half_min?)));
-        p.signal_to_noise = p.width_half_min.and_then(|w| [5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, &busy, p.retention_min, m * w, 15.0 * w))).map(|h| 2.0 * p.height / h);
+        // Ph. Eur. 2.2.46 asks for 20 widths and allows 5. Shorter ones serve crowded runs and are reported as such.
+        let noise = p.width_half_min.and_then(|w| [20.0, 10.0, 5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, &busy, p.retention_min, m * w, (15.0 + m / 2.0) * w).map(|h| (h, *m))));
+        p.signal_to_noise = noise.map(|(h, _)| 2.0 * p.height / h);
+        p.noise_widths = noise.map(|(_, m)| m);
         if p.width_half_min.is_some_and(|w| w / sig.step_min < 6.0) {
             p.warnings.push("Too few points across this peak for a dependable area".into());
         }
@@ -154,7 +159,6 @@ fn finish(sig: &Signal, set: &Settings, peaks: &mut [Peak], void_min: Option<f64
 }
 
 /// Peak-to-peak noise in the nearest stretch without peaks, after removing its slope.
-/// Five peak widths is the pharmacopoeia length. Shorter stretches serve crowded runs.
 fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64, reach_min: f64) -> Option<f64> {
     let n = sig.values.len();
     let len = ((len_min / sig.step_min) as usize).clamp(20, n / 3);
@@ -442,7 +446,7 @@ fn measure(sig: &Signal, s: &[f64], p: Span, line: &dyn Fn(usize) -> f64, kind: 
         tailing: sides(0.05).filter(|s| s.0 > 0.0).map(|(f, b)| (f + b) / (2.0 * f)),
         asymmetry: sides(0.1).filter(|s| s.0 > 0.0).map(|(f, b)| b / f),
         resolution: None,
-        signal_to_noise: None,
+        signal_to_noise: None, noise_widths: None,
         retention_factor: None,
         area_percent: 0.0,
         warnings: vec![],

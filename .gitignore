@@ -4,3 +4,5 @@ dist/
 .DS_Store
 .data/
 apps/web/isocratic.wasm
+apps/desktop/ui/
+apps/desktop/gen/

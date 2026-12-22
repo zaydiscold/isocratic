@@ -31,8 +31,10 @@ const BLANK_METHOD = () => ({
 
 const S = {
   name: 'Untitled', runs: [], method: BLANK_METHOD(), trail: [], out: null, tab: 'Review', mode: 'One', tool: null,
-  run: 0, peak: null, view: null, hover: null, draft: null, past: [], next: [], who: localStorage.getItem('isocratic-who') || 'Analyst', dirty: false,
+  run: 0, peak: null, view: null, hover: null, draft: null, past: [], next: [], who: localStorage.getItem('isocratic-who') || 'Analyst', dirty: false, place: null,
 };
+// Present only inside the desktop app.
+const native = window.__TAURI__;
 const now = () => S.runs[S.run];
 const result = (r = now()) => S.out?.runs.find((x) => x.id === r?.id);
 const colourOf = (c) => PALETTE[c % PALETTE.length];
@@ -115,7 +117,7 @@ async function openFiles(files) {
     const path = f.webkitRelativePath || f.name;
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
-      if (/\.(isocratic|json)$/i.test(f.name)) { openProject(JSON.parse(new TextDecoder().decode(bytes))); return; }
+      if (/\.(isocratic|json)$/i.test(f.name)) { const p = JSON.parse(new TextDecoder().decode(bytes)); if (await settled()) openProject(p, f.name.replace(/\.[^.]+$/, '')); return; }
       if (/report\.txt$/i.test(f.name) && files.length > 1) { if (dirOf(path)) reports.set(dirOf(path), call('report', {}, bytes)[0]?.peaks ?? []); continue; }
       if (/\.(pdf|xml|m|reg|ini)$/i.test(f.name) && files.length > 1) continue;
       const dir = dirOf(path), twin = dir && fresh.find((x) => x.dir === dir);
@@ -149,11 +151,12 @@ async function openFiles(files) {
 
 function reset() {
   for (const r of S.runs) call('close', { id: r.id });
-  Object.assign(S, { runs: [], method: BLANK_METHOD(), trail: [], out: null, run: 0, peak: null, past: [], next: [], view: null, tab: 'Review', mode: 'One', tool: null });
+  Object.assign(S, { runs: [], method: BLANK_METHOD(), trail: [], out: null, run: 0, peak: null, past: [], next: [], view: null, tab: 'Review', mode: 'One', tool: null, place: null });
 }
 const merge = (base, over) => { for (const [k, v] of Object.entries(over ?? {})) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] ? merge(base[k], v) : v; return base; };
 
-function openDemo() {
+async function openDemo() {
+  if (!(await settled())) return;
   reset();
   const d = call('demo');
   d.runs.forEach((r, i) => addRun(r.run, { role: r.role, amount: r.amount, demo: i }));
@@ -165,14 +168,31 @@ function openDemo() {
   S.dirty = false; render();
 }
 
-function saveProject() {
-  log('Save project');
-  const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: r.run.also.map((x, i) => ({ ...x, data: r.also[i] })) }) }));
-  download(`${S.name}.isocratic`, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
-  S.dirty = false; render();
+// True when it is fine to leave the open sequence: nothing to save, saved now, or let go on purpose.
+async function settled() {
+  if (!S.dirty) return true;
+  const title = `Save “${S.name}”?`, text = 'Your latest changes are not in a file yet.', yes = 'Save', no = 'Don’t save', cancel = 'Keep working';
+  const answer = native ? await native.dialog.message(text, { title, kind: 'warning', buttons: { yes, no, cancel } }) : await choose(title, text, [yes, no, cancel]);
+  if (answer === 'Yes' || answer === yes) return saveProject();
+  return answer === 'No' || answer === no;
 }
 
-function openProject(p) {
+// Saving again goes to the same file without asking, unless a new place is wanted.
+async function saveProject(elsewhere) {
+  if (S.saving) return false;
+  S.saving = true;
+  try {
+    const place = (elsewhere !== true && S.place) || await choosePlace(`${S.name}.isocratic`);
+    if (!place) return false;
+    if (native) { S.place = place; S.name = place.name; }
+    log('Save project');
+    const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: r.run.also.map((x, i) => ({ ...x, data: r.also[i] })) }) }));
+    await writeTo(place, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
+    S.dirty = false; render(); toast(`Saved ${S.name}`); return true;
+  } finally { S.saving = false; }
+}
+
+function openProject(p, name = p.name ?? 'Project') {
   if (p.format !== 'isocratic-project' || !Array.isArray(p.runs)) throw new Error('This is not an Isocratic project');
   const sound = call('verify', { trail: p.trail ?? [] });
   reset();
@@ -184,13 +204,21 @@ function openProject(p) {
     if (Array.isArray(r.vendor)) run.vendor = r.vendor;
     addRun(run, { role: r.role, amount: r.amount ?? null, edits: r.edits ?? [], skip: r.skip ?? [], trace: r.signal ?? 0, kept: r.kept ?? {}, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: (r.also ?? []).map((x) => x.data) }) });
   }
-  S.method = merge(BLANK_METHOD(), p.method); S.trail = p.trail ?? []; S.name = p.name ?? 'Project';
+  S.method = merge(BLANK_METHOD(), p.method); S.trail = p.trail ?? []; S.name = name;
   compute(); home(); S.dirty = false; render();
   if (!sound.intact || changed.length) toast(sound.intact ? `Changed since saving: ${changed.join(', ')}` : `The audit trail was altered at entry ${sound.first_problem + 1}`);
 }
 
+// A place is somewhere the person chose to save: a file in the desktop app, Downloads in a browser.
+async function choosePlace(wanted) {
+  const name = wanted.replace(/[/\\:]/g, '-');
+  return native ? native.core.invoke('choose_place', { name }) : { name };
+}
+const writeTo = async (place, body, type) => (native ? native.core.invoke('save_text', { id: place.id, body }) : download(place.name, body, type));
+async function saveText(name, body, type) { const place = await choosePlace(name); if (place) await writeTo(place, body, type); }
+
 function download(name, body, type) {
-  const a = el('a', { href: URL.createObjectURL(new Blob([body], { type })), download: name.replace(/[/\\:]/g, '-') });
+  const a = el('a', { href: URL.createObjectURL(new Blob([body], { type })), download: name });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
@@ -198,7 +226,7 @@ function exportResults() {
   const quote = (v) => { let s = v == null ? '' : String(v); if (/^[=+@\t]|^-(?![\d.])/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
   const rows = [['Run', 'File', 'Role', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${S.method.calibration.unit ? ` (${S.method.calibration.unit})` : ''}`, 'Note', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Set by hand', 'Warnings', 'SHA-256']];
   S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => { const a = res.amounts[compoundAt(res, k)]; rows.push([i + 1, r.run.file, r.role, a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a?.note, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.manual ? 'yes' : 'no', p.warnings.join('; '), r.run.sha256]); }); });
-  download(`${S.name}.csv`, rows.map((r) => r.map(quote).join(',')).join('\n'), 'text/csv');
+  saveText(`${S.name}.csv`, rows.map((r) => r.map(quote).join(',')).join('\n'), 'text/csv');
 }
 
 // Chart -----------------------------------------------------------------
@@ -325,7 +353,7 @@ function bindChart(canvas) {
 function saveFigure() {
   const pen = new SvgPen(960, 460);
   if (S.tab === 'Review' && S.mode === 'One') drawRun(pen, 960, 460, single(true)); else drawMany(pen, 960, 460, many(true));
-  download(`${now().run.sample}.svg`, pen.toString(), 'image/svg+xml');
+  saveText(`${now().run.sample}.svg`, pen.toString(), 'image/svg+xml');
 }
 
 // Interface -------------------------------------------------------------
@@ -376,10 +404,9 @@ function review() {
       button('Split', () => { S.tool = S.tool === 'Split' ? null : 'Split'; render(); }, { 'aria-pressed': String(S.tool === 'Split'), disabled: !tools, title: 'Cut a peak in two (S)' }),
       button('Remove', removePeak, { disabled: !tools || S.peak == null, title: 'Remove the selected peak (Delete)' }),
       el('span', { className: 'sep' }),
-      button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length }),
-      el('div', { className: 'grow' }), button('Fit', () => { home(); render(); }, { className: 'btn quiet', title: 'Show everything (F)' }), button('Save figure', saveFigure, { className: 'btn quiet' })),
+      button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length })),
     map,
-    el('div', { className: 'chart' }, chart, el('div', { className: 'read', id: 'read' }), S.tool && el('div', { className: 'hint' }, S.tool === 'Split' ? 'Click where the peak should be cut' : 'Drag from the start of the peak to its end')),
+    el('div', { className: 'chart' }, chart, el('div', { className: 'read', id: 'read' }), el('div', { className: 'corner' }, button('Fit', () => { home(); render(); }, { className: 'btn quiet', title: 'Show everything (F)' }), button('Save figure', saveFigure, { className: 'btn quiet' })), S.tool && el('div', { className: 'hint' }, S.tool === 'Split' ? 'Click where the peak should be cut' : 'Drag from the start of the peak to its end')),
     el('div', { className: 'table' }, peakTable(res)),
   ];
 }
@@ -417,7 +444,7 @@ function inspector() {
       p.warnings.map((w) => el('p', { className: 'note' }, w)),
       curve?.fit && el('canvas', { id: 'mini', className: 'mini', title: 'Where this result sits on the calibration curve' }),
       c < 0 && el('div', { style: 'margin-top:10px' }, button('Name this peak', () => nameCompound(p)))) : el('section', {}, el('p', { className: 'soft' }, 'Select a peak to see its amount, shape and calibration. Drag its round handles to move the baseline.')),
-    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${num(p.retention_min, 3)} min`], ['Area', num(p.area)], ['Height', `${num(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${num(p.width_half_min, 4)} min`], ['Plates', num(p.plates, 0)], ['Tailing', num(p.tailing)], ['Asymmetry', num(p.asymmetry)], ['Resolution', num(p.resolution)], ['Retention factor', num(p.retention_factor)], ['Signal to noise', num(p.signal_to_noise, 0)], ['Baseline', `${num(p.start_min, 3)} to ${num(p.end_min, 3)}`]])),
+    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${num(p.retention_min, 3)} min`], ['Area', num(p.area)], ['Height', `${num(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${num(p.width_half_min, 4)} min`], ['Plates', num(p.plates, 0)], ['Tailing', num(p.tailing)], ['Asymmetry', num(p.asymmetry)], ['Resolution', num(p.resolution)], ['Retention factor', num(p.retention_factor)], ['Signal to noise', num(p.signal_to_noise, 0)], ['Noise measured over', p.noise_widths && `${p.noise_widths} peak widths`], ['Baseline', `${num(p.start_min, 3)} to ${num(p.end_min, 3)}`]])),
     p && beside(r, p),
     el('section', {}, el('h2', {}, 'Run'), el('div', { className: 'field' }, el('label', {}, 'Role'), role),
       (r.role === 'standard' || r.role === 'check') && field('Stated amount', r.amount, (v) => change('Change amount', `${r.run.file}: ${v}`, () => { r.amount = v; })),
@@ -517,15 +544,21 @@ let toastTimer;
 function toast(text) { $('.toast')?.remove(); document.body.append(el('div', { className: 'toast', role: 'status' }, text)); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('.toast')?.remove(), 6000); }
 function chooseFiles(folder) { const i = el('input', { type: 'file', multiple: true, onchange: () => openFiles([...i.files]) }); if (folder === true) i.webkitdirectory = true; i.click(); }
 
-function overlay(box) { const back = document.activeElement, veil = el('div', { className: 'veil', onclick: (e) => e.target === veil && close() }, box); const close = () => { veil.remove(); back?.focus?.(); }; veil.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }); document.body.append(veil); box.querySelector('input').focus(); return close; }
-function ask(title, done) { const input = el('input', { placeholder: title, 'aria-label': title, onkeydown: (e) => { if (e.key === 'Enter') { close(); done(input.value.trim()); } } }); const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': title }, input)); }
+function overlay(box, gone) { const back = document.activeElement, veil = el('div', { className: 'veil', onclick: (e) => e.target === veil && close() }, box); const close = () => { veil.remove(); back?.focus?.(); gone?.(); }; veil.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }); document.body.append(veil); box.querySelector('input,button').focus(); return close; }
+// Offers a few answers. The first is the default, and leaving without one gives nothing back.
+function choose(title, text, answers) {
+  return new Promise((done) => {
+    const close = overlay(el('div', { className: 'box choice', role: 'alertdialog', 'aria-label': title }, el('h2', {}, title), el('p', {}, text), el('div', { className: 'row' }, answers.map((a, i) => button(a, () => { done(a); close(); }, { className: i ? 'btn' : 'btn solid' })))), done);
+  });
+}
+function ask(title, done) { const input = el('input', { placeholder: title, 'aria-label': title, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); close(); done(input.value.trim()); } } }); const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': title }, input)); }
 function palette() {
   if ($('.veil')) return;
   const go = (t) => () => { S.tab = t; render(); };
-  const all = [['Open files', () => chooseFiles()], ['Open the demo', openDemo], ['Save project', saveProject, '⌘S'], ['Print report', report, '⌘P'], ['Export results as CSV', exportResults], ['Save figure as SVG', saveFigure], ['Draw a baseline', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Integrate'; render(); }, 'I'], ['Split a peak', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Split'; render(); }, 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Fit everything', () => { home(); render(); }, 'F'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'], ['Switch light or dark', theme], ...['Review', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail'].map((t) => [`Go to ${t}`, go(t)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${r.run.sample}`, () => { S.tab = 'Review'; pick(i); }])];
+  const all = [['Open files', () => chooseFiles()], ['Open the demo', openDemo], ['Save project', saveProject, '⌘S'], ...(native ? [['Save project as', () => saveProject(true), '⇧⌘S']] : []), ['Print report', report, '⌘P'], ['Export results as CSV', exportResults], ['Save figure as SVG', saveFigure], ['Draw a baseline', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Integrate'; render(); }, 'I'], ['Split a peak', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Split'; render(); }, 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Fit everything', () => { home(); render(); }, 'F'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'], ['Switch light or dark', theme], ...['Review', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail'].map((t) => [`Go to ${t}`, go(t)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${r.run.sample}`, () => { S.tab = 'Review'; pick(i); }])];
   let on = 0, shown = all; const list = el('ul', { role: 'listbox' });
   const draw = () => { list.replaceChildren(...shown.map(([t, f, k], i) => el('li', { role: 'option', 'aria-selected': String(i === on), onclick: () => { close(); f(); } }, t, k && el('kbd', {}, k)))); list.children[on]?.scrollIntoView({ block: 'nearest' }); };
-  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = all.filter(([t]) => q.every((w) => t.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { if (e.key === 'ArrowDown') on = Math.min(shown.length - 1, on + 1); else if (e.key === 'ArrowUp') on = Math.max(0, on - 1); else if (e.key === 'Enter') { const f = shown[on]?.[1]; close(); f?.(); return; } else return; e.preventDefault(); draw(); } });
+  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = all.filter(([t]) => q.every((w) => t.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { if (e.key === 'ArrowDown') on = Math.min(shown.length - 1, on + 1); else if (e.key === 'ArrowUp') on = Math.max(0, on - 1); else if (e.key === 'Enter') { const f = shown[on]?.[1]; e.preventDefault(); close(); f?.(); return; } else return; e.preventDefault(); draw(); } });
   const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': 'Commands' }, input, list)); draw();
 }
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
@@ -537,18 +570,18 @@ function report() {
   const wrong = [...S.out.problems.map((x) => [S.runs.find((r) => r.id === x.run).run.sample, '', x.problem, '', '']), ...S.out.curves.filter((c) => c.pass === false).map((c) => ['Calibration', c.compound, 'R²', c.fit.r2.toFixed(5), `at least ${S.method.limits.min_r2}`]), ...S.runs.flatMap((r) => result(r).checks.filter((c) => !c.pass).map((c) => [r.run.sample, c.compound, c.check, c.check === 'Found' ? 'missing' : num(c.value), c.check === 'Found' ? '' : `${c.at_least ? 'at least' : 'at most'} ${c.limit}`]))];
   const curve = (c, i) => { const pen = new SvgPen(420, 250), f = c.fit; drawCurve(pen, 420, 250, { curve: c, colour: colourOf(i), unit: S.method.calibration.unit, unknowns: [], forPaper: true }); const d = el('div', { className: 'curve' }); d.innerHTML = pen.toString(); d.prepend(el('h2', {}, c.compound)); d.append(el('p', {}, f ? `R² ${f.r2.toFixed(5)}. Detection limit ${amountText(f.lod)}${unit()}, quantitation limit ${amountText(f.loq)}${unit()}` : c.problem)); return d; };
   box.replaceChildren(el('h1', {}, S.name), el('p', {}, `Printed ${new Date().toLocaleString()} by ${S.who}. Isocratic ${version}. Not validated for regulated use.`), el('p', { style: 'margin-bottom:12px' }, `${S.out.passed} checks passed, ${S.out.failed} failed. Audit trail: ${S.trail.length} entries, last seal ${S.trail.at(-1).hash.slice(0, 16)}.`),
-    S.method.compounds.length ? table(['Run', 'Role', ...S.method.compounds.map((c) => `${c.name}${unit()}`)], S.runs.map((r) => [r.run.sample, ROLE[r.role], ...result(r).amounts.map((a) => (a.peak == null ? 'none' : amountText(a.amount) + (a.note ? ' *' : '')))])) : '',
+    S.method.compounds.length ? table(['Run', 'Role', ...S.method.compounds.map((c) => `${c.name}${unit()}`)], S.runs.map((r) => [r.run.sample, ROLE[r.role], ...result(r).amounts.map((a) => (a.peak == null ? 'none' : amountText(a.amount) + (a.note ? ' *' : '')))])) : table(['Run', 'Role', 'Peaks', 'Detector', 'Acquired', 'File'], S.runs.map((r) => [r.run.sample, ROLE[r.role], result(r).peaks.length, r.signal.name, r.run.acquired, r.run.file])),
     wrong.length ? el('div', { style: 'margin-top:18px' }, el('h2', {}, 'Checks that failed'), table(['Run', 'Compound', 'Check', 'Value', 'Limit'], wrong)) : '',
     S.out.curves.length ? el('div', { className: 'leaf' }, el('h1', {}, 'Calibration'), el('p', { style: 'margin-bottom:12px' }, `${{ linear: 'Straight line', linear_zero: 'Straight line through zero', quadratic: 'Quadratic' }[S.method.calibration.curve]}, ${S.method.calibration.weight === 'none' ? 'not weighted' : `weighted ${S.method.calibration.weight}`}, by peak ${S.method.calibration.height ? 'height' : 'area'}. Lower bars show each standard’s error.`), el('div', { className: 'curves' }, S.out.curves.map(curve))) : '',
     ...S.runs.map((r) => el('div', { className: 'leaf' }, el('h2', {}, r.run.sample), el('p', {}, `${r.run.file}. SHA-256 ${r.run.sha256}`), svg(r), table(['Peak', 'Retention', 'Area', 'Height', 'Amount', 'Resolution', 'Tailing', 'Plates', 'By hand'], result(r).peaks.map((p, k) => { const a = result(r).amounts[compoundAt(result(r), k)]; return [a?.compound ?? `Unknown ${k + 1}`, num(p.retention_min, 3), num(p.area), num(p.height), amountText(a?.amount), num(p.resolution), num(p.tailing), num(p.plates, 0), p.manual ? 'yes' : '']; })), !result(r).peaks.length && el('p', { style: 'margin-top:6px' }, 'No peaks.'))));
-  render(); window.print();
+  render(); if (native) native.core.invoke('print_page'); else window.print();
 }
 
 addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey, typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName);
   if (mod && e.key.toLowerCase() === 'k' && S.runs.length) { e.preventDefault(); palette(); return; }
   if (!S.runs.length || $('.veil')) return;
-  if (mod && 'sp'.includes(e.key.toLowerCase())) { e.preventDefault(); (e.key.toLowerCase() === 's' ? saveProject : report)(); return; }
+  if (mod && 'sp'.includes(e.key.toLowerCase())) { e.preventDefault(); if (e.key.toLowerCase() === 'p') report(); else saveProject(e.shiftKey); return; }
   if (typing) return;
   if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? redo : undo)(); return; }
   if (mod || e.altKey) return;
@@ -557,7 +590,8 @@ addEventListener('keydown', (e) => {
   if (act && S.tab === 'Review') { e.preventDefault(); act(); }
 });
 addEventListener('resize', repaint);
-addEventListener('beforeunload', (e) => { if (S.dirty) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if (S.dirty && !native) e.preventDefault(); });
+addEventListener('unhandledrejection', (e) => toast(String(e.reason?.message ?? e.reason)));
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drop'); });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
 addEventListener('drop', async (e) => {
@@ -569,4 +603,14 @@ addEventListener('drop', async (e) => {
 
 let version = '';
 document.documentElement.dataset.theme = localStorage.getItem('isocratic-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-start().then(() => { version = call('version').version; render(); if (location.hash === '#demo') openDemo(); }).catch((e) => app.replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));
+// Inside the desktop app: open projects handed over by the system, and ask before losing work.
+async function joinDesktop() {
+  const take = async () => { for (const [place, text] of await native.core.invoke('waiting_projects')) if (await settled()) { openProject(JSON.parse(text), place.name); S.place = place; } };
+  const win = native.window.getCurrentWindow();
+  await win.onCloseRequested(async (e) => { if (!(await settled())) e.preventDefault(); });
+  await native.event.listen('projects-waiting', take);
+  await native.event.listen('menu', ({ payload }) => { if (payload === 'open') chooseFiles(); else if (S.runs.length && !$('.veil')) ({ save: saveProject, 'save-as': () => saveProject(true), report })[payload](); });
+  await take();
+}
+
+start().then(() => { version = call('version').version; render(); if (location.hash === '#demo') openDemo(); if (native) return joinDesktop(); }).catch((e) => app.replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));

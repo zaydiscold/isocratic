@@ -1,0 +1,14 @@
+{
+  "name": "isocratic",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "./scripts/build-web.sh",
+    "desktop": "./scripts/build-desktop.sh",
+    "test": "cargo test --release && ./scripts/build-web.sh && cargo build --release -p isocratic && node --test apps/web/test/*.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}

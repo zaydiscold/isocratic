@@ -219,3 +219,21 @@ fn files_of_one_injection_join_into_one_run() {
     assert_eq!((&b["also"][0]["file"], &b["also"][0]["sha256"]), (&json!("b.cdf"), &a["sha256"]));
     assert!(e.call("open", json!({ "name": "c.cdf", "join": 99 }), bytes).is_err());
 }
+
+/// A real run exported by Agilent software, with the peak table that software made. The peak
+/// finder was never adjusted to this file. Source and licence: tests/fixtures/README.md.
+#[test]
+fn a_real_run_agrees_with_the_instrument_software() {
+    let run = open_file("agilent_hplc.cdf", include_bytes!("fixtures/agilent_hplc.cdf"));
+    let sig: Signal = serde_json::from_value(run["signals"][0].clone()).unwrap();
+    let ours = analyse(&sig, &Settings::default(), &[], None);
+    let theirs = run["vendor"].as_array().unwrap();
+    assert_eq!(theirs.len(), 8);
+    for v in theirs {
+        let (t, area, height) = (v["retention_min"].as_f64().unwrap(), v["area"].as_f64().unwrap(), v["height"].as_f64().unwrap());
+        let p = ours.iter().find(|p| (p.retention_min - t).abs() < 0.02).unwrap_or_else(|| panic!("nothing at {t}"));
+        let limit = if area > 1000.0 { 0.01 } else { 0.08 };
+        assert!((p.area / area - 1.0).abs() < limit, "{t}: {} against {area}", p.area);
+        assert!((p.height / height - 1.0).abs() < limit / 2.0, "{t}: {} against {height}", p.height);
+    }
+}

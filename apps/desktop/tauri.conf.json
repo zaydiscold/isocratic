@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Isocratic",
+  "version": "0.1.0",
+  "identifier": "io.github.zaydiscold.isocratic",
+  "build": { "frontendDist": "./ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Isocratic", "width": 1440, "height": 920, "minWidth": 720, "minHeight": 520, "dragDropEnabled": false }],
+    "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "appimage", "deb"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "category": "Education",
+    "copyright": "MIT licence",
+    "fileAssociations": [{ "ext": ["isocratic"], "name": "Isocratic project", "role": "Editor", "mimeType": "application/x-isocratic" }]
+  }
+}
