@@ -103,7 +103,10 @@ impl Engine {
             "version" => Ok(json!({ "version": crate::VERSION })),
             "open" => {
                 let id = self.open(params["name"].as_str().unwrap_or("file"), data)?;
-                Ok(json!(self.runs[&id]))
+                match params["join"].as_u64() {
+                    Some(to) => self.join(to as u32, id),
+                    None => Ok(json!(self.runs[&id])),
+                }
             }
             "demo" => Ok(self.demo()),
             "close" => Ok(json!({ "closed": params["id"].as_u64().is_some_and(|i| self.runs.remove(&(i as u32)).is_some()) })),
@@ -116,7 +119,7 @@ impl Engine {
     }
 
     pub fn open(&mut self, name: &str, b: &[u8]) -> Result<u32, String> {
-        let mut run = Run { id: 0, file: name.into(), sha256: hex(b), format: String::new(), sample: String::new(), acquired: String::new(), operator: String::new(), method: String::new(), signals: vec![], vendor: vec![] };
+        let mut run = Run { id: 0, file: name.into(), sha256: hex(b), format: String::new(), sample: String::new(), acquired: String::new(), operator: String::new(), method: String::new(), signals: vec![], also: vec![], vendor: vec![] };
         if b.starts_with(b"CDF") || b.starts_with(b"\x89HDF") {
             let f = io::netcdf::read_cdf(b).map_err(|e| e.to_string())?;
             let get = |k: &str| f.text.get(k).cloned().unwrap_or_default();
@@ -144,6 +147,15 @@ impl Engine {
         Ok(self.add(run))
     }
 
+    /// Adds the signals of run `id` to run `to`, for detectors that save one file per wavelength.
+    fn join(&mut self, to: u32, id: u32) -> Result<Value, String> {
+        let part = self.runs.remove(&id).ok_or("no such run")?;
+        let run = self.runs.get_mut(&to).ok_or("the run to add to is not open")?;
+        run.also.push(Part { file: part.file, sha256: part.sha256 });
+        run.signals.extend(part.signals);
+        Ok(json!(run))
+    }
+
     fn add(&mut self, mut run: Run) -> u32 {
         self.next += 1;
         run.id = self.next;
@@ -157,7 +169,7 @@ impl Engine {
             .map(|d| {
                 let signal = d.signal();
                 let bytes: Vec<u8> = signal.values.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let id = self.add(Run { id: 0, file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), acquired: String::new(), operator: String::new(), method: "Demo".into(), signals: vec![signal], vendor: vec![] });
+                let id = self.add(Run { id: 0, file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), acquired: String::new(), operator: String::new(), method: "Demo".into(), signals: vec![signal], also: vec![], vendor: vec![] });
                 json!({ "run": self.runs[&id], "role": d.role, "amount": d.amount })
             })
             .collect();
@@ -284,7 +296,16 @@ impl Engine {
                 curves[c]["pass"] = json!(ok);
             }
         }
-        Ok(json!({ "engine": crate::VERSION, "runs": runs, "curves": curves, "passed": passed, "failed": failed }))
+        // Responses at two wavelengths cannot share a calibration curve.
+        let trace = |i: &Item| self.runs[&i.id].signals[i.signal].name.as_str();
+        let mut problems = vec![];
+        if let Some(first) = found.iter().find(|(i, _, m)| i.role == "standard" && m.iter().any(Option::is_some)).map(|(i, ..)| trace(i)) {
+            for (item, ..) in found.iter().filter(|(i, ..)| i.role != "blank" && trace(i) != first) {
+                failed += 1;
+                problems.push(json!({ "run": item.id, "problem": format!("measured on {}, while the first standard was measured on {first}", trace(item)) }));
+            }
+        }
+        Ok(json!({ "engine": crate::VERSION, "runs": runs, "curves": curves, "problems": problems, "passed": passed, "failed": failed }))
     }
 }
 

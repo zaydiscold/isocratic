@@ -187,3 +187,35 @@ fn a_trace_without_noise_keeps_its_peak_to_itself() {
     let flat = Signal { name: "flat".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values: vec![2.0; 4000] };
     assert!(integrate(&flat, &Settings::default()).is_empty());
 }
+
+#[test]
+fn a_sequence_on_two_wavelengths_fails_its_checks() {
+    let mut e = Engine::default();
+    let table = |a: f64, b: f64| {
+        let shape = |t: f64, h: f64| h * (-0.5 * ((t - 5.0) / 0.1f64).powi(2)).exp();
+        (0..2000).fold("minutes,254 nm,210 nm\n".to_string(), |s, i| { let t = i as f64 * 0.005; s + &format!("{t},{},{}\n", shape(t, a), shape(t, b)) })
+    };
+    let mut open = |a, b| e.call("open", json!({ "name": "run.csv" }), table(a, b).as_bytes()).unwrap()["id"].clone();
+    let (one, two, four, three) = (open(10.0, 90.0), open(20.0, 180.0), open(40.0, 360.0), open(15.0, 135.0));
+    let mut run = |signal: usize| {
+        let runs = json!([{ "id": one, "role": "standard", "amount": 1.0 }, { "id": two, "role": "standard", "amount": 2.0 }, { "id": four, "role": "standard", "amount": 4.0 }, { "id": three, "role": "unknown", "signal": signal }]);
+        e.call("process", json!({ "method": { "compounds": [{ "name": "A", "retention_min": 5.0, "window_min": 0.2 }] }, "runs": runs }), &[]).unwrap()
+    };
+    let same = run(0);
+    assert_eq!(same["problems"], json!([]));
+    assert!((same["runs"][3]["amounts"][0]["amount"].as_f64().unwrap() - 1.5).abs() < 0.01, "{same}");
+    let mixed = run(1);
+    assert_eq!(mixed["problems"][0]["run"], three);
+    assert_eq!(mixed["failed"].as_u64().unwrap(), same["failed"].as_u64().unwrap() + 1);
+}
+
+#[test]
+fn files_of_one_injection_join_into_one_run() {
+    let mut e = Engine::default();
+    let bytes = include_bytes!("fixtures/seconds.cdf");
+    let a = e.call("open", json!({ "name": "a.cdf" }), bytes).unwrap();
+    let b = e.call("open", json!({ "name": "b.cdf", "join": a["id"] }), bytes).unwrap();
+    assert_eq!((b["id"].clone(), b["signals"].as_array().unwrap().len()), (a["id"].clone(), 2));
+    assert_eq!((&b["also"][0]["file"], &b["also"][0]["sha256"]), (&json!("b.cdf"), &a["sha256"]));
+    assert!(e.call("open", json!({ "name": "c.cdf", "join": 99 }), bytes).is_err());
+}

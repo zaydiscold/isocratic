@@ -145,7 +145,7 @@ fn finish(sig: &Signal, set: &Settings, peaks: &mut [Peak], void_min: Option<f64
             p.warnings.push("Flat top. The detector may have been saturated".into());
         }
         if in_dip(sig, p) {
-            p.warnings.push("Baseline starts or ends inside a negative dip, so the area is inflated".into());
+            p.warnings.push("Baseline starts or ends inside a negative dip, so do not rely on this area".into());
         }
         if p.resolution.is_some_and(|r| r < 1.5) {
             p.warnings.push("Not fully separated from the peak before it".into());

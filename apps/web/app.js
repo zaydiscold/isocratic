@@ -42,16 +42,32 @@ const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length
 // Work ------------------------------------------------------------------
 
 function compute() {
-  S.out = S.runs.length ? call('process', { method: S.method, runs: S.runs.map(({ id, role, amount, edits, skip }) => ({ id, role, amount, edits, skip })) }) : null;
+  S.out = S.runs.length ? call('process', { method: S.method, runs: S.runs.map(({ id, trace, role, amount, edits, skip }) => ({ id, signal: trace, role, amount, edits, skip })) }) : null;
   const n = result()?.peaks.length ?? 0;
   if (S.peak != null && S.peak >= n) S.peak = null;
 }
 
-const snapshot = () => JSON.stringify({ method: S.method, runs: S.runs.map(({ id, role, amount, edits, skip }) => ({ id, role, amount, edits, skip })) });
+const snapshot = () => JSON.stringify({ method: S.method, runs: S.runs.map(({ id, trace, kept, role, amount, edits, skip }) => ({ id, trace, kept, role, amount, edits, skip })) });
 function restore(text) {
   const p = JSON.parse(text);
   S.method = p.method;
-  for (const q of p.runs) Object.assign(S.runs.find((r) => r.id === q.id) ?? {}, q);
+  for (const q of p.runs) { const r = S.runs.find((x) => x.id === q.id); if (r) { Object.assign(r, q); show(r); } }
+}
+
+// A run can hold several detector signals. One is worked on at a time, each with its own hand edits.
+function show(r) { r.signal = r.run.signals[r.trace]; r.floor = median(r.signal.values); }
+const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.map((s) => s.name)))];
+function useTrace(name) {
+  change('Change detector signal', name, () => {
+    for (const r of S.runs) {
+      const i = r.run.signals.findIndex((s) => s.name === name);
+      if (i < 0 || i === r.trace) continue;
+      r.kept[r.trace] = r.edits; r.edits = r.kept[i] ?? []; r.trace = i; show(r);
+    }
+  });
+  home(); render();
+  const missing = S.runs.filter((r) => r.signal.name !== name).length;
+  if (missing) toast(`${missing} of ${S.runs.length} runs do not have ${name} and stay on their own signal`);
 }
 
 function log(action, detail = '') {
@@ -75,8 +91,9 @@ const undo = () => step(S.past, S.next, 'Undo');
 const redo = () => step(S.next, S.past, 'Redo');
 
 function addRun(run, extra = {}) {
-  const signal = run.signals[0], floor = median(signal.values);
-  S.runs.push({ id: run.id, run, signal, floor, role: 'unknown', amount: null, edits: [], skip: [], ...extra });
+  const r = { id: run.id, run, trace: 0, kept: {}, role: 'unknown', amount: null, edits: [], skip: [], ...extra };
+  if (!run.signals[r.trace]) r.trace = 0;
+  show(r); S.runs.push(r);
 }
 
 // A name such as "Standard 25 ppm" says what the run is for.
@@ -92,7 +109,8 @@ const toBase64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i +=
 const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function openFiles(files) {
-  const bad = [], fresh = [], reports = new Map(), dirOf = (path) => path.match(/(.*\.d)\//i)?.[1];
+  files.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'en'));
+  const bad = [], fresh = [], empty = new Set(), reports = new Map(), dirOf = (path) => path.match(/(.*\.d)\//i)?.[1];
   for (const f of files) {
     const path = f.webkitRelativePath || f.name;
     try {
@@ -100,22 +118,26 @@ async function openFiles(files) {
       if (/\.(isocratic|json)$/i.test(f.name)) { openProject(JSON.parse(new TextDecoder().decode(bytes))); return; }
       if (/report\.txt$/i.test(f.name) && files.length > 1) { if (dirOf(path)) reports.set(dirOf(path), call('report', {}, bytes)[0]?.peaks ?? []); continue; }
       if (/\.(pdf|xml|m|reg|ini)$/i.test(f.name) && files.length > 1) continue;
-      const folder = path.match(/([^/]+)\.d\//i)?.[1];
-      const run = call('open', { name: folder ? `${folder}/${f.name}` : f.name }, bytes);
+      const dir = dirOf(path), twin = dir && fresh.find((x) => x.dir === dir);
+      if (dir && !/\.(ch|cdf|csv|txt)$/i.test(f.name)) { empty.add(dir); continue; }
+      const name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
+      const run = call('open', { name, join: twin?.run.id }, bytes);
+      if (twin) { twin.run = run; twin.also.push(toBase64(bytes)); continue; }
       const g = guess(run.sample || run.file);
-      fresh.push({ run, g, dir: dirOf(path), data: toBase64(bytes) });
+      fresh.push({ run, g, dir, also: [], data: toBase64(bytes) });
     } catch (e) { bad.push(`${f.name}: ${e.message}`); }
   }
+  for (const d of empty) if (!fresh.some((f) => f.dir === d)) bad.push(`${d.split('/').pop()} holds no detector signal this version can read`);
   for (const f of fresh) if (reports.get(f.dir)?.length) f.run.vendor = reports.get(f.dir);
   if (fresh.length) {
     const first = !S.runs.length;
     const place = (x) => x.run.sample.replace(/(\d),(\d)/g, '$1.$2').split(/(\d+(?:\.\d+)?)/).map((v, i) => (i % 2 ? +v : v.toLowerCase()));
     fresh.sort((x, y) => { const p = place(x), q = place(y); for (let i = 0; i < Math.min(p.length, q.length); i++) if (p[i] !== q[i]) return p[i] < q[i] ? -1 : 1; return p.length - q.length; });
-    for (const { run, g, data } of fresh) {
+    for (const { run, g, data, also } of fresh) {
       if (S.runs.some((r) => r.run.sha256 === run.sha256)) { bad.push(`${run.file} is already open`); call('close', { id: run.id }); continue; }
-      addRun(run, { data, role: g.role, amount: g.amount });
+      addRun(run, { data, also, role: g.role, amount: g.amount });
       if (g.unit && !S.method.calibration.unit) S.method.calibration.unit = g.unit;
-      log('Open file', `${run.file} (${run.sha256.slice(0, 12)})`);
+      log('Open file', `${[run, ...run.also].map((x) => `${x.file} (${x.sha256.slice(0, 12)})`).join(', ')}`);
     }
     if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; home(); }
     S.past = []; S.next = [];
@@ -145,7 +167,7 @@ function openDemo() {
 
 function saveProject() {
   log('Save project');
-  const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data }) }));
+  const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: r.run.also.map((x, i) => ({ ...x, data: r.also[i] })) }) }));
   download(`${S.name}.isocratic`, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
   S.dirty = false; render();
 }
@@ -156,10 +178,11 @@ function openProject(p) {
   reset();
   let demo; const changed = [];
   for (const r of p.runs) {
-    const run = r.demo != null ? (demo ??= call('demo')).runs[r.demo].run : call('open', { name: r.file }, fromBase64(r.data));
+    let run = r.demo != null ? (demo ??= call('demo')).runs[r.demo].run : call('open', { name: r.file }, fromBase64(r.data));
     if (r.sha256 && run.sha256 !== r.sha256) changed.push(r.file);
+    for (const x of r.also ?? []) { run = call('open', { name: x.file, join: run.id }, fromBase64(x.data)); if (run.also.at(-1).sha256 !== x.sha256) changed.push(x.file); }
     if (Array.isArray(r.vendor)) run.vendor = r.vendor;
-    addRun(run, { role: r.role, amount: r.amount ?? null, edits: r.edits ?? [], skip: r.skip ?? [], ...(r.demo != null ? { demo: r.demo } : { data: r.data }) });
+    addRun(run, { role: r.role, amount: r.amount ?? null, edits: r.edits ?? [], skip: r.skip ?? [], trace: r.signal ?? 0, kept: r.kept ?? {}, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: (r.also ?? []).map((x) => x.data) }) });
   }
   S.method = merge(BLANK_METHOD(), p.method); S.trail = p.trail ?? []; S.name = p.name ?? 'Project';
   compute(); home(); S.dirty = false; render();
@@ -309,7 +332,7 @@ function saveFigure() {
 
 const button = (text, onclick, more = {}) => el('button', { className: 'btn', type: 'button', onclick, ...more }, text);
 const pick = (i) => { S.run = Math.max(0, Math.min(S.runs.length - 1, i)); const was = result()?.amounts[S.last ?? 0]; S.peak = was?.peak ?? null; if (S.mode === 'One' && S.view) S.view = { ...S.view, ...heightFor(now().signal, S.view.x0, S.view.x1, result()) }; render(); };
-const status = (r) => { const c = result(r)?.checks ?? []; return !c.length ? '' : c.every((x) => x.pass) ? 'good' : 'bad'; };
+const status = (r) => { const c = result(r)?.checks ?? []; if (S.out.problems.some((x) => x.run === r.id)) return 'bad'; return !c.length ? '' : c.every((x) => x.pass) ? 'good' : 'bad'; };
 const ROLE = { standard: 'Standard', unknown: 'Unknown', check: 'Check', blank: 'Blank' };
 const unit = () => (S.method.calibration.unit ? ` ${S.method.calibration.unit}` : '');
 
@@ -342,10 +365,12 @@ function review() {
   const rowHeight = Math.max(5, Math.min(13, 170 / S.runs.length));
   const map = S.runs.length > 1 && el('div', { className: 'map' }, el('canvas', { id: 'map', style: `height:${Math.round(14 + rowHeight * S.runs.length + 4)}px`, title: 'Every run, darker where more was detected. Click a row to open it.', onclick: (e) => mapRow && pick(mapRow(e.offsetY)) }));
   const chart = el('canvas', { id: 'chart', tabIndex: 0, 'aria-label': `Chromatogram of ${now().run.sample}` });
+  const names = traceNames();
   bindChart(chart);
   return [
     el('div', { className: 'bar' }, el('h1', {}, S.mode === 'One' ? now().run.sample : 'All runs'),
       el('div', { className: 'seg' }, ['One', 'Overlay', 'Stacked'].map((m) => el('button', { 'aria-pressed': String(S.mode === m), onclick: () => { S.mode = m; S.tool = null; home(); render(); } }, m))),
+      names.length > 1 && el('select', { className: 'trace', 'aria-label': 'Detector signal', title: 'Detector signal, for every run that has it', onchange: (e) => useTrace(e.target.value) }, names.map((n) => el('option', { value: n, selected: n === now().signal.name }, n))),
       el('span', { className: 'sep' }),
       button('Integrate', () => { S.tool = S.tool === 'Integrate' ? null : 'Integrate'; render(); }, { 'aria-pressed': String(S.tool === 'Integrate'), disabled: !tools, title: 'Draw a baseline (I)' }),
       button('Split', () => { S.tool = S.tool === 'Split' ? null : 'Split'; render(); }, { 'aria-pressed': String(S.tool === 'Split'), disabled: !tools, title: 'Cut a peak in two (S)' }),
@@ -436,7 +461,7 @@ function checks() {
       el('td', { className: 'l' }, !grouped || x.first ? x.r.run.sample : ''), el('td', { className: 'l' }, x.name),
       x.of.Found ? el('td', { className: 'fail', colSpan: CHECKS.length }, 'Not found in this run') : CHECKS.map((k) => { const c = x.of[k]; return el('td', { className: c && !c.pass ? 'fail' : '', title: c ? `Limit: ${c.at_least ? 'at least' : 'at most'} ${c.limit}` : 'Not applicable' }, c ? (k === 'Error %' && c.value > 0 ? '+' : '') + num(c.value, k === 'Plates' || k === 'Signal to noise' ? 0 : k === 'Error %' ? 1 : 2) : el('span', { className: 'dim' }, 'n/a')); })))));
   return [el('div', { className: 'bar' }, el('h1', {}, 'System suitability'), el('span', { className: S.out.failed ? 'no' : 'yes' }, S.out.failed ? `${S.out.failed} failed` : 'Everything passes'), el('span', { className: 'soft' }, `${S.out.passed} passed`)),
-    el('div', { className: 'page' }, curves.map((c) => el('p', { className: 'note bad wide' }, `${c.compound}: R² is ${c.fit.r2.toFixed(5)}, below the limit of ${S.method.limits.min_r2}`)),
+    el('div', { className: 'page' }, S.out.problems.map((x) => el('p', { className: 'note bad wide' }, `${S.runs.find((r) => r.id === x.run).run.sample}: ${x.problem}`)), curves.map((c) => el('p', { className: 'note bad wide' }, `${c.compound}: R² is ${c.fit.r2.toFixed(5)}, below the limit of ${S.method.limits.min_r2}`)),
       wrong.length > 0 && el('div', { style: 'margin-bottom:26px' }, el('h2', { style: 'font-size:14px' }, 'Needs a look'), table(wrong, false)),
       rows.length ? el('div', {}, el('h2', { style: 'font-size:14px' }, 'All standards and check samples'), table(rows, true)) : el('p', { className: 'lead' }, 'Mark runs as Standard or Check in Review, and they are tested here against the limits in Method.'))];
 }
@@ -468,7 +493,7 @@ function welcome() {
     ctx.globalAlpha = 1; ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, h - 6 - peaks.reduce((v, [c, s, a]) => v + g(x / w, c, s, a), 0) * (h - 16)); ctx.strokeStyle = ink('ink'); ctx.lineWidth = 1.8; ctx.stroke();
   });
   return el('main', { className: 'start' }, el('div', {}, art, el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open a .D folder', () => chooseFiles(true)), button('Try the demo', openDemo)),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(true)), button('Try the demo', openDemo)),
     el('p', { className: 'tiny' }, 'Reads AIA/ANDI (.cdf), Agilent ChemStation (.ch) and CSV or text. Nothing you open leaves this computer.')));
 }
 
@@ -509,9 +534,13 @@ function report() {
   log('Print report');
   const box = $('#report'), svg = (r) => { const pen = new SvgPen(960, 360), s = r.signal, x1 = s.start_min + s.step_min * (s.values.length - 1); drawRun(pen, 960, 360, single(true, r, { x0: s.start_min, x1, ...heightFor(s, s.start_min, x1, result(r)) })); const d = el('div'); d.innerHTML = pen.toString().replaceAll('id="c', `id="r${r.id}c`).replaceAll('url(#c', `url(#r${r.id}c`); return d; };
   const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { className: i ? '' : 'l' }, h)))), el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c, i) => el('td', { className: i ? '' : 'l' }, c ?? ''))))));
+  const wrong = [...S.out.problems.map((x) => [S.runs.find((r) => r.id === x.run).run.sample, '', x.problem, '', '']), ...S.out.curves.filter((c) => c.pass === false).map((c) => ['Calibration', c.compound, 'R²', c.fit.r2.toFixed(5), `at least ${S.method.limits.min_r2}`]), ...S.runs.flatMap((r) => result(r).checks.filter((c) => !c.pass).map((c) => [r.run.sample, c.compound, c.check, c.check === 'Found' ? 'missing' : num(c.value), c.check === 'Found' ? '' : `${c.at_least ? 'at least' : 'at most'} ${c.limit}`]))];
+  const curve = (c, i) => { const pen = new SvgPen(420, 250), f = c.fit; drawCurve(pen, 420, 250, { curve: c, colour: colourOf(i), unit: S.method.calibration.unit, unknowns: [], forPaper: true }); const d = el('div', { className: 'curve' }); d.innerHTML = pen.toString(); d.prepend(el('h2', {}, c.compound)); d.append(el('p', {}, f ? `R² ${f.r2.toFixed(5)}. Detection limit ${amountText(f.lod)}${unit()}, quantitation limit ${amountText(f.loq)}${unit()}` : c.problem)); return d; };
   box.replaceChildren(el('h1', {}, S.name), el('p', {}, `Printed ${new Date().toLocaleString()} by ${S.who}. Isocratic ${version}. Not validated for regulated use.`), el('p', { style: 'margin-bottom:12px' }, `${S.out.passed} checks passed, ${S.out.failed} failed. Audit trail: ${S.trail.length} entries, last seal ${S.trail.at(-1).hash.slice(0, 16)}.`),
     S.method.compounds.length ? table(['Run', 'Role', ...S.method.compounds.map((c) => `${c.name}${unit()}`)], S.runs.map((r) => [r.run.sample, ROLE[r.role], ...result(r).amounts.map((a) => (a.peak == null ? 'none' : amountText(a.amount) + (a.note ? ' *' : '')))])) : '',
-    ...S.runs.map((r) => el('div', { className: 'leaf' }, el('h2', {}, r.run.sample), el('p', {}, `${r.run.file}. SHA-256 ${r.run.sha256}`), svg(r), table(['Peak', 'Retention', 'Area', 'Height', 'Amount', 'Resolution', 'Tailing', 'Plates', 'By hand'], result(r).peaks.map((p, k) => { const a = result(r).amounts[compoundAt(result(r), k)]; return [a?.compound ?? `Unknown ${k + 1}`, num(p.retention_min, 3), num(p.area), num(p.height), amountText(a?.amount), num(p.resolution), num(p.tailing), num(p.plates, 0), p.manual ? 'yes' : '']; })))));
+    wrong.length ? el('div', { style: 'margin-top:18px' }, el('h2', {}, 'Checks that failed'), table(['Run', 'Compound', 'Check', 'Value', 'Limit'], wrong)) : '',
+    S.out.curves.length ? el('div', { className: 'leaf' }, el('h1', {}, 'Calibration'), el('p', { style: 'margin-bottom:12px' }, `${{ linear: 'Straight line', linear_zero: 'Straight line through zero', quadratic: 'Quadratic' }[S.method.calibration.curve]}, ${S.method.calibration.weight === 'none' ? 'not weighted' : `weighted ${S.method.calibration.weight}`}, by peak ${S.method.calibration.height ? 'height' : 'area'}. Lower bars show each standard’s error.`), el('div', { className: 'curves' }, S.out.curves.map(curve))) : '',
+    ...S.runs.map((r) => el('div', { className: 'leaf' }, el('h2', {}, r.run.sample), el('p', {}, `${r.run.file}. SHA-256 ${r.run.sha256}`), svg(r), table(['Peak', 'Retention', 'Area', 'Height', 'Amount', 'Resolution', 'Tailing', 'Plates', 'By hand'], result(r).peaks.map((p, k) => { const a = result(r).amounts[compoundAt(result(r), k)]; return [a?.compound ?? `Unknown ${k + 1}`, num(p.retention_min, 3), num(p.area), num(p.height), amountText(a?.amount), num(p.resolution), num(p.tailing), num(p.plates, 0), p.manual ? 'yes' : '']; })), !result(r).peaks.length && el('p', { style: 'margin-top:6px' }, 'No peaks.'))));
   render(); window.print();
 }
 

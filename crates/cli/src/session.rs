@@ -51,24 +51,27 @@ fn summary(run: &Value) -> Value {
 
 impl Session {
     fn raw(&mut self, file: &str) -> Result<Value, String> {
-        let mut path = Path::new(file).to_path_buf();
-        // A ChemStation run is a folder. Take its first detector trace.
-        if path.is_dir() {
-            let mut ch: Vec<_> = fs::read_dir(&path).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).collect();
-            ch.sort();
-            path = ch.into_iter().next().ok_or_else(|| format!("{file}: no .ch trace inside"))?;
+        let mut paths = vec![Path::new(file).to_path_buf()];
+        // A ChemStation run is a folder with one file per detector signal.
+        if paths[0].is_dir() {
+            paths = fs::read_dir(&paths[0]).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).collect();
+            paths.sort();
         }
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.engine.call("open", json!({ "name": name }), &load(&path)?).map_err(|e| format!("{file}: {e}"))
+        let mut run = Value::Null;
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            run = self.engine.call("open", json!({ "name": name, "join": run["id"] }), &load(&path)?).map_err(|e| format!("{file}: {e}"))?;
+        }
+        if run.is_null() { Err(format!("{file}: no .ch trace inside")) } else { Ok(run) }
     }
 
     pub fn open(&mut self, file: &str) -> Result<Value, String> {
         self.raw(file).map(|r| summary(&r))
     }
 
-    pub fn trace(&mut self, file: &str) -> Result<String, String> {
+    pub fn trace(&mut self, file: &str, signal: usize) -> Result<String, String> {
         let r = self.raw(file)?;
-        let s = &r["signals"][0];
+        let s = r["signals"].get(signal).ok_or_else(|| format!("{file} has no signal {signal}"))?;
         let (a, d) = (s["start_min"].as_f64().unwrap_or(0.0), s["step_min"].as_f64().unwrap_or(0.0));
         let mut t = format!("minutes,{}\n", s["units"].as_str().unwrap_or("signal"));
         for (i, v) in s["values"].as_array().into_iter().flatten().enumerate() {
@@ -112,6 +115,14 @@ impl Session {
             };
             if r["sha256"].as_str().is_some_and(|h| opened["sha256"] != h) {
                 changed.push(name.to_string());
+            }
+            for part in r["also"].as_array().into_iter().flatten() {
+                let file = part["file"].as_str().unwrap_or("file");
+                let bytes = part["data"].as_str().and_then(base64).ok_or_else(|| format!("{file}: stored data is damaged"))?;
+                let run = self.engine.call("open", json!({ "name": file, "join": opened["id"] }), &bytes)?;
+                if run["also"].as_array().and_then(|a| a.last()).is_none_or(|p| p["sha256"] != part["sha256"]) {
+                    changed.push(file.to_string());
+                }
             }
             let mut item = r.clone();
             item["id"] = opened["id"].clone();

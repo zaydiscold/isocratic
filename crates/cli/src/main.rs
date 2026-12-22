@@ -37,7 +37,7 @@ fn main() {
     let result = match words[..] {
         ["read", f] => s.open(f),
         ["peaks", f] => s.peaks(f, &Value::Object(flags)),
-        ["trace", f] => match s.trace(f) {
+        ["trace", f] => match s.trace(f, flags.get("signal").and_then(Value::as_f64).unwrap_or(0.0) as usize) {
             Ok(t) => return print!("{t}"),
             Err(e) => Err(e),
         },

@@ -19,6 +19,12 @@ impl Signal {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Part {
+    pub file: String,
+    pub sha256: String,
+}
+
 /// One injection: where it came from and every trace it holds.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
@@ -32,6 +38,9 @@ pub struct Run {
     pub operator: String,
     pub method: String,
     pub signals: Vec<Signal>,
+    /// Further files of the same injection, such as other wavelengths.
+    #[serde(default)]
+    pub also: Vec<Part>,
     /// The instrument software's own peaks, when the file carries them.
     #[serde(default)]
     pub vendor: Vec<VendorPeak>,

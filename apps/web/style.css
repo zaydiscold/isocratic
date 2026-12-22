@@ -93,6 +93,7 @@ tbody tr[aria-selected="true"] td { background: var(--focus-wash); }
 .field { display: grid; grid-template-columns: 1fr 104px; align-items: center; gap: 8px; padding: 3px 0; }
 .field label { color: var(--soft); }
 input, select { height: 26px; width: 100%; border: 1px solid var(--line); border-radius: 5px; background: var(--card); padding: 0 7px; }
+.trace { width: auto; max-width: 190px; flex: none; }
 input:hover, select:hover { border-color: var(--axis); }
 
 .page { flex: 1; overflow: auto; padding: 18px 20px 40px; }
@@ -140,5 +141,5 @@ code { font: 11px var(--mono); }
   :root { --ink: #000; --soft: #444; --card: #fff; --line: #bbb; --grid: #ddd; }
   html, body { height: auto; background: #fff; } #app, .veil, .toast { display: none; }
   #report { display: block; font-size: 10.5px; } #report h1 { font-size: 20px; margin-bottom: 4px; } #report h2 { font-size: 13px; margin: 0 0 6px; }
-  #report .leaf { break-before: page; } #report svg { width: 100%; height: auto; } #report th { position: static; } #report td, #report th { padding: 3px 6px; }
+  #report .leaf { break-before: page; } #report svg { width: 100%; height: auto; } #report th { position: static; } #report .curves { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 22px; } #report .curve { break-inside: avoid; } #report td, #report th { padding: 3px 6px; }
 }
