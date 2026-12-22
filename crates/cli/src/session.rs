@@ -86,6 +86,9 @@ impl Session {
         if o["width"].is_number() {
             set["peak_width_min"] = o["width"].clone();
         }
+        if o["overlap"].is_string() {
+            set["overlap"] = o["overlap"].clone();
+        }
         let signal = o["signal"].as_f64().unwrap_or(0.0) as usize;
         let mut v = self.engine.call("process", json!({ "method": { "integration": set }, "runs": [{ "id": r["id"], "signal": signal }] }), &[])?;
         Ok(v["runs"][0].take())

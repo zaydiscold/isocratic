@@ -1,11 +1,13 @@
 """Measures the engine against peaks whose true values are known.
 
 Each run is made here from exponentially modified Gaussian peaks, the usual model of a real,
-tailing peak, plus drift and noise. Areas are exact by construction. Width, tailing and
+tailing peak, plus drift and noise. With --other the peaks are log-normal instead (Fraser and
+Suzuki, Anal. Chem. 1969, 41, 37), a shape the engine's curve fitting was not built for, so the
+fit gets no help from the test. Areas are exact by construction. Width, tailing and
 resolution come from solving the noise-free curve with SciPy. The engine only sees the noisy
 trace, through the ordinary command line.
 
-    python3 scripts/truth.py [runs] [--json out.json]        needs numpy and scipy
+    python3 scripts/truth.py [runs] [--fit] [--other] [--json out.json]   needs numpy and scipy
 """
 import json, os, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
@@ -16,11 +18,18 @@ from scipy.optimize import brentq, minimize_scalar
 from scipy.special import erfcx
 
 TOOL = Path(__file__).resolve().parent.parent / "target/release/isocratic"
+OPTIONS = ["--overlap", "fit"] if "--fit" in sys.argv else []
+OTHER = "--other" in sys.argv
 
 
 def shape(t, centre, sigma, tau):
     """A peak of area 1. tau is the length of the tail, zero for a pure Gaussian."""
     z = (t - centre) / sigma
+    if OTHER and tau >= 0.02 * sigma:
+        a = 0.3 * tau / sigma  # skew, up to a tailing factor near 1.5
+        inside = np.maximum(1 + a * z, 1e-300)
+        # The integral of this curve is sigma * sqrt(2 pi) * exp(a^2 / 2).
+        return np.where(1 + a * z > 0, np.exp(-0.5 * (np.log(inside) / a) ** 2), 0) / (sigma * np.sqrt(2 * np.pi) * np.exp(a**2 / 2))
     if tau < 0.02 * sigma:
         return np.exp(-0.5 * z**2) / (sigma * np.sqrt(2 * np.pi))
     k = sigma / tau
@@ -73,7 +82,7 @@ def one(seed):
     f.write("Time (min),Signal (mAU)\n" + "\n".join(f"{a:.9g},{b:.9g}" for a, b in zip(time, y)))
     f.close()
     try:
-        found = json.loads(subprocess.run([TOOL, "peaks", f.name, "--json"], capture_output=True, check=True, text=True).stdout)
+        found = json.loads(subprocess.run([TOOL, "peaks", f.name, "--json", *OPTIONS], capture_output=True, check=True, text=True).stdout)
     finally:
         os.unlink(f.name)
     found = found if isinstance(found, list) else found["peaks"]

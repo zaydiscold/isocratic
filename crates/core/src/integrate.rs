@@ -1,5 +1,6 @@
 //! Peak finding and integration: slope detection, straight baselines and
-//! drop lines at valleys.
+//! drop lines at valleys, or curves fitted to each merged peak.
+use crate::fit::{separate, Curve};
 use crate::model::Signal;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,19 @@ pub struct Settings {
     /// Peaks with an apex outside this window are left out, in minutes.
     pub from_min: Option<f64>,
     pub to_min: Option<f64>,
+    pub overlap: Overlap,
+}
+
+/// What to do where peaks run into each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlap {
+    /// Cut at the lowest point between them, as most software does.
+    #[default]
+    Drop,
+    /// Fit a curve to each, so every peak keeps its own tail. Falls back to the cut when the
+    /// curves do not describe the trace.
+    Fit,
 }
 
 /// A change made by hand. The raw trace never changes; edits replay on top of it.
@@ -31,7 +45,7 @@ pub enum Edit {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { peak_width_min: 0.08, slope: None, min_height: None, from_min: None, to_min: None }
+        Settings { peak_width_min: 0.08, slope: None, min_height: None, from_min: None, to_min: None, overlap: Overlap::Drop }
     }
 }
 
@@ -44,7 +58,7 @@ pub struct Peak {
     /// Signal units times seconds.
     pub area: f64,
     pub width_half_min: Option<f64>,
-    /// How each side meets its neighbour: B for baseline, V for valley.
+    /// How each side meets its neighbour: B for baseline, V for valley. "Fit" for a fitted curve.
     pub kind: String,
     /// Baseline level under the start and end.
     pub baseline: [f64; 2],
@@ -65,10 +79,18 @@ pub struct Peak {
     pub retention_factor: Option<f64>,
     pub area_percent: f64,
     pub warnings: Vec<String>,
+    /// The fitted curve as time and signal, for peaks that were separated by fitting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Vec<[f64; 2]>>,
 }
 
 /// Finds peaks, replays edits, then works out the measures that depend on neighbours.
 pub fn analyse(sig: &Signal, set: &Settings, edits: &[Edit], void_min: Option<f64>) -> Vec<Peak> {
+    complete(sig, set, find(sig, set), edits, void_min)
+}
+
+/// The part that depends only on the trace and the settings.
+pub fn find(sig: &Signal, set: &Settings) -> Vec<Peak> {
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
     let (a, b) = (set.from_min.map_or(0, |t| index(sig, t)), set.to_min.map_or(sig.values.len().saturating_sub(1), |t| index(sig, t)));
     let mut peaks = match sig.values.get(a..=b) {
@@ -79,6 +101,14 @@ pub fn analyse(sig: &Signal, set: &Settings, edits: &[Edit], void_min: Option<f6
     if a == 0 {
         peaks.retain(|p| p.start_min > sig.time(2));
     }
+    if set.overlap == Overlap::Fit {
+        unmerge(sig, set, &mut peaks);
+    }
+    peaks
+}
+
+/// The quick part: hand edits, then everything that depends on neighbours.
+pub fn complete(sig: &Signal, set: &Settings, mut peaks: Vec<Peak>, edits: &[Edit], void_min: Option<f64>) -> Vec<Peak> {
     for e in edits {
         apply(sig, set, &mut peaks, e);
     }
@@ -125,6 +155,60 @@ fn apply(sig: &Signal, set: &Settings, peaks: &mut Vec<Peak>, e: &Edit) {
                 peaks.push(q);
             }
         }
+    }
+}
+
+/// Replaces the cut between touching peaks with a fitted curve for each of them.
+fn unmerge(sig: &Signal, set: &Settings, peaks: &mut [Peak]) {
+    let room = ((set.peak_width_min / sig.step_min) as usize).max(4);
+    let noise = noise(&sig.values);
+    let mut a = 0;
+    while a < peaks.len() {
+        let mut b = a;
+        while b + 1 < peaks.len() && peaks[b].end_min == peaks[b + 1].start_min {
+            b += 1;
+        }
+        let next = b + 1;
+        if (2..=8).contains(&(next - a)) {
+            // A little of the quiet trace on both sides holds the baseline in place.
+            let before = if a > 0 { index(sig, peaks[a - 1].end_min) } else { index(sig, set.from_min.unwrap_or(f64::MIN)) };
+            let after = peaks.get(next).map_or_else(|| index(sig, set.to_min.unwrap_or(f64::MAX)), |p| index(sig, p.start_min));
+            let from = index(sig, peaks[a].start_min).saturating_sub(room).max(before);
+            let to = (index(sig, peaks[b].end_min) + room).min(after);
+            // Neighbouring points are averaged down to about 25 across the narrowest peak. That keeps
+            // the information, evens out the noise and makes the fit quick.
+            let narrow = peaks[a..next].iter().filter_map(|p| p.width_half_min).fold(f64::MAX, f64::min) / sig.step_min;
+            let every = ((narrow / 25.0) as usize).clamp(1, 1000);
+            let (t, y): (Vec<f64>, Vec<f64>) = sig.values[from..=to].chunks_exact(every).enumerate()
+                .map(|(k, v)| (sig.time(from + k * every) + (every - 1) as f64 / 2.0 * sig.step_min, v.iter().sum::<f64>() / every as f64)).unzip();
+            let guess: Vec<Curve> = peaks[a..next].iter().map(|p| {
+                let sigma = p.width_half_min.map_or((p.end_min - p.start_min) / 5.0, |w| w / 2.6);
+                Curve { area: p.area.max(1e-9) / 60.0, centre: p.retention_min - 0.2 * sigma, sigma, tau: 0.4 * sigma }
+            }).collect();
+            let smallest = peaks[a..next].iter().map(|p| p.height).fold(f64::MAX, f64::min);
+            match separate(&t, &y, &guess).filter(|f| f.left_over <= (1.3 * noise / (every as f64).sqrt()).max(0.01 * smallest)) {
+                Some(f) => {
+                    let base = |x: f64| f.base.0 + f.base.1 * (x - t[0]);
+                    for (p, c) in peaks[a..next].iter_mut().zip(&f.curves) {
+                        let (top, height) = c.top();
+                        let sides = |part| c.sides(part);
+                        let ((l, r), (l5, r5), (l10, r10), (l0, r0)) = (sides(0.5), sides(0.05), sides(0.1), sides(0.002));
+                        p.retention_min = top;
+                        p.height = height;
+                        p.area = c.area * 60.0;
+                        p.width_half_min = Some(l + r);
+                        p.plates = Some(5.54 * (top / (l + r)).powi(2));
+                        p.tailing = Some((l5 + r5) / (2.0 * l5));
+                        p.asymmetry = Some(r10 / l10);
+                        p.baseline = [base(p.start_min), base(p.end_min)];
+                        p.kind = "Fit".into();
+                        p.outline = Some((0..=80).map(|k| top - l0 + (l0 + r0) * k as f64 / 80.0).map(|x| [x, base(x) + c.at(x)]).collect());
+                    }
+                }
+                None => peaks[a..next].iter_mut().for_each(|p| p.warnings.push("Fitted curves did not match these merged peaks, so they were cut at the valley instead".into())),
+            }
+        }
+        a = next;
     }
 }
 
@@ -493,5 +577,6 @@ fn measure(sig: &Signal, s: &[f64], p: Span, line: &dyn Fn(usize) -> f64, kind: 
         retention_factor: None,
         area_percent: 0.0,
         warnings: vec![],
+        outline: None,
     }
 }

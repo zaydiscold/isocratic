@@ -10,6 +10,7 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic read <file>             What a file holds
   isocratic peaks <file> [options]  Find and measure peaks
       --width <min>  --from <min>  --to <min>  --min-height <v>  --signal <n>
+      --overlap <drop|fit>          Cut merged peaks at the valley, or fit a curve to each
   isocratic trace <file>            The trace as CSV
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
   isocratic compare <run.D|run.cdf> Our peaks beside the instrument software's
@@ -26,8 +27,12 @@ fn main() {
     while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version" && a != "--help") {
         let key = args.remove(i);
         let known = ["--width", "--from", "--to", "--min-height", "--signal"];
-        let value = (i < args.len()).then(|| args.remove(i)).and_then(|v| v.parse::<f64>().ok());
-        match value {
+        let word = (i < args.len()).then(|| args.remove(i)).unwrap_or_default();
+        if key == "--overlap" && ["drop", "fit"].contains(&word.as_str()) {
+            flags.insert("overlap".into(), json!(word));
+            continue;
+        }
+        match word.parse::<f64>().ok() {
             Some(v) if known.contains(&key.as_str()) => flags.insert(key[2..].replace('-', "_"), json!(v)),
             _ => usage(&format!("cannot use {key}")),
         };

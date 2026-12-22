@@ -94,6 +94,7 @@ tbody tr[aria-selected="true"] td { background: var(--focus-wash); }
 .row { display: flex; flex-wrap: wrap; gap: 6px; }
 .mini { width: 100%; height: 150px; display: block; margin-top: 4px; }
 .field { display: grid; grid-template-columns: 1fr 104px; align-items: center; gap: 8px; padding: 3px 0; }
+.field .seg button { flex: 1; } .field .seg { display: flex; }
 .field label { color: var(--soft); }
 input, select { height: 26px; width: 100%; border: 1px solid var(--line); border-radius: 5px; background: var(--card); padding: 0 7px; }
 .trace { width: auto; max-width: 190px; flex: 0 1 190px; min-width: 84px; }

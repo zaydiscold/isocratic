@@ -133,7 +133,15 @@ export function drawRun(ctx, w, h, o) {
   peaks.forEach((p, k) => {
     const on = k === selected, col = colour(k) || c.plain;
     const base = (t) => p.baseline[0] + ((p.baseline[1] - p.baseline[0]) * (t - p.start_min)) / (p.end_min - p.start_min || 1);
-    ctx.beginPath(); ctx.moveTo(f.x(p.start_min), f.y(p.baseline[0]));
+    ctx.beginPath();
+    if (p.outline) {
+      // A fitted peak is drawn as its own curve, so overlapping ones show where they share the trace.
+      p.outline.forEach(([t, v]) => ctx.lineTo(f.x(t), f.y(v))); ctx.closePath();
+      ctx.fillStyle = col; ctx.globalAlpha = on ? 0.5 : colour(k) ? 0.3 : 0.2; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.beginPath(); p.outline.forEach(([t, v]) => ctx.lineTo(f.x(t), f.y(v))); ctx.strokeStyle = col; ctx.lineWidth = on ? 2 : 1.2; ctx.stroke();
+      return;
+    }
+    ctx.moveTo(f.x(p.start_min), f.y(p.baseline[0]));
     const i0 = Math.round((p.start_min - signal.start_min) / signal.step_min), i1 = Math.round((p.end_min - signal.start_min) / signal.step_min);
     for (let i = i0; i <= i1; i++) { const t = signal.start_min + i * signal.step_min; ctx.lineTo(f.x(t), f.y(signal.values[i])); }
     ctx.lineTo(f.x(p.end_min), f.y(p.baseline[1])); ctx.closePath();

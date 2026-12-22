@@ -3,12 +3,15 @@ use crate::{calibrate::*, demo, integrate::*, io, model::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 #[derive(Default)]
 pub struct Engine {
     runs: HashMap<u32, Run>,
     next: u32,
+    /// Peaks found last time for each run and signal, with the settings used. A hand edit in one
+    /// run then costs nothing in the others.
+    found: RefCell<HashMap<(u32, usize), (String, Vec<Peak>)>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -109,7 +112,11 @@ impl Engine {
                 }
             }
             "demo" => Ok(self.demo()),
-            "close" => Ok(json!({ "closed": params["id"].as_u64().is_some_and(|i| self.runs.remove(&(i as u32)).is_some()) })),
+            "close" => {
+                let id = params["id"].as_u64().map_or(u32::MAX, |i| i as u32);
+                self.found.get_mut().retain(|k, _| k.0 != id);
+                Ok(json!({ "closed": self.runs.remove(&id).is_some() }))
+            }
             "process" => self.process(&read(params)?),
             "report" => Ok(json!(io::chemstation_report::read_report(data))),
             "record" => record(params),
@@ -182,11 +189,17 @@ impl Engine {
         if !(m.integration.peak_width_min > 0.0) {
             return Err("Peak width must be above zero".into());
         }
+        let settings = serde_json::to_string(&m.integration).map_err(|e| e.to_string())?;
         let mut found: Vec<(&Item, Vec<Peak>, Vec<Option<usize>>)> = vec![];
         for item in &batch.runs {
             let run = self.runs.get(&item.id).ok_or_else(|| format!("run {} is not open", item.id))?;
             let sig = run.signals.get(item.signal).ok_or_else(|| format!("{} has no signal {}", run.file, item.signal))?;
-            let peaks = analyse(sig, &m.integration, &item.edits, m.void_min);
+            let mut memory = self.found.borrow_mut();
+            let last = memory.entry((item.id, item.signal)).or_default();
+            if last.0 != settings {
+                *last = (settings.clone(), find(sig, &m.integration));
+            }
+            let peaks = complete(sig, &m.integration, last.1.clone(), &item.edits, m.void_min);
             // Each compound takes the nearest peak in its window. A peak is used once.
             let mut taken = vec![false; peaks.len()];
             let mut match_of = vec![None; m.compounds.len()];

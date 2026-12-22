@@ -105,6 +105,13 @@ check('unsaved work is never thrown away without asking', '#demo', async (page) 
   await page.waitForFunction((n) => document.querySelectorAll('.table tbody tr').length > n, list.length);
 });
 
+check('fitted curves replace the cut, one hand edit stays quick', '#demo', async (page) => {
+  await tab(page, 'Method'); await press(page, 'Fit'); await tab(page, 'Review');
+  assert.equal(await page.locator('.table tbody').getByText('Fit', { exact: true }).count(), 3);
+  const time = await page.evaluate(() => { const t = performance.now(); [...document.querySelectorAll('.bar button')].find((b) => b.textContent === 'Remove').click(); return performance.now() - t; });
+  assert.ok(time < 150, `${time} ms`);
+});
+
 check('a real instrument export opens with the instrument’s own numbers beside ours', '', async (page) => {
   await open(page, at('crates/core/tests/fixtures/agilent_hplc.cdf')); await page.waitForSelector('#chart');
   await page.locator('.table tbody tr').first().click();

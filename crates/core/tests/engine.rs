@@ -237,3 +237,24 @@ fn a_real_run_agrees_with_the_instrument_software() {
         assert!((p.height / height - 1.0).abs() < limit / 2.0, "{t}: {} against {height}", p.height);
     }
 }
+
+/// A small peak on the tail of a big one. The cut gives it some of the big one's tail; the fit does not.
+#[test]
+fn fitted_curves_beat_the_cut_on_merged_peaks() {
+    use isocratic_core::{fit::Curve, integrate::{analyse, Overlap, Settings}, model::Signal};
+    let truth = [Curve { area: 20.0, centre: 5.0, sigma: 0.05, tau: 0.05 }, Curve { area: 0.8, centre: 5.33, sigma: 0.05, tau: 0.03 }];
+    let mut seed = 7u64;
+    let mut wobble = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.05
+    };
+    let values = (0..6000).map(|i| 1.0 + truth.iter().map(|c| c.at(i as f64 / 600.0)).sum::<f64>() + wobble()).collect();
+    let sig = Signal { name: "x".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 600.0, values };
+    let error = |overlap| {
+        let peaks = analyse(&sig, &Settings { overlap, ..Settings::default() }, &[], None);
+        assert_eq!(peaks.len(), 2);
+        (peaks[1].area / (truth[1].area * 60.0) - 1.0).abs()
+    };
+    let (cut, fit) = (error(Overlap::Drop), error(Overlap::Fit));
+    assert!(fit < 0.01 && cut > 5.0 * fit, "cut {cut}, fit {fit}");
+}
