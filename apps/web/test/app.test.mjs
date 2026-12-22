@@ -89,6 +89,14 @@ check('a saved project reopens the same, and a changed audit trail is reported',
   const bad = join(out, 'bad.isocratic'); writeFileSync(bad, JSON.stringify(data));
   await open(other, bad);
   assert.match(await other.locator('.toast').innerText(), /altered at entry 1/);
+  const quiet = JSON.parse(readFileSync(project)); quiet.runs.find((r) => r.role === 'standard').amount = 999;
+  const sly = join(out, 'sly.isocratic'); writeFileSync(sly, JSON.stringify(quiet));
+  await open(other, sly);
+  await other.getByText(/changed outside Isocratic/).first().waitFor();
+  assert.throws(() => cli('verify', sly), /changed outside Isocratic/);
+  // Saving it again must not make it look clean.
+  const again = await download(other, () => press(other, 'Save'), 'again.isocratic');
+  assert.match(JSON.parse(cli('verify', again, '--json')).earlier_problems[0], /changed outside Isocratic/);
   await other.close();
 });
 

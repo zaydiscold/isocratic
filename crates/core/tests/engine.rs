@@ -130,6 +130,42 @@ fn a_changed_audit_entry_is_caught() {
 }
 
 #[test]
+fn a_project_changed_outside_the_app_is_caught() {
+    let mut e = Engine::default();
+    let mut p = json!({ "method": { "integration": { "peak_width_min": 0.08 } }, "runs": [{ "file": "a.cdf", "sha256": "ab", "role": "standard", "amount": 10, "edits": [], "data": "QQ==", "also": [{ "file": "b.ch", "sha256": "cd", "data": "QQ==" }] }] });
+    let sealed = e.call("seal", p.clone(), &[]).unwrap()["contents"].clone();
+    let one = e.call("record", json!({ "previous": "", "entry": { "action": "Open file" } }), &[]).unwrap();
+    let two = e.call("record", json!({ "previous": one["hash"], "entry": { "action": "Save project", "contents": sealed } }), &[]).unwrap();
+    p["trail"] = json!([one, two]);
+    let mut check = |p: &Value| e.call("verify", p.clone(), &[]).unwrap();
+    assert_eq!(check(&p)["intact"], true);
+    let changes: [(&str, fn(&mut Value)); 7] = [
+        ("the trail is gone", |p| p["trail"] = json!([])),
+        ("the last entry is gone", |p| { p["trail"].as_array_mut().unwrap().pop(); }),
+        ("the method", |p| p["method"]["integration"]["peak_width_min"] = json!(0.2)),
+        ("an amount", |p| p["runs"][0]["amount"] = json!(999)),
+        ("a hand edit", |p| p["runs"][0]["edits"] = json!([{ "kind": "split", "at_min": 3 }])),
+        ("a fingerprint is gone", |p| { p["runs"][0].as_object_mut().unwrap().remove("sha256"); }),
+        ("a run is gone", |p| p["runs"] = json!([])),
+    ];
+    for (what, change) in changes {
+        let mut q = p.clone();
+        change(&mut q);
+        assert_eq!(check(&q)["intact"], false, "missed: {what}");
+    }
+}
+
+/// Hashes in saved projects must stay the same in every build, whatever order the fields come in.
+#[test]
+fn hashes_do_not_depend_on_field_order() {
+    let mut e = Engine::default();
+    let mut hash = |t: &str| e.call("record", json!({ "previous": "", "entry": serde_json::from_str::<Value>(t).unwrap() }), &[]).unwrap()["hash"].as_str().unwrap().to_string();
+    let want = "e1b9970e8c481623d56a126b1b65c88032e502206acf09b3f89db4ff6ca21cec";
+    assert_eq!(hash(r#"{"who":"A","action":"Save","n":0.1}"#), want);
+    assert_eq!(hash(r#"{"action":"Save","n":0.1,"who":"A"}"#), want);
+}
+
+#[test]
 fn text_tables_open_in_the_common_layouts() {
     let mut e = Engine::default();
     let rows = |sep: &str, comma: bool| -> String {

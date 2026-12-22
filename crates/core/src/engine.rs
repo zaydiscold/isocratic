@@ -120,7 +120,8 @@ impl Engine {
             "process" => self.process(&read(params)?),
             "report" => Ok(json!(io::chemstation_report::read_report(data))),
             "record" => record(params),
-            "verify" => verify(&params),
+            "seal" => Ok(json!({ "contents": contents(params) })),
+            "verify" => verify(params),
             _ => Err(format!("unknown operation {op}")),
         }
     }
@@ -330,14 +331,43 @@ fn record(p: Value) -> Result<Value, String> {
     Ok(json!({ "previous": before, "entry": entry, "hash": hash }))
 }
 
-fn verify(p: &Value) -> Result<Value, String> {
+/// One hash over everything in a project that can change a result: the method, and each run's role,
+/// amount, hand edits and file fingerprint. The files themselves are covered by their fingerprints.
+fn contents(mut p: Value) -> String {
+    let mut runs = p["runs"].take();
+    for r in runs.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        r.remove("data");
+        for part in r.get_mut("also").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            part.remove("data");
+        }
+    }
+    hex(json!({ "method": p["method"].take(), "runs": runs }).to_string().as_bytes())
+}
+
+/// Checks a trail, and the project around it when that is given too. A chain cannot show that its
+/// own end is missing, so a project must end with the save that sealed what is in it.
+fn verify(mut p: Value) -> Result<Value, String> {
+    let trail = p["trail"].take();
+    let trail = trail.as_array().map_or(&[][..], Vec::as_slice);
+    let bad = |problem: String, at: Option<usize>| Ok(json!({ "intact": false, "problem": problem, "first_problem": at }));
     let mut before = "";
-    for (i, e) in p["trail"].as_array().ok_or("no trail given")?.iter().enumerate() {
+    for (i, e) in trail.iter().enumerate() {
         let hash = e["hash"].as_str().unwrap_or("");
         if e["previous"].as_str() != Some(before) || hash != hex(format!("{before}\n{}", e["entry"]).as_bytes()) {
-            return Ok(json!({ "intact": false, "first_problem": i }));
+            return bad(format!("the audit trail was altered at entry {}", i + 1), Some(i));
         }
         before = hash;
+    }
+    if p.get("runs").is_some() {
+        let Some(last) = trail.last() else {
+            return bad("it has no audit trail, so nothing shows whether it was changed".into(), None);
+        };
+        let Some(sealed) = last["entry"]["contents"].as_str() else {
+            return bad("the audit trail does not end with a save, so entries may be missing".into(), None);
+        };
+        if sealed != contents(p) {
+            return bad("the method, amounts, hand edits or fingerprints were changed outside Isocratic, or the end of the audit trail is missing".into(), None);
+        }
     }
     Ok(json!({ "intact": true, "last": before }))
 }

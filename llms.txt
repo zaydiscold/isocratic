@@ -1,0 +1,8 @@
+# Isocratic
+
+> Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent ChemStation .D and .ch, and CSV; finds and integrates peaks; builds calibration curves; reports amounts and system suitability. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
+
+- [Command line and agents](docs/agents.md): installation, MCP tools, a full example, what to check before trusting a number
+- [Methods](docs/methods.md): every formula with its source, and the file formats
+- [Accuracy](docs/accuracy.md): measured error on peaks of known area, and the weak spots
+- [README](README.md): overview and limits

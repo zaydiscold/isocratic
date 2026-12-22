@@ -152,12 +152,19 @@ impl Session {
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
         let p = Self::project(file)?;
-        let trail = self.engine.call("verify", json!({ "trail": p.get("trail").cloned().unwrap_or(json!([])) }), &[])?;
         let (_, changed) = self.gather(&p, Path::new(file).parent().unwrap_or(Path::new(".")))?;
-        if trail["intact"] != true || !changed.is_empty() {
-            return Err(format!("not intact. Audit trail: {}. Changed files: {}", if trail["intact"] == true { "fine".into() } else { format!("broken at entry {}", trail["first_problem"]) }, if changed.is_empty() { "none".into() } else { changed.join(", ") }));
+        let sound = self.engine.call("verify", p.clone(), &[])?;
+        let mut problems: Vec<String> = sound["problem"].as_str().map(String::from).into_iter().collect();
+        if !changed.is_empty() {
+            problems.push(format!("these files changed: {}", changed.join(", ")));
         }
-        Ok(json!({ "intact": true, "entries": p["trail"].as_array().map_or(0, Vec::len), "files": p["runs"].as_array().map_or(0, Vec::len) }))
+        if !problems.is_empty() {
+            return Err(format!("cannot vouch for this project: {}", problems.join(". Also, ")));
+        }
+        let trail = p["trail"].as_array().map_or(&[][..], Vec::as_slice);
+        // Problems found when it was opened earlier stay in the trail for good.
+        let earlier: Vec<&Value> = trail.iter().filter(|t| t["entry"]["action"] == "Opened with a problem").map(|t| &t["entry"]["detail"]).collect();
+        Ok(json!({ "intact": true, "entries": trail.len(), "files": p["runs"].as_array().map_or(0, Vec::len), "earlier_problems": earlier }))
     }
 
     pub fn compare(&mut self, dir: &str) -> Result<Value, String> {

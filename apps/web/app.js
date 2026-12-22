@@ -72,8 +72,8 @@ function useTrace(name) {
   if (missing) toast(`${missing} of ${S.runs.length} runs do not have ${name} and stay on their own signal`);
 }
 
-function log(action, detail = '') {
-  S.trail.push(call('record', { previous: S.trail.at(-1)?.hash ?? '', entry: { action, detail, who: S.who, when: new Date().toISOString(), engine: version } }));
+function log(action, detail = '', more = {}) {
+  S.trail.push(call('record', { previous: S.trail.at(-1)?.hash ?? '', entry: { action, detail, ...more, who: S.who, when: new Date().toISOString(), engine: version } }));
   S.dirty = true;
 }
 
@@ -185,16 +185,18 @@ async function saveProject(elsewhere) {
     const place = (elsewhere !== true && S.place) || await choosePlace(`${S.name}.isocratic`);
     if (!place) return false;
     if (native) { S.place = place; S.name = place.name; }
-    log('Save project');
     const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: r.run.also.map((x, i) => ({ ...x, data: r.also[i] })) }) }));
+    log('Save project', '', call('seal', { method: S.method, runs }));
     await writeTo(place, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
     S.dirty = false; render(); toast(`Saved ${S.name}`); return true;
   } finally { S.saving = false; }
 }
 
+const PROBLEM = 'Opened with a problem';
+
 function openProject(p, name = p.name ?? 'Project') {
   if (p.format !== 'isocratic-project' || !Array.isArray(p.runs)) throw new Error('This is not an Isocratic project');
-  const sound = call('verify', { trail: p.trail ?? [] });
+  const sound = call('verify', p);
   reset();
   let demo; const changed = [];
   for (const r of p.runs) {
@@ -205,8 +207,11 @@ function openProject(p, name = p.name ?? 'Project') {
     addRun(run, { role: r.role, amount: r.amount ?? null, edits: r.edits ?? [], skip: r.skip ?? [], trace: r.signal ?? 0, kept: r.kept ?? {}, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: (r.also ?? []).map((x) => x.data) }) });
   }
   S.method = merge(BLANK_METHOD(), p.method); S.trail = p.trail ?? []; S.name = name;
+  const problems = [sound.problem, changed.length && `these files changed: ${changed.join(', ')}`].filter(Boolean).join('. Also, ');
+  // Written into the trail, so saving again cannot hide it.
+  if (problems) log(PROBLEM, problems);
   compute(); home(); S.dirty = false; render();
-  if (!sound.intact || changed.length) toast(sound.intact ? `Changed since saving: ${changed.join(', ')}` : `The audit trail was altered at entry ${sound.first_problem + 1}`);
+  if (problems) toast(`Careful with this project: ${problems}`);
 }
 
 // A place is somewhere the person chose to save: a file in the desktop app, Downloads in a browser.
@@ -506,9 +511,9 @@ function method() {
 }
 
 function audit() {
-  const v = call('verify', { trail: S.trail });
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Audit trail'), el('span', { className: v.intact ? 'yes' : 'no' }, v.intact ? 'Unbroken' : `Altered at entry ${v.first_problem + 1}`), el('div', { className: 'grow' }), el('label', { className: 'soft' }, 'Your name '), el('input', { value: S.who, style: 'width:150px', 'aria-label': 'Your name', onchange: (e) => { S.who = e.target.value.trim() || 'Analyst'; localStorage.setItem('isocratic-who', S.who); log('Change name', S.who); render(); } })),
-    el('div', { className: 'page' }, el('p', { className: 'lead' }, 'Each entry is sealed together with the one before it, so a later change to the record shows. This is a check on the file. It is not an electronic signature, and Isocratic is not validated for regulated work.'),
+  const v = call('verify', { trail: S.trail }), earlier = S.trail.some((t) => t.entry.action === PROBLEM);
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Audit trail'), el('span', { className: v.intact && !earlier ? 'yes' : 'no' }, !v.intact ? `Altered at entry ${v.first_problem + 1}` : earlier ? 'Opened with a problem' : 'Unbroken'), el('div', { className: 'grow' }), el('label', { className: 'soft' }, 'Your name '), el('input', { value: S.who, style: 'width:150px', 'aria-label': 'Your name', onchange: (e) => { S.who = e.target.value.trim() || 'Analyst'; localStorage.setItem('isocratic-who', S.who); log('Change name', S.who); render(); } })),
+    el('div', { className: 'page' }, el('p', { className: 'lead' }, 'Each entry is sealed together with the one before it, and each save also seals the method, amounts and hand edits. Change any of them outside Isocratic and it shows. This is a check on the file. It is not an electronic signature, and Isocratic is not validated for regulated work.'),
       el('table', { className: 'wide' }, el('thead', {}, el('tr', {}, ['', 'When', 'Who', 'Action', 'Detail', 'Seal'].map((t) => el('th', { className: 'l' }, t)))), el('tbody', {}, S.trail.map((t, i) => el('tr', {}, [String(i + 1), new Date(t.entry.when).toLocaleString(), t.entry.who, t.entry.action, t.entry.detail, el('code', {}, t.hash.slice(0, 12))].map((x) => el('td', { className: 'l' }, x)))).reverse())))];
 }
 
@@ -571,6 +576,7 @@ function report() {
   const wrong = [...S.out.problems.map((x) => [S.runs.find((r) => r.id === x.run).run.sample, '', x.problem, '', '']), ...S.out.curves.filter((c) => c.pass === false).map((c) => ['Calibration', c.compound, 'R²', c.fit.r2.toFixed(5), `at least ${S.method.limits.min_r2}`]), ...S.runs.flatMap((r) => result(r).checks.filter((c) => !c.pass).map((c) => [r.run.sample, c.compound, c.check, c.check === 'Found' ? 'missing' : num(c.value), c.check === 'Found' ? '' : `${c.at_least ? 'at least' : 'at most'} ${c.limit}`]))];
   const curve = (c, i) => { const pen = new SvgPen(420, 250), f = c.fit; drawCurve(pen, 420, 250, { curve: c, colour: colourOf(i), unit: S.method.calibration.unit, unknowns: [], forPaper: true }); const d = el('div', { className: 'curve' }); d.innerHTML = pen.toString(); d.prepend(el('h2', {}, c.compound)); d.append(el('p', {}, f ? `R² ${f.r2.toFixed(5)}. Detection limit ${amountText(f.lod)}${unit()}, quantitation limit ${amountText(f.loq)}${unit()}` : c.problem)); return d; };
   box.replaceChildren(el('h1', {}, S.name), el('p', {}, `Printed ${new Date().toLocaleString()} by ${S.who}. Isocratic ${version}. Not validated for regulated use.`), el('p', { style: 'margin-bottom:12px' }, `${S.out.passed} checks passed, ${S.out.failed} failed. Audit trail: ${S.trail.length} entries, last seal ${S.trail.at(-1).hash.slice(0, 16)}.`),
+    ...S.trail.filter((t) => t.entry.action === PROBLEM).map((t) => el('p', { className: 'no', style: 'margin-bottom:12px' }, `Opened with a problem on ${new Date(t.entry.when).toLocaleString()}: ${t.entry.detail}.`)),
     S.method.compounds.length ? table(['Run', 'Role', ...S.method.compounds.map((c) => `${c.name}${unit()}`)], S.runs.map((r) => [r.run.sample, ROLE[r.role], ...result(r).amounts.map((a) => (a.peak == null ? 'none' : amountText(a.amount) + (a.note ? ' *' : '')))])) : table(['Run', 'Role', 'Peaks', 'Detector', 'Acquired', 'File'], S.runs.map((r) => [r.run.sample, ROLE[r.role], result(r).peaks.length, r.signal.name, r.run.acquired, r.run.file])),
     wrong.length ? el('div', { style: 'margin-top:18px' }, el('h2', {}, 'Checks that failed'), table(['Run', 'Compound', 'Check', 'Value', 'Limit'], wrong)) : '',
     S.out.curves.length ? el('div', { className: 'leaf' }, el('h1', {}, 'Calibration'), el('p', { style: 'margin-bottom:12px' }, `${{ linear: 'Straight line', linear_zero: 'Straight line through zero', quadratic: 'Quadratic' }[S.method.calibration.curve]}, ${S.method.calibration.weight === 'none' ? 'not weighted' : `weighted ${S.method.calibration.weight}`}, by peak ${S.method.calibration.height ? 'height' : 'area'}. Lower bars show each standard’s error.`), el('div', { className: 'curves' }, S.out.curves.map(curve))) : '',

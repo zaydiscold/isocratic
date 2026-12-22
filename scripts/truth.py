@@ -7,7 +7,10 @@ fit gets no help from the test. Areas are exact by construction. Width, tailing 
 resolution come from solving the noise-free curve with SciPy. The engine only sees the noisy
 trace, through the ordinary command line.
 
-    python3 scripts/truth.py [runs] [--fit] [--other] [--json out.json]   needs numpy and scipy
+    python3 scripts/truth.py [runs] [--fit] [--other] [--fresh] [--check] [--json out.json]
+
+Needs numpy and scipy. The engine was tuned on runs 0 to 299. --fresh uses runs it has never
+seen, and those are the numbers in docs/accuracy.md. --check fails when the engine got worse.
 """
 import json, os, subprocess, sys, tempfile
 from concurrent.futures import ProcessPoolExecutor
@@ -100,13 +103,14 @@ def one(seed):
 
 def main():
     runs = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 600
+    first = 1_000_000 if "--fresh" in sys.argv else 0
     with ProcessPoolExecutor(max_workers=max(1, (os.cpu_count() or 4) // 2)) as pool:
-        done = list(pool.map(one, range(runs), chunksize=8))
+        done = list(pool.map(one, range(first, first + runs), chunksize=8))
     rows, extra = [r for d in done for r in d[0]], [e for d in done for e in d[1]]
     off = lambda r, key, true: 100 * (r["hit"][key] / r["truth"][true] - 1)
     table = []
     groups = [("Separate peaks, flat baseline", lambda r: r["kind"] == "flat"), ("Separate peaks, drifting baseline", lambda r: r["kind"] == "drifting" or (r["kind"] == "crowded" and r["apart"] >= 3)), ("Partly merged, resolution 1.5 to 3", lambda r: 1.5 <= r["apart"] < 3), ("Merged, resolution under 1.5", lambda r: r["apart"] < 1.5)]
-    print(f"{runs} runs, {len(rows)} true peaks, {len(extra)} peaks reported that are not there\n")
+    print(f"runs {first} to {first + runs - 1}: {len(rows)} true peaks, {len(extra)} peaks reported that are not there\n")
     print(f"{'':38}{'height / noise':>16}{'peaks':>7}{'found':>8}{'area error, median':>20}{'95% within':>12}{'bias':>8}{'width 95%':>11}{'tailing 95%':>12}")
     for name, belongs in groups:
         for lo, hi in [(10, 30), (30, 100), (100, 1000), (1000, 1e9)]:
@@ -121,6 +125,13 @@ def main():
             print(f"{name:38}{f'{lo} to {hi:.0f}' if hi < 1e8 else f'over {lo}':>16}{len(some):7}{100 * len(hits) / len(some):7.1f}%{line['area_median']:19.2f}%{line['area_95']:11.2f}%{line['bias']:+7.2f}%{line['width_95']:10.1f}%{line['tailing_95']:11.1f}%")
     if "--json" in sys.argv:
         Path(sys.argv[sys.argv.index("--json") + 1]).write_text(json.dumps(dict(runs=runs, peaks=len(rows), extra=len(extra), table=table), indent=1))
+    if "--check" in sys.argv:
+        # About twice the measured error, so chance does not trip it and a real step back does.
+        most = {("Separate peaks, flat baseline", 30): 1.6, ("Separate peaks, flat baseline", 100): 0.4, ("Separate peaks, drifting baseline", 30): 1.7, ("Separate peaks, drifting baseline", 100): 0.4, ("Merged, resolution under 1.5", 100): 0.3 if OPTIONS else 3.0}
+        worse = [f"{g}, over {lo} times the noise: {l['area_median']:.2f}%, allowed {most[g, lo]}%" for l in table for g, lo in [(l["group"], l["low"])] if l["area_median"] > most.get((g, lo), 1e9)]
+        worse += [f"{l['group']}, over {l['low']} times the noise: found {l['found']} of {l['peaks']}" for l in table if l["group"].startswith("Separate") and l["low"] >= 100 and l["found"] < l["peaks"]]
+        worse += [f"{len(extra)} peaks reported that are not there"] * (len(extra) > 0)
+        sys.exit("\nWorse than it was:\n  " + "\n  ".join(worse) if worse else print("\nAs accurate as before."))
     if "--worst" in sys.argv:
         for r in sorted((r for r in rows if r["hit"] and r["apart"] > 3 and r["ratio"] > 100), key=lambda r: -abs(off(r, "area", "area")))[:12]:
             h = r["hit"]; print(f"  run {r['seed']} at {r['at']:.2f}: {off(r, 'area', 'area'):+.1f}% height/noise {r['ratio']:.0f} apart {r['apart']:.1f} neighbour x{r['neighbour']:.1f} tail {r['tau']:.1f} {h['kind']} {h['start_min']:.2f}..{h['end_min']:.2f} width {r['truth']['width']:.3f} {h['warnings']}")

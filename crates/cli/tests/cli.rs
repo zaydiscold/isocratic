@@ -43,6 +43,12 @@ fn projects_process_and_tampering_is_refused() {
     let (code, out) = run(&["process", p.to_str().unwrap(), "--json"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["runs"][0]["amounts"][0]["peak"], 0);
+    assert_eq!(run(&["verify", p.to_str().unwrap()]).0, 1, "nothing vouches for a project without a trail");
+    let mut project: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    let mut engine = isocratic_core::engine::Engine::default();
+    let sealed = engine.call("seal", project.clone(), &[]).unwrap()["contents"].clone();
+    project["trail"] = json!([engine.call("record", json!({ "previous": "", "entry": { "action": "Save project", "contents": sealed } }), &[]).unwrap()]);
+    fs::write(&p, project.to_string()).unwrap();
     assert_eq!(run(&["verify", p.to_str().unwrap()]).0, 0);
     fs::write(dir.join("a.csv"), format!("min,mAU\n0.001,1\n{csv}").replace("0.000,1.000000\n", "")).unwrap();
     assert_eq!(run(&["process", p.to_str().unwrap()]).0, 1);
