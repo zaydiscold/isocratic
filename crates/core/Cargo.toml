@@ -1,0 +1,10 @@
+[package]
+name = "isocratic-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Chromatography data reading, integration and quantitation"
+
+[dependencies]
+serde.workspace = true
