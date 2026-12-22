@@ -4,6 +4,7 @@ use crate::model::Signal;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Width at half height of the narrowest peak of interest, in minutes.
     pub peak_width_min: f64,
@@ -11,11 +12,26 @@ pub struct Settings {
     pub slope: Option<f64>,
     /// Smallest height kept, in signal units. Estimated from noise and baseline wander when absent.
     pub min_height: Option<f64>,
+    /// Peaks with an apex outside this window are left out, in minutes.
+    pub from_min: Option<f64>,
+    pub to_min: Option<f64>,
+}
+
+/// A change made by hand. The raw trace never changes; edits replay on top of it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Edit {
+    /// One peak between two times, on a straight baseline. Replaces any peak whose apex is inside.
+    Set { start_min: f64, end_min: f64 },
+    /// Drops every peak whose apex is inside.
+    Remove { start_min: f64, end_min: f64 },
+    /// Cuts the peak that covers this time in two with a drop line.
+    Split { at_min: f64 },
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { peak_width_min: 0.08, slope: None, min_height: None }
+        Settings { peak_width_min: 0.08, slope: None, min_height: None, from_min: None, to_min: None }
     }
 }
 
@@ -32,6 +48,151 @@ pub struct Peak {
     pub kind: String,
     /// Baseline level under the start and end.
     pub baseline: [f64; 2],
+    /// Set by hand rather than found automatically.
+    pub manual: bool,
+    /// USP plate count from the width at half height.
+    pub plates: Option<f64>,
+    /// USP tailing factor at 5% of height.
+    pub tailing: Option<f64>,
+    /// Back over front at 10% of height.
+    pub asymmetry: Option<f64>,
+    /// USP resolution from the peak before this one.
+    pub resolution: Option<f64>,
+    /// USP signal to noise, twice the height over peak-to-peak noise nearby.
+    pub signal_to_noise: Option<f64>,
+    pub retention_factor: Option<f64>,
+    pub area_percent: f64,
+    pub warnings: Vec<String>,
+}
+
+/// Finds peaks, replays edits, then works out the measures that depend on neighbours.
+pub fn analyse(sig: &Signal, set: &Settings, edits: &[Edit], void_min: Option<f64>) -> Vec<Peak> {
+    let mut peaks = integrate(sig, set);
+    peaks.retain(|p| set.from_min.map_or(true, |t| p.retention_min >= t) && set.to_min.map_or(true, |t| p.retention_min <= t));
+    for e in edits {
+        apply(sig, set, &mut peaks, e);
+    }
+    peaks.sort_by(|a, b| a.retention_min.total_cmp(&b.retention_min));
+    finish(sig, &mut peaks, void_min);
+    peaks
+}
+
+fn index(sig: &Signal, t: f64) -> usize {
+    (((t - sig.start_min) / sig.step_min).round().max(0.0) as usize).min(sig.values.len().saturating_sub(1))
+}
+
+fn apply(sig: &Signal, set: &Settings, peaks: &mut Vec<Peak>, e: &Edit) {
+    let inside = |p: &Peak, a: f64, b: f64| p.retention_min >= a.min(b) && p.retention_min <= a.max(b);
+    let half = ((set.peak_width_min / sig.step_min / 2.0).round() as usize).clamp(2, 200);
+    match *e {
+        Edit::Remove { start_min, end_min } => peaks.retain(|p| !inside(p, start_min, end_min)),
+        Edit::Set { start_min, end_min } => {
+            let (a, b) = (index(sig, start_min.min(end_min)), index(sig, start_min.max(end_min)));
+            if b < a + 3 {
+                return;
+            }
+            peaks.retain(|p| !inside(p, start_min, end_min));
+            let (s, _) = smooth(&sig.values, half);
+            let (ya, yb) = (s[a], s[b]);
+            let line = |i: usize| ya + (yb - ya) * (i as f64 - a as f64) / (b - a) as f64;
+            let mut p = measure(sig, &s, Span { start: a, apex: a, end: b }, &line, "MM".into());
+            p.manual = true;
+            peaks.push(p);
+        }
+        Edit::Split { at_min } => {
+            let Some(k) = peaks.iter().position(|p| at_min > p.start_min && at_min < p.end_min) else { return };
+            let p = peaks[k].clone();
+            let (a, m, b) = (index(sig, p.start_min), index(sig, at_min), index(sig, p.end_min));
+            if m < a + 2 || b < m + 2 {
+                return;
+            }
+            let (s, _) = smooth(&sig.values, half);
+            let line = |i: usize| p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (i as f64 - a as f64) / (b - a) as f64;
+            peaks.remove(k);
+            for (x, y, kind) in [(a, m, "MV"), (m, b, "VM")] {
+                let mut q = measure(sig, &s, Span { start: x, apex: x, end: y }, &line, kind.into());
+                q.manual = true;
+                peaks.push(q);
+            }
+        }
+    }
+}
+
+fn finish(sig: &Signal, peaks: &mut [Peak], void_min: Option<f64>) {
+    let total: f64 = peaks.iter().map(|p| p.area).filter(|a| *a > 0.0).sum();
+    let spans: Vec<(f64, f64)> = peaks.iter().map(|p| (p.start_min, p.end_min)).collect();
+    for k in 0..peaks.len() {
+        let before = (k > 0).then(|| (peaks[k - 1].retention_min, peaks[k - 1].width_half_min));
+        let p = &mut peaks[k];
+        p.area_percent = if total > 0.0 { p.area.max(0.0) / total * 100.0 } else { 0.0 };
+        p.retention_factor = void_min.filter(|t| *t > 0.0).map(|t| (p.retention_min - t) / t);
+        p.resolution = before.and_then(|(t, w)| Some(1.18 * (p.retention_min - t) / (w? + p.width_half_min?)));
+        p.signal_to_noise = p.width_half_min.and_then(|w| quiet_noise(sig, &spans, p.retention_min, 5.0 * w)).map(|h| 2.0 * p.height / h);
+        if p.width_half_min.is_some_and(|w| w / sig.step_min < 6.0) {
+            p.warnings.push("Too few points across this peak for a dependable area".into());
+        }
+        if flat_top(sig, p) {
+            p.warnings.push("Flat top. The detector may have been saturated".into());
+        }
+        if in_dip(sig, p) {
+            p.warnings.push("Baseline starts or ends inside a negative dip, so the area is inflated".into());
+        }
+        if p.resolution.is_some_and(|r| r < 1.5) {
+            p.warnings.push("Not fully separated from the peak before it".into());
+        }
+    }
+}
+
+/// Peak-to-peak noise in the nearest stretch without peaks, after removing its slope.
+fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64) -> Option<f64> {
+    let n = sig.values.len();
+    let len = ((len_min / sig.step_min) as usize).clamp(20, n / 3);
+    let mut best: Option<(f64, usize)> = None;
+    for a in (0..n.saturating_sub(len)).step_by((len / 4).max(1)) {
+        let (x, y) = (sig.time(a), sig.time(a + len));
+        if spans.iter().any(|s| s.0 < y && s.1 > x) {
+            continue;
+        }
+        let far = ((x + y) / 2.0 - at).abs();
+        if best.map_or(true, |b| far < b.0) {
+            best = Some((far, a));
+        }
+    }
+    let part = &sig.values[best?.1..best?.1 + len];
+    let m = (len as f64 - 1.0) / 2.0;
+    let mean = part.iter().sum::<f64>() / len as f64;
+    let (mut xy, mut xx) = (0.0, 0.0);
+    for (i, v) in part.iter().enumerate() {
+        xy += (i as f64 - m) * (v - mean);
+        xx += (i as f64 - m).powi(2);
+    }
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for (i, v) in part.iter().enumerate() {
+        let r = v - mean - xy / xx * (i as f64 - m);
+        lo = lo.min(r);
+        hi = hi.max(r);
+    }
+    (hi > lo).then_some(hi - lo)
+}
+
+fn flat_top(sig: &Signal, p: &Peak) -> bool {
+    let part = &sig.values[index(sig, p.start_min)..=index(sig, p.end_min)];
+    let max = part.iter().cloned().fold(f64::MIN, f64::max);
+    let mut run = 0;
+    part.iter().any(|v| {
+        run = if (max - v).abs() <= p.height.abs() * 1e-6 { run + 1 } else { 0 };
+        run >= 5
+    })
+}
+
+fn in_dip(sig: &Signal, p: &Peak) -> bool {
+    let near = |t: f64| {
+        let mut v = sig.values[index(sig, t - 2.0)..=index(sig, t + 2.0)].to_vec();
+        let mid = v.len() / 2;
+        *v.select_nth_unstable_by(mid, f64::total_cmp).1
+    };
+    let limit = (0.25 * p.height).max(20.0 * noise(&sig.values));
+    p.baseline[0] < near(p.start_min) - limit || p.baseline[1] < near(p.end_min) - limit
 }
 
 /// Noise as a standard deviation, from second differences so drift and peaks barely count.
@@ -235,27 +396,41 @@ fn measure(sig: &Signal, s: &[f64], p: Span, line: &dyn Fn(usize) -> f64, kind: 
             height = c - (l - r) * shift / 4.0;
         }
     }
-    let cross = |from: usize, to: usize| -> Option<f64> {
+    let cross = |from: usize, to: usize, part: f64| -> Option<f64> {
+        let level = height * part;
         let step: isize = if to > from { 1 } else { -1 };
         let mut i = from as isize;
         while i != to as isize {
             let (a, b) = (net(i as usize), net((i + step) as usize));
-            if a >= height / 2.0 && b < height / 2.0 {
-                return Some(i as f64 + step as f64 * (a - height / 2.0) / (a - b));
+            if a >= level && b < level {
+                return Some(i as f64 + step as f64 * (a - level) / (a - b));
             }
             i += step;
         }
         None
     };
-    let width = cross(top, p.end).zip(cross(top, p.start)).map(|(r, l)| (r - l) * sig.step_min);
+    let apex = top as f64 + shift;
+    // Front and back distances from the apex, in points.
+    let sides = |part: f64| Some((apex - cross(top, p.start, part)?, cross(top, p.end, part)? - apex));
+    let width = sides(0.5).map(|(f, b)| (f + b) * sig.step_min);
+    let retention = sig.time(top) + shift * sig.step_min;
     Peak {
         start_min: sig.time(p.start),
-        retention_min: sig.time(top) + shift * sig.step_min,
+        retention_min: retention,
         end_min: sig.time(p.end),
         height,
         area,
         width_half_min: width,
         kind,
         baseline: [line(p.start), line(p.end)],
+        manual: false,
+        plates: width.map(|w| 5.54 * (retention / w).powi(2)),
+        tailing: sides(0.05).filter(|s| s.0 > 0.0).map(|(f, b)| (f + b) / (2.0 * f)),
+        asymmetry: sides(0.1).filter(|s| s.0 > 0.0).map(|(f, b)| b / f),
+        resolution: None,
+        signal_to_noise: None,
+        retention_factor: None,
+        area_percent: 0.0,
+        warnings: vec![],
     }
 }

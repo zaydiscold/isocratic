@@ -1,4 +1,7 @@
 //! Reads, integrates and quantitates chromatography data.
+pub mod calibrate;
+pub mod demo;
+pub mod engine;
 pub mod integrate;
 pub mod io;
 pub mod model;

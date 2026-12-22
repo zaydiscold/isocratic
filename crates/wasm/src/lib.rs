@@ -1,21 +1,42 @@
-//! One JSON call in, one JSON answer out, over plain linear memory.
-use std::alloc::{alloc, dealloc, Layout};
+//! The engine for browsers. Text goes in and out as JSON in plain memory.
+use isocratic_core::engine::Engine;
+use serde_json::{json, Value};
+use std::cell::RefCell;
 
-/// # Safety
-/// The caller must free the block with `iso_free` and the same length.
+thread_local!(static ENGINE: RefCell<Engine> = RefCell::new(Engine::default()));
+
 #[no_mangle]
-pub unsafe extern "C" fn iso_alloc(len: usize) -> *mut u8 {
-    alloc(Layout::from_size_align_unchecked(len.max(1), 8))
+pub extern "C" fn iso_alloc(len: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
 }
 
 /// # Safety
-/// `ptr` and `len` must come from `iso_alloc` or from a returned answer.
+/// `ptr` and `len` must come from `iso_alloc` or `iso_call`, and be freed once.
 #[no_mangle]
 pub unsafe extern "C" fn iso_free(ptr: *mut u8, len: usize) {
-    dealloc(ptr, Layout::from_size_align_unchecked(len.max(1), 8))
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
 }
 
+/// Takes `{"op", "params"}` and optional file bytes. Returns the length in the
+/// high half and the address in the low half.
+///
+/// # Safety
+/// Both ranges must be readable for their full length.
 #[no_mangle]
-pub extern "C" fn iso_version() -> usize {
-    isocratic_core::VERSION.len()
+pub unsafe extern "C" fn iso_call(req: *const u8, req_len: usize, data: *const u8, data_len: usize) -> u64 {
+    let request = std::slice::from_raw_parts(req, req_len);
+    let bytes = if data_len == 0 { &[][..] } else { std::slice::from_raw_parts(data, data_len) };
+    let reply = match serde_json::from_slice::<Value>(request) {
+        Ok(mut r) => {
+            let params = r["params"].take();
+            match ENGINE.with(|e| e.borrow_mut().call(r["op"].as_str().unwrap_or(""), params, bytes)) {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "error": e }),
+            }
+        }
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    let out = reply.to_string().into_bytes().into_boxed_slice();
+    let len = out.len() as u64;
+    (len << 32) | (Box::into_raw(out) as *mut u8 as usize as u64 & 0xFFFF_FFFF)
 }

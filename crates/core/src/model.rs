@@ -19,6 +19,21 @@ impl Signal {
     }
 }
 
+/// One injection: where it came from and every trace it holds.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+    pub id: u32,
+    pub file: String,
+    /// SHA-256 of the exact bytes that were opened.
+    pub sha256: String,
+    pub format: String,
+    pub sample: String,
+    pub acquired: String,
+    pub operator: String,
+    pub method: String,
+    pub signals: Vec<Signal>,
+}
+
 /// A peak as the instrument's own software reported it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct VendorPeak {

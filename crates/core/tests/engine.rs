@@ -51,3 +51,94 @@ fn bad_files_are_refused() {
     b[..4].copy_from_slice(b"\x03130");
     assert!(matches!(chemstation::read_ch(&b), Err(ReadError::Damaged(_))));
 }
+
+use isocratic_core::{calibrate::*, engine::Engine};
+use serde_json::{json, Value};
+
+#[test]
+fn a_gaussian_has_textbook_shape_measures() {
+    let p = &analyse(&trace(&[(10.0, 200.0, 0.1), (11.0, 200.0, 0.1)], 0.0), &Settings::default(), &[], Some(2.0));
+    let q = &p[1];
+    assert!((q.tailing.unwrap() - 1.0).abs() < 0.03, "{q:?}");
+    assert!((q.asymmetry.unwrap() - 1.0).abs() < 0.03);
+    assert!((q.plates.unwrap() / (11.0f64 / 0.1).powi(2) - 1.0).abs() < 0.02);
+    // Two equal Gaussians one minute apart: 1.18 / (2 x 2.3548 x 0.1).
+    assert!((q.resolution.unwrap() - 2.5055).abs() < 0.03);
+    assert!((q.retention_factor.unwrap() - 4.5).abs() < 0.01);
+}
+
+#[test]
+fn hand_edits_replay_and_leave_the_trace_alone() {
+    let sig = trace(&[(10.0, 100.0, 0.1)], 0.0);
+    let before = sig.values.clone();
+    let set = Settings::default();
+    let split = analyse(&sig, &set, &[Edit::Split { at_min: 10.0 }], None);
+    assert_eq!(split.len(), 2);
+    assert!((split[0].area / split[1].area - 1.0).abs() < 0.05);
+    let one = analyse(&sig, &set, &[Edit::Split { at_min: 10.0 }, Edit::Set { start_min: 9.4, end_min: 10.6 }], None);
+    assert!(one.len() == 1 && one[0].manual && (one[0].area / exact(100.0, 0.1) - 1.0).abs() < 0.01, "{one:?}");
+    assert!(analyse(&sig, &set, &[Edit::Remove { start_min: 9.0, end_min: 11.0 }], None).is_empty());
+    assert_eq!(before, sig.values);
+}
+
+#[test]
+fn curves_recover_known_coefficients() {
+    let x = [1.0, 2.0, 5.0, 10.0, 50.0, 100.0];
+    let line: Vec<_> = x.iter().map(|x| (*x, 3.0 + 7.0 * x)).collect();
+    for w in [Weight::None, Weight::X, Weight::X2] {
+        let f = fit(&line, Curve::Linear, w).unwrap();
+        assert!((f.coefficients[0] - 3.0).abs() < 1e-8 && (f.coefficients[1] - 7.0).abs() < 1e-8, "{f:?}");
+        assert!((f.amount(73.0).unwrap() - 10.0).abs() < 1e-8);
+    }
+    let bend: Vec<_> = x.iter().map(|x| (*x, 1.0 + 9.0 * x - 0.01 * x * x)).collect();
+    let f = fit(&bend, Curve::Quadratic, Weight::X).unwrap();
+    assert!((f.amount(f.response(42.0)).unwrap() - 42.0).abs() < 1e-6, "{f:?}");
+    assert!(fit(&line[..2], Curve::Linear, Weight::None).is_err());
+}
+
+#[test]
+fn the_demo_gives_back_the_amounts_it_was_made_with() {
+    let mut e = Engine::default();
+    let d = e.call("demo", Value::Null, &[]).unwrap();
+    let runs: Vec<Value> = d["runs"].as_array().unwrap().iter().map(|r| json!({ "id": r["run"]["id"], "role": r["role"], "amount": r["amount"] })).collect();
+    let out = e.call("process", json!({ "method": d["method"], "runs": runs }), &[]).unwrap();
+    assert_eq!(out["failed"], 0, "{}", out["runs"][1]["checks"]);
+    for c in 0..4 {
+        assert!(out["curves"][c]["fit"]["r2"].as_f64().unwrap() > 0.998, "{}", out["curves"][c]);
+    }
+    let amount = |run: usize, c: usize| out["runs"][run]["amounts"][c]["amount"].as_f64().unwrap_or(0.0);
+    for (run, c, want) in [(8, 3, 41.8), (10, 2, 18.7), (11, 2, 38.4), (12, 0, 44.6)] {
+        assert!((amount(run, c) / want - 1.0).abs() < 0.03, "run {run} compound {c}: {} want {want}", amount(run, c));
+    }
+    assert!(out["runs"][0]["amounts"].as_array().unwrap().iter().all(|a| a["peak"].is_null()), "the blank should be clean");
+}
+
+#[test]
+fn a_changed_audit_entry_is_caught() {
+    let mut e = Engine::default();
+    let (mut trail, mut last) = (vec![], String::new());
+    for n in 0..3 {
+        let r = e.call("record", json!({ "previous": last, "entry": { "action": "edit", "n": n } }), &[]).unwrap();
+        last = r["hash"].as_str().unwrap().into();
+        trail.push(r);
+    }
+    assert_eq!(e.call("verify", json!({ "trail": trail }), &[]).unwrap()["intact"], true);
+    trail[1]["entry"]["n"] = json!(9);
+    assert_eq!(e.call("verify", json!({ "trail": trail }), &[]).unwrap()["first_problem"], 1);
+}
+
+#[test]
+fn text_tables_open_in_the_common_layouts() {
+    let mut e = Engine::default();
+    let rows = |sep: &str, comma: bool| -> String {
+        (0..50).map(|i| format!("{:.2}{sep}{:.1}\n", i as f64 * 0.1, i as f64)).map(|l| if comma { l.replace('.', ",") } else { l }).collect()
+    };
+    for text in [format!("Time (min),UV (mAU)\n{}", rows(",", false)), format!("junk\nTime\tUV\n{}", rows("\t", false)), format!("Zeit;UV\n{}", rows(";", true))] {
+        let r = e.call("open", json!({ "name": "a.csv" }), text.as_bytes()).unwrap();
+        assert_eq!(r["signals"][0]["values"][30], 30.0, "{text}");
+        assert!((r["signals"][0]["step_min"].as_f64().unwrap() - 0.1).abs() < 1e-9);
+    }
+    let r = e.call("open", json!({ "name": "s.csv" }), format!("Time (sec),UV\n{}", rows(",", false)).as_bytes()).unwrap();
+    assert!((r["signals"][0]["step_min"].as_f64().unwrap() - 0.1 / 60.0).abs() < 1e-12);
+    assert!(e.call("open", json!({ "name": "x.bin" }), &[0u8; 64]).is_err());
+}

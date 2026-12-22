@@ -1,64 +1,66 @@
-use isocratic_core::{integrate, io, VERSION};
-use std::{fs, path::Path, process::exit};
+mod mcp;
+mod session;
+
+use serde_json::{json, Value};
+use session::Session;
+use std::process::exit;
+
+const HELP: &str = "isocratic: review and process chromatography data
+
+  isocratic read <file>             What a file holds
+  isocratic peaks <file> [options]  Find and measure peaks
+      --width <min>  --from <min>  --to <min>  --min-height <v>  --signal <n>
+  isocratic trace <file>            The trace as CSV
+  isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
+  isocratic compare <run.D>         Our peaks beside the ChemStation report
+  isocratic verify <project.json>   Check the audit trail and the file fingerprints
+  isocratic demo                    Process the built-in demo sequence
+  isocratic mcp                     Serve these tools to an agent over stdin and stdout
+
+Add --json for machine-readable output. Exit codes: 0 fine, 1 failed, 2 wrong usage.";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["compare", dir] => {
-            if let Err(e) = compare(Path::new(dir)) {
-                eprintln!("{dir}: {e}");
-                exit(1)
-            }
-        }
-        ["trace", file] => match fs::read(file).map_err(|e| e.to_string()).and_then(|b| io::chemstation::read_ch(&b).map_err(|e| e.to_string())) {
-            Ok(run) => {
-                println!("minutes,{}", run.signal.units);
-                for (i, v) in run.signal.values.iter().enumerate() {
-                    println!("{:.6},{v}", run.signal.time(i));
-                }
-            }
-            Err(e) => {
-                eprintln!("{file}: {e}");
-                exit(1)
-            }
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
+    let mut flags = serde_json::Map::new();
+    while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version" && a != "--help") {
+        let key = args.remove(i);
+        let known = ["--width", "--from", "--to", "--min-height", "--signal"];
+        let value = (i < args.len()).then(|| args.remove(i)).and_then(|v| v.parse::<f64>().ok());
+        match value {
+            Some(v) if known.contains(&key.as_str()) => flags.insert(key[2..].replace('-', "_"), json!(v)),
+            _ => usage(&format!("cannot use {key}")),
+        };
+    }
+    let mut s = Session::default();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match words[..] {
+        ["read", f] => s.open(f),
+        ["peaks", f] => s.peaks(f, &Value::Object(flags)),
+        ["trace", f] => match s.trace(f) {
+            Ok(t) => return print!("{t}"),
+            Err(e) => Err(e),
         },
-        ["peaks", file] => match fs::read(file).map_err(|e| e.to_string()).and_then(|b| io::chemstation::read_ch(&b).map_err(|e| e.to_string())) {
-            Ok(run) => {
-                let found = integrate::integrate(&run.signal, &integrate::Settings::default());
-                println!("{}", serde_json::to_string_pretty(&found).expect("peaks are plain numbers"));
-            }
-            Err(e) => {
-                eprintln!("{file}: {e}");
-                exit(1)
-            }
-        },
-        ["--version"] | [] => println!("isocratic {VERSION}"),
-        _ => {
-            eprintln!("usage: isocratic compare <run.D> | peaks <file.ch> | trace <file.ch>");
-            exit(2)
+        ["process", f] => s.process_file(f),
+        ["compare", d] => s.compare(d),
+        ["verify", f] => s.verify_file(f),
+        ["demo"] => s.demo(),
+        ["mcp"] => return mcp::serve(),
+        ["--version"] => return println!("isocratic {}", isocratic_core::VERSION),
+        [] | ["--help"] | ["help"] => return println!("{HELP}"),
+        _ => usage("unknown command"),
+    };
+    match result {
+        Ok(v) if json => println!("{v}"),
+        Ok(v) => print!("{}", session::plain(&v)),
+        Err(e) => {
+            if json { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}") }
+            exit(1)
         }
     }
 }
 
-/// Integrates the first trace of a run and lists it beside the instrument's own peak table.
-fn compare(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let run = io::chemstation::read_ch(&fs::read(dir.join("dad1A.ch"))?)?;
-    let report = io::chemstation_report::read_report(&fs::read(dir.join("Report.TXT"))?);
-    let ours = integrate::integrate(&run.signal, &integrate::Settings::default());
-    let vendor = report.first().ok_or("the report has no peak table")?;
-    println!("{}  {} points  ours {}  vendor {}", run.sample, run.signal.values.len(), ours.len(), vendor.peaks.len());
-    for v in &vendor.peaks {
-        let near = ours.iter().min_by(|a, b| {
-            (a.retention_min - v.retention_min).abs().total_cmp(&(b.retention_min - v.retention_min).abs())
-        });
-        match near.filter(|p| (p.retention_min - v.retention_min).abs() < 0.05) {
-            Some(p) => println!(
-                "{:8.3} {} {:10.2} {:8.2} | {:8.3} {} {:10.2} {:8.2} | area {:+6.1}% height {:+6.1}%",
-                v.retention_min, v.kind, v.area, v.height, p.retention_min, p.kind, p.area, p.height,
-                (p.area / v.area - 1.0) * 100.0, (p.height / v.height - 1.0) * 100.0
-            ),
-            None => println!("{:8.3} {} {:10.2} {:8.2} | not found", v.retention_min, v.kind, v.area, v.height),
-        }
-    }
-    Ok(())
+fn usage(why: &str) -> ! {
+    eprintln!("isocratic: {why}. Try isocratic --help");
+    exit(2)
 }

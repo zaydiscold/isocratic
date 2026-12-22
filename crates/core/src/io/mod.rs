@@ -1,6 +1,8 @@
 //! File readers. Every reader checks bounds and reports what is wrong with a file.
 pub mod chemstation;
 pub mod chemstation_report;
+pub mod netcdf;
+pub mod table;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadError {
