@@ -305,6 +305,42 @@ fn walk(d: &[f64], up: f64, low: f64, quiet: usize) -> Vec<Span> {
     spans
 }
 
+/// Moves the edge of a peak in when its outer part is only drift. The drift line is learned from
+/// the outer part of the longest straight stretch, carried inwards, and left where the peak rises
+/// off it. A valley between two peaks is not straight, so it stays.
+fn trim(s: &[f64], edge: usize, apex: usize, least: usize, level: f64) -> usize {
+    let at = |k: usize| if edge > apex { edge - k } else { edge + k };
+    let side = edge.abs_diff(apex);
+    // A peak still has something to lose within four half widths of its top.
+    let half_way = (s[apex] + s[edge]) / 2.0;
+    let keep = 4 * (0..side).find(|k| s[at(side - k)] < half_way).unwrap_or(side);
+    if keep >= side {
+        return edge;
+    }
+    let straight = |len: usize| {
+        let (from, to) = (s[at(0)], s[at(len)]);
+        (1..len).all(|k| (s[at(k)] - from - (to - from) * k as f64 / len as f64).abs() <= 4.0 * level)
+    };
+    let (mut good, mut bad) = (least, side);
+    if good >= bad || !straight(good) {
+        return edge;
+    }
+    while bad - good > 1 {
+        let mid = (good + bad) / 2;
+        if straight(mid) { good = mid } else { bad = mid }
+    }
+    let outer = (good * 2 / 3).max(2);
+    let mid = (outer as f64 - 1.0) / 2.0;
+    let mean = (0..outer).map(|k| s[at(k)]).sum::<f64>() / outer as f64;
+    let (xy, xx) = (0..outer).fold((0.0, 0.0), |(a, b), k| (a + (k as f64 - mid) * s[at(k)], b + (k as f64 - mid).powi(2)));
+    let off = |k: usize| s[at(k)] - mean - xy / xx * (k as f64 - mid);
+    let mut leave = outer;
+    while leave < side && off(leave) < 1.5 * level {
+        leave += 1;
+    }
+    at(leave.min(side - keep))
+}
+
 pub fn integrate(sig: &Signal, set: &Settings) -> Vec<Peak> {
     let y = &sig.values;
     let n = y.len();
@@ -352,6 +388,13 @@ pub fn integrate(sig: &Signal, set: &Settings) -> Vec<Peak> {
                 }
             }
         }
+    }
+
+    // Drift looks like a very long flank. Where the outer part of a peak is a straight line, it is drift.
+    let level = sigma * ((3 * half * half + 3 * half - 1) as f64 / ((2 * half - 1) * (2 * half + 1) * (2 * half + 3)) as f64 * 3.0).sqrt();
+    for p in spans.iter_mut() {
+        p.end = trim(&s, p.end, p.apex, 2 * half, level);
+        p.start = trim(&s, p.start, p.apex, 2 * half, level);
     }
 
     // Small bumps join the neighbour they touch, or go.
