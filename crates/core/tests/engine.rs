@@ -102,7 +102,9 @@ fn the_demo_gives_back_the_amounts_it_was_made_with() {
     let d = e.call("demo", Value::Null, &[]).unwrap();
     let runs: Vec<Value> = d["runs"].as_array().unwrap().iter().map(|r| json!({ "id": r["run"]["id"], "role": r["role"], "amount": r["amount"] })).collect();
     let out = e.call("process", json!({ "method": d["method"], "runs": runs }), &[]).unwrap();
-    assert_eq!(out["failed"], 0, "{}", out["runs"][1]["checks"]);
+    // The last check sample was made 18% low in caffeine, and only that should fail.
+    let bad: Vec<&Value> = out["runs"].as_array().unwrap().iter().flat_map(|r| r["checks"].as_array().unwrap()).filter(|c| c["pass"] == false).collect();
+    assert!(bad.len() == 1 && bad[0]["compound"] == "Caffeine" && bad[0]["check"] == "Error %", "{bad:?}");
     for c in 0..4 {
         assert!(out["curves"][c]["fit"]["r2"].as_f64().unwrap() > 0.998, "{}", out["curves"][c]);
     }
@@ -141,4 +143,47 @@ fn text_tables_open_in_the_common_layouts() {
     let r = e.call("open", json!({ "name": "s.csv" }), format!("Time (sec),UV\n{}", rows(",", false)).as_bytes()).unwrap();
     assert!((r["signals"][0]["step_min"].as_f64().unwrap() - 0.1 / 60.0).abs() < 1e-12);
     assert!(e.call("open", json!({ "name": "x.bin" }), &[0u8; 64]).is_err());
+}
+
+fn open_file(name: &str, bytes: &[u8]) -> Value {
+    Engine::default().call("open", json!({ "name": name }), bytes).unwrap()
+}
+
+#[test]
+fn exported_files_agree_whatever_unit_and_layout_they_use() {
+    let a = open_file("seconds.cdf", include_bytes!("fixtures/seconds.cdf"));
+    let b = open_file("minutes.cdf", include_bytes!("fixtures/minutes.cdf"));
+    assert_eq!(a["sample"], "Invented peak");
+    assert_eq!(b["sample"], "minutes");
+    let signal = |r: &Value| serde_json::from_value::<Signal>(r["signals"][0].clone()).unwrap();
+    for r in [&a, &b] {
+        let s = signal(r);
+        assert_eq!((s.values.len(), s.units.as_str()), (1200, "uV"));
+        let p = &integrate(&s, &Settings::default())[0];
+        assert!((p.retention_min - 5.0).abs() < 1e-3, "{p:?}");
+        // The exact area of the pulse the files were written with.
+        assert!((p.area / (50000.0 * 6.0 * (2.0 * std::f64::consts::PI).sqrt()) - 1.0).abs() < 0.005, "{p:?}");
+    }
+    assert_eq!((a["vendor"][0]["retention_min"].as_f64(), a["vendor"][0]["area"].as_f64()), (Some(5.0), Some(752000.0)));
+    assert_eq!(a["vendor"][0]["kind"], "BB");
+    assert_eq!(b["vendor"], json!([]));
+}
+
+#[test]
+fn a_cut_off_export_is_refused_at_every_length() {
+    let whole = include_bytes!("fixtures/minutes.cdf");
+    for n in (0..whole.len()).step_by(7) {
+        assert!(netcdf::read_cdf(&whole[..n]).is_err(), "{n} bytes were accepted");
+    }
+}
+
+#[test]
+fn a_trace_without_noise_keeps_its_peak_to_itself() {
+    let values = (0..4000).map(|i| 3.0 + 80.0 * (-0.5 * ((i as f64 * 0.005 - 10.0) / 0.1).powi(2)).exp()).collect();
+    let got = integrate(&Signal { name: "quiet".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values }, &Settings::default());
+    assert_eq!(got.len(), 1);
+    assert!(got[0].start_min > 9.2 && got[0].end_min < 10.8, "{:?}", got[0]);
+    assert!((got[0].area / exact(80.0, 0.1) - 1.0).abs() < 0.001, "{:?}", got[0]);
+    let flat = Signal { name: "flat".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values: vec![2.0; 4000] };
+    assert!(integrate(&flat, &Settings::default()).is_empty());
 }

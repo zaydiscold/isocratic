@@ -1,5 +1,6 @@
 //! A made-up sequence for trying the app: methylxanthines in coffee and tea.
 //! Every number is generated here. None of it was measured.
+//! `libm::exp` gives the same bits on every platform, which the standard one does not.
 use crate::model::Signal;
 
 pub struct DemoRun {
@@ -33,7 +34,8 @@ pub fn runs() -> Vec<DemoRun> {
         run("11 Black tea", "unknown", [2.3, 0.35, 18.7, 21.9], 21),
         run("12 Green tea", "unknown", [1.2, 0.2, 38.4, 16.3], 22),
         run("13 Cocoa", "unknown", [44.6, 0.0, 22.5, 4.1], 23),
-        DemoRun { file: "14 Check 10 mg per L", role: "check", amount: Some(10.0), amounts: [10.0; 4], seed: 24 },
+        // Caffeine reads low here on purpose, to show a failed check.
+        DemoRun { file: "14 Check 10 mg per L", role: "check", amount: Some(10.0), amounts: [10.0, 10.0, 10.0, 8.2], seed: 24 },
     ]
 }
 
@@ -64,9 +66,10 @@ impl DemoRun {
         let mut add = |t0: f64, area: f64, w: f64, tau: f64| {
             // A Gaussian passed through a first-order tail, normalised so its area is exact.
             let mut shape = vec![0.0; n];
-            let (mut y, k) = (0.0, (-step / tau).exp());
+            let (mut y, k) = (0.0, libm::exp(-step / tau));
             for (i, s) in shape.iter_mut().enumerate() {
-                let g = (-0.5 * ((i as f64 * step - t0 + tau) / w).powi(2)).exp();
+                let z = (i as f64 * step - t0 + tau) / w;
+                let g = libm::exp(-0.5 * z * z);
                 y = k * y + (1.0 - k) * g;
                 *s = y;
             }
@@ -74,6 +77,7 @@ impl DemoRun {
             v.iter_mut().zip(shape).for_each(|(a, s)| *a += s * area / sum);
         };
         for c in 0..4 {
+            let load = load * (1.0 + 0.008 * r.normal());
             add(COMPOUNDS[c].1 + shift, self.amounts[c] * GAIN[c] * load, WIDTH[c], TAIL[c]);
         }
         if self.role == "unknown" {

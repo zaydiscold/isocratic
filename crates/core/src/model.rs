@@ -32,6 +32,9 @@ pub struct Run {
     pub operator: String,
     pub method: String,
     pub signals: Vec<Signal>,
+    /// The instrument software's own peaks, when the file carries them.
+    #[serde(default)]
+    pub vendor: Vec<VendorPeak>,
 }
 
 /// A peak as the instrument's own software reported it.

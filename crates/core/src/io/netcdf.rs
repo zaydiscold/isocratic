@@ -1,12 +1,14 @@
 //! AIA/ANDI chromatography files (ASTM E1947), the vendor-neutral export.
 //! These are classic netCDF files, versions 1 and 2.
 use super::ReadError;
-use crate::model::Signal;
+use crate::model::{Signal, VendorPeak};
 use std::collections::HashMap;
 
 pub struct Andi {
     pub text: HashMap<String, String>,
     pub signal: Signal,
+    /// Peaks the exporting software had already found.
+    pub vendor: Vec<VendorPeak>,
 }
 
 struct Cursor<'a> {
@@ -90,38 +92,61 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         _ => return Err(ReadError::NotThisFormat("expected a classic netCDF file".into())),
     };
     let mut c = Cursor { b, at: 4 };
-    c.u32()?;
+    let records = c.u32()?;
     let mut dims = vec![];
     for _ in 0..c.list(10)? {
         c.name()?;
         dims.push(c.u32()?);
     }
     let text = c.attributes()?;
-    let mut vars: HashMap<String, (Vec<f64>, HashMap<String, String>)> = HashMap::new();
+    let mut heads = vec![];
     for _ in 0..c.list(11)? {
         let name = c.name()?;
-        let rank = c.u32()?;
-        let mut count = 1usize;
-        for _ in 0..rank {
-            let d = *dims.get(c.u32()?).ok_or_else(cut)?;
-            count = count.checked_mul(d).ok_or_else(cut)?;
+        let mut shape = vec![];
+        for _ in 0..c.u32()? {
+            shape.push(*dims.get(c.u32()?).ok_or_else(cut)?);
         }
-        let attrs = c.attributes()?;
-        let kind = c.u32()?;
+        let (attrs, kind) = (c.attributes()?, c.u32()?);
         c.u32()?;
         let high = if wide { c.u32()? } else { 0 };
-        let begin = (high << 32) | c.u32()?;
-        if kind != 2 {
-            let len = count.checked_mul(size(kind)?).ok_or_else(cut)?;
-            let raw = begin.checked_add(len).and_then(|e| b.get(begin..e)).ok_or_else(cut)?;
-            vars.insert(name, (numbers(raw, kind), attrs));
+        let begin = usize::try_from((high as u64) << 32 | c.u32()? as u64).map_err(|_| cut())?;
+        // A length of zero marks the dimension that grows as records are added.
+        let grows = shape.first() == Some(&0);
+        let len = shape.iter().skip(grows as usize).try_fold(size(kind)?, |n, d| n.checked_mul(*d)).ok_or_else(cut)?;
+        heads.push((name, shape, attrs, kind, begin, grows, len));
+    }
+    // Records are interleaved. Each part is padded to four bytes unless it is the only one.
+    let growing: Vec<usize> = heads.iter().filter(|h| h.5).map(|h| h.6).collect();
+    let stride = if growing.len() == 1 { growing[0] } else { growing.iter().try_fold(0usize, |n, l| n.checked_add(l.next_multiple_of(4))).ok_or_else(cut)? };
+    let (mut vars, mut words) = (HashMap::new(), HashMap::new());
+    for (name, shape, attrs, kind, begin, grows, len) in heads {
+        let part = |at: usize| at.checked_add(len).and_then(|e| b.get(at..e)).ok_or_else(cut);
+        let raw = if grows {
+            let mut all = vec![];
+            for r in 0..records {
+                all.extend_from_slice(part(r.checked_mul(stride).and_then(|o| o.checked_add(begin)).ok_or_else(cut)?)?);
+            }
+            all
+        } else {
+            part(begin)?.to_vec()
+        };
+        if kind == 2 {
+            let width = shape.last().copied().filter(|w| *w > 0).unwrap_or(1);
+            words.insert(name, raw.chunks(width).map(|w| String::from_utf8_lossy(w).split('\0').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>());
+        } else {
+            vars.insert(name, (numbers(&raw, kind), attrs));
         }
     }
     let (values, attrs) = vars.remove("ordinate_values").ok_or_else(|| ReadError::NotThisFormat("no chromatogram inside".into()))?;
+    if attrs.get("uniform_sampling_flag").is_some_and(|f| f.to_uppercase().starts_with('N')) {
+        return Err(ReadError::NotThisFormat("the points are not evenly spaced in time, which is not supported yet".into()));
+    }
+    // The standard says seconds. Some exporters write minutes and say so, for the file or for one value.
+    let per = |n: &str| {
+        let unit = vars.get(n).and_then(|v| v.1.get("units")).or_else(|| text.get("retention_unit"));
+        if unit.is_some_and(|u| u.to_lowercase().starts_with("min")) { 1.0 } else { 60.0 }
+    };
     let one = |n: &str| vars.get(n).and_then(|v| v.0.first()).copied().filter(|v| v.is_finite());
-    // The standard says seconds. Some exporters write minutes and say so.
-    let minutes = text.get("retention_unit").is_some_and(|u| u.to_lowercase().starts_with("min"));
-    let per = if minutes { 1.0 } else { 60.0 };
     let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::Damaged("no sampling interval".into()))?;
     if values.len() < 2 || values.iter().any(|v| !v.is_finite()) {
         return Err(ReadError::Damaged("the trace is empty or holds values that are not numbers".into()));
@@ -129,14 +154,28 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
     let scale = attrs.get("scale_factor").and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let offset = attrs.get("add_offset").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let pick = |n: &str| text.get(n).filter(|s| !s.is_empty()).cloned();
+    let at = |n: &str, i: usize| vars.get(n).and_then(|v| v.0.get(i)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+    let vendor = (0..vars.get("peak_retention_time").map_or(0, |v| v.0.len()))
+        .map(|i| VendorPeak {
+            number: i as u32 + 1,
+            retention_min: at("peak_retention_time", i) / per("peak_retention_time"),
+            kind: ["peak_start_detection_code", "peak_stop_detection_code"].iter().filter_map(|n| words.get(*n)?.get(i).cloned()).collect(),
+            width_min: at("peak_width", i) / per("peak_width"),
+            area: at("peak_area", i),
+            height: at("peak_height", i),
+            area_percent: at("peak_area_percent", i),
+        })
+        .filter(|p| p.retention_min > 0.0)
+        .collect();
     Ok(Andi {
         signal: Signal {
             name: pick("detector_name").or_else(|| pick("detection_method_name")).unwrap_or_else(|| "Detector".into()),
-            units: pick("detector_unit").unwrap_or_else(|| "units".into()),
-            start_min: one("actual_delay_time").unwrap_or(0.0) / per,
-            step_min: step / per,
+            units: attrs.get("units").cloned().or_else(|| pick("detector_unit")).unwrap_or_else(|| "units".into()),
+            start_min: one("actual_delay_time").unwrap_or(0.0) / per("actual_delay_time"),
+            step_min: step / per("actual_sampling_interval"),
             values: values.iter().map(|v| v * scale + offset).collect(),
         },
+        vendor,
         text,
     })
 }

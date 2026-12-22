@@ -10,3 +10,4 @@ description = "Chromatography data reading, integration and quantitation"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+libm.workspace = true

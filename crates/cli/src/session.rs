@@ -147,11 +147,16 @@ impl Session {
     }
 
     pub fn compare(&mut self, dir: &str) -> Result<Value, String> {
-        let report = self.engine.call("report", Value::Null, &load(&Path::new(dir).join("Report.TXT"))?)?;
+        let theirs = if Path::new(dir).is_dir() {
+            self.engine.call("report", Value::Null, &load(&Path::new(dir).join("Report.TXT"))?)?[0]["peaks"].clone()
+        } else {
+            self.open(dir)?["vendor"].clone()
+        };
+        let theirs = theirs.as_array().filter(|p| !p.is_empty()).ok_or("the instrument software left no peak table here")?;
         let ours = self.peaks(dir, &json!({}))?;
         let list = ours["peaks"].as_array().cloned().unwrap_or_default();
         let time = |p: &Value| p["retention_min"].as_f64().unwrap_or(f64::MAX);
-        let rows: Vec<Value> = report[0]["peaks"].as_array().ok_or("the report has no peak table")?.iter().map(|v| {
+        let rows: Vec<Value> = theirs.iter().map(|v| {
             let near = list.iter().min_by(|a, b| (time(a) - time(v)).abs().total_cmp(&(time(b) - time(v)).abs())).filter(|p| (time(p) - time(v)).abs() < 0.05);
             let off = |k: &str| near.and_then(|p| Some((p[k].as_f64()? / v[k].as_f64()? - 1.0) * 100.0));
             json!({ "retention_min": time(v), "vendor_area": v["area"], "our_area": near.map(|p| &p["area"]), "area_difference_percent": off("area"), "height_difference_percent": off("height"), "warnings": near.map(|p| &p["warnings"]) })

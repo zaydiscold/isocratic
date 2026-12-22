@@ -67,13 +67,21 @@ pub struct Peak {
 
 /// Finds peaks, replays edits, then works out the measures that depend on neighbours.
 pub fn analyse(sig: &Signal, set: &Settings, edits: &[Edit], void_min: Option<f64>) -> Vec<Peak> {
-    let mut peaks = integrate(sig, set);
-    peaks.retain(|p| set.from_min.map_or(true, |t| p.retention_min >= t) && set.to_min.map_or(true, |t| p.retention_min <= t));
+    // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
+    let (a, b) = (set.from_min.map_or(0, |t| index(sig, t)), set.to_min.map_or(sig.values.len().saturating_sub(1), |t| index(sig, t)));
+    let mut peaks = match sig.values.get(a..=b) {
+        Some(part) if b > a => integrate(&Signal { start_min: sig.time(a), values: part.to_vec(), ..sig.clone() }, set),
+        _ => vec![],
+    };
+    // A rise already under way at the first point has no visible start, so its area means nothing.
+    if a == 0 {
+        peaks.retain(|p| p.start_min > sig.time(2));
+    }
     for e in edits {
         apply(sig, set, &mut peaks, e);
     }
     peaks.sort_by(|a, b| a.retention_min.total_cmp(&b.retention_min));
-    finish(sig, &mut peaks, void_min);
+    finish(sig, set, &mut peaks, void_min);
     peaks
 }
 
@@ -118,16 +126,18 @@ fn apply(sig: &Signal, set: &Settings, peaks: &mut Vec<Peak>, e: &Edit) {
     }
 }
 
-fn finish(sig: &Signal, peaks: &mut [Peak], void_min: Option<f64>) {
+fn finish(sig: &Signal, set: &Settings, peaks: &mut [Peak], void_min: Option<f64>) {
     let total: f64 = peaks.iter().map(|p| p.area).filter(|a| *a > 0.0).sum();
-    let spans: Vec<(f64, f64)> = peaks.iter().map(|p| (p.start_min, p.end_min)).collect();
+    let mut busy: Vec<(f64, f64)> = peaks.iter().map(|p| (p.start_min, p.end_min)).collect();
+    busy.extend(set.from_min.map(|t| (f64::MIN, t)));
+    busy.extend(set.to_min.map(|t| (t, f64::MAX)));
     for k in 0..peaks.len() {
         let before = (k > 0).then(|| (peaks[k - 1].retention_min, peaks[k - 1].width_half_min));
         let p = &mut peaks[k];
         p.area_percent = if total > 0.0 { p.area.max(0.0) / total * 100.0 } else { 0.0 };
         p.retention_factor = void_min.filter(|t| *t > 0.0).map(|t| (p.retention_min - t) / t);
         p.resolution = before.and_then(|(t, w)| Some(1.18 * (p.retention_min - t) / (w? + p.width_half_min?)));
-        p.signal_to_noise = p.width_half_min.and_then(|w| quiet_noise(sig, &spans, p.retention_min, 5.0 * w)).map(|h| 2.0 * p.height / h);
+        p.signal_to_noise = p.width_half_min.and_then(|w| [5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, &busy, p.retention_min, m * w, 15.0 * w))).map(|h| 2.0 * p.height / h);
         if p.width_half_min.is_some_and(|w| w / sig.step_min < 6.0) {
             p.warnings.push("Too few points across this peak for a dependable area".into());
         }
@@ -144,7 +154,8 @@ fn finish(sig: &Signal, peaks: &mut [Peak], void_min: Option<f64>) {
 }
 
 /// Peak-to-peak noise in the nearest stretch without peaks, after removing its slope.
-fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64) -> Option<f64> {
+/// Five peak widths is the pharmacopoeia length. Shorter stretches serve crowded runs.
+fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64, reach_min: f64) -> Option<f64> {
     let n = sig.values.len();
     let len = ((len_min / sig.step_min) as usize).clamp(20, n / 3);
     let mut best: Option<(f64, usize)> = None;
@@ -154,7 +165,7 @@ fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64) -> Opt
             continue;
         }
         let far = ((x + y) / 2.0 - at).abs();
-        if best.map_or(true, |b| far < b.0) {
+        if far <= reach_min && best.map_or(true, |b| far < b.0) {
             best = Some((far, a));
         }
     }
@@ -297,7 +308,10 @@ pub fn integrate(sig: &Signal, set: &Settings) -> Vec<Peak> {
     if n < 4 * half {
         return vec![];
     }
-    let sigma = noise(y);
+    // A synthetic or heavily filtered trace can have no noise at all. Without a floor every
+    // slope would count as a rise and one peak would take the whole run.
+    let (top, bottom) = y.iter().fold((f64::MIN, f64::MAX), |(a, b), v| (a.max(*v), b.min(*v)));
+    let sigma = noise(y).max(1e-6 * (top - bottom));
     let (s, d) = smooth(y, half);
     let sq: f64 = (1..=half).map(|k| 2.0 * (k * k) as f64).sum();
     // Real baselines also wander slowly, which fast noise alone does not show.

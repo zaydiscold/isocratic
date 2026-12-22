@@ -116,7 +116,7 @@ impl Engine {
     }
 
     pub fn open(&mut self, name: &str, b: &[u8]) -> Result<u32, String> {
-        let mut run = Run { id: 0, file: name.into(), sha256: hex(b), format: String::new(), sample: String::new(), acquired: String::new(), operator: String::new(), method: String::new(), signals: vec![] };
+        let mut run = Run { id: 0, file: name.into(), sha256: hex(b), format: String::new(), sample: String::new(), acquired: String::new(), operator: String::new(), method: String::new(), signals: vec![], vendor: vec![] };
         if b.starts_with(b"CDF") || b.starts_with(b"\x89HDF") {
             let f = io::netcdf::read_cdf(b).map_err(|e| e.to_string())?;
             let get = |k: &str| f.text.get(k).cloned().unwrap_or_default();
@@ -126,6 +126,7 @@ impl Engine {
             run.operator = get("operator_name");
             run.method = get("detection_method_name");
             run.signals = vec![f.signal];
+            run.vendor = f.vendor;
         } else if b.starts_with(b"\x03130") {
             let f = io::chemstation::read_ch(b).map_err(|e| e.to_string())?;
             run.format = "Agilent ChemStation".into();
@@ -156,7 +157,7 @@ impl Engine {
             .map(|d| {
                 let signal = d.signal();
                 let bytes: Vec<u8> = signal.values.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let id = self.add(Run { id: 0, file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), acquired: String::new(), operator: String::new(), method: "Demo".into(), signals: vec![signal] });
+                let id = self.add(Run { id: 0, file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), acquired: String::new(), operator: String::new(), method: "Demo".into(), signals: vec![signal], vendor: vec![] });
                 json!({ "run": self.runs[&id], "role": d.role, "amount": d.amount })
             })
             .collect();
@@ -239,7 +240,9 @@ impl Engine {
             for (c, q) in m.compounds.iter().enumerate() {
                 let Some(k) = match_of[c] else {
                     amounts.push(json!({ "compound": q.name, "peak": null, "amount": null, "note": "not found" }));
-                    if matches!(item.role.as_str(), "standard" | "check") {
+                    // A compound that no standard contains is not expected in the checks either.
+                    let expected = found.iter().any(|(i, _, m)| i.role == "standard" && m[c].is_some());
+                    if expected && matches!(item.role.as_str(), "standard" | "check") {
                         check(&q.name, "Found", Some(0.0), Some(1.0), true);
                     }
                     continue;

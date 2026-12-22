@@ -12,7 +12,7 @@ const HELP: &str = "isocratic: review and process chromatography data
       --width <min>  --from <min>  --to <min>  --min-height <v>  --signal <n>
   isocratic trace <file>            The trace as CSV
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
-  isocratic compare <run.D>         Our peaks beside the ChemStation report
+  isocratic compare <run.D|run.cdf> Our peaks beside the instrument software's
   isocratic verify <project.json>   Check the audit trail and the file fingerprints
   isocratic demo                    Process the built-in demo sequence
   isocratic mcp                     Serve these tools to an agent over stdin and stdout

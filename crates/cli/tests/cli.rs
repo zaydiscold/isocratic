@@ -25,7 +25,7 @@ fn agents_can_list_and_call_every_tool() {
     let r: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(r.len(), 5, "{out}");
     assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 6);
-    assert_eq!(r[2]["result"]["structuredContent"]["failed"], 0);
+    assert_eq!(r[2]["result"]["structuredContent"]["failed"], 1);
     assert_eq!(r[3]["result"]["isError"], true);
     assert_eq!(r[4]["error"]["code"], -32700);
 }
