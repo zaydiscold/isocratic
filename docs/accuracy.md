@@ -63,6 +63,17 @@ A fit is only used when what it leaves unexplained is no larger than the noise a
 
 The peak at 5.543 is a broad hump over a minute wide, starting in a dip. Isocratic warns about it.
 
+We also compared ten ChemStation runs that we may not share: four compounds from 4 to 1,000 ppm on a drifting baseline.
+
+| Standard | Largest difference among the four compounds |
+|---|---|
+| 62.5 to 1,000 ppm | 2.5% |
+| 16 and 31 ppm | 8.4% |
+| 8 ppm | 15% |
+| 4 ppm | 23%, and one of the four not found |
+
+Two kinds of peak differ far more. In the solvent front, where the trace dips below zero, areas have little to do with each other, and Isocratic warns about it. A few small, wide peaks on the drift come out up to 70% smaller than in ChemStation, without a warning. There Isocratic draws the baseline close under the peak, and ChemStation draws a longer, lower one. Look at the baseline before you use such a peak, in either program.
+
 ## Do it yourself
 
 ```sh
