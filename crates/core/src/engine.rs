@@ -106,7 +106,7 @@ pub struct Item {
 }
 
 /// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
-const RUN_FIELDS: [&str; 18] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
+const RUN_FIELDS: [&str; 19] = ["reference", "id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -334,7 +334,14 @@ impl Engine {
         })
     }
 
-    pub fn process(&self, batch: &Batch) -> Result<Value, String> {
+    /// The peaks of every run in a sequence, hand edits included: name, role, trace and peaks.
+    pub(crate) fn peaks_of<'a>(&'a self, batch: &'a Batch) -> Result<Vec<(String, &'a str, &'a Signal, Vec<Peak>)>, String> {
+        let (rows, _) = self.measure(batch)?;
+        Ok(rows.into_iter().map(|r| (r.name().to_string(), r.role, &r.run.signals[r.signal], r.peaks)).collect())
+    }
+
+    /// Finds and measures the peaks of every run, with the settings that were used.
+    fn measure<'a>(&'a self, batch: &'a Batch) -> Result<(Vec<Row<'a>>, Settings), String> {
         let m = &batch.method;
         sensible(m)?;
         let mut rows = vec![];
@@ -387,7 +394,12 @@ impl Engine {
             (r.peaks, r.notes) = (peaks, notes);
             r.notes.extend(r.matches.moved(&m.compounds));
         }
+        Ok((rows, set))
+    }
 
+    pub fn process(&self, batch: &Batch) -> Result<Value, String> {
+        let m = &batch.method;
+        let (rows, set) = self.measure(batch)?;
         let internal = m.calibration.internal.as_ref().and_then(|n| m.compounds.iter().position(|c| c.name == *n));
         let plain = |r: &Row, c: usize| r.matches.peaks[c].map(|k| if m.calibration.height { r.peaks[k].height } else { r.peaks[k].area });
         let given = |r: &Row, c: usize| r.item.amounts.get(&m.compounds[c].name).copied().or(r.item.amount);
@@ -594,7 +606,7 @@ fn area_above(s: &Signal, [a, b]: [[f64; 2]; 2]) -> Option<f64> {
 }
 
 /// The same work on every item, side by side where the machine has the hands for it. A browser has one.
-fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let hands = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
     if hands < 2 {
         return items.iter().map(work).collect();

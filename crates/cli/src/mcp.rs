@@ -30,6 +30,7 @@ fn tools() -> Value {
         tool("process_sequence", "Process a whole sequence in one step: integrate every run, build a calibration curve per compound, work out amounts in unknowns, compare repeats and test system suitability. Give either a saved project file or the project itself. Report each amount with its note and flags.", json!({ "project_file": { "type": "string", "description": "Path to a saved Isocratic project" }, "project": project, "folder": folder }), &[]),
         tool("save_project", "Write a sequence to a new .isocratic file with every source file inside it and an audit trail, for a person to open, check and correct in the Isocratic app. Never replaces a file.", json!({ "project": project, "folder": folder, "save_as": { "type": "string", "description": "Path of the new file, ending in .isocratic" }, "prepared_by": { "type": "string", "description": "Who prepared it, for the audit trail" } }), &["project", "save_as"]),
         tool("compare_with_instrument", "Put our peaks beside the peak table the instrument software saved, for every detector signal that has one. on_their_baseline_percent is the difference when we measure on the baseline their software drew: near zero means the arithmetic agrees and any other difference is where the baseline goes.", peaks, &["file"]),
+        crate::together::tool(),
         tool("verify_project", "Check that nobody changed a saved project outside Isocratic: the audit trail, method, amounts and hand edits, and every source file against its fingerprint. Problems found when it was opened before are listed in earlier_problems.", json!({ "project_file": { "type": "string" } }), &["project_file"]),
         tool("run_demo", "Process the built-in synthetic coffee and tea sequence. Useful for learning the output shape. The numbers are invented.", json!({}), &[])
     ])
@@ -65,6 +66,7 @@ fn call(s: &mut Session, name: &str, a: &Value) -> Result<Value, String> {
         "process_sequence" => Err("give project_file or project".into()),
         "save_project" => s.save(&a["project"], folder, text("save_as")?, a["prepared_by"].as_str().unwrap_or("agent")),
         "compare_with_instrument" => s.compare(text("file")?, a),
+        "compare_runs" => crate::together::compare_runs(s, a),
         "verify_project" => s.verify_file(text("project_file")?),
         "run_demo" => s.demo(),
         _ => Err(format!("no tool called {name}")),

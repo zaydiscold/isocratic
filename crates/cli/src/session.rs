@@ -5,7 +5,7 @@ use std::{fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTi
 
 #[derive(Default)]
 pub struct Session {
-    engine: Engine,
+    pub engine: Engine,
     /// "minutes" or "seconds", for text files that do not say.
     pub time_unit: Value,
 }
@@ -98,7 +98,7 @@ impl Session {
         Ok((traces, named("Result.xml").or_else(|| named("Report.TXT"))))
     }
 
-    fn raw(&mut self, file: &str) -> Result<Value, String> {
+    pub fn raw(&mut self, file: &str) -> Result<Value, String> {
         let unit = self.time_unit.clone();
         self.raw_in(file, &unit)
     }

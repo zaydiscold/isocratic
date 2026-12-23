@@ -1,5 +1,6 @@
 mod mcp;
 mod session;
+mod together;
 
 use serde_json::{json, Value};
 use session::Session;
@@ -12,6 +13,8 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic trace <file>            The trace as CSV
   isocratic compare <file>          Our peaks beside the instrument software's, for every signal
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
+  isocratic together <files or folder>
+                                    Many runs side by side: which differ from the rest, and where
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
   isocratic save <project.json> <new.isocratic>
                                     The same, kept as one sealed file that opens in the app
@@ -78,6 +81,9 @@ Also possible, all optional:
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "together") && !args.iter().any(|a| a == "--help" || a == "-h") {
+        return together::run(&args[1..]);
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return say(&format!("{HELP}\n"));
     }
