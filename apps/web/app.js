@@ -3,7 +3,7 @@ import { clock, fixed, plain, readNumber, readRole, short, signed, size, when } 
 import { $, all, ask, button, el, heads, menu, morph, overlay, say, segments, select, toast } from './view.js';
 import { colourAt, fitCanvas, ink } from './plot.js';
 import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveSvg, zoomTo, zoomed } from './chart.js';
-import { ROLE, S, addCompound, amountRows, change, compoundAt, copyTable, log, loose, nameOf, native, now, openDemo, openFiles, openProject, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
+import { ROLE, S, addCompound, amountRows, change, compoundAt, copyTable, log, loose, nameOf, native, now, openDemo, openFiles, openProject, openThirty, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
 import { report } from './report.js';
 import { spectraPage } from './spectra.js';
 import { togetherPage } from './together.js';
@@ -318,7 +318,7 @@ export function sketch(art) {
 }
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo)),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' })),
     el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders and .ch) and OpenLab (.dx), AIA/ANDI (.cdf) from any vendor, and text exports from LabSolutions, Chromeleon, Empower or a spreadsheet. Nothing you open leaves this computer.')));
 }
 
@@ -341,7 +341,7 @@ function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);

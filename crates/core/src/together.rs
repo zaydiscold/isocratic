@@ -802,6 +802,9 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
         }).collect();
         let by = (ROOM * middle(&mut far)).max(1.0);
         band.width.iter_mut().for_each(|w| *w *= by);
+    } else {
+        // Three or four runs know little about what is usual, so only what is plain is shown.
+        band.width.iter_mut().for_each(|w| *w *= 2.0);
     }
 
     // Outside the band. What disappears when the run is taken at its own size, or as it stands, is
@@ -814,14 +817,15 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
         }
         let front = front(i);
         let still = (front > 0).then(|| sample(l.signal, Move::NONE, low, step, front));
-        let more = NOISE * (l.noise - quiet).max(0.0);
+        // Noise above the usual widens the band. A weak run taken at its own size has its noise enlarged too.
+        let (more, sized) = (NOISE * (l.noise - quiet).max(0.0), NOISE * (l.noise / s.size - quiet).max(0.0));
         (0..n).map(|k| {
             let past = |v: f64, more: f64| { let d = v - band.line[k]; let w = band.width[k] + more; if d.abs() > w { d - w * d.signum() } else { 0.0 } };
             let least = |a: f64, b: f64| if a * b <= 0.0 { 0.0 } else if a.abs() < b.abs() { a } else { b };
             if !s.y[k].is_finite() || !band.line[k].is_finite() {
                 return 0.0;
             }
-            let mut d = least(past(s.sized(band.low[k], k, s.size), more / s.size.min(1.0)), past(s.y[k] - s.level, more));
+            let mut d = least(past(s.sized(band.low[k], k, s.size), sized), past(s.y[k] - s.level, more));
             // Before its first peak nothing was held back by the column, so nothing there moves with the run.
             if let Some(v) = still.as_ref().and_then(|v| v.get(k)).filter(|v| v.is_finite()) {
                 d = least(d, past(v - s.level, more));
@@ -863,13 +867,15 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
     let (time_at, time_off) = expected(&times, time_slope);
     let size_slope = trend[1].map_or(0.0, |d| d.0);
     let (size_at, size_off) = expected(&sizes, size_slope);
+    // Blanks hold nothing, and standards differ on purpose. They are shown and not judged.
+    let aside = |l: &Lane| l.role == "blank" || (l.role == "standard" && !l.reference);
     let mut rows = vec![];
     let mut said: Vec<(usize, String, f64)> = vec![];
     let mut apart = 0;
     for (i, l) in lanes.iter().enumerate() {
         let s = &seen[i];
         let mut notes: Vec<Value> = vec![];
-        if l.role == "blank" {
+        if aside(l) {
             rows.push(row(l, s, None, late[i], notes, vec![], false, None));
             continue;
         }
@@ -879,9 +885,10 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
             let why = if empty { "No peak was found in this run, so there is nothing to line up".into() }
                 else if l.alike < ALIKE { format!("Even its closest match, {}, is only {:.2} alike. It takes {ALIKE:.2} to line two runs up", l.partner.map_or("none", |p| lanes[p].name.as_str()), l.alike) }
                 else if l.alike <= l.mirrored && l.alike < SURE { format!("It matches the mirror image of a run as well ({:.2}) as a real one ({:.2}), so the match means nothing", l.mirrored, l.alike) }
-                else { "It resembles some runs, but nothing connects them with the reference runs".into() };
-            let text = if empty { "holds no peak" } else { "does not line up with the others" };
-            notes.push(json!({ "kind": "apart", "text": if empty { "Holds no peak" } else { "Does not line up" }, "why": why }));
+                else { "It resembles other runs, but neither it nor they match the reference runs. If they are the ones to go by, choose them as reference".into() };
+            let other = !empty && l.alike >= ALIKE && (l.alike > l.mirrored || l.alike >= SURE);
+            let text = if empty { "holds no peak" } else if other { "is too unlike the reference runs to line up with them" } else { "does not line up with the others" };
+            notes.push(json!({ "kind": "apart", "text": if empty { "Holds no peak" } else if other { "Too unlike the reference runs to line up" } else { "Does not line up" }, "why": format!("{why}.") }));
             said.push((i, text.into(), 1e9));
             rows.push(row(l, s, None, late[i], notes, vec![], judged, None));
             continue;
@@ -963,10 +970,10 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
     }
 
     // The verdict, largest trouble first, each run once.
-    let compared = lanes.iter().filter(|l| l.role != "blank").count();
+    let compared = lanes.iter().filter(|l| !aside(l)).count();
     let odd: Vec<usize> = { let mut v: Vec<usize> = said.iter().map(|s| s.0).collect(); v.dedup(); v };
     let agree = compared - odd.len();
-    let blanks = lanes.len() - compared;
+    let blanks = lanes.iter().filter(|l| l.role == "blank").count();
     let mut worst: Vec<(f64, usize, &str)> = odd.iter().filter_map(|i| said.iter().filter(|s| s.0 == *i).max_by(|a, b| a.2.total_cmp(&b.2)).map(|s| (s.2, *i, s.1.as_str()))).collect();
     worst.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut verdict = if usable.is_empty() { "No reference run lines up with another, so there is nothing to compare with.".to_string() }
@@ -1002,7 +1009,7 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
     let mut turned: Vec<f64> = lanes.iter().filter(|l| l.lined).map(|l| l.mirrored).collect();
     let digits = |v: &[f64]| -> Vec<Value> { v.iter().map(|x| if x.is_finite() { json!(brief(*x)) } else { Value::Null }).collect() };
     Ok(json!({
-        "verdict": verdict, "judged": judged, "agree": agree, "of": compared, "apart": apart, "blanks": blanks,
+        "verdict": verdict, "judged": judged, "agree": agree, "of": compared, "apart": apart, "blanks": blanks, "standards": lanes.len() - compared - blanks,
         "reference": usable.iter().map(|i| lanes[*i].id).collect::<Vec<_>>(), "reference_chosen": chosen.is_some(),
         "check": { "weakest_match": (good < f64::MAX).then_some(good), "mirror_typical": middle(&mut turned.clone()), "mirror_highest": turned.drain(..).fold(0.0, f64::max), "floor": ALIKE },
         "grid": { "start_min": low, "step_min": step, "points": n }, "outside_limit_percent": strange, "tolerance_min": tolerance, "peak_width_min": width, "reach_min": reach,
