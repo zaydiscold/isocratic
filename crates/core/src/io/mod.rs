@@ -1,10 +1,18 @@
 //! File readers. Every reader checks bounds and reports what is wrong with a file.
 pub mod chemstation;
 pub mod chemstation_report;
+pub mod chromeleon;
+pub mod ezchrom;
+pub mod lzma;
 pub mod netcdf;
+pub mod ole;
 pub mod openlab;
+pub mod shimadzu;
 pub mod table;
-use crate::model::Signal;
+pub mod unicorn;
+pub mod xml;
+pub mod zip;
+use crate::model::{Hints, Mark, Signal};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadError {
@@ -23,6 +31,111 @@ impl std::fmt::Display for ReadError {
     }
 }
 impl std::error::Error for ReadError {}
+
+/// One injection as a reader found it.
+#[derive(Clone, Debug, Default)]
+pub struct Read {
+    pub format: &'static str,
+    pub sample: String,
+    pub acquired: String,
+    pub operator: String,
+    pub method: String,
+    pub signals: Vec<Signal>,
+    pub marks: Vec<Mark>,
+    pub notes: Vec<String>,
+    pub hints: Hints,
+}
+
+/// A whole number of up to eight bytes, lowest first.
+pub(crate) fn le(b: &[u8], at: usize, len: usize) -> Option<usize> {
+    let raw = b.get(at..at.checked_add(len)?)?;
+    usize::try_from(raw.iter().rev().fold(0u64, |n, v| n << 8 | *v as u64)).ok()
+}
+
+/// A list of things for a sentence: "UV, Cond and pH", shortened when it is long.
+pub(crate) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] if names.len() <= 6 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {} more", names[..5].join(", "), names.len() - 5),
+    }
+}
+
+/// What to say about a run whose points were redrawn.
+pub(crate) fn redrawn(s: &Signal) -> String {
+    format!("The flow changed during this run, so its points do not lie at even steps of volume. They were redrawn every {} {}, each the mean of the trace around it.", rounded(s.step_min), s.along())
+}
+
+/// Three digits that say something.
+fn rounded(v: f64) -> String {
+    let places = (2 - libm::log10(v.abs()).floor() as i32).clamp(0, 9) as usize;
+    format!("{v:.places$}")
+}
+
+/// Builds a signal from values and where along the run each was taken, as a column run by volume
+/// has it: the steps change with the flow, and stand still when the pump does. True when the points
+/// had to be redrawn at even steps.
+///
+/// The new step is the one that half of the volume was recorded with. A finer one would fill the fast
+/// stretches with points nobody measured, which look free of noise. Every new point is the mean of the
+/// trace around it, so areas stay what they were.
+pub fn along(x: &[f64], y: Vec<f64>) -> Result<(Signal, bool), ReadError> {
+    let n = y.len();
+    if n < 30 || x.len() != n {
+        return Err(ReadError::Damaged(format!("only {n} points, which is too few for a trace")));
+    }
+    if x.iter().chain(&y).any(|v| !v.is_finite()) {
+        return Err(ReadError::Damaged("the trace holds values that are not numbers".into()));
+    }
+    // Rounding in the file can take a pump at rest back by a hair.
+    let hair = 1e-6 * x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let mut x = x.to_vec();
+    for i in 1..n {
+        if x[i] < x[i - 1] {
+            if x[i - 1] - x[i] > hair {
+                return Err(ReadError::Damaged("the volumes do not keep increasing".into()));
+            }
+            x[i] = x[i - 1];
+        }
+    }
+    let whole = x[n - 1] - x[0];
+    if whole <= 0.0 {
+        return Err(ReadError::Damaged("the volume never increases".into()));
+    }
+    if is_even(&x) {
+        return Ok((Signal { start_min: x[0], step_min: whole / (n - 1) as f64, values: y, ..Signal::default() }, false));
+    }
+    let mut gaps: Vec<f64> = x.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
+    gaps.sort_by(f64::total_cmp);
+    let mut sum = 0.0;
+    let usual = gaps.iter().find(|g| { sum += **g; sum >= whole / 2.0 }).copied().unwrap_or(whole);
+    let m = ((whole / usual).round() as usize).clamp(29, 2 * n) + 1;
+    let step = whole / (m - 1) as f64;
+    // The area under the trace up to each point, and from there up to any place in between.
+    let mut area = vec![0.0; n];
+    for i in 1..n {
+        area[i] = area[i - 1] + (x[i] - x[i - 1]) * (y[i] + y[i - 1]) / 2.0;
+    }
+    let mut k = 0;
+    let mut up_to = |t: f64| {
+        while k + 2 < n && x[k + 1] <= t {
+            k += 1;
+        }
+        let (gap, d) = (x[k + 1] - x[k], t - x[k]);
+        area[k] + if gap > 0.0 { d * (y[k] + (y[k + 1] - y[k]) * d / gap / 2.0) } else { 0.0 }
+    };
+    let mut from = up_to(x[0]);
+    let mut at = x[0];
+    let values = (0..m).map(|i| {
+        let next = (x[0] + (i as f64 + 0.5) * step).min(x[n - 1]);
+        let to = up_to(next);
+        let mean = (to - from) / (next - at);
+        (from, at) = (to, next);
+        mean
+    }).collect();
+    Ok((Signal { start_min: x[0], step_min: step, values, ..Signal::default() }, true))
+}
 
 /// Builds a signal from times and values as they stand in a file. Everything after this relies on
 /// evenly spaced points. Values that are missing, and rows that are missing altogether, are bridged
@@ -78,6 +191,16 @@ pub fn trace(time: &[f64], y: &[Option<f64>], per: f64) -> Result<Signal, ReadEr
     Ok(Signal { name: "Signal".into(), units: "units".into(), start_min: start / per, step_min: step / per, values, gaps, ..Signal::default() })
 }
 
+/// Whether times are evenly spaced apart from rounding in the file.
+fn is_even(time: &[f64]) -> bool {
+    let n = time.len();
+    let step = (time[n - 1] - time[0]) / (n - 1) as f64;
+    let least = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).fold(f64::MAX, f64::min);
+    // Repeated times mean the file rounds them to something coarser than the spacing.
+    let rounded = if time.windows(2).any(|w| w[1] == w[0]) { least } else { 0.0 };
+    time.iter().enumerate().all(|(i, t)| (t - time[0] - step * i as f64).abs() <= 0.75 * step.max(rounded))
+}
+
 /// The first time, the spacing and the values on evenly spaced times. Times that are even apart
 /// from rounding in the file leave the values alone. Truly uneven ones are drawn onto the finer
 /// spacing, so no part of the run loses detail.
@@ -90,13 +213,10 @@ fn even(time: &[f64], y: Vec<f64>) -> Result<(f64, f64, Vec<f64>), ReadError> {
     if whole <= 0.0 || time.windows(2).any(|w| w[1] < w[0]) {
         return Err(ReadError::Damaged("the time column does not keep increasing".into()));
     }
-    let step = whole / (n - 1) as f64;
-    let mut gaps: Vec<f64> = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
-    // Repeated times mean the file rounds them to something coarser than the spacing.
-    let rounded = if gaps.len() < n - 1 { gaps.iter().cloned().fold(f64::MAX, f64::min) } else { 0.0 };
-    if time.iter().enumerate().all(|(i, t)| (t - time[0] - step * i as f64).abs() <= 0.75 * step.max(rounded)) {
-        return Ok((time[0], step, y));
+    if is_even(time) {
+        return Ok((time[0], whole / (n - 1) as f64, y));
     }
+    let mut gaps: Vec<f64> = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
     let tenth = gaps.len() / 10;
     let fine = *gaps.select_nth_unstable_by(tenth, f64::total_cmp).1;
     let m = ((whole / fine).round() as usize).clamp(n, 4 * n);

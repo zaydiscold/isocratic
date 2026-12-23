@@ -22,14 +22,14 @@ pub struct Matches {
 
 impl Matches {
     /// Says how far the windows moved, if they did.
-    pub fn moved(&self, compounds: &[Compound]) -> Option<String> {
+    pub fn moved(&self, compounds: &[Compound], along: &str) -> Option<String> {
         if !self.follows {
             return None;
         }
         let by = || self.at.iter().zip(compounds).map(|(t, c)| t - c.retention_min);
         let (least, most) = (by().map(f64::abs).fold(f64::MAX, f64::min), by().map(f64::abs).fold(0.0, f64::max));
         let span = if most - least < 0.0051 { format!("{most:.2}") } else { format!("{least:.2} to {most:.2}") };
-        Some(format!("Peaks come {span} min {} than the method says. Several compounds agree on it, so the time windows moved along in this run", if by().sum::<f64>() > 0.0 { "later" } else { "earlier" }))
+        Some(format!("Peaks come {span} {along} {} than the method says. Several compounds agree on it, so the time windows moved along in this run", if by().sum::<f64>() > 0.0 { "later" } else { "earlier" }))
     }
 }
 

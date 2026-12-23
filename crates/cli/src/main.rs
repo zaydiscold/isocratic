@@ -20,11 +20,17 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
   isocratic help project            A project.json to start from
 
-A file is AIA/ANDI .cdf, Agilent .ch, .dx or a .D folder, or text from LabSolutions, Chromeleon,
-Empower or a spreadsheet.
+A file is AIA/ANDI .cdf, Agilent .ch, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
+Shimadzu .lcd or .gcd, Chromeleon .cmbx, a UNICORN result .zip, or text from LabSolutions,
+Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
+
+A run from UNICORN is measured in millilitres. Everything about it is then in ml, options too, and
+its areas are signal times ml.
 
 Options for peaks and compare. Whatever you leave out is measured from the run itself:
   --signal <n or name>   Which detector signal, from 0
+  --injection <n or name>           Which run in a file or folder that holds several, from 1.
+                         Also works for read and trace. read without it lists them
   --from <min>  --to <min>          Ignore peaks outside this time
   --width <min>          Width at half height of the narrowest peak
   --widening <v>         How much wider peaks get with every minute. 0 for a gradient
@@ -71,9 +77,12 @@ Also possible, all optional:
   a run                amounts: { compound: amount } where a standard holds different amounts
                        signal: number or name of the detector signal
                        time_unit: minutes or seconds, for text that does not say
+                       injection: number or name of the run in a file that holds several
                        skip: compounds to leave out of the curve
                        edits: { kind: set, start_min, end_min }, { kind: split, at_min }
                        or { kind: remove, start_min, end_min }
+
+For runs measured in millilitres, such as those from UNICORN, every value that ends in _min is in ml.
 ";
 
 fn main() {
@@ -89,11 +98,13 @@ fn main() {
         let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
         let value = match (key.as_str(), number) {
             ("--overlap", _) if ["auto", "drop", "fit"].contains(&word.as_str()) => json!(word),
-            ("--signal", None) if !word.is_empty() => json!(word),
+            ("--signal" | "--injection", None) if !word.is_empty() => json!(word),
             ("--time-unit", _) if ["minutes", "seconds"].contains(&word.as_str()) => json!(word),
             ("--time-unit", _) => usage("--time-unit is minutes or seconds"),
+            ("--injection", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
             ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", Some(v)) => json!(v),
             ("--overlap", _) => usage("--overlap is auto, drop or fit"),
+            ("--injection", _) => usage("--injection is a number from 1, or a name"),
             ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", None) => usage(&format!("{key} needs a value")),
             _ => usage(&format!("there is no option {key}")),
         };
@@ -103,6 +114,7 @@ fn main() {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare"].contains(w)) {
         s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
+        s.injection = flags.remove("injection").unwrap_or(Value::Null);
     }
     if !flags.is_empty() && !matches!(words.first(), Some(&("peaks" | "compare"))) && !(words.first() == Some(&"trace") && flags.keys().all(|k| k == "signal")) {
         usage(&format!("--{} does nothing here", flags.keys().next().map_or(String::new(), |k| k.replace('_', "-"))));

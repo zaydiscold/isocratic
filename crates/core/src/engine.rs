@@ -106,7 +106,7 @@ pub struct Item {
 }
 
 /// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
-const RUN_FIELDS: [&str; 18] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
+const RUN_FIELDS: [&str; 21] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,13 +118,60 @@ pub struct Batch {
 
 /// What to do instead, for files that are not text and that no reader here understands.
 fn unreadable(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
-        return Some("Shimadzu .lcd and .gcd files are not supported yet. In LabSolutions, choose File, Export Data, Export Data as ASCII, or save it as AIA");
-    }
     if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }
     Some("This file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV")
+}
+
+/// The injections in an archive that can hold a sequence, or null for a file that is one run.
+fn inside(b: &[u8]) -> Result<Value, String> {
+    if !b.starts_with(b"PK\x03\x04") {
+        return Ok(Value::Null);
+    }
+    let z = io::zip::Zip::read(b).map_err(|e| e.to_string())?;
+    Ok(match sequence(&z)? {
+        Some(list) => list.iter().enumerate().map(|(i, s)| json!({ "number": i + 1, "name": s.0, "empty": s.1 })).collect(),
+        None => Value::Null,
+    })
+}
+
+/// Name of every injection, and whether it holds no signal.
+fn sequence(z: &io::zip::Zip) -> Result<Option<Vec<(String, bool)>>, String> {
+    if io::chromeleon::is_archive(z) {
+        return io::chromeleon::injections(z).map(|l| Some(l.into_iter().map(|i| { let empty = i.empty(); (i.name, empty) }).collect())).map_err(|e| e.to_string());
+    }
+    let runs = io::openlab::runs(z);
+    Ok((!runs.is_empty()).then(|| runs.iter().map(|p| (p.base()[..p.base().len() - 3].to_string(), false)).collect()))
+}
+
+/// Reads one run out of a zip: the run itself, or the injection asked for.
+fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
+    let z = io::zip::Zip::read(b).map_err(|e| e.to_string())?;
+    if io::unicorn::is_result(&z) {
+        return io::unicorn::read_zip(&z).map(|r| (r, None)).map_err(|e| e.to_string());
+    }
+    let Some(list) = sequence(&z)? else { return io::openlab::read_dx(&z).map(|r| (r, None)).map_err(|e| e.to_string()) };
+    let full: Vec<usize> = (0..list.len()).filter(|i| !list[*i].1).collect();
+    let k = match which {
+        Value::Null if full.len() == 1 => Some(full[0]),
+        Value::String(s) => list.iter().position(|l| l.0 == *s).or_else(|| s.trim().parse::<usize>().ok()?.checked_sub(1)),
+        v => v.as_u64().and_then(|v| (v as usize).checked_sub(1)),
+    }.filter(|k| *k < list.len());
+    let Some(k) = k else {
+        let names: Vec<String> = full.iter().take(30).map(|i| format!("{} ({})", i + 1, list[*i].0)).collect();
+        let rest = full.len().saturating_sub(30);
+        return Err(format!("this file holds {} injections. Choose one by its number or name: {}{}", full.len(), names.join(", "), if rest > 0 { format!(" and {rest} more") } else { String::new() }));
+    };
+    if list[k].1 {
+        return Err(format!("injection {} ({}) holds no signal. It may never have run", k + 1, list[k].0));
+    }
+    if io::chromeleon::is_archive(&z) {
+        let all = io::chromeleon::injections(&z).map_err(|e| e.to_string())?;
+        return io::chromeleon::read(&z, &all[k]).map(|r| (r, Some(k + 1))).map_err(|e| e.to_string());
+    }
+    let run = io::openlab::runs(&z)[k].unpack(&mut (256 << 20)).map_err(|e| e.to_string())?;
+    io::zip::Zip::read(&run).and_then(|z| io::openlab::read_dx(&z)).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -141,12 +188,18 @@ impl Engine {
             "version" => Ok(json!({ "version": crate::VERSION })),
             "defaults" => Ok(json!(Method::default())),
             "open" => {
-                let id = self.open(params["name"].as_str().unwrap_or("file"), data, params["time_unit"].as_str())?;
+                let beside: Vec<String> = params.get("beside").filter(|v| !v.is_null()).map(|v| read(v.clone())).transpose()?.unwrap_or_default();
+                let id = self.open_one(params["name"].as_str().unwrap_or("file"), data, params["time_unit"].as_str(), &params["injection"])?;
+                let run = self.runs.get_mut(&id).ok_or("no such run")?;
+                let (files, note) = io::chemstation::unread(&beside);
+                run.beside = files;
+                run.notes.extend(note);
                 match params["join"].as_u64() {
                     Some(to) => self.join(to as u32, id),
                     None => Ok(json!(self.runs[&id])),
                 }
             }
+            "inside" => inside(data).map(|l| json!({ "injections": l })),
             "demo" => Ok(self.demo()),
             "close" => {
                 let id = params["id"].as_u64().map_or(u32::MAX, |i| i as u32);
@@ -200,6 +253,11 @@ impl Engine {
 
     /// Reads one file. `time_unit` settles minutes or seconds for a text file that does not say.
     pub fn open(&mut self, name: &str, b: &[u8], time_unit: Option<&str>) -> Result<u32, String> {
+        self.open_one(name, b, time_unit, &Value::Null)
+    }
+
+    /// The same, for a file that can hold a whole sequence. `injection` chooses by number or name.
+    fn open_one(&mut self, name: &str, b: &[u8], time_unit: Option<&str>, injection: &Value) -> Result<u32, String> {
         if let Some(u) = time_unit.filter(|u| io::table::per_minute(u).is_none()) {
             return Err(format!("{name}: a time unit is minutes or seconds, not \"{u}\""));
         }
@@ -215,19 +273,23 @@ impl Engine {
             // Clarity calls every run a control, so that word says nothing here.
             run.hints.role = io::table::role(&get("sample_type")).filter(|r| r != "check");
             run.signals = vec![f.signal];
-        } else if io::chemstation::version(b).is_some() || b.starts_with(b"PK\x03\x04") {
-            let zip = b.starts_with(b"PK");
-            let list = if zip { io::openlab::read_dx(b) } else { io::chemstation::read_ch(b).map(|f| vec![f]) }.map_err(|e| e.to_string())?;
-            run.format = if zip { "Agilent OpenLab" } else { "Agilent ChemStation" }.into();
-            let f = &list[0];
-            (run.sample, run.acquired, run.operator, run.method) = (f.sample.clone(), f.acquired.clone(), f.operator.clone(), f.method.clone());
-            run.signals = list.into_iter().map(|f| f.signal).collect();
+        } else if io::chemstation::version(b).is_some() {
+            let f = io::chemstation::read_ch(b).map_err(|e| e.to_string())?;
+            run.format = "Agilent ChemStation".into();
+            (run.sample, run.acquired, run.operator, run.method, run.signals) = (f.sample, f.acquired, f.operator, f.method, vec![f.signal]);
+        } else if b.starts_with(b"PK\x03\x04") {
+            let (read, chosen) = unzip(b, injection)?;
+            run.take(read);
+            run.injection = chosen;
+        } else if io::ole::Ole::is(b) {
+            run.take(io::shimadzu::read(b).map_err(|e| e.to_string())?);
         } else if let Some(what) = unreadable(b) {
             return Err(what.into());
         } else {
-            let t = io::table::read_table(b, time_unit).map_err(|e| e.to_string())?;
-            (run.notes, run.hints) = (t.notes, t.hints);
-            (run.format, run.sample, run.acquired, run.operator, run.method, run.signals) = (t.format.into(), t.sample, t.acquired, t.operator, t.method, t.signals);
+            run.take(io::table::read_table(b, time_unit).map_err(|e| e.to_string())?);
+        }
+        if run.injection.is_none() && !injection.is_null() {
+            return Err(format!("{name} holds one run, so there is no injection {injection} to choose"));
         }
         if run.sample.is_empty() {
             run.sample = name.rsplit_once('.').map_or(name, |n| n.0).into();
@@ -235,7 +297,7 @@ impl Engine {
         for s in &run.signals {
             let missing: f64 = s.gaps.iter().map(|g| g[1] - g[0]).sum();
             if let Some(g) = s.gaps.iter().max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))) {
-                let where_ = if s.gaps.len() == 1 { format!("from {:.3} to {:.3} min", g[0], g[1]) } else { format!("in {} places, {missing:.3} min together, the longest from {:.3} to {:.3} min", s.gaps.len(), g[0], g[1]) };
+                let where_ = if s.gaps.len() == 1 { format!("from {:.3} to {:.3} {}", g[0], g[1], s.along()) } else { format!("in {} places, {missing:.3} {} together, the longest from {:.3} to {:.3} {}", s.gaps.len(), s.along(), g[0], g[1], s.along()) };
                 run.notes.push(format!("{}: points are missing {where_}. A straight line stands in for them.", s.name));
             }
         }
@@ -321,6 +383,11 @@ impl Engine {
         Self::signal(self.runs.get(&id).ok_or("no such run")?, signal)
     }
 
+    /// What a signal of an open run is measured along, when that is not minutes.
+    pub fn axis(&self, id: u32, signal: &Value) -> Option<String> {
+        self.which(id, signal).ok().and_then(|i| self.runs[&id].signals[i].axis.clone())
+    }
+
     /// The signal a run asks for by number or by name. The first one when it does not say.
     fn signal(run: &Run, which: &Value) -> Result<usize, String> {
         let number = match which {
@@ -356,9 +423,15 @@ impl Engine {
         // Every run in a sequence is treated alike, so a width that is not set is measured once: the
         // middle one of the standards, or of all runs when there are none.
         let mut set = m.integration.clone();
+        // A method is about minutes or about millilitres. What a run says along the other one, its times
+        // and widths cannot be applied to.
+        let lead = rows.iter().find(|r| r.role == "standard").or(rows.first()).map(|r| &r.run.signals[r.signal]);
+        let axis = lead.and_then(|s| s.axis.clone());
+        let along = lead.map_or("min", |s| s.along()).to_string();
+        let same = |r: &Row| r.run.signals[r.signal].axis == axis;
         if set.peak_width_min.is_none() || set.widening.is_none() {
             let some = |only: bool| -> Vec<Widths> {
-                let traces: Vec<&Signal> = rows.iter().filter(|r| !only || r.role == "standard").map(|r| &r.run.signals[r.signal]).collect();
+                let traces: Vec<&Signal> = rows.iter().filter(|r| same(r) && (!only || r.role == "standard")).map(|r| &r.run.signals[r.signal]).collect();
                 side_by_side(&traces, |s| widths_for(s, &set))
             };
             let mut widths = some(true);
@@ -370,22 +443,25 @@ impl Engine {
                 (set.peak_width_min, set.widening) = (Some(w.narrowest), Some(w.widening));
             }
         }
-        let settings = serde_json::to_string(&set).map_err(|e| e.to_string())?;
+        let own = Settings { overlap: set.overlap, ..Settings::default() };
+        let settings = |s: &Settings| serde_json::to_string(s).map_err(|e| e.to_string());
+        let (ours, others) = (settings(&set)?, settings(&own)?);
         // The search is the slow part. A run searched before with the same settings is not searched again.
         let (mut memory, open) = (self.found.borrow_mut(), &self.runs);
-        let mut missing: Vec<(u32, usize)> = rows.iter().map(|r| (r.item.id, r.signal)).filter(|k| memory.get(k).is_none_or(|m| m.0 != settings)).collect();
+        let mut missing: Vec<(u32, usize, bool)> = rows.iter().map(|r| (r.item.id, r.signal, same(r))).filter(|k| memory.get(&(k.0, k.1)).is_none_or(|m| m.0 != *if k.2 { &ours } else { &others })).collect();
         missing.sort_unstable();
         missing.dedup();
-        for (key, found) in missing.iter().zip(side_by_side(&missing, |(id, s)| find(&open[id].signals[*s], &set))) {
-            memory.insert(*key, (settings.clone(), found));
+        for (key, found) in missing.iter().zip(side_by_side(&missing, |(id, s, same)| find(&open[id].signals[*s], if *same { &set } else { &own }))) {
+            memory.insert((key.0, key.1), (if key.2 { ours.clone() } else { others.clone() }, found));
         }
         for r in &mut rows {
             let sig = &r.run.signals[r.signal];
             let last = &memory[&(r.item.id, r.signal)];
-            let Found { peaks, notes, .. } = complete(sig, &set, last.1.clone(), &r.item.edits, m.void_min);
-            r.matches = identify(&m.compounds, &peaks, m.fixed_windows);
+            let same = sig.axis == axis;
+            let Found { peaks, notes, .. } = complete(sig, if same { &set } else { &own }, last.1.clone(), &r.item.edits, m.void_min.filter(|_| same));
+            r.matches = if same { identify(&m.compounds, &peaks, m.fixed_windows) } else { Matches { peaks: vec![None; m.compounds.len()], at: vec![0.0; m.compounds.len()], follows: false } };
             (r.peaks, r.notes) = (peaks, notes);
-            r.notes.extend(r.matches.moved(&m.compounds));
+            r.notes.extend(r.matches.moved(&m.compounds, &along));
         }
 
         let internal = m.calibration.internal.as_ref().and_then(|n| m.compounds.iter().position(|c| c.name == *n));
@@ -486,7 +562,7 @@ impl Engine {
                 let error = value.zip(given(r, c).filter(|a| *a > 0.0)).map(|(v, n)| (v / n - 1.0) * 100.0);
                 let mut flags = p.warnings.clone();
                 if let Some(o) = rival(c, &m.compounds, peaks, &r.matches) {
-                    flags.push(format!("A peak {:.0} times as large lies in the same time window, at {:.3} min. Check that this is the right one", o.area / p.area, o.retention_min));
+                    flags.push(format!("A peak {:.0} times as large lies in the same time window, at {:.3} {along}. Check that this is the right one", o.area / p.area, o.retention_min));
                 }
                 if let Some((w, u)) = p.width_half_min.zip(usual[c]).filter(|(w, u)| r.role != "standard" && *w > 1.3 * u) {
                     flags.push(format!("{:.0}% wider than in the standards. Another peak may be hidden under it", (w / u - 1.0) * 100.0));
@@ -548,13 +624,25 @@ impl Engine {
         // Responses at two wavelengths cannot share a calibration curve.
         let trace = |r: &Row| r.run.signals[r.signal].name.clone();
         let mut problems = vec![];
+        for r in rows.iter().filter(|r| r.run.signals[r.signal].axis != axis) {
+            failed += 1;
+            let theirs = r.run.signals[r.signal].along();
+            problems.push(json!({ "run": r.item.id, "problem": format!("measured in {theirs}, while the method counts in {along}. Its peaks were found with automatic settings, and no compounds were looked for") }));
+        }
         if let Some(first) = rows.iter().find(|r| r.role == "standard" && r.matches.peaks.iter().any(Option::is_some)).map(trace) {
-            for r in rows.iter().filter(|r| r.role != "blank" && trace(r) != first) {
+            for r in rows.iter().filter(|r| r.role != "blank" && r.run.signals[r.signal].axis == axis && trace(r) != first) {
                 failed += 1;
                 problems.push(json!({ "run": r.item.id, "problem": format!("measured on {}, while the first standard was measured on {first}", trace(r)) }));
             }
         }
-        Ok(json!({ "engine": crate::VERSION, "runs": runs, "curves": curves, "repeats": repeats, "problems": problems, "passed": passed, "failed": failed, "peak_width_min": set.peak_width_min, "widening": set.widening }))
+        Ok(json!({ "engine": crate::VERSION, "runs": runs, "curves": curves, "repeats": repeats, "problems": problems, "passed": passed, "failed": failed, "peak_width_min": set.peak_width_min, "widening": set.widening, "axis": axis }))
+    }
+}
+
+impl Run {
+    fn take(&mut self, r: io::Read) {
+        (self.format, self.sample, self.acquired, self.operator, self.method) = (r.format.into(), r.sample, r.acquired, r.operator, r.method);
+        (self.signals, self.marks, self.notes, self.hints) = (r.signals, r.marks, r.notes, r.hints);
     }
 }
 
@@ -590,7 +678,7 @@ fn area_above(s: &Signal, [a, b]: [[f64; 2]; 2]) -> Option<f64> {
     let mut times = vec![a[0]];
     times.extend((i..=j).map(|k| s.time(k)));
     times.push(b[0]);
-    Some(times.windows(2).map(|w| (w[1] - w[0]) * 60.0 * (height(w[0]) + height(w[1])) / 2.0).sum())
+    Some(times.windows(2).map(|w| (w[1] - w[0]) * s.area_factor() * (height(w[0]) + height(w[1])) / 2.0).sum())
 }
 
 /// The same work on every item, side by side where the machine has the hands for it. A browser has one.

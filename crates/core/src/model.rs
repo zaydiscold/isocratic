@@ -1,4 +1,5 @@
-//! Shared data types. Times are minutes, areas are signal units times seconds.
+//! Shared data types. Times are minutes and areas are signal units times seconds, unless a run is
+//! measured along something else, such as millilitres. Then `Signal::axis` says so.
 use serde::{Deserialize, Serialize};
 
 /// One evenly sampled detector trace.
@@ -45,6 +46,16 @@ impl Signal {
     pub fn time(&self, i: usize) -> f64 {
         self.start_min + i as f64 * self.step_min
     }
+
+    /// What the run is measured along, as it stands behind a number.
+    pub fn along(&self) -> &str {
+        self.axis.as_deref().unwrap_or("min")
+    }
+
+    /// What makes an area out of signal times step: seconds in a minute, and nothing for a volume.
+    pub fn area_factor(&self) -> f64 {
+        if self.axis.is_some() { 1.0 } else { 60.0 }
+    }
 }
 
 /// What the file itself says about the sample, for a method to start from.
@@ -57,6 +68,16 @@ pub struct Hints {
     pub dilution: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
+}
+
+/// Something the instrument did at one moment of the run, counted along the same axis as the signals.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub at: f64,
+    /// "injection" or "fraction".
+    pub kind: String,
+    /// The name of the fraction that starts here.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,9 +101,18 @@ pub struct Run {
     pub signals: Vec<Signal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spectra: Option<Spectra>,
+    /// Where the sample went in and where each fraction starts, when the file tells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
     /// Further files of the same injection, such as other wavelengths.
     #[serde(default)]
     pub also: Vec<Part>,
+    /// Which injection of an archive that holds a whole sequence, counted from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injection: Option<usize>,
+    /// Files in the same folder that hold something of this run no reader here shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
     /// What had to be assumed, filled in or left out to read the file, in plain words.
     #[serde(default)]
     pub notes: Vec<String>,
