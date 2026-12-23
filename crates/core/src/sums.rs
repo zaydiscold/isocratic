@@ -469,6 +469,11 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         values.push(row);
         claims.push(claimed);
         let mut out = json!({ "id": item.id, "file": r.run.file, "sample": r.name(), "role": r.role, "sha256": r.run.sha256, "noise": noise(&r.run.signals[r.signal].values), "notes": notes, "peaks": peaks, "amounts": amounts, "checks": checks });
+        // Which points were bridged, counted from 0, so that a picture need not make room for them.
+        let odd = strays(&r.run.signals[r.signal]);
+        if !odd.is_empty() {
+            out["strays"] = json!(odd);
+        }
         if !r.done.is_empty() {
             out["edits"] = json!(r.done);
         }

@@ -336,3 +336,32 @@ fn a_run_in_millilitres_is_never_told_about_minutes() {
     assert!(words.iter().any(|w| w.contains(" ml")), "{words:?}");
     assert!(!words.iter().any(|w| w.contains(" min ") || w.ends_with(" min")), "{words:?}");
 }
+
+#[test]
+fn one_absurd_point_changes_no_result() {
+    let bell = |c: f64, h: f64, t: f64| h * (-0.5 * ((t - c) / 0.05).powi(2)).exp();
+    let clean = run(10.0, 0.02, |t| bell(4.0, 100.0, t) + bell(6.0, 30.0, t));
+    let set = Settings::default();
+    let want = analyse(&clean, &set, &[], None);
+    assert_eq!(want.len(), 2);
+    // On quiet ground, below it, on top of a peak, on its side, at both ends.
+    for (at, value) in [(2250, 1e308), (2250, 1000.0), (2250, -1000.0), (1200, 1e6), (1190, 1e4), (0, 1e308), (2999, 1e9)] {
+        let mut sig = clean.clone();
+        sig.values[at] = value;
+        let found = complete(&sig, &set, find(&sig, &set), &[], None);
+        assert_eq!(found.peaks.len(), 2, "{value} at {at}: {:?}", found.peaks.iter().map(|p| p.retention_min).collect::<Vec<_>>());
+        for (p, q) in found.peaks.iter().zip(&want) {
+            assert!((p.area / q.area - 1.0).abs() < 1e-3 && (p.area_percent - q.area_percent).abs() < 0.1 && p.warnings == q.warnings, "{value} at {at}: {} and {} {:?}", p.area, q.area, p.warnings);
+        }
+        assert!(found.notes.iter().any(|n| n.contains("A single point at")), "{value} at {at}: {:?}", found.notes);
+        assert_eq!(sig.values[at], value, "the trace is left as it was read");
+    }
+}
+
+#[test]
+fn a_peak_of_two_points_is_no_stray() {
+    // Hardly two points wide at half height, and tall.
+    let sig = run(10.0, 0.02, |t| 500.0 * (-0.5 * ((t - 5.0) / 0.003).powi(2)).exp() + 100.0 * (-0.5 * ((t - 2.0) / 0.05).powi(2)).exp());
+    let found = find(&sig, &Settings::default());
+    assert!(!found.notes.iter().any(|n| n.contains("single point")), "{:?}", found.notes);
+}

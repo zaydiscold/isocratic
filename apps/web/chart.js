@@ -13,16 +13,16 @@ const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);
 function fullView() {
   if (S.mode !== 'One') {
     const list = compared(), from = (countsIn() === methodIn() ? S.method.integration.from_min : null) ?? -Infinity; let top = 1e-9;
-    for (const r of list) { const s = r.signal; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) if (s.values[i] - r.floor > top) top = s.values[i] - r.floor; }
+    for (const r of list) { const s = r.signal, odd = result(r)?.strays; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) if (s.values[i] - r.floor > top && !odd?.includes(i)) top = s.values[i] - r.floor; }
     return { x0: Math.min(...list.map((r) => r.signal.start_min)), x1: Math.max(...list.map((r) => endOf(r.signal))), y0: -top * 0.04, y1: top * 1.08 };
   }
   const s = now().signal;
   return { x0: s.start_min, x1: endOf(s), ...heightFor(s, s.start_min, endOf(s), result()) };
 }
-/** The lowest and highest level to show for a stretch of time. What is not integrated only counts when nothing else is there. */
+/** The lowest and highest level to show for a stretch of time. What is not integrated only counts when nothing else is there, and a stray point never does. */
 export function heightFor(s, x0, x1, res) {
   const I = countsIn() === methodIn() ? S.method.integration : {}; let lo = Infinity, hi = -Infinity;
-  const look = (a, b) => { for (let i = Math.max(0, Math.round((a - s.start_min) / s.step_min)); i < s.values.length && s.start_min + i * s.step_min <= b; i++) { if (s.values[i] < lo) lo = s.values[i]; if (s.values[i] > hi) hi = s.values[i]; } };
+  const look = (a, b) => { for (let i = Math.max(0, Math.round((a - s.start_min) / s.step_min)); i < s.values.length && s.start_min + i * s.step_min <= b; i++) { if (res?.strays?.includes(i)) continue; if (s.values[i] < lo) lo = s.values[i]; if (s.values[i] > hi) hi = s.values[i]; } };
   look(Math.max(x0, I.from_min ?? -Infinity), Math.min(x1, I.to_min ?? Infinity));
   if (!(hi > lo)) look(x0, x1);
   if (!(hi > lo)) { lo = Number.isFinite(lo) ? lo : 0; hi = lo + 1; }

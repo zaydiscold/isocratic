@@ -161,6 +161,36 @@ fn window(sig: &Signal, set: &Settings) -> Option<Signal> {
     Some(Signal { start_min: sig.time(a), values: part.to_vec(), name: String::new(), units: sig.units.clone(), step_min: sig.step_min, axis: sig.axis.clone(), ..Signal::default() })
 }
 
+/// Points no detector can have seen: a single one far off, while those on both sides of it agree with
+/// each other. The narrowest peak there is still moves its neighbours. With more than a few of them
+/// this is how the trace is made, and nothing is taken for a slip.
+pub fn strays(sig: &Signal) -> Vec<usize> {
+    let y = &sig.values;
+    let near = |i: usize| (i.saturating_sub(2)..(i + 3).min(y.len())).filter(move |j| *j != i).map(|j| y[j]);
+    let off = |i: usize| {
+        let (low, high) = near(i).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let by = (y[i] - high).max(low - y[i]);
+        (by > 10.0 * (high - low)).then_some(by)
+    };
+    let odd: Vec<(usize, f64)> = (0..y.len()).filter(|_| y.len() > 20).filter_map(|i| Some((i, off(i)?))).collect();
+    if odd.is_empty() {
+        return vec![];
+    }
+    let usual = noise(y);
+    let odd: Vec<usize> = odd.into_iter().filter(|(_, by)| *by > 50.0 * usual).map(|(i, _)| i).collect();
+    if odd.len() > 3 { vec![] } else { odd }
+}
+
+/// The trace with its stray points bridged. The one that was read stays as it is.
+fn bridged(sig: &Signal, strays: &[usize]) -> Signal {
+    let mut out = sig.clone();
+    for &i in strays {
+        let sides: Vec<f64> = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| sig.values.get(j).copied()).collect();
+        out.values[i] = sides.iter().sum::<f64>() / sides.len() as f64;
+    }
+    out
+}
+
 /// The peak widths these settings lead to in this trace.
 pub fn widths_for(sig: &Signal, set: &Settings) -> Widths {
     let set_by_hand = Widths { narrowest: set.peak_width_min.unwrap_or(plain_width(sig)), widening: set.widening.unwrap_or(0.0) };
@@ -215,6 +245,19 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
 /// The part that depends only on the trace and the settings.
 pub fn find(sig: &Signal, set: &Settings) -> Found {
     let along = sig.along();
+    let odd = strays(sig);
+    if !odd.is_empty() {
+        let mut found = find_in(&bridged(sig, &odd), set);
+        for i in odd {
+            found.notes.push(format!("A single point at {:.3} {along} reads {}, far from the points on both sides of it. No peak is that narrow, so it was bridged", sig.time(i), if sig.values[i].abs() < 1e6 { short(sig.values[i]) } else { format!("{:.0e}", sig.values[i]) }));
+        }
+        return found;
+    }
+    find_in(sig, set)
+}
+
+fn find_in(sig: &Signal, set: &Settings) -> Found {
+    let along = sig.along();
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
     let Some(part) = window(sig, set) else { return Found::default() };
     let w = widths_for(sig, set);
@@ -256,6 +299,9 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
 
 /// The quick part: hand edits, then everything that depends on neighbours.
 pub fn complete(sig: &Signal, set: &Settings, mut found: Found, edits: &[Edit], void_min: Option<f64>) -> Found {
+    let odd = strays(sig);
+    let whole = (!odd.is_empty()).then(|| bridged(sig, &odd));
+    let sig = whole.as_ref().unwrap_or(sig);
     let w = Widths { narrowest: found.peak_width_min, widening: found.widening };
     let own = if edits.is_empty() { vec![] } else { found.peaks.clone() };
     for (i, e) in edits.iter().enumerate() {
