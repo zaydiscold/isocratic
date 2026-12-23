@@ -401,3 +401,13 @@ fn a_very_sharp_peak_is_not_a_stray_reading() {
         at(&f, 4.0);
     }
 }
+
+#[test]
+fn a_stray_reading_is_named_in_full_and_only_inside_the_chosen_window() {
+    let mut sig = run(8.0, 0.2, |t| bell(t, 4.0, 1000.0, 0.05));
+    sig.values[600] = -1598976.0;
+    let notes = |from, to| find(&sig, &Settings { from_min: from, to_min: to, ..Settings::default() }).notes;
+    let says = |n: Vec<String>| n.iter().any(|n| n.starts_with("One reading at 2.000 min is -1598976,"));
+    assert!(says(notes(None, None)) && says(notes(Some(1.0), Some(6.0))));
+    assert!(notes(Some(3.0), Some(6.0)).is_empty());
+}
