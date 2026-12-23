@@ -85,8 +85,8 @@ A project that fails is still opened, with a warning, and the problem goes into 
 |---|---|---|
 | AIA/ANDI `.cdf` (ASTM E1947) [6] | Trace, sample details, stored peak table | netCDF classic and 64-bit offset. Times in seconds or minutes, as the file states |
 | Agilent `.ch` | One detector signal per file, layouts 30, 81, 130, 179 and 181 | ChemStation, OpenLab and MassHunter GC. Signals of one injection join into one run |
-| Agilent ChemStation `.D` | Every `.ch` inside, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra (`.uv`) are not read |
-| Agilent OpenLab `.dx` | Every detector trace inside | Spectra are not read |
+| Agilent ChemStation `.D` | Every `.ch` inside and the spectra in `.uv`, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra: see [spectra.md](spectra.md) |
+| Agilent OpenLab `.dx` | Every detector trace inside, and the spectra | See [spectra.md](spectra.md) |
 | LabSolutions, Chromeleon and Empower text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
 | CSV and text | Time, then one or more signals | Commas, semicolons or tabs. A file that does not say whether its times are minutes or seconds gets a note |
 

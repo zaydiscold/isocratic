@@ -220,7 +220,7 @@ impl Engine {
             // Clarity calls every run a control, so that word says nothing here.
             run.hints.role = io::table::role(&get("sample_type")).filter(|r| r != "check");
             run.signals = vec![f.signal];
-        } else if let Some(f) = io::agilent_uv::spectra_in(b).map_err(|e| e.to_string())? {
+        } else if let Some(f) = io::agilent_uv::spectra_in(b, &mut run.notes).map_err(|e| e.to_string())? {
             (run.format, run.sample, run.acquired, run.operator, run.method) = (f.format.into(), f.sample, f.acquired, f.operator, f.method);
             (run.signals, run.spectra) = (f.signals, Some(f.spectra));
         } else if io::chemstation::version(b).is_some() || b.starts_with(b"PK\x03\x04") {

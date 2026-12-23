@@ -35,6 +35,7 @@ args = ["mcp"]
 | `read_run` | What a file holds. Start here with an unknown file |
 | `find_peaks` | Find and measure the peaks in one run |
 | `read_trace` | The trace itself, thinned to as many points as asked |
+| `read_spectra` | Diode array spectra: whether each peak keeps one spectrum, the spectrum at a time, the peaks at a wavelength. See [spectra.md](spectra.md) |
 | `process_sequence` | A whole sequence: peaks, calibration, amounts, repeats, checks |
 | `save_project` | The same, kept as one sealed file for a person to open, check and correct in the app |
 | `compare_with_instrument` | Our peaks beside the instrument software's |

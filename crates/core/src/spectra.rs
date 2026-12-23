@@ -258,15 +258,15 @@ struct Frame {
     level: bool,
 }
 
-/// Where each cell of a side takes its values from: a stretch of samples when several fall into it,
-/// or a place between two when they are further apart.
+/// Where each cell of a side takes its values from: the samples that fall into it, or a place between
+/// two when none does.
 fn cells(n: usize, from: f64, to: f64, count: usize, place: impl Fn(f64) -> f64) -> Vec<(usize, usize, f32)> {
     let last = (n - 1) as f64;
     (0..count).map(|k| {
         let edge = |k: f64| place(from + (to - from) * k / count as f64);
         let (a, b, mid) = (edge(k as f64).clamp(-0.5, last + 0.5), edge(k as f64 + 1.0).clamp(-0.5, last + 0.5), edge(k as f64 + 0.5).clamp(0.0, last));
         let (i, j) = (a.ceil().max(0.0), (b.ceil() - 1.0).min(last));
-        if b - a >= 1.0 && j >= i { (i as usize, j as usize, -1.0) } else { ((mid.floor()).min(last - 1.0) as usize, mid.floor() as usize + 1, mid.fract() as f32) }
+        if j >= i { (i as usize, j as usize, -1.0) } else { ((mid.floor()).min(last - 1.0) as usize, mid.floor() as usize + 1, mid.fract() as f32) }
     }).map(|(i, j, f)| if f < 0.0 { (i, j, f) } else { (i, (i + 1).min(n - 1), if j > n - 1 { 1.0 } else { f }) }).collect()
 }
 
@@ -369,13 +369,17 @@ fn spectrum(s: &Spectra, blank: Option<&Run>, p: &Value) -> Result<Value, String
         away = Some(away.map_or(line.clone(), |a| format!("{a}, then {line}")));
     }
     let best = v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |x| x.0);
-    // The wavelengths it absorbs most at, leaving out ripples.
+    let tops = tops(s, &v);
+    Ok(json!({ "at_min": some.at[0], "tops_nm": tops, "units": s.units, "start_nm": s.start_nm, "step_nm": s.step_nm, "highest": round(v[best] as f64), "highest_nm": s.nm(best), "taken_away": away, "values": rounded(v) }))
+}
+
+/// The wavelengths a spectrum has its tops at, leaving out ripples.
+fn tops(s: &Spectra, v: &[f32]) -> Vec<f64> {
     let y: Vec<f64> = v.iter().map(|x| *x as f64).collect();
     let (left, mut right) = (lowest_before(y.iter()), lowest_before(y.iter().rev()));
     right.reverse();
-    let swing = y[best] - y.iter().cloned().fold(f64::MAX, f64::min);
-    let tops: Vec<f64> = (1..y.len() - 1).filter(|j| y[*j] > y[j - 1] && y[*j] >= y[j + 1] && y[*j] - left[*j].max(right[*j]) > 0.03 * swing).map(|j| s.nm(j)).collect();
-    Ok(json!({ "at_min": some.at[0], "tops_nm": tops, "units": s.units, "start_nm": s.start_nm, "step_nm": s.step_nm, "highest": round(v[best] as f64), "highest_nm": s.nm(best), "taken_away": away, "values": rounded(v) }))
+    let (lo, hi) = y.iter().fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+    (1..y.len().saturating_sub(1)).filter(|&j| y[j] > y[j - 1] && y[j] >= y[j + 1] && y[j] - left[j].max(right[j]) > 0.03 * (hi - lo)).map(|j| s.nm(j)).collect()
 }
 
 // Evenness --------------------------------------------------------------
@@ -596,7 +600,7 @@ impl View<'_> {
         let mut out = json!({
             "peak": h.asked, "at_min": round(self.s.time(h.top)), "start_min": round(self.s.time(h.a)), "end_min": round(self.s.time(h.b)), "word": word, "why": why,
             "mismatch_percent": round(foreign), "noise_percent": still.map(round), "times_noise": times.map(round), "spectra": count,
-            "highest": round(spectra[1].0[best] as f64), "highest_nm": self.s.nm(best), "differs_at_min": found.then(|| round(worst_min)), "differs_nm": found.then_some(worst_nm),
+            "highest": round(spectra[1].0[best] as f64), "highest_nm": self.s.nm(best), "tops_nm": tops(self.s, &spectra[1].0), "differs_at_min": found.then(|| round(worst_min)), "differs_nm": found.then_some(worst_nm),
             "front_degrees": judged(&spectra[0]), "tail_degrees": judged(&spectra[2]), "background_min": [round(self.s.time(h.base[0])), round(self.s.time(h.base[1]))], "touches": touches,
         });
         let drawing = json!({ "centres": centres, "front": { "at_min": self.s.time(first), "values": rounded(spectra[0].0.iter().copied()) }, "top": { "at_min": self.s.time(h.top), "values": rounded(spectra[1].0.iter().copied()) }, "tail": { "at_min": self.s.time(last), "values": rounded(spectra[2].0.iter().copied()) } });
@@ -687,7 +691,12 @@ fn evenness(s: &Spectra, blank: Option<&Run>, p: &Value) -> Result<Value, String
         hills.push(Hill { a, top: s.row_at(p.retention_min).clamp(a, b), b, base: [a, b], asked: Some(k) });
     }
     hills.sort_by_key(|h| (h.a, h.top));
-    share(&mut hills, |p, q| q.a > p.b);
+    // Two that only meet where the trace is back at the bottom each keep their own baseline.
+    let ridge = v.ridge();
+    share(&mut hills, |p, q| {
+        let above = |i: usize| ridge[i] - ridge[p.a] - (ridge[q.b] - ridge[p.a]) * (i - p.a) as f64 / (q.b - p.a).max(1) as f64;
+        q.a > p.b || above(q.a) < 0.05 * above(p.top).min(above(q.top))
+    });
     let extra: Vec<Hill> = seen.iter().filter(|h| !hills.iter().any(|m| (m.a..=m.b).contains(&h.top))).copied().collect();
     let everything: Vec<Hill> = hills.iter().chain(&seen).copied().collect();
     let noise = v.noise(&everything);

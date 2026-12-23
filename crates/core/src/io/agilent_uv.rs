@@ -15,16 +15,26 @@ pub struct UvFile {
     pub signals: Vec<Signal>,
 }
 
-/// What a file holds, when there are spectra in it.
-pub fn spectra_in(b: &[u8]) -> Result<Option<UvFile>, ReadError> {
+/// What a file holds, when there are spectra in it. Traces beside damaged spectra are still worth
+/// having: then a note says what is missing, and the traces are left to their own reader.
+pub fn spectra_in(b: &[u8], notes: &mut Vec<String>) -> Result<Option<UvFile>, ReadError> {
     if version(b).is_some() {
         return read_uv(b, 1.0).map(Some);
     }
     if !b.starts_with(b"PK\x03\x04") {
         return Ok(None);
     }
-    let Some(mut f) = read_dx(b)? else { return Ok(None) };
-    f.signals = match super::openlab::read_dx(b) {
+    let traces = super::openlab::read_dx(b);
+    let mut f = match (read_dx(b), &traces) {
+        (Ok(Some(f)), _) => f,
+        (Ok(None), _) => return Ok(None),
+        (Err(e), Ok(_)) => {
+            notes.push(format!("The spectra in this file could not be read: {e}"));
+            return Ok(None);
+        }
+        (Err(e), Err(_)) => return Err(e),
+    };
+    f.signals = match traces {
         Err(ReadError::NotThisFormat(_)) => vec![],
         list => list?.into_iter().map(|c| c.signal).collect(),
     };

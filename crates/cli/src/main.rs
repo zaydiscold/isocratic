@@ -24,7 +24,7 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
   isocratic help project            A project.json to start from
 
-A file is AIA/ANDI .cdf, Agilent .ch, .dx or a .D folder, or text from LabSolutions, Chromeleon,
+A file is AIA/ANDI .cdf, Agilent .ch, .uv, .dx or a .D folder, or text from LabSolutions, Chromeleon,
 Empower or a spreadsheet.
 
 Options for peaks and compare. Whatever you leave out is measured from the run itself:
@@ -76,6 +76,8 @@ Also possible, all optional:
                        signal: number or name of the detector signal
                        time_unit: minutes or seconds, for text that does not say
                        skip: compounds to leave out of the curve
+                       bands: [{ nm: 280, width: 4 }] adds traces out of its spectra, as signals
+                       named 280 nm, 4 nm wide
                        edits: { kind: set, start_min, end_min }, { kind: split, at_min }
                        or { kind: remove, start_min, end_min }
 ";

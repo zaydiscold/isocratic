@@ -45,7 +45,7 @@ type Bands = &'static [(f64, f64, f64)];
 const COLOUR: [Bands; 4] = [
     &[(204.0, 11.0, 1.7), (229.0, 9.0, 0.35), (272.0, 13.0, 1.0)],
     &[(203.0, 11.0, 1.9), (271.0, 13.5, 1.0)],
-    &[(203.0, 12.0, 9.0), (228.0, 10.0, 2.6), (279.0, 9.5, 1.0)],
+    &[(203.0, 12.0, 4.5), (228.0, 10.0, 1.6), (279.0, 9.5, 1.0)],
     &[(205.0, 12.0, 2.3), (228.0, 9.0, 0.45), (273.0, 14.0, 1.0)],
 ];
 /// The early polar material and the small unknowns, in the order of their times.
@@ -138,10 +138,10 @@ impl DemoRun {
         parts.push((None, (0..n).map(|i| 1.8 + slope * i as f64 * step).collect()));
         Signal { name: "DAD 273 nm".into(), units: "mAU".into(), start_min: 0.0, step_min: step, values: v, ..Signal::default() }
     }
-    /// Every second point of the trace, from 200 to 450 nm.
+    /// Every second point of the trace, from 210 to 450 nm.
     fn spectra(&self, parts: &[(Option<Bands>, Vec<f64>)]) -> Spectra {
-        let (times, wavelengths, step) = (1500, 126, 0.008);
-        let nm = |j: usize| 200.0 + 2.0 * j as f64;
+        let (times, wavelengths, step) = (1500, 121, 0.008);
+        let nm = |j: usize| 210.0 + 2.0 * j as f64;
         let mut sum = vec![0f64; times * wavelengths];
         let mut put = |line: &dyn Fn(usize) -> f64, colour: &dyn Fn(f64) -> f64| {
             let colour: Vec<f64> = (0..wavelengths).map(|j| colour(nm(j))).collect();
@@ -170,6 +170,6 @@ impl DemoRun {
             r.uniform();
         });
         let values = sum.into_iter().map(|v| (v + 0.05 * (r.uniform() + r.uniform() + r.uniform() + r.uniform() - 2.0) * 1.732) as f32).collect();
-        Spectra { units: "mAU".into(), start_min: 0.0, step_min: step, times, start_nm: 200.0, step_nm: 2.0, wavelengths, values, ..Spectra::default() }
+        Spectra { units: "mAU".into(), start_min: 0.0, step_min: step, times, start_nm: 210.0, step_nm: 2.0, wavelengths, values, ..Spectra::default() }
     }
 }

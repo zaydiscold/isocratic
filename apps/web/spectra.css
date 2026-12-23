@@ -1,0 +1,30 @@
+.nm { width: 62px !important; flex: none; text-align: right; }
+.main[data-page="Spectra"] .bar { padding-left: 12px; padding-right: 12px; flex-wrap: nowrap; }
+.bar label { white-space: nowrap; }
+.stage { position: relative; flex: 1 1 auto; min-height: 380px; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
+.stage .corner { top: auto; bottom: 4px; }
+/* The handle on the wavelength line. Its touch area is larger than what is seen. */
+.grip { position: absolute; transform: translate(-50%, -50%); min-width: 40px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--focus); color: var(--card); font: 600 11px/20px var(--font); text-align: center; font-variant-numeric: tabular-nums; cursor: ns-resize; touch-action: none; user-select: none; }
+.grip::before { content: ""; position: absolute; inset: -12px -10px; }
+.peaks { display: flex; gap: 2px; flex: none; padding: 8px 10px; border-top: 1px solid var(--line); overflow-x: auto; }
+.peaks button { flex: 1 0 84px; min-width: 0; max-width: 150px; display: grid; gap: 1px; padding: 7px 8px 6px; border-radius: 7px; border: 1px solid transparent; text-align: left; white-space: nowrap; }
+.peaks button:hover { background: var(--wash); }
+.peaks button[aria-pressed="true"] { background: var(--focus-wash); border-color: var(--focus); }
+.peaks i { height: 10px; border-radius: 2px; margin-bottom: 4px; }
+.peaks b { font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.peaks span { font-size: 11.5px; font-weight: 600; }
+.peaks .good, .peaks .dim { font-weight: 400; color: var(--soft); } .peaks .bad { color: var(--bad); }
+.verdict { font-size: 19px; font-weight: 620; letter-spacing: -.02em; line-height: 1.2; margin: 3px 0 8px; text-wrap: balance; }
+.mark { display: inline-block; padding: 1px 9px; border-radius: 10px; font-weight: 600; font-size: 12px; background: var(--wash); }
+.mark.good { background: var(--good-wash); color: var(--good); } .mark.care { background: var(--warn-wash); color: var(--warn); } .mark.bad { background: var(--bad-wash); color: var(--bad); }
+.scale { display: block; width: 100%; height: 50px; margin: 12px 0 8px; }
+.proof { display: block; width: 100%; height: 170px; margin-top: 10px; }
+@media (max-width: 1240px) { .main[data-page="Spectra"] .bar { flex-wrap: wrap; } }
+@media (max-width: 720px) {
+  .stage { flex: none; height: 640px; } .stage .corner { bottom: 141px; }
+  #app:has(.main[data-page="Spectra"]) .side { display: flex; }
+  .main[data-page="Spectra"] .bar { flex-wrap: wrap; } .peaks button { flex: 0 0 104px; }
+}
+.pair { display: inline-flex; align-items: center; gap: 6px; }
+.info .note + .facts { margin-top: 10px; }
