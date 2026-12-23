@@ -9,6 +9,11 @@ use std::{fs, io::{BufRead, BufReader, Read, Write}, os::unix::{fs::PermissionsE
 mod door;
 use door::Live;
 
+/// A program started at the very moment another test opens a socket inherits it on a Mac, and then
+/// that socket still answers after it was closed. So the two take turns.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+fn turn() -> std::sync::MutexGuard<'static, ()> { ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()) }
+
 /// Mac socket paths may hold only about 100 letters, so this stays short.
 fn place(name: &str) -> PathBuf {
     let p = PathBuf::from(format!("/tmp/iso-{name}-{}", std::process::id()));
@@ -28,7 +33,7 @@ fn say(s: &mut UnixStream, line: &[u8]) -> Value {
 }
 /// Calls one tool of `isocratic mcp` with the door in this folder.
 fn tool(p: &PathBuf, name: &str, args: Value) -> Value {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").env("ISOCRATIC_LIVE", p).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut c = { let _turn = turn(); Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").env("ISOCRATIC_LIVE", p).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap() };
     let mut to = c.stdin.take().unwrap();
     writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-11-25", "clientInfo": { "name": "tester", "version": "3" } } })).unwrap();
     writeln!(to, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
@@ -43,7 +48,7 @@ fn only_this_person_can_reach_it_and_only_while_it_is_open() {
     fs::create_dir(&p).unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
     // What a crash left behind is cleared away. Files of others stay.
-    drop(std::os::unix::net::UnixListener::bind(p.join("1.sock")).unwrap());
+    { let _turn = turn(); drop(std::os::unix::net::UnixListener::bind(p.join("1.sock")).unwrap()) }
     fs::write(p.join("notes.txt"), "x").unwrap();
     let live = echo(&p);
     let mode = |f: &PathBuf| fs::metadata(f).unwrap().permissions().mode() & 0o777;
@@ -138,7 +143,7 @@ fn the_agent_server_speaks_to_the_window() {
 
 #[test]
 fn no_tool_can_accept() {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut c = { let _turn = turn(); Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap() };
     writeln!(c.stdin.take().unwrap(), "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
     let r: Value = serde_json::from_slice(&c.wait_with_output().unwrap().stdout).unwrap();
     for t in r["result"]["tools"].as_array().unwrap().iter().filter(|t| t["name"].as_str().unwrap().starts_with("app_")) {

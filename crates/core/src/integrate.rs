@@ -262,7 +262,7 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
         // One outside the chosen window has no part in the result.
         let (from, to) = (set.from_min.map_or(0, |t| index(sig, t)), set.to_min.map_or(sig.values.len() - 1, |t| index(sig, t)));
         for i in odd.into_iter().filter(|i| (from..=to).contains(i)) {
-            found.notes.push(format!("One reading at {:.3} {along} is {}, far from the ones beside it. No peak is that narrow, so the line between its neighbours was used instead", sig.time(i), if sig.values[i].abs() < 1e9 { short(sig.values[i]) } else { format!("{:.1e}", sig.values[i]) }));
+            found.notes.push(format!("One reading at {:.3} {along} is {}, far from the ones beside it. No peak is that narrow, so the line between its neighbours was used instead", sig.time(i), if sig.values[i].abs() < 1e9 { short(sig.values[i]) } else { format!("{:e}", sig.values[i]) }));
         }
         return found;
     }
