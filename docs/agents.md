@@ -37,11 +37,12 @@ args = ["mcp"]
 | `read_trace` | The trace itself, thinned to as many points as asked |
 | `process_sequence` | A whole sequence: peaks, calibration, amounts, repeats, checks |
 | `save_project` | The same, kept as one sealed file for a person to open, check and correct in the app |
+| `export_file` | One run or a sequence for other programs: `.xlsx` with formulas, `.csv`, or AIA `.cdf` ([more](export.md)) |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
 | `run_demo` | The built-in sequence, to learn the shape of the output |
 
-Only `save_project` writes anything, and it never replaces a file.
+Only `save_project` and `export_file` write anything, and neither ever replaces a file.
 
 ## A sequence in one call
 
@@ -80,8 +81,10 @@ Say in `prepared_by` that an agent made it. The app shows the name as it was giv
 - Check `note` on each amount: it marks results outside the calibrated range or below the detection limit.
 - Read `notes` on each run. One that says the time windows moved along means that the run came early or late. Set `"fixed_windows": true` in the method to forbid it.
 - Look at `problems`. It names runs measured on another detector signal than the standards. Their amounts mean nothing.
-- With an internal standard, give its amount in **every** run, samples too.
-- Count the compounds you got back. A compound that was found in no standard fails no check.
+- Read `verdict` on each sample: `usable`, `look` or `not usable`, with the reasons. `usable` only means that nothing spoke against it ([how it is decided](sums.md)).
+- With an internal standard, give its amount in **every** run, samples too, or in none when it is always the same.
+- `untested` names what could not be tested. That is not a pass.
+- A name in `amounts` or `skip` that is no compound of the method is refused.
 - `noise_widths` below 5 makes signal to noise a rough guide.
 - A text file may not say whether its times are minutes or seconds. `read_run` then has a note. Settle it with `time_unit`.
 - `verify_project` needs a saved `.isocratic` file. A project you wrote yourself, like the example above, has no audit trail, so there is nothing to vouch for it.

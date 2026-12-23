@@ -250,11 +250,11 @@ function amounts() {
   const C = S.method.compounds; if (!C.length) return noCompounds('Amounts');
   const best = C.map((_, c) => Math.max(1e-300, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
   const said = judged();
-  return [el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`), ...(said ? [['Verdict', 'l', 'What the standards and checks of this sequence say about each sample']] : [])]),
-    el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role]), result(r).amounts.map((a, c) => {
+  return [el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
+    el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role], said && result(r).verdict && el('div', { className: 'tiny', title: 'What the standards, checks and blanks of this sequence say about it' }, verdictText(result(r).verdict))), result(r).amounts.map((a, c) => {
       const notes = [a.note !== 'not found' && a.note !== 'internal standard' && a.note, a.manual && 'set by hand'].filter(Boolean);
       return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : short(a.amount), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
-    }), said && el('td', { className: 'l' }, verdictText(result(r).verdict)))))), reasons()];
+    }))))), reasons()];
 }
 function repeats() {
   const of = (g) => S.runs.filter((r) => g.runs.includes(r.id)), max = S.method.limits.max_rsd_percent;

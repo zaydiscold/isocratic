@@ -124,7 +124,7 @@ check('amounts come from file names, more files join, and undo takes them out', 
   await page.locator('.table tbody tr').first().click(); await press(page, 'Name this peak'); await page.keyboard.type('Rutin'); await page.keyboard.press('Enter');
   await open(page, [trace('tablet 200 mg.csv', [[3, 70], [6, 1]])]); await page.locator('.run').nth(3).waitFor();
   const [, kind, found] = await amounts(page, 'tablet');
-  assert.equal(kind, 'Sample'); assert.ok(Math.abs(found - 7) < 0.02, found);
+  assert.match(kind, /^Sample/); assert.ok(Math.abs(found - 7) < 0.02, found);
   await open(page, [files[0]]); await page.getByText(/already open/).waitFor();
   assert.equal(await page.locator('.run').count(), 4);
   await undo(page); assert.equal(await page.locator('.run').count(), 3);
