@@ -8,7 +8,7 @@ Everything below is measured from the run itself. A setting is only needed to ov
 
 1. **Peak width.** The run is searched once with a guess, the widths of the clear peaks are measured, and the search repeats with a width just under the narrow ones until it stops changing. Under a constant solvent peaks widen with time. When time explains most of the difference in width, the run is searched in stretches, each with a window twice as wide as the one before.
 2. **Smoothing.** The trace is smoothed with a quadratic Savitzky-Golay filter [1] as wide as the narrowest peak. The filter also gives the slope at every point.
-3. **Noise and wander.** Noise is estimated from second differences, which drift and peaks hardly affect. Slow wander is measured over the length of a peak. Both use only the calm parts of the trace, and what is calm depends on where the peaks are. So the engine starts strict, sets the tallest peaks aside, measures again, and goes on until nothing new turns up.
+3. **Noise and wander.** Noise is estimated from second differences, which drift and peaks hardly affect. Slow wander is measured over the length of a peak. Both use only the calm parts of the trace, and what is calm depends on where the peaks are. So the engine starts strict, sets the tallest peaks aside, measures again, and goes on until nothing new turns up. It stops earlier when what is left are many small bumps, a tiny share of the tall peaks, that cover a quarter of the run: looking closer would only turn the baseline into peaks. A trace in whole numbers is taken to be at least as noisy as its rounding.
 4. **Course of the baseline.** A smooth curve through the middle level of the calm stretches, as stiff as the trace allows. The first guess at it removes everything as narrow as a peak (a morphological opening). Near both ends of the run, where the opening would mistake a steady climb for a peak, it follows the usual slope there, the median of the slopes between all pairs of points [8].
 5. **Peaks.** With that course taken out, a peak starts where the slope stays above a threshold and ends where it settles. The threshold is four times the noise of the slope, or three times what the calm parts show, whichever is larger. A peak has to stand clear of the noise (ten standard deviations) and of the wander.
 6. **A peak goes up and comes down again.** Where the baseline itself moves under a candidate, its sides must be steeper than the ground at both feet, one upwards and one downwards. That is what keeps solvent steps from being reported as peaks.
@@ -31,7 +31,9 @@ Each peak in a merged group becomes an exponentially modified Gaussian [2], a Ga
 - **Automatic**, the default: a group is fitted when a valley is higher than 15% of a peak beside it, or when a side shows a shoulder. Deeper valleys are cut.
 - **Always cut** and **always fit** overrule that.
 
-A fit is used only when what it leaves unexplained is below 1.3 times the noise, or below 3% of the smallest peak's height, and when no curve is over three times as wide as another. Otherwise the group is cut, with a warning. A shoulder gets its own peak only when an extra curve there halves what is left unexplained.
+A fit is used only when what it leaves unexplained is below 1.3 times the noise, or below 3% of the smallest peak's height, and when no curve is over three times as wide as another. Otherwise the group is cut, with a warning. When the curves miss the trace by more than 1% of the smallest peak, the peaks say so.
+
+**Hidden peaks.** The logarithm of a single peak, tailing or not, only ever bends downwards. Between two peaks it bends upwards. So a side that bends upwards by more than the noise and the baseline can explain is marked as a shoulder. It gets a peak of its own when an extra curve there halves what is left unexplained and is about as wide as the main peak (at most 1.4 times wider or narrower). A much wider curve describes a slow tail. Then the shoulder is only named in a warning, with its height.
 
 ## Which peak is which (`identify.rs`)
 
@@ -43,7 +45,7 @@ A peak that is much larger than the chosen one in the same window, or a chosen p
 
 ## Warnings
 
-A warning means that the number beside it may be wrong for a reason the engine can see: a cut at a shallow valley, a fit that failed, a shoulder, a baseline that bends or starts in a dip, a flat top from a saturated detector, too few points, missing points, a peak cut off by the end of the run, or one more than twelve times as wide as its neighbours. A run gets a note when it ends on a rising trace or has no quiet stretch. No warning does not mean no error: see the weak spots in [accuracy.md](accuracy.md).
+A warning means that the number beside it may be wrong for a reason the engine can see: a cut at a shallow valley, a fit that failed, a shoulder, a baseline that bends or starts in a dip, a flat top from a saturated detector, too few points, missing points, a peak cut off by the end of the run, or one more than twelve times as wide as its neighbours. A run gets a note when it ends on a rising trace has no quiet stretch, stands high above its baseline where no peak was found, or was rounded too coarsely for its smallest peaks. No warning does not mean no error: see the weak spots in [accuracy.md](accuracy.md).
 
 ## What we tried and dropped
 

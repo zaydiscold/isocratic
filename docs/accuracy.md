@@ -20,14 +20,14 @@ The engine was developed on runs with other numbers. In runs 1,000,000 to 1,000,
 | Separate peaks, drifting baseline | 30 to 100 | 927 | 100.0% | 0.46% | 2.05% | -0.02% |
 | Separate peaks, drifting baseline | 100 to 1000 | 1,734 | 100.0% | 0.09% | 0.48% | -0.01% |
 | Separate peaks, drifting baseline | over 1000 | 2,215 | 100.0% | 0.01% | 0.05% | 0.00% |
-| Partly merged, resolution 1.5 to 3 | 10 to 30 | 328 | 97.0% | 1.97% | 10.63% | -0.49% |
-| Partly merged, resolution 1.5 to 3 | 30 to 100 | 399 | 99.2% | 0.69% | 3.72% | -0.28% |
-| Partly merged, resolution 1.5 to 3 | 100 to 1000 | 858 | 100.0% | 0.19% | 2.04% | -0.03% |
-| Partly merged, resolution 1.5 to 3 | over 1000 | 1,089 | 100.0% | 0.02% | 0.67% | 0.00% |
-| Merged, resolution under 1.5 | 10 to 30 | 451 | 77.8% | 1.60% | 10.36% | -0.54% |
-| Merged, resolution under 1.5 | 30 to 100 | 631 | 90.6% | 0.58% | 4.97% | -0.19% |
-| Merged, resolution under 1.5 | 100 to 1000 | 1,205 | 98.0% | 0.14% | 2.38% | -0.03% |
-| Merged, resolution under 1.5 | over 1000 | 1,531 | 100.0% | 0.02% | 1.12% | 0.00% |
+| Partly merged, resolution 1.5 to 3 | 10 to 30 | 328 | 97.3% | 1.97% | 10.63% | -0.44% |
+| Partly merged, resolution 1.5 to 3 | 30 to 100 | 399 | 99.7% | 0.69% | 3.66% | -0.28% |
+| Partly merged, resolution 1.5 to 3 | 100 to 1000 | 858 | 100.0% | 0.18% | 1.85% | -0.03% |
+| Partly merged, resolution 1.5 to 3 | over 1000 | 1,089 | 100.0% | 0.02% | 0.62% | 0.00% |
+| Merged, resolution under 1.5 | 10 to 30 | 451 | 82.5% | 1.56% | 9.85% | -0.47% |
+| Merged, resolution under 1.5 | 30 to 100 | 631 | 95.2% | 0.59% | 4.89% | -0.18% |
+| Merged, resolution under 1.5 | 100 to 1000 | 1,205 | 99.4% | 0.14% | 2.19% | -0.03% |
+| Merged, resolution under 1.5 | over 1000 | 1,531 | 100.0% | 0.01% | 0.65% | 0.00% |
 
 "Height over noise" is the height divided by the standard deviation of the noise. Multiply by about 0.3 to compare with the signal to noise of the pharmacopoeias, which uses the peak-to-peak noise.
 
@@ -39,10 +39,10 @@ The fitted curve is an exponentially modified Gaussian, and the peaks above have
 
 | Resolution under 1.5 | Always cut | Automatic | Always cut, other shape | Automatic, other shape |
 |---|---:|---:|---:|---:|
-| 10 to 30 times the noise | 4.60% (95% within 20.33%) | 1.60% (10.36%) | 4.11% (18.55%) | 2.69% (14.74%) |
-| 30 to 100 times the noise | 2.85% (21.71%) | 0.58% (4.97%) | 2.00% (17.18%) | 1.41% (10.70%) |
-| 100 to 1000 times the noise | 1.15% (15.50%) | 0.14% (2.38%) | 0.80% (11.06%) | 0.59% (6.51%) |
-| over 1000 times the noise | 0.32% (4.18%) | 0.02% (1.12%) | 0.23% (2.28%) | 0.13% (2.33%) |
+| 10 to 30 times the noise | 4.60% (95% within 20.33%) | 1.56% (9.85%) | 4.11% (18.55%) | 2.68% (14.70%) |
+| 30 to 100 times the noise | 2.85% (21.71%) | 0.59% (4.89%) | 2.00% (17.18%) | 1.42% (10.66%) |
+| 100 to 1000 times the noise | 1.15% (15.50%) | 0.14% (2.19%) | 0.80% (11.06%) | 0.58% (6.51%) |
+| over 1000 times the noise | 0.32% (4.18%) | 0.01% (0.65%) | 0.23% (2.28%) | 0.13% (2.33%) |
 
 A large gain when peaks have the textbook shape, a modest one when they do not.
 
@@ -67,16 +67,31 @@ The paper's runs last six minutes and the peaks fill most of that. Isocratic has
 | 1,280 blanks: flat, climbing, bending, column bleed, slow wander | No peak invented in any |
 | A last peak cut off by the end of the run, 30 times the noise and up | 630 of 630 marked, or left out with a note |
 | The same at 10 times the noise | 57 of 210. The rest look like noise and get no word |
-| 1,021 peaks on steep solvent steps | 1,015 found, 920 within 5%. 26 are further off without a warning. 16 invented, all with a warning |
+| 1,021 peaks on steep solvent steps | 1,014 found, 920 within 5%. 20 are further off without a warning. 16 invented, all with a warning |
+
+**A second peak in the side of a taller one.** 2,279 pairs of the same shape, the smaller one 1% to 50% as tall and at least 10 times the noise. Each cell counts the pairs in which the small peak was measured / only named in a warning / passed over in silence.
+
+| Resolution | 1% as tall | 3% | 10% | 20% | 50% |
+|---:|---:|---:|---:|---:|---:|
+| 0.4 | 0 / 0 / 53 | 0 / 0 / 60 | 0 / 0 / 60 | 0 / 0 / 60 | 0 / 0 / 60 |
+| 0.5 | 0 / 0 / 44 | 4 / 1 / 54 | 6 / 3 / 51 | 4 / 3 / 53 | 10 / 6 / 44 |
+| 0.6 | 2 / 0 / 37 | 25 / 8 / 27 | 34 / 9 / 17 | 51 / 4 / 5 | 42 / 18 / 0 |
+| 0.7 | 21 / 3 / 20 | 35 / 10 / 15 | 48 / 11 / 1 | 46 / 14 / 0 | 55 / 5 / 0 |
+| 0.8 | 33 / 7 / 13 | 43 / 14 / 2 | 50 / 10 / 0 | 52 / 8 / 0 | 60 / 0 / 0 |
+| 1.0 | 27 / 9 / 4 | 49 / 10 / 0 | 58 / 2 / 0 | 60 / 0 / 0 | 60 / 0 / 0 |
+| 1.2 | 30 / 9 / 5 | 60 / 0 / 0 | 60 / 0 / 0 | 60 / 0 / 0 | 60 / 0 / 0 |
+| 1.5 | 46 / 0 / 0 | 58 / 1 / 0 | 60 / 0 / 0 | 60 / 0 / 0 | 60 / 0 / 0 |
+
+Below a resolution of 0.6 two peaks look like one, and nothing is said. The other way round, 240 single peaks were never split or doubted. Of 240 single peaks with a slow tail, 3 were split in two and 176 got the warning that a second peak may be hidden there, or that the peak tails slowly.
 
 **Is each name on its own peak?** A run that comes out early or late puts peaks outside their time windows. Isocratic moves the windows along when several compounds agree on it.
 
 | 400 sequences | Fixed windows, right | Fixed windows, wrong peak | Isocratic, right | Isocratic, wrong peak |
 |---|---:|---:|---:|---:|
-| Nothing moved | 2,220 of 2,239 | 0 | 2,220 of 2,239 | 0 |
-| Some compounds missing | 1,119 of 1,127 | 64 | 1,117 of 1,127 | 68 |
-| Every peak early or late by the same time | 873 of 2,239 | 251 | 1,755 of 2,239 | 151 |
-| Flow a little faster or slower | 1,303 of 2,239 | 158 | 1,931 of 2,239 | 98 |
+| Nothing moved | 2,234 of 2,239 | 0 | 2,234 of 2,239 | 0 |
+| Some compounds missing | 1,125 of 1,127 | 64 | 1,123 of 1,127 | 68 |
+| Every peak early or late by the same time | 867 of 2,239 | 259 | 1,760 of 2,239 | 152 |
+| Flow a little faster or slower | 1,302 of 2,239 | 162 | 1,934 of 2,239 | 101 |
 
 The wrong ones are what time alone can do: when a compound is missing and a stranger comes out in its window, nothing in the trace gives it away. Look at the spectrum, or spike the sample.
 
@@ -86,43 +101,53 @@ The wrong ones are what time alone can do: when a compound is missing and a stra
 
 | Retention (min) | Instrument's area | Ours | Difference | On the instrument's own baseline |
 |---:|---:|---:|---:|---:|
-| 3.268 | 556.8 | 555.3 | -0.26% | 0.00% |
-| 5.543 | 419.8 | 393.9 | -6.17%, with a warning | 0.00% |
-| 8.792 | 66.6 | 66.2 | -0.62% | 0.00% |
-| 11.827 | 294.5 | 320.8 | +8.94%, with a warning | 0.00% |
-| 12.249 | 244.5 | 224.9 | -8.03%, with a warning | 0.00% |
-| 13.319 | 72.3 | 73.3 | +1.31% | 0.00% |
-| 17.169 | 2314 | 2314 | -0.02% | 0.00% |
-| 19.629 | 3948 | 3947 | -0.03% | 0.00% |
+| 3.268 | 556.8 | 556.6 | -0.03%, with a warning | 0.00% |
+| 5.543 | 419.8 | 417.2 | -0.62%, with a warning | 0.00% |
+| 8.792 | 66.6 | 69.6 | +4.54%, with a warning | 0.00% |
+| 11.827 | 294.5 | 310.1 | +5.29%, with a warning | 0.00% |
+| 12.249 | 244.5 | 248.4 | +1.58%, with a warning | 0.00% |
+| 13.319 | 72.3 | 81.2 | +12.32%, with a warning | 0.00% |
+| 17.169 | 2314 | 2314 | 0.00% | 0.00% |
+| 19.629 | 3948 | 3947 | -0.04%, with a warning | 0.00% |
 
-The last column is the useful one. When we draw the baseline where the instrument drew it, the areas agree to better than one part in a million. So the arithmetic is the same, and every difference is a choice of baseline or of how to split a pair. The two at 11.8 and 12.2 minutes are merged: the instrument cut them, Isocratic fitted them.
+The last column is the useful one. When we draw the baseline where the instrument drew it, the areas agree to better than one part in a million. So the arithmetic is the same, and every difference is a choice of baseline or of how to split a pair. The three from 11.8 to 13.3 minutes touch. Both programs cut them at the valleys, over a different baseline.
 
-Other public files with a peak table, from [chromConverterExtraTests](https://github.com/ethanbass/chromConverterExtraTests) and [rainbow](https://github.com/evanyeyeye/rainbow/tree/main/tests/inputs). Peaks over 1% of the total area. "On their baseline" is again the typical difference with the baseline drawn where the instrument drew it. Text exports do not say where that was.
+Other public files with a peak table, from [chromConverterExtraTests](https://github.com/ethanbass/chromConverterExtraTests) and [rainbow](https://github.com/evanyeyeye/rainbow/tree/main/tests/inputs). Peaks over 1% of the total area. "Typical" is the middle one, whatever its sign. "On their baseline" is the same with the baseline drawn where the instrument drew it. Text exports do not say where that was.
 
 | File | Peaks | Typical difference | Largest | On their baseline |
 |---|---:|---:|---:|---:|
-| Agilent GC, flame ionisation | 15 | 0.01% | 3.9% | 0.0002% |
-| The same run, second detector | 3 | 0.04% | 7.3%, warned | 0.0000% |
+| Agilent GC, flame ionisation | 15 | 0.64% | 4.0%, warned | 0.0002% |
+| The same run, second detector | 3 | 0.14% | 7.3%, warned | 0.0000% |
 | The same run, third detector | 8 | 0.63% | 9.0% | 0.0000% |
-| Agilent GC, crowded | 14 | 17% | 190%, warned | 0.21% |
-| Shimadzu LC, detector B | 4 | 0.88% | 2.4% | |
-| Shimadzu LC, detector A, channel 2 | 2 | 0.01% | 0.02% | |
-| Shimadzu LC, detector A, channel 1 | 2 | 23% | 44%, warned | |
+| Agilent GC, crowded | 14, one not found | 42% | 252%, warned | 0.21% |
+| Shimadzu LC, detector B | 4 | 0.47% | 1.4%, warned | |
+| Shimadzu LC, detector A, channel 2 | 2 | 0.03% | 0.04% | |
+| Shimadzu LC, detector A, channel 1 | 2 | 22% | 39% | |
 | Shimadzu diode array | 3 | 3.9% | 29%, warned | |
-| Chromeleon, `jade.cdf` | 8 | 0.12% | 20%, warned | 0.0000% |
+| Chromeleon, `jade.cdf` | 8 | 4.1% | 20%, warned | 0.0000% |
 | Chromeleon, `ivory.cdf` | 4 | 20% | 80% | 0.0000% |
-| Clarity, `cerise.cdf` and `denim.cdf` | 34 | over 90% | 100% | 0.03% or less |
+| Clarity, `cerise.cdf` and `denim.cdf` | 34, three not found | over 90% | 100% | 0.03% or less |
 
 The bottom rows deserve a word. In the two Clarity files the stored baseline runs far below the trace, so nearly all of the instrument's area is background. In `ivory.cdf` the instrument's baseline for the last peak starts in a dip. There we would trust neither number without looking. That is the point of the picture: **look at the baseline before you use an area, in any program.**
+
+**119 runs from one laboratory.** Gas chromatograms of paper wasps with the instrument's own peak tables, about 37 peaks a run beside a solvent peak hundreds of millions of counts high. The data are in the public domain ([Dryad](https://doi.org/10.5061/dryad.wpzgmsbr8)). The engine was improved on 60 of them. These are the other 59, looked at once, at the end.
+
+| The instrument's peaks | Number | Not found | Typical difference | 95% within | Over 20% off without a warning |
+|---|---:|---:|---:|---:|---:|
+| Over 5% of the area | 340 | 0 | 1.0% | 7.4% | 0 |
+| Over 1% of the area | 936 | 1 | 2.3% | 21% | 4 |
+| Over 0.1% of the area | 2,008 | 1 | 5.9% | 68% | 27 |
+
+Isocratic also reports about twice as many peaks as the instrument did, most of them tiny. Set a smallest height if you do not want them.
 
 **Known amounts.** The authors of [hplc-py](https://github.com/cremerlab/hplc-py) published lactose solutions of known strength. A line through 0.5, 1, 3 and 6 mM gives the other four as follows.
 
 | Made up | Found | Error |
 |---:|---:|---:|
-| 1.5 mM | 1.547 mM | +3.1% |
-| 2 mM | 1.891 mM | -5.5% |
-| 4 mM | 3.987 mM | -0.3% |
-| 8 mM | 8.107 mM | +1.3% |
+| 1.5 mM | 1.559 mM | +3.9% |
+| 2 mM | 1.897 mM | -5.1% |
+| 4 mM | 3.983 mM | -0.4% |
+| 8 mM | 8.117 mM | +1.5% |
 
 This includes the errors of whoever made up the solutions.
 
@@ -133,18 +158,21 @@ This includes the errors of whoever made up the solutions.
 | | Score | 95% interval | Within 5% | Invented peaks |
 |---|---:|---:|---:|---:|
 | A tuned script: SciPy with an arPLS baseline from pybaselines | 0.802 | 0.783 to 0.821 | 78.3% | 0 |
-| **Isocratic** | **0.797** | 0.777 to 0.816 | 77.8% | 0 |
+| **Isocratic** | **0.795** | 0.775 to 0.815 | 77.9% | 14 |
 | chromatographR 0.9.0 | 0.783 | 0.762 to 0.803 | 76.4% | 0 |
 | pyOpenMS 3.6.0 | 0.768 | 0.749 to 0.787 | 76.2% | 132 |
 
-So Isocratic is level with a script tuned by hand for these runs, probably a little ahead of chromatographR, and ahead of pyOpenMS. It leads on peaks of the textbook shape (0.904 against 0.859 for the script). It trails the script on noise that wanders from point to point (0.747 against 0.775) and on lopsided peaks without a tail (0.819 against 0.856).
+So Isocratic is level with a script tuned by hand for these runs, probably a little ahead of chromatographR, and ahead of pyOpenMS. It leads on peaks of the textbook shape (0.913 against 0.859 for the script). It trails the script on noise that wanders from point to point (0.748 against 0.775) and on lopsided peaks without a tail (0.817 against 0.856).
+
+The 14 invented peaks are all of one kind: a compound that leaves the column in two steps, so that its slow part shows as a second hump. Isocratic measures the hump as a peak of its own and warns that it shows only as a shoulder. An earlier version invented none here, but passed over far more peaks that were really there. These runs had been scored once before with that version.
 
 We set the others up as well as we could from their documentation, but their authors might do better. Other programs were tried too. They are built for other work, such as many wavelengths at once or peak lists made by hand, and a ranking would not be fair to them. We could not test Empower, Chromeleon or OpenLab this way.
 
 ## Where it is weak
 
-- **Small peaks merged into larger ones.** Below 30 times the noise, one in five is not found. A better separation helps. No setting does.
-- **A peak hidden inside another.** When two peaks are so close that the trace shows one top and no clear shoulder, one peak is reported, with the area of both. There may be no warning. The same goes for a small impurity on the tail of a very large peak. No program that sees one wavelength can rule this out.
+- **Small peaks merged into larger ones.** Below 30 times the noise, one in six is not found. A better separation helps. No setting does.
+- **A peak hidden inside another.** When two peaks are so close that the trace shows one top and no clear shoulder, one peak is reported, with the area of both. Below a resolution of 0.6 there is usually no warning. The same goes for an impurity of 1% on the side of a large peak. No program that sees one wavelength can rule this out.
+- **Slow tails.** They look much like a hidden second peak. Most get a warning that may be needless, and one in eighty is split in two.
 - **Steep solvent steps.** One peak in ten is off by more than 5%, mostly with a warning.
 - **Runs with no quiet stretch.** Where peaks fill the whole run, areas come out up to 7% low. A note says so.
 
@@ -156,7 +184,7 @@ pip install numpy scipy
 python3 scripts/truth.py 1000 --fresh           # the first table
 python3 scripts/truth.py 1000 --fresh --cut     # always cut at the valley
 python3 scripts/truth.py 1000 --fresh --other   # the other peak shape
-python3 scripts/hard.py --fresh                 # blanks, cut-off peaks, solvent steps, moved runs
+python3 scripts/hard.py --fresh                 # blanks, cut-off peaks, solvent steps, moved runs, hidden peaks
 ```
 
-Each takes under a minute. If you find a case where it goes badly wrong, that is a bug report we want.
+Each takes about a minute. If you find a case where it goes badly wrong, that is a bug report we want.

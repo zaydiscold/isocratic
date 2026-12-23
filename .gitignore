@@ -6,3 +6,4 @@ dist/
 apps/web/isocratic.wasm
 apps/desktop/ui/
 apps/desktop/gen/
+__pycache__/
