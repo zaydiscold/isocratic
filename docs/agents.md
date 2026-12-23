@@ -37,6 +37,7 @@ args = ["mcp"]
 | `read_trace` | The trace itself, thinned to as many points as asked |
 | `process_sequence` | A whole sequence: peaks, calibration, amounts, repeats, checks |
 | `save_project` | The same, kept as one sealed file for a person to open, check and correct in the app |
+| `explain_result` | One result taken apart: every step from the trace to the amount, how steady it is, what other choices would give, and whether a standard seems wrongly labelled |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
 | `run_demo` | The built-in sequence, to learn the shape of the output |
@@ -79,11 +80,14 @@ Say in `prepared_by` that an agent made it. The app shows the name as it was giv
 - Read `warnings` on each peak and `flags` on each amount. They say why a number may be wrong.
 - Check `note` on each amount: it marks results outside the calibrated range or below the detection limit.
 - Read `notes` on each run. One that says the time windows moved along means that the run came early or late. Set `"fixed_windows": true` in the method to forbid it.
+- Run `explain_result` without a run or compound for one word on every result. Look at those that say `hangs`, and tell the person which choice moves them. `steady` is not an error bar: see [steady.md](steady.md).
 - Look at `problems`. It names runs measured on another detector signal than the standards. Their amounts mean nothing.
 - With an internal standard, give its amount in **every** run, samples too.
 - Count the compounds you got back. A compound that was found in no standard fails no check.
 - `noise_widths` below 5 makes signal to noise a rough guide.
 - A text file may not say whether its times are minutes or seconds. `read_run` then has a note. Settle it with `time_unit`.
 - `verify_project` needs a saved `.isocratic` file. A project you wrote yourself, like the example above, has no audit trail, so there is nothing to vouch for it.
+
+`isocratic explain coffee.json --run "Filter coffee" --compound Caffeine` takes one result apart at the terminal. For a peak without a name, use `--at 8.45` in place of `--compound`.
 
 Add `--json` to any command for the full result. Exit codes: 0 fine, 1 failed, 2 wrong usage.

@@ -4,6 +4,7 @@ import { convert, guess, inOrder, merge, readCells, toCsv, toTabs } from './name
 import { choose, el, toast } from './view.js';
 import { home } from './chart.js';
 import { render } from './app.js';
+import { allWords, wordText, wordFor } from './steady.js';
 
 // Present only inside the desktop app.
 export const native = window.__TAURI__;
@@ -32,7 +33,7 @@ const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length
 
 const KEPT = ['trace', 'kept', 'role', 'amount', 'amounts', 'dilution', 'sample', 'edits', 'skip'];
 const pickOf = (r, keys) => Object.fromEntries(keys.map((k) => [k, r[k]]));
-const asked = (r) => ({ id: r.id, signal: r.trace, ...pickOf(r, ['role', 'amount', 'amounts', 'dilution', 'sample', 'edits', 'skip']) });
+export const asked = (r) => ({ id: r.id, signal: r.trace, ...pickOf(r, ['role', 'amount', 'amounts', 'dilution', 'sample', 'edits', 'skip']) });
 const processed = (method, runs) => (runs.length ? call('process', { method, runs: runs.map(asked) }) : null);
 export function compute() {
   S.out = processed(S.method, S.runs);
@@ -311,15 +312,17 @@ function download(name, body, type) {
 
 export const ROLE = { standard: 'Standard', unknown: 'Sample', check: 'Check', blank: 'Blank' };
 export function amountRows() {
+  allWords();
   const C = S.method.compounds;
-  return [['Sample', 'Type', ...C.flatMap((c) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`]), 'File'],
-    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. ')]), r.run.file])];
+  return [['Sample', 'Type', ...C.flatMap((c) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`, `${c.name} steadiness`]), 'File'],
+    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), a.peak == null ? '' : wordText(r, a.peak)]), r.run.file])];
 }
 export function peakRows() {
-  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', 'Start (min)', 'End (min)', 'Width at half height (min)', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'SHA-256']];
+  allWords();
+  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', 'Start (min)', 'End (min)', 'Width at half height (min)', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'Steadiness', 'Spread with other peak widths (%)', 'SHA-256']];
   S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => {
     const a = res.amounts[compoundAt(res, k)];
-    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, r.run.sha256]);
+    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, wordText(r, k), wordFor(r, k)?.spread_percent, r.run.sha256]);
   }); });
   return rows;
 }

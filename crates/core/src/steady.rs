@@ -409,6 +409,10 @@ fn printed(v: f64) -> f64 {
 fn signed(v: f64) -> String {
     format!("{} {}", if v < 0.0 { "−" } else { "+" }, full(v.abs()))
 }
+/// The same with a real minus sign, for a sentence.
+fn said(v: f64) -> String {
+    if v < 0.0 { format!("−{}", full(-v)) } else { full(v) }
+}
 fn paren(v: f64) -> String {
     if v < 0.0 { format!("(−{})", full(-v)) } else { full(v) }
 }
@@ -499,16 +503,16 @@ fn sums(case: &Case, now: &Value, item: &Value, s: &Signal, p: &Peak, entry: &Va
         let count = b - a + 1;
         let sum: f64 = (a..=b).map(net).sum();
         let ends = (net(a) + net(b)) / 2.0;
-        step("The points", format!("{count} points of {}, from {} to {} min, one every {} min.", s.name, full(s.time(a)), full(s.time(b)), full(s.step_min)), None, Some(count as f64));
+        step("The points", format!("{count} points of {}, from {} to {} min, one every {} min.", s.name, said(s.time(a)), said(s.time(b)), full(s.step_min)), None, Some(count as f64));
         step("The baseline", match &p.baseline_curve {
-            Some(c) => format!("It follows a bend through {} points, from {} at the start to {} {units} at the end. Between them it is straight.", c.len(), full(p.baseline[0]), full(p.baseline[1])),
-            None => format!("A straight line from {} {units} at the start to {} {units} at the end{}.", full(p.baseline[0]), full(p.baseline[1]), if p.manual { ", set by hand" } else { "" }),
+            Some(c) => format!("It follows a bend through {} points, from {} at the start to {} {units} at the end. Between them it is straight.", c.len(), said(p.baseline[0]), said(p.baseline[1])),
+            None => format!("A straight line from {} {units} at the start to {} {units} at the end{}.", said(p.baseline[0]), said(p.baseline[1]), if p.manual { ", set by hand" } else { "" }),
         }, None, None);
         let area = printed(sum - ends) * printed(s.step_min) * 60.0;
         let exact = close(area, p.area, 1e-6);
         // Between the points kept of a bend the line is straight, so there the sum can only come near.
         sound &= exact || p.baseline_curve.is_some() && close(area, p.area, 1e-2);
-        step("Area", format!("Take the baseline from every point and add up what is left: {}. The first and the last point count half, which takes off {}. Times the step, times 60 seconds.{}", full(sum), full(ends), if exact { String::new() } else { format!(" The program follows the bend at every point and gets {}. That is the number used from here.", full(p.area)) }), Some(format!("area = {} × {} × 60 = {} {units}·s", full(sum - ends), full(s.step_min), full(if exact { p.area } else { area }))), Some(p.area));
+        step("Area", format!("Take the baseline from every point and add up what is left: {}. The first and the last point count half, so take off {}. Times the step, times 60 seconds.{}", said(sum), said(ends), if exact { String::new() } else { format!(" The program follows the bend at every point and gets {}. That is the number used from here.", full(p.area)) }), Some(format!("area = {} × {} × 60 = {} {units}·s", full(sum - ends), full(s.step_min), full(if exact { p.area } else { area }))), Some(p.area));
     }
     let height = cal["height"] == true;
     let mut y = if height { p.height } else { p.area };
@@ -596,6 +600,28 @@ struct Odd {
     swapped: bool,
 }
 
+/// Whether a standard lies further off than the others could miss it by. They foretell a standard
+/// between them well and one beyond them badly, so an end of the curve needs more to stand out.
+fn stands_out(rest: &[(f64, f64)], f: &Fit, curve: Curve, weight: Weight, q: (f64, f64)) -> bool {
+    let Some(a) = f.amount(q.1) else { return false };
+    let free = rest.len() as f64 - match curve { Curve::Linear => 2.0, Curve::LinearZero => 1.0, Curve::Quadratic => 3.0 };
+    if free < 1.0 {
+        return false;
+    }
+    // How far the others scatter around their own curve, as a part of each amount.
+    let scatter = rest.iter().map(|p| f.amount(p.1).map_or(f64::INFINITY, |b| (b / p.0 - 1.0).powi(2))).sum::<f64>() / free;
+    // What the same scatter in each of them does to the answer for this one.
+    let carried: f64 = (0..rest.len()).map(|j| {
+        let mut moved = rest.to_vec();
+        moved[j].1 *= 1.0 + 1e-4;
+        fit(&moved, curve, weight).ok().and_then(|g| g.amount(q.1)).map_or(f64::INFINITY, |b| ((b - a) / q.0 / 1e-4).powi(2))
+    }).sum();
+    // Student's t at 1%, for the number of standards to spare.
+    let t = [63.7, 9.92, 5.84, 4.60, 4.03, 3.71, 3.50, 3.36, 3.25, 3.17][(free as usize - 1).min(9)];
+    let own = (a / q.0).powi(2);
+    (a / q.0 - 1.0).powi(2) > t * t * scatter * (own + carried)
+}
+
 /// Looks for the one standard, or the one amount, that the rest agree against. Answers only when
 /// exactly one fits, and never when there are too few others to tell.
 fn odd(now: &Value, compound: &str, curve: Curve, weight: Weight, limit: f64) -> Option<Odd> {
@@ -625,7 +651,7 @@ fn odd(now: &Value, compound: &str, curve: Curve, weight: Weight, limit: f64) ->
         let Some(implied) = implied else { return };
         // Near a limit is no evidence. Its label has to be clearly off, and clearly more than the rest.
         let off = gone.iter().zip(&implied).map(|(&i, a)| 100.0 * (a / xy[i].0 - 1.0).abs()).fold(f64::MAX, f64::min);
-        if left <= agree && off > limit && off > 5.0 * left {
+        if left <= agree && off > limit && off > 5.0 * left && gone.iter().all(|&i| stands_out(&rest, &f, curve, weight, xy[i])) {
             found.push(Odd { runs: gone.iter().map(|&i| points[i].0.clone()).collect(), stated: gone.iter().map(|&i| xy[i].0).collect(), implied, left, before, swapped: false });
         }
     };
@@ -665,9 +691,9 @@ fn suspect(case: &Case, now: &Value, compound: &str) -> Option<Value> {
     let names = o.runs.iter().map(|r| name(now, r)).collect::<Vec<_>>().join(" and ");
     let implied = o.implied.iter().map(|v| brief(*v)).collect::<Vec<_>>().join(" and ");
     let first = if o.swapped {
-        format!("The labels of {names} may be swapped. With their amounts exchanged, every standard comes within {}% of its stated amount. As they are, one is off by {}%.", two(o.left), two(o.before))
+        format!("The labels of {names} may be swapped. With their amounts exchanged, every standard comes within {}% of its stated amount. As they are, one is off by {}%.", two(o.left.max(0.01)), two(o.before))
     } else {
-        format!("{names} may not hold what the label says. Without {}, every other standard comes within {}% of its stated amount. With {}, one is off by {}%. The others read {} as {implied}{unit}, where the label says {}{unit}.", if o.runs.len() > 1 { "them" } else { "it" }, two(o.left), if o.runs.len() > 1 { "them" } else { "it" }, two(o.before), if o.runs.len() > 1 { "them" } else { "it" }, full(o.stated[0]))
+        format!("{names} may not hold what the label says. Without {}, every other standard comes within {}% of its stated amount. With {}, one is off by {}%. The others read {} as {implied}{unit}, where the label says {}{unit}.", if o.runs.len() > 1 { "them" } else { "it" }, two(o.left.max(0.01)), if o.runs.len() > 1 { "them" } else { "it" }, two(o.before), if o.runs.len() > 1 { "them" } else { "it" }, full(o.stated[0]))
     };
     let all = if agree > 0 { format!(" {} of {curves} compounds tell the same, which points to how the standard was made, injected or labelled, and not to one peak.", agree + 1) } else if curves > 1 { " Only this compound tells so, which points to its peak and not to the label.".into() } else { String::new() };
     Some(json!({

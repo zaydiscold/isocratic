@@ -94,6 +94,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `crates/cli` | Command line and agent server |
 | `crates/wasm`, `apps/web` | Browser version, no framework, packed into one file |
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
+| `docs/steady.md` | How far to trust one number, and how often that word is wrong |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `scripts/truth.py`, `scripts/hard.py` | The accuracy tests |
 
