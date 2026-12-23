@@ -38,6 +38,7 @@ args = ["mcp"]
 | `process_sequence` | A whole sequence: peaks, calibration, amounts, repeats, checks |
 | `save_project` | The same, kept as one sealed file for a person to open, check and correct in the app |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
+| `compare_runs` | Many runs side by side: which agree, and what stands out in the others |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
 | `run_demo` | The built-in sequence, to learn the shape of the output |
 

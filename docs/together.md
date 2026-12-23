@@ -65,10 +65,10 @@ reference are.
 | Cosine below 0.90, the common rule, on the same oils | 22 of 23 other oils, 2 of 5 mixed oils, 0 of 34 good ones |
 | 200 made-up runs of 5,000 points in the browser | Compared in 1.2 s, the next run in under 20 ms, on a busy M4 Pro |
 
-Two ways of judging the oils were compared on the half used for tuning. The band alone caught 17 of 21 other
-oils and flagged 1 of 20 good ones. The share of signal no reference run has caught 21 of 21 and flagged 1 of 20
-at the 95th percentile. The band says where, the share says that a whole sample is something else, so both are
-used. The final limit is a little wider than that percentile, because a percentile always flags some good runs.
+Two ways of judging the oils were compared on the half used for tuning, with the limits the app now uses. The band
+alone caught 20 of 21 other oils and flagged 2 of 20 good ones. The share of signal no reference run has caught
+21 of 21 and flagged 1 of 20. The band says where, the share says that a whole sample is something else, so both
+are used.
 
 The oils have no named licence and are not in this repository. The wasp runs and the made-up lots are, cut
 down, in `crates/core/tests/fixtures`. Even stretching made no difference on the wasps (0.0176 against 0.0177).

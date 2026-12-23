@@ -234,11 +234,13 @@ function paintTogether() {
   const taken = [], odd = (r) => r.notes.length > 0;
   for (const q of rows.filter((g) => g.title)) { font(600); ctx.textAlign = 'left'; ctx.fillStyle = c.ink; ctx.fillText(cut(q.title, iw), left, q.y); }
   ctx.textAlign = 'right';
+  // Digits differ in width, so names that share their first words are all shortened by the same number of letters.
+  font(600); const tight = strips.some((q) => ctx.measureText(q.r.name).width > left - 18), alike = tight && new Set(strips.map((q) => q.r.name.length)).size === 1, same = alike ? Math.min(...strips.map((q) => cut(q.r.name, left - 18, true).length)) - 1 : 0, label = (name) => (same > 0 && same < name.length ? `…${name.slice(-same).trimStart()}` : cut(name, left - 18, true));
   for (const q of [...strips].sort((a, b) => (b.r === now) - (a.r === now) || (b === hover) - (a === hover) || odd(b.r) - odd(a.r) || a.y - b.y)) {
     const mid = q.y + q.h / 2, on = q.r === now;
     if (odd(q.r)) { ctx.fillStyle = warn; ctx.beginPath(); ctx.moveTo(left - 10, mid - 3.5); ctx.lineTo(left - 4, mid); ctx.lineTo(left - 10, mid + 3.5); ctx.fill(); }
     if (taken.some((v) => Math.abs(v - mid) < 12)) continue;
-    taken.push(mid); font(on || odd(q.r) ? 600 : 400); ctx.fillStyle = on ? c.focus : odd(q.r) || q === hover ? c.ink : c.soft; ctx.fillText(cut(q.r.name, left - 18, true), left - 15, mid);
+    taken.push(mid); font(on || odd(q.r) ? 600 : 400); ctx.fillStyle = on ? c.focus : odd(q.r) || q === hover ? c.ink : c.soft; ctx.fillText(label(q.r.name), left - 15, mid);
   }
 
   const mine = strips.find((q) => q.r === now);

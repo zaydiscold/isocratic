@@ -69,6 +69,7 @@ cargo install --git https://github.com/zaydiscold/isocratic isocratic
 isocratic demo                              # process the built-in sequence
 isocratic peaks run.cdf                     # find and measure peaks
 isocratic compare run.D                     # our areas beside ChemStation's
+isocratic together runs/                    # which run differs from the rest, and where
 isocratic help project                      # how to describe a whole sequence
 isocratic process project.json              # peaks, calibration, amounts, checks
 isocratic save project.json new.isocratic   # the same as a sealed file for the app
