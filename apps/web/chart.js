@@ -145,9 +145,9 @@ const draw = (pen) => (S.tab === 'Review' && S.mode !== 'One' ? drawMany(pen, WI
 const figureName = () => (S.mode === 'One' ? nameOf(now()) : `${S.name}, ${S.mode.toLowerCase()}`);
 export function saveSvg() { const pen = new SvgPen(WIDE, HIGH); draw(pen); return saveText(`${figureName()}.svg`, pen.toString(), 'image/svg+xml'); }
 // Three dots for every point: 2,880 across, sharp in print.
-async function png() {
-  const box = Object.assign(document.createElement('canvas'), { width: WIDE * 3, height: HIGH * 3 }), ctx = box.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, box.width, box.height); ctx.scale(3, 3); draw(ctx);
+export async function png(dots = 3) {
+  const box = Object.assign(document.createElement('canvas'), { width: WIDE * dots, height: HIGH * dots }), ctx = box.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, box.width, box.height); ctx.scale(dots, dots); draw(ctx);
   return new Promise((done) => box.toBlob(done, 'image/png'));
 }
 export const savePng = async () => saveText(`${figureName()}.png`, new Uint8Array(await (await png()).arrayBuffer()), 'image/png');

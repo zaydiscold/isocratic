@@ -24,7 +24,8 @@ export function morph(a, b) {
   if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName || a.id !== b.id) { a.replaceWith(b); return; }
   if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return; }
   for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
-  for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  // The desktop app lets a script set a style only this way. As an attribute it is dropped, and a peak keeps the colour of another.
+  for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) { if (name === 'style') a.style.cssText = value; else a.setAttribute(name, value); }
   for (const h of HANDLERS) if (a[h] !== b[h]) a[h] = b[h];
   const old = [...a.childNodes], want = [...b.childNodes];
   want.forEach((w, i) => (old[i] ? morph(old[i], w) : a.append(w)));

@@ -1,6 +1,14 @@
+mod brief;
+mod changes;
+mod folder;
+mod live;
+mod look;
 mod export;
 mod mcp;
+mod schema;
 mod session;
+mod table;
+mod tools;
 
 use serde_json::{json, Value};
 use session::Session;
@@ -8,6 +16,7 @@ use std::process::exit;
 
 const HELP: &str = "isocratic: review and process chromatography data
 
+  isocratic folder <folder>         The runs in a folder, and what each one probably is
   isocratic read <file>             What a file holds
   isocratic peaks <file> [options]  Find and measure peaks
   isocratic trace <file>            The trace as CSV
@@ -20,6 +29,10 @@ const HELP: &str = "isocratic: review and process chromatography data
                                     For other programs. The ending says what it becomes: .xlsx with
                                     live formulas, .csv with one row per run and compound, or .cdf
                                     for chromatography software, one file per run
+  isocratic table <project> <what> <new.csv>
+                                    Results as a table: amounts, peaks, checks or calibration
+  isocratic look <file or project> <new.png or .svg>
+                                    A picture of a run or a peak with its baselines
   isocratic verify <project>        Check the audit trail and the file fingerprints
   isocratic demo                    Process the built-in demo sequence
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
@@ -33,6 +46,7 @@ Options for peaks, compare and the export of a single run. Whatever you leave ou
   --from <min>  --to <min>          Ignore peaks outside this time
   --width <min>          Width at half height of the narrowest peak
   --widening <v>         How much wider peaks get with every minute. 0 for a gradient
+  --slope <v>            Slope that starts a peak, per minute
   --min-height <v>       Smallest height to keep
   --overlap <word>       Merged peaks: auto fits curves where a cut misplaces area,
                          drop always cuts at the valley, fit always fits
@@ -41,7 +55,16 @@ Options for peaks, compare and the export of a single run. Whatever you leave ou
 A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
 with --time-unit seconds, which also works for read, trace and export.
 
-Add --json for machine-readable output. Exit codes: 0 fine, 1 failed, 2 wrong usage.";
+Options for look: --signal, --from and --to as above, and
+  --run <n>              Which run of the project, from 1
+  --compound <name>  --peak <n>     Zoom to one peak
+  --panels <word>        both, full (the whole height) or baseline (only the bottom)
+
+A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
+with --time-unit seconds, which also works for read, trace and look.
+
+Add --json for machine-readable output. Exit codes: 0 fine, 1 could not be done,
+2 wrong usage, 3 process ran and some checks failed.";
 
 const EXAMPLE: &str = r#"{
   "method": {
@@ -114,9 +137,14 @@ fn main() {
             ("--signal", None) if !word.is_empty() => json!(word),
             ("--time-unit", _) if ["minutes", "seconds"].contains(&word.as_str()) => json!(word),
             ("--time-unit", _) => usage("--time-unit is minutes or seconds"),
-            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", Some(v)) => json!(v),
+            ("--panels", _) if ["both", "full", "baseline"].contains(&word.as_str()) => json!(word),
+            ("--panels", _) => usage("--panels is both, full or baseline"),
+            ("--compound", _) if !word.is_empty() => json!(word),
+            ("--run" | "--peak", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
+            ("--run" | "--peak", _) => usage(&format!("{key} needs a whole number from 1")),
+            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", Some(v)) => json!(v),
             ("--overlap", _) => usage("--overlap is auto, drop or fit"),
-            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", None) => usage(&format!("{key} needs a value")),
+            ("--signal" | "--compound" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", _) => usage(&format!("{key} needs a value")),
             _ => usage(&format!("there is no option {key}")),
         };
         flags.insert(key[2..].replace('-', "_"), value);
@@ -126,8 +154,17 @@ fn main() {
     if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare", "export"].contains(w)) {
         s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
     }
-    if !flags.is_empty() && !matches!(words.first(), Some(&("peaks" | "compare" | "export"))) && !(words.first() == Some(&"trace") && flags.keys().all(|k| k == "signal")) {
-        usage(&format!("--{} does nothing here", flags.keys().next().map_or(String::new(), |k| k.replace('_', "-"))));
+    // An option that would do nothing is a slip, and says so.
+    let takes: &[&str] = match words.first() {
+        Some(&"peaks") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "void"],
+        Some(&"compare") => &["from", "to", "width", "widening", "slope", "min_height", "overlap"],
+        Some(&"trace") => &["signal"],
+        Some(&"export") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "void"],
+        Some(&"look") => &["signal", "from", "to", "run", "compound", "peak", "panels", "time_unit"],
+        _ => &[],
+    };
+    if let Some(k) = flags.keys().find(|k| !takes.contains(&k.as_str())) {
+        usage(&format!("--{} does nothing here", k.replace('_', "-")));
     }
     let flags = Value::Object(flags);
     let result = match words[..] {
@@ -138,9 +175,21 @@ fn main() {
             Err(e) => Err(e),
         },
         ["process", f] => s.process_file(f),
-        ["save", f, to] => Session::project(f).and_then(|p| s.save(&p, folder_of(f), to, "command line")),
+        ["save", f, to] => Session::project(f).and_then(|p| s.save(&p, folder_of(f), to, None, &Value::Null)),
         ["export", f, to] => export::file(&mut s, f, to, &flags),
         ["compare", f] => s.compare(f, &flags),
+        ["folder", f] => folder::read(&mut s, &json!({ "folder": f, "most": 500 })).map(|v| listing(v, json)),
+        ["table", f, what, to] => {
+            let tables = ["amounts", "peaks", "checks", "calibration"];
+            if !tables.contains(&what) { usage(&format!("a table is {}", tables.join(", "))) }
+            session::may_write(to, &table::ENDINGS).and_then(|_| Session::project(f)).and_then(|p| { let v = s.process(&p, folder_of(f))?; table::write(&p, &v, what, to) })
+        }
+        ["look", f, to] => {
+            let mut a = flags.clone();
+            let project = f == "demo" || [".json", ".isocratic"].iter().any(|e| f.to_lowercase().ends_with(e));
+            (a[if project { "project_file" } else { "file" }], a["save_as"], a["allow_outside"]) = (json!(f), json!(to), json!(true));
+            look::tool(&mut s, &a).map(|mut v| { v.as_object_mut().map(|o| o.remove("picture")); v })
+        }
         ["verify", f] => s.verify_file(f),
         ["demo"] => s.demo(),
         ["mcp"] => return mcp::serve(),
@@ -151,13 +200,37 @@ fn main() {
         _ => usage("unknown command"),
     };
     match result {
-        Ok(v) if json => say(&format!("{v}\n")),
-        Ok(v) => say(&session::plain(&v)),
+        Ok(mut v) => {
+            if json {
+                say(&format!("{}\n", quiet(&v.to_string())));
+            } else {
+                session::tidy_all(&mut v);
+                say(&session::plain(&v));
+            }
+            if words[0] == "process" && v["failed_checks"].as_array().is_some_and(|f| !f.is_empty()) {
+                exit(3)
+            }
+        }
         Err(e) => {
-            if json { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}") }
+            if json { say(&format!("{}\n", quiet(&json!({ "error": e }).to_string()))) } else { eprintln!("isocratic: {}", session::tidy(&e)) }
             exit(1)
         }
     }
+}
+
+/// JSON in which no character can steer a terminal. They are written as codes, so nothing is lost.
+fn quiet(text: &str) -> String {
+    text.chars().map(|c| if session::steers(c) { format!("\\u{:04x}", c as u32) } else { c.into() }).collect()
+}
+
+/// The rows of a folder as things with names, which `plain` lays out as a table.
+fn listing(mut v: Value, json: bool) -> Value {
+    if !json {
+        let rows: Vec<Value> = v["rows"].as_array().into_iter().flatten().map(|r| json!({ "file": r[0], "sample": r[1], "role": r[2], "amount": r[3], "unit": r[4], "why": r[5], "signals": r[6], "minutes": r[7] })).collect();
+        v["rows"] = json!(rows);
+        v.as_object_mut().map(|o| o.remove("columns"));
+    }
+    v
 }
 
 /// Prints, and stops without fuss when whatever reads the output has seen enough.
@@ -172,6 +245,6 @@ fn folder_of(file: &str) -> &std::path::Path {
 }
 
 fn usage(why: &str) -> ! {
-    eprintln!("isocratic: {why}. Try isocratic --help");
+    eprintln!("isocratic: {}. Try isocratic --help", session::tidy(why));
     exit(2)
 }

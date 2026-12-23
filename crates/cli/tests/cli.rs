@@ -24,7 +24,7 @@ fn agents_can_list_and_call_every_tool() {
     let out = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
     let r: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(r.len(), 5, "{out}");
-    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 18);
     assert_eq!(r[2]["result"]["structuredContent"]["failed"], 1);
     assert_eq!(r[3]["result"]["isError"], true);
     assert_eq!(r[4]["error"]["code"], -32700);
@@ -68,7 +68,7 @@ const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/
 #[test]
 fn slips_are_refused_and_named() {
     let said = |name: &str, a: Value| { let r = ask(name, a); assert_eq!(r["isError"], true, "{r}"); r["content"][0]["text"].as_str().unwrap().to_string() };
-    assert!(said("find_peaks", json!({ "file": REAL, "widht": 0.1 })).contains("no option \"widht\". It takes: "));
+    assert!(said("find_peaks", json!({ "file": REAL, "widht": 0.1 })).contains("no option \"widht\". Did you mean \"width\"? It takes: "));
     assert!(said("find_peaks", json!({})).contains("needs \"file\""));
     assert!(said("find_peaks", json!({ "file": REAL, "signal": "DAD1 B" })).contains("It has 0 (DAD1 A"));
     assert!(said("find_peaks", json!({ "file": REAL, "signal": 3 })).contains("has no signal 3"));
@@ -120,7 +120,7 @@ fn an_agent_can_hand_a_finished_project_to_a_person() {
     let project = json!({ "method": { "compounds": [{ "name": "A", "retention_min": 5.0 }], "calibration": { "unit": "mg/L" } }, "runs": [
         { "file": "std1.csv", "role": "standard", "amount": 1 }, { "file": "std2.csv", "role": "standard", "amounts": { "A": 2 } }, { "file": "std3.csv", "role": "standard", "amount": 4 }, { "file": "sample.csv", "role": "unknown", "dilution": 10 }] });
     let to = dir.join("ready.isocratic");
-    let args = json!({ "project": project, "folder": dir, "save_as": to, "prepared_by": "night shift agent" });
+    let args = json!({ "project": project, "folder": dir, "save_as": to, "for_person": "Dr Night" });
     let saved = ask("save_project", args.clone());
     assert_eq!(saved["structuredContent"]["runs"], 4, "{saved}");
     assert!(ask("save_project", args)["content"][0]["text"].as_str().unwrap().contains("already exists"), "never replaces a file");
@@ -132,14 +132,15 @@ fn an_agent_can_hand_a_finished_project_to_a_person() {
     assert!((out["runs"][3]["amounts"][0]["amount"].as_f64().unwrap() - 25.0).abs() < 0.01, "{}", out["runs"][3]["amounts"][0]);
     let mut p: Value = serde_json::from_slice(&fs::read(to).unwrap()).unwrap();
     assert_eq!(p["trail"].as_array().unwrap().len(), 5);
-    assert_eq!(p["trail"][4]["entry"]["who"], "night shift agent");
+    let last = &p["trail"][4]["entry"];
+    assert_eq!((&last["who"], &last["for"]), (&json!("agent: unknown"), &json!("Dr Night")), "a person asked, but an agent did it");
     // A changed amount no longer matches the trail, and is not processed as if nothing happened.
     p["runs"][0]["amount"] = json!(100);
     fs::write(to, p.to_string()).unwrap();
     assert_eq!(run(&["process", to]).0, 1);
     p.as_object_mut().unwrap().remove("trail");
     fs::write(to, p.to_string()).unwrap();
-    assert_eq!(run(&["process", to]).0, 0, "without a trail it is simply a new project");
+    assert_eq!(run(&["process", to]).0, 3, "without a trail it is simply a new project, whose standards now miss their curve");
     fs::remove_dir_all(dir).unwrap();
 }
 

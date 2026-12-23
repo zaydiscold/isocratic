@@ -2,7 +2,10 @@
 
 > Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, text exports of LabSolutions, Chromeleon and Empower, and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
 
-- [Command line and agents](docs/agents.md): installation, the eight MCP tools, a full example, what to check before trusting a number
+- [Command line and agents](docs/agents.md): installation, the 17 MCP tools, tested example calls, suggesting changes in the open Mac app, exit codes, what to check before trusting a number
+
+Start with `read_folder` or `read_run`, then `process_sequence`. Answers are short by default and never leave out a failed check. Try edits with `try_changes`, judge baselines with `look`, hand over with `save_project`. Only a person can accept a change in the app.
+
 - [Methods](docs/methods.md): every step and formula with its source, and the file formats
 - [Accuracy](docs/accuracy.md): measured error on peaks of known area, comparisons, and the weak spots
 - [README](README.md): overview and limits

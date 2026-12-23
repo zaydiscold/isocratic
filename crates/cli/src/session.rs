@@ -1,17 +1,95 @@
 //! What the terminal commands and the agent tools have in common.
-use isocratic_core::{engine::Engine, export::base64 as to_base64};
+use isocratic_core::engine::Engine;
+pub use isocratic_core::export::base64 as to_base64;
+use crate::{brief, changes, schema};
 use serde_json::{json, Value};
-use std::{fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Default)]
 pub struct Session {
     pub engine: Engine,
     /// "minutes" or "seconds", for text files that do not say.
     pub time_unit: Value,
+    /// The program that asks, by its own account. Nothing at the command line.
+    pub agent: Option<Agent>,
+    /// The detector signals of every run a project opened, by the engine's number for the run.
+    pub signals: HashMap<u32, Value>,
 }
 
+/// An agent says who it is. Nobody can check that, so it is written down as a claim.
+#[derive(Clone, Debug, Default)]
+pub struct Agent {
+    pub name: String,
+    pub version: String,
+}
+
+/// Larger files than this are not chromatograms, and would fill the memory.
+const LARGEST: u64 = 500_000_000;
+
 fn load(path: &Path) -> Result<Vec<u8>, String> {
+    // Asked before opening: a pipe or a device could keep us waiting for ever.
+    let about = fs::metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => match path.is_relative().then(std::env::current_dir) {
+            Some(Ok(here)) => format!("{}: there is no such file. It was looked for in {}", path.display(), here.display()),
+            _ => format!("{}: there is no such file", path.display()),
+        },
+        _ => format!("{}: {e}", path.display()),
+    })?;
+    if !about.is_file() {
+        return Err(format!("{}: this is not a file", path.display()));
+    }
+    if about.len() > LARGEST {
+        return Err(format!("{}: at {} MB this is too large. The most is {} MB", path.display(), about.len() / 1_000_000, LARGEST / 1_000_000));
+    }
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Text from a file, safe to show: characters that steer a terminal or turn the reading direction
+/// around become a visible mark, and line ends become spaces.
+pub fn tidy(s: &str) -> String {
+    s.chars().map(|c| match c {
+        '\n' | '\r' | '\t' => ' ',
+        c if steers(c) => '\u{FFFD}',
+        c => c,
+    }).collect()
+}
+
+/// Control characters, and those that turn the reading direction around.
+pub fn steers(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
+/// The same for every text inside an answer, the names of its fields included.
+pub fn tidy_all(v: &mut Value) {
+    match v {
+        Value::String(s) if s.chars().any(|c| !(' '..='~').contains(&c)) => *s = tidy(s),
+        Value::Array(a) => a.iter_mut().for_each(tidy_all),
+        Value::Object(o) => {
+            if o.keys().any(|k| tidy(k) != *k) {
+                *o = std::mem::take(o).into_iter().map(|(k, v)| (tidy(&k), v)).collect();
+            }
+            o.values_mut().for_each(tidy_all);
+        }
+        _ => {}
+    }
+}
+
+/// A new file with one of these endings. Never replaces one, and never makes a hidden one.
+pub fn new_file(to: &str, endings: &[&str]) -> Result<fs::File, String> {
+    may_write(to, endings)?;
+    fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(to) } else { format!("{to}: {e}") })
+}
+fn taken(to: &str) -> String {
+    format!("{to} already exists. Choose another name")
+}
+/// Says why a file could not be made there, before any work is done for it.
+pub fn may_write(to: &str, endings: &[&str]) -> Result<(), String> {
+    let path = Path::new(to);
+    let (name, end) = (path.file_name().unwrap_or_default().to_string_lossy(), path.extension().unwrap_or_default().to_string_lossy().to_lowercase());
+    if name.starts_with('.') || tidy(&name) != name || !endings.contains(&end.as_str()) {
+        return Err(format!("{}: the new file needs a plain name ending in .{}", tidy(to), endings.join(" or .")));
+    }
+    if fs::symlink_metadata(path).is_ok() { Err(taken(to)) } else { Ok(()) }
 }
 
 pub fn from_base64(s: &str) -> Option<Vec<u8>> {
@@ -80,23 +158,31 @@ impl Session {
         all.sort();
         let traces: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).cloned().collect();
         if traces.is_empty() {
-            return Err(format!("{}: no .ch trace inside", file.display()));
+            let run = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("d"));
+            return Err(format!("{}: {}", file.display(), if run { "no .ch trace inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }));
         }
         let named = |n: &str| all.iter().find(|p| p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n))).cloned();
         Ok((traces, named("Result.xml").or_else(|| named("Report.TXT"))))
     }
 
-    fn raw(&mut self, file: &str) -> Result<Value, String> {
+    pub fn raw(&mut self, file: &str) -> Result<Value, String> {
         let unit = self.time_unit.clone();
         self.raw_in(file, &unit)
     }
 
     fn raw_in(&mut self, file: &str, unit: &Value) -> Result<Value, String> {
+        if [".isocratic", ".json"].iter().any(|e| file.to_lowercase().ends_with(e)) {
+            return Err(format!("{file}: this is a project, not one run. Use process_sequence, or isocratic process"));
+        }
         let (traces, report) = Self::parts(Path::new(file))?;
         let mut run = Value::Null;
         for path in traces {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            run = self.engine.call("open", json!({ "name": name, "join": run["id"], "time_unit": unit }), &load(&path)?).map_err(|e| format!("{file}: {e}"))?;
+            let bytes = load(&path)?;
+            run = self.engine.call("open", json!({ "name": name, "join": run["id"], "time_unit": unit }), &bytes).map_err(|e| format!("{file}: {e}"))?;
+            if let Some(note) = unit.as_str().and_then(|u| self.overruled(&name, &bytes, u, &run)) {
+                run["notes"].as_array_mut().into_iter().for_each(|n| n.push(json!(note)));
+            }
         }
         if let Some(r) = report {
             let mut v = self.engine.call("report", json!({ "run": run["id"] }), &load(&r)?)?;
@@ -107,7 +193,17 @@ impl Session {
         Ok(run)
     }
 
-    fn id(run: &Value) -> u32 {
+    /// What to say when a unit was given for a file that has its own.
+    fn overruled(&mut self, name: &str, bytes: &[u8], unit: &str, run: &Value) -> Option<String> {
+        let own = self.engine.call("open", json!({ "name": name }), bytes).ok()?;
+        let _ = self.engine.call("close", json!({ "id": own["id"] }), &[]);
+        let open = own["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|n| n.contains("minutes or seconds"));
+        let step = |r: &Value| r["signals"][0]["step_min"].as_f64();
+        let (a, b) = step(&own).zip(step(run))?;
+        (!open && (a / b - 1.0).abs() > 1e-9).then(|| format!("The file itself says what its times are, and that is not {unit}. They were read as {unit} because you asked for it. Leave time_unit out unless you know that the file is wrong"))
+    }
+
+    pub fn id(run: &Value) -> u32 {
         run["id"].as_u64().map_or(0, |i| i as u32)
     }
 
@@ -119,7 +215,7 @@ impl Session {
         let r = self.raw(file)?;
         let s = &r["signals"][self.engine.which(Self::id(&r), signal)?];
         let (a, d) = (s["start_min"].as_f64().unwrap_or(0.0), s["step_min"].as_f64().unwrap_or(0.0));
-        let mut t = format!("minutes,{}\n", s["units"].as_str().unwrap_or("signal"));
+        let mut t = format!("minutes,{}\n", tidy(s["units"].as_str().unwrap_or("signal")));
         for (i, v) in s["values"].as_array().into_iter().flatten().enumerate() {
             let _ = writeln!(t, "{:.6},{v}", a + d * i as f64);
         }
@@ -157,8 +253,15 @@ impl Session {
 
     pub fn peaks(&mut self, file: &str, o: &Value) -> Result<Value, String> {
         let r = self.raw(file)?;
-        let mut v = self.engine.call("process", json!({ "method": { "integration": settings(o), "void_min": o["void"] }, "runs": [{ "id": r["id"], "signal": o["signal"] }] }), &[])?;
+        let method = json!({ "integration": settings(o), "void_min": o["void"] });
+        let item = json!({ "id": r["id"], "signal": o["signal"], "edits": if o["edits"].is_array() { o["edits"].clone() } else { json!([]) } });
+        let mut v = self.engine.call("process", json!({ "method": method, "runs": [item] }), &[])?;
+        let edits = changes::what_edits_did(&mut self.engine, &method, &[item], &v)?;
         let mut run = v["runs"][0].take();
+        if !edits.is_empty() {
+            run["edits"] = json!(edits.into_iter().map(|mut e| { e.as_object_mut().map(|o| o.remove("run")); e }).collect::<Vec<_>>());
+        }
+        run.as_object_mut().map(|o| o.remove("id"));
         let i = self.engine.which(Self::id(&r), &o["signal"])?;
         (run["signal"], run["units"]) = (r["signals"][i]["name"].clone(), r["signals"][i]["units"].clone());
         (run["peak_width_min"], run["widening"]) = (v["peak_width_min"].take(), v["widening"].take());
@@ -173,10 +276,15 @@ impl Session {
         Ok(run)
     }
 
+    /// The built-in sequence as a project like any other.
+    pub fn demo_project() -> Result<Value, String> {
+        let d = Engine::default().call("demo", Value::Null, &[])?;
+        let runs: Vec<Value> = d["runs"].as_array().into_iter().flatten().enumerate().map(|(i, r)| json!({ "file": r["run"]["file"], "demo": i, "role": r["role"], "amount": r["amount"] })).collect();
+        Ok(json!({ "method": d["method"], "runs": runs }))
+    }
+
     pub fn demo(&mut self) -> Result<Value, String> {
-        let d = self.engine.call("demo", Value::Null, &[])?;
-        let runs: Vec<Value> = d["runs"].as_array().into_iter().flatten().map(|r| json!({ "id": r["run"]["id"], "role": r["role"], "amount": r["amount"] })).collect();
-        self.engine.call("process", json!({ "method": d["method"], "runs": runs }), &[])
+        self.process(&Self::demo_project()?, Path::new("."))
     }
 
     /// Opens every file a project names and checks each against its stored fingerprint.
@@ -187,7 +295,7 @@ impl Session {
         let (mut runs, mut changed) = (vec![], vec![]);
         for r in p["runs"].as_array().ok_or("the project lists no runs")? {
             let name = r["file"].as_str().ok_or("a run has no file name")?;
-            let opened = if let Some(d) = r["data"].as_str() {
+            let mut opened = if let Some(d) = r["data"].as_str() {
                 self.engine.call("open", json!({ "name": name, "time_unit": r["time_unit"] }), &from_base64(d).ok_or_else(|| format!("{name}: stored data is damaged"))?)?
             } else if let Some(i) = r["demo"].as_u64() {
                 if demo.is_none() {
@@ -204,58 +312,114 @@ impl Session {
                 let file = part["file"].as_str().unwrap_or("file");
                 let bytes = part["data"].as_str().and_then(from_base64).ok_or_else(|| format!("{file}: stored data is damaged"))?;
                 let run = self.engine.call("open", json!({ "name": file, "join": opened["id"] }), &bytes)?;
+                opened["signals"] = run["signals"].clone();
+                opened["notes"] = run["notes"].clone();
                 if run["also"].as_array().and_then(|a| a.last()).is_none_or(|p| p["sha256"] != part["sha256"]) {
                     changed.push(file.to_string());
                 }
             }
-            let mut item = r.clone();
+            self.signals.insert(Self::id(&opened), opened["signals"].take());
+            let mut item: Value = r.as_object().into_iter().flatten().filter(|(k, _)| *k != "data" && *k != "also").map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>().into();
             item["id"] = opened["id"].clone();
             let sample = matches!(r["role"].as_str(), None | Some("" | "unknown" | "sample"));
             let made = r["prep"]["volumes"].as_array().is_some_and(|v| v.iter().any(Value::is_array));
             if let Some(d) = opened["hints"]["dilution"].as_f64().filter(|d| *d > 0.0 && *d != 1.0 && by_hand && sample && !made && r["dilution"].is_null()) {
                 item["dilution"] = json!(d);
             }
+            // Notes made while reading belong to the run, or nobody would see them.
+            item["file_notes"] = opened["notes"].take();
             runs.push(item);
         }
         Ok((runs, changed))
     }
 
-    /// What the engine needs for this project, once it is clear that nothing in it was changed.
+    /// What the engine needs for this project, once it is clear that nothing in it was changed, and
+    /// what reading each file had to say.
+    fn prepare(&mut self, p: &Value, home: &Path) -> Result<(Value, Vec<Value>), String> {
+        schema::check_project(p, "project")?;
+        self.sealed(p)?;
+        let (mut runs, changed) = self.gather(p, home)?;
+        if !changed.is_empty() {
+            return Err(format!("these files changed since the project was saved: {}", changed.join(", ")));
+        }
+        let read = runs.iter_mut().map(|r| r.as_object_mut().and_then(|o| o.remove("file_notes")).unwrap_or(json!([]))).collect();
+        let method = p.get("method").filter(|m| !m.is_null()).cloned().unwrap_or(json!({}));
+        Ok((json!({ "method": method, "runs": runs, "saved": has_trail(p) }), read))
+    }
     pub fn ready(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+        self.prepare(p, home).map(|(ask, _)| ask)
+    }
+
+    /// Works a project through. Runs are numbered from 1 in the order they are listed.
+    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+        self.sequence(p, home).map(|(v, _)| v)
+    }
+
+    /// The same, with the engine's own number for each run, for whoever needs its signals.
+    pub fn sequence(&mut self, p: &Value, home: &Path) -> Result<(Value, Vec<u32>), String> {
+        let (ask, read) = self.prepare(p, home)?;
+        let mut v = self.engine.call("process", ask.clone(), &[])?;
+        let runs = ask["runs"].as_array().cloned().unwrap_or_default();
+        let edits = changes::what_edits_did(&mut self.engine, &ask["method"], &runs, &v)?;
+        let ids: Vec<u32> = runs.iter().map(Self::id).collect();
+        brief::number_runs(&mut v, &ids);
+        for (((run, notes), item), said) in v["runs"].as_array_mut().into_iter().flatten().zip(read).zip(&runs).zip(p["runs"].as_array().into_iter().flatten()) {
+            let i = self.engine.which(Self::id(item), &item["signal"])?;
+            let s = &self.signals[&Self::id(item)][i];
+            (run["signal"], run["units"]) = (s["name"].clone(), s["units"].clone());
+            if notes.as_array().is_some_and(|n| !n.is_empty()) {
+                run["file_notes"] = notes;
+            }
+            if said["dilution"].is_null() && !item["dilution"].is_null() {
+                if let Some(n) = run["notes"].as_array_mut() {
+                    n.push(json!(format!("Diluted {} times, as the file says. Set \"dilution\" to change that", item["dilution"])));
+                }
+                run["dilution"] = item["dilution"].clone();
+            }
+        }
+        if !edits.is_empty() {
+            v["edits"] = json!(edits);
+        }
+        v["failed_checks"] = json!(brief::failed_checks(&v));
+        Ok((v, ids))
+    }
+
+    /// Refuses a sealed project that was changed behind the back of its trail.
+    pub fn sealed(&mut self, p: &Value) -> Result<(), String> {
         if has_trail(p) {
             if let Some(problem) = self.engine.call("verify", p.clone(), &[])?["problem"].as_str() {
                 return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and process it as a new project"));
             }
         }
-        let (runs, changed) = self.gather(p, home)?;
-        if !changed.is_empty() {
-            return Err(format!("these files changed since the project was saved: {}", changed.join(", ")));
-        }
-        Ok(json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs, "saved": has_trail(p) }))
-    }
-
-    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
-        let ask = self.ready(p, home)?;
-        let runs = ask["runs"].clone();
-        let mut out = self.engine.call("process", ask, &[])?;
-        for ((run, asked), said) in out["runs"].as_array_mut().into_iter().flatten().zip(runs.as_array().into_iter().flatten()).zip(p["runs"].as_array().into_iter().flatten()) {
-            if said["dilution"].is_null() && !asked["dilution"].is_null() {
-                if let Some(n) = run["notes"].as_array_mut() {
-                    n.push(json!(format!("Diluted {} times, as the file says. Set \"dilution\" to change that", asked["dilution"])));
-                }
-                run["dilution"] = asked["dilution"].clone();
-            }
-        }
-        Ok(out)
+        Ok(())
     }
 
     /// Writes a project that opens in the app with every file inside it and its own audit trail, for
     /// a person to look through. Never replaces a file.
-    pub fn save(&mut self, p: &Value, home: &Path, to: &str, who: &str) -> Result<Value, String> {
-        let result = self.process(p, home)?;
+    /// `wanted` are changes to make first. The trail names whoever asked: an agent always as an
+    /// agent, whatever it says about the person it works for.
+    pub fn save(&mut self, p: &Value, home: &Path, to: &str, for_person: Option<&str>, wanted: &Value) -> Result<Value, String> {
+        may_write(to, &["isocratic"])?;
+        self.sealed(p)?;
         let mut trail: Vec<Value> = p["trail"].as_array().cloned().unwrap_or_default();
+        let (mut changed, mut said) = (p.clone(), vec![]);
+        if wanted.is_array() {
+            said = changes::apply(&mut changed, wanted)?;
+            // The old seal does not fit the changed project. It is sealed anew below.
+            changed.as_object_mut().map(|o| o.remove("trail"));
+        }
+        let p = &changed;
+        let result = self.process(p, home)?;
+        let who = self.agent.as_ref().map_or("command line".into(), |a| format!("agent: {}", a.name));
+        let (agent, person) = (self.agent.clone(), for_person.map(tidy));
         let mut add = |s: &mut Self, action: &str, detail: String, contents: Value| -> Result<(), String> {
             let mut entry = json!({ "action": action, "detail": detail, "who": who, "when": now(), "engine": isocratic_core::VERSION });
+            if let Some(a) = &agent {
+                entry["agent"] = json!({ "name": a.name, "version": a.version, "name_is": "claimed" });
+            }
+            if let Some(person) = &person {
+                entry["for"] = json!(person);
+            }
             if contents.is_string() {
                 entry["contents"] = contents;
             }
@@ -296,17 +460,25 @@ impl Session {
         }
         let method = p.get("method").cloned().unwrap_or(json!({}));
         let sealed = self.engine.call("seal", json!({ "method": method, "runs": runs }), &[])?;
-        add(self, "Save project", format!("Prepared by {who}"), sealed["contents"].clone())?;
+        for text in said {
+            add(self, "Change", text, Value::Null)?;
+        }
+        let by = format!("Prepared by {}{}", self.agent.as_ref().map_or("command line".into(), |a| format!("the agent {}", a.name)), for_person.map_or(String::new(), |f| format!(" for {}", tidy(f))));
+        add(self, "Save project", by, sealed["contents"].clone())?;
         let path = Path::new(to);
         let name = path.file_stem().map_or("Project".into(), |n| n.to_string_lossy().into_owned());
         let body = json!({ "format": "isocratic-project", "version": 1, "name": name, "method": method, "runs": runs, "trail": trail });
-        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("{to} already exists. Choose another name") } else { format!("{to}: {e}") })?;
+        let mut out = new_file(to, &["isocratic"])?;
         out.write_all(body.to_string().as_bytes()).map_err(|e| format!("{to}: {e}"))?;
         Ok(json!({ "saved": to, "runs": runs.len(), "passed": result["passed"], "failed": result["failed"], "trail_entries": trail.len() }))
     }
 
+    /// A project from a file, or the built-in one when that is called for and no such file is there.
     pub fn project(file: &str) -> Result<Value, String> {
-        serde_json::from_slice(&load(Path::new(file))?).map_err(|e| format!("{file}: {e}"))
+        if file == "demo" && !Path::new(file).exists() {
+            return Self::demo_project();
+        }
+        serde_json::from_slice(&load(Path::new(file))?).map_err(|e| format!("{file}: this is not a project: {e}"))
     }
 
     pub fn process_file(&mut self, file: &str) -> Result<Value, String> {
@@ -315,6 +487,9 @@ impl Session {
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
         let p = Self::project(file)?;
+        if p["trail"].as_array().is_none_or(Vec::is_empty) {
+            return Err(format!("{file}: this project was never saved by Isocratic, so it has no audit trail to check. Nothing speaks against it, and nothing vouches for it"));
+        }
         let (_, changed) = self.gather(&p, Path::new(file).parent().unwrap_or(Path::new(".")))?;
         let sound = self.engine.call("verify", p.clone(), &[])?;
         let mut problems: Vec<String> = sound["problem"].as_str().map(String::from).into_iter().collect();

@@ -1,6 +1,9 @@
 //! The desktop shell: the same page as the browser version, with native save dialogs, printing
 //! and files opened from Finder or Explorer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(unix)]
+mod live;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
@@ -101,6 +104,59 @@ fn waiting_projects(files: State<Files>) -> Result<Vec<(Place, String)>, String>
         .collect()
 }
 
+/// The door for agents, and the questions the page has not answered yet.
+#[cfg(unix)]
+#[derive(Default)]
+struct Agents {
+    door: Mutex<Option<live::Live>>,
+    open: Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Result<serde_json::Value, String>>>>,
+}
+
+/// Lets agents in or shuts them out. Only the page calls this, when the person says so.
+#[cfg(unix)]
+#[tauri::command]
+fn let_agents_in(app: AppHandle, agents: State<Agents>, on: bool) -> Result<(), String> {
+    let mut door = agents.door.lock().map_err(|e| e.to_string())?;
+    // Shut the old one first, so two can never be open.
+    *door = None;
+    if !on {
+        return Ok(());
+    }
+    let next = std::sync::atomic::AtomicU64::new(1);
+    let ask = move |mut q: serde_json::Value| {
+        let (id, agents) = (next.fetch_add(1, std::sync::atomic::Ordering::Relaxed), app.state::<Agents>());
+        let (tell, told) = std::sync::mpsc::channel();
+        agents.open.lock().map_err(|e| e.to_string())?.insert(id, tell);
+        q["id"] = id.into();
+        let answer = app.emit("agent-ask", q).map_err(|e| e.to_string()).and_then(|_| {
+            told.recv_timeout(std::time::Duration::from_secs(10)).map_err(|_| "the window did not answer in time. It may be busy or showing a dialog".to_string())
+        });
+        if let Ok(mut open) = agents.open.lock() {
+            open.remove(&id);
+        }
+        answer?
+    };
+    let folder = live::folder().ok_or("there is no home folder to put the socket in")?;
+    *door = Some(live::Live::open(&folder, std::sync::Arc::new(ask)).map_err(|e| format!("agents could not be let in: {e}"))?);
+    Ok(())
+}
+#[cfg(not(unix))]
+#[tauri::command]
+fn let_agents_in(on: bool) -> Result<(), String> {
+    if on { Err("agents can see a window only on a Mac so far".into()) } else { Ok(()) }
+}
+
+/// The page's answer to one question.
+#[tauri::command]
+fn agent_reply(app: AppHandle, id: u64, ok: Option<serde_json::Value>, error: Option<String>) {
+    #[cfg(unix)]
+    if let Some(tell) = app.state::<Agents>().open.lock().ok().and_then(|mut o| o.remove(&id)) {
+        let _ = tell.send(error.map_or_else(|| Ok(ok.unwrap_or_default()), Err));
+    }
+    #[cfg(not(unix))]
+    let _ = (app, id, ok, error);
+}
+
 /// The usual menus, with this app's own commands added to File. The page carries them out.
 fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
@@ -116,23 +172,53 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             file.insert(&MenuItem::with_id(app, id, text, true, Some(keys))?, at)?;
         }
         file.insert(&PredefinedMenuItem::separator(app)?, items.len())?;
+        #[cfg(unix)]
+        {
+            file.insert(&MenuItem::with_id(app, "agents", "Let Agents See This Window…", true, None::<&str>)?, items.len() + 1)?;
+            file.insert(&PredefinedMenuItem::separator(app)?, items.len() + 2)?;
+        }
+    }
+    // The system's own Quit ends the app at once, unsaved work and all. Ours closes the window,
+    // and the page asks first.
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|i| i.as_submenu()) {
+        if let Some(last) = first.items()?.len().checked_sub(1) {
+            first.remove_at(last)?;
+            first.append(&MenuItem::with_id(app, "quit", "Quit Isocratic", true, Some("Cmd+Q"))?)?;
+        }
     }
     Ok(menu)
 }
 
 fn main() {
     let first: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(unix)]
+    let builder = builder.manage(Agents::default());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .menu(menu)
         .on_menu_event(|app, event| {
+            if event.id().as_ref() == "quit" {
+                for window in app.webview_windows().into_values() {
+                    let _ = window.close();
+                }
+                return;
+            }
             let _ = app.emit("menu", event.id().as_ref());
         })
         .manage(Files { waiting: Mutex::new(first), ..Files::default() })
-        .invoke_handler(tauri::generate_handler![choose_place, save_text, save_bytes, print_page, waiting_projects])
+        .invoke_handler(tauri::generate_handler![choose_place, save_text, save_bytes, print_page, waiting_projects, let_agents_in, agent_reply])
         .build(tauri::generate_context!())
         .expect("Isocratic could not start")
         .run(|_app, _event| {
+            // The socket goes when the app goes.
+            #[cfg(unix)]
+            if let tauri::RunEvent::Exit = _event {
+                if let Ok(mut door) = _app.state::<Agents>().door.lock() {
+                    *door = None;
+                }
+            }
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             if let tauri::RunEvent::Opened { urls } = _event {
                 if let Ok(mut w) = _app.state::<Files>().waiting.lock() {
