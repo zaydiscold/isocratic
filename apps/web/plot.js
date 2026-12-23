@@ -202,19 +202,21 @@ export function drawRun(ctx, w, h, o) {
   cross(ctx, f, c, view, hover);
   return f;
 }
-/** What the instrument did along the way: a tick for every fraction with its name where there is room, a line for an injection. */
+/** What the instrument did along the way: a line where the sample went in, and a tick for every fraction with its name where there is room. */
 function events(ctx, f, c, view, marks) {
-  const seen = (marks ?? []).filter((m) => m.at >= view.x0 && m.at <= view.x1), base = f.pad.t + f.ih;
-  ctx.font = `10px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineWidth = 1; ctx.strokeStyle = c.axis;
-  let free = -Infinity;
-  seen.forEach((m) => {
-    const x = Math.round(f.x(m.at)) + 0.5, put = m.kind === 'injection', text = put ? 'Injection' : m.text;
-    ctx.beginPath(); ctx.moveTo(x, base); ctx.lineTo(x, base - (put ? 24 : 7)); ctx.stroke();
-    if (x < free || x + ctx.measureText(text).width > f.pad.l + f.iw) return;
-    const y = base - (put ? 16 : 4); ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.strokeText(text, x + 3, y); ctx.fillStyle = c.soft; ctx.fillText(text, x + 3, y);
-    ctx.strokeStyle = c.axis; ctx.lineWidth = 1;
-    if (!put) free = x + ctx.measureText(text).width + 9;
-  });
+  const seen = (marks ?? []).filter((m) => m.at >= view.x0 && m.at <= view.x1), base = f.pad.t + f.ih, x = (m) => Math.round(f.x(m.at)) + 0.5;
+  ctx.font = `10px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineWidth = 1;
+  const put = (text, at, y) => {
+    if (at + ctx.measureText(text).width > f.pad.l + f.iw) return false;
+    ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.strokeText(text, at, y); ctx.fillStyle = c.soft; ctx.fillText(text, at, y); ctx.lineWidth = 1; return true;
+  };
+  for (const m of seen.filter((e) => e.kind === 'injection')) {
+    ctx.strokeStyle = c.axis; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(x(m), f.pad.t); ctx.lineTo(x(m), base); ctx.stroke(); ctx.setLineDash([]);
+    put('Injection', x(m) + 4, f.pad.t + 9);
+  }
+  const cuts = seen.filter((e) => e.kind !== 'injection'); let free = -Infinity;
+  ctx.strokeStyle = c.axis; ctx.beginPath(); for (const m of cuts) { ctx.moveTo(x(m), base); ctx.lineTo(x(m), base - 4); } ctx.stroke();
+  for (const m of cuts) if (x(m) >= free && put(m.text, x(m), base - 6)) free = x(m) + ctx.measureText(m.text).width + 8;
 }
 function cross(ctx, f, c, view, hover) {
   if (hover == null || hover < view.x0 || hover > view.x1) return;

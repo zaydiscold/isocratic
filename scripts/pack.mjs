@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const read = (f) => readFileSync(new URL(`../apps/web/${f}`, import.meta.url), 'utf8');
 const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export (async function|function|const|let|class)/gm, '$1');
-const code = ['engine', 'names', 'view', 'plot', 'work', 'chart', 'report', 'spectra', 'together', 'steady', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
+const code = ['engine', 'names', 'view', 'files', 'plot', 'work', 'chart', 'report', 'spectra', 'together', 'steady', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
 const engine = readFileSync(new URL('../apps/web/isocratic.wasm', import.meta.url)).toString('base64');
 const page = read('index.html')
   .replace(/<link rel="stylesheet" href="\.\/(\w+\.css)">/g, (_, f) => `<style>\n${read(f)}</style>`)

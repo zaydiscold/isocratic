@@ -298,7 +298,7 @@ export async function saveProject(elsewhere) {
     const place = (elsewhere !== true && S.place) || await choosePlace(`${S.name}.isocratic`);
     if (!place) return false;
     if (native) { S.place = place; S.name = place.name; }
-    const holder = (r) => S.runs.findIndex((x) => x.bytes && x.bytes === r.bytes);
+    const holder = (r) => S.runs.findIndex((x) => x.bytes && x.run.sha256 === r.run.sha256);
     const runs = S.runs.map((r, i) => ({
       file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept,
       vendor: r.reported ? r.run.signals.map((s) => s.vendor ?? []) : undefined, ...(r.demo != null ? { demo: r.demo } : { injection: r.run.injection ?? undefined, beside: r.run.beside?.length ? r.run.beside : undefined, ...(holder(r) < i ? { data_from: holder(r) } : { data: toBase64(r.bytes) }), also: r.run.also.map((x, i) => ({ ...x, data: toBase64(r.also[i]) })) }),

@@ -325,7 +325,7 @@ export function sketch(art) {
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
     el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo)),
-    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch), OpenLab (.dx, .rslt, .sirslt) and EZChrom (.asc), Shimadzu LabSolutions (.lcd, .gcd), Chromeleon (.cmbx), Cytiva UNICORN results (.zip), AIA/ANDI (.cdf) from any vendor, and text exports from all of these, Empower or a spreadsheet. Nothing you open leaves this computer.')));
+    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Chromeleon (.cmbx), Cytiva UNICORN (.zip), AIA/ANDI (.cdf) from any vendor, and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Nothing you open leaves this computer.')));
 }
 
 // Everything on the screen ----------------------------------------------

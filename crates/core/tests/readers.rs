@@ -278,7 +278,7 @@ fn a_chemstation_report_is_not_a_trace() {
     // Peak, time, kind, width, area, height, share: in UTF-16, as ChemStation prints it.
     let text: String = (1..60).map(|i| format!("{i},{:.4},\"BB\",0.0512,{:.4},{:.4},1.6949\r\n", 0.4 * i as f64, 900.0 + i as f64, 250.0 - i as f64)).collect();
     let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
-    for b in [text.as_bytes(), &wide] {
+    for b in [text.as_bytes(), &wide, include_bytes!("fixtures/chemstation/REPORT01.CSV")] {
         let said = open("REPORT01.CSV", b, json!({})).unwrap_err();
         assert!(said.contains("peak table") && said.contains(".ch"), "{said}");
     }
