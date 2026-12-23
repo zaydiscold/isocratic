@@ -226,7 +226,11 @@ pub fn compare(before: &Value, after: &Value, wanted: &[String]) -> Value {
         // Peaks without a name, told apart by where they start and end.
         let bare = |r: &Value, l: &[Value]| -> Vec<Value> { let named: Vec<u64> = list(r, "amounts").iter().filter_map(|x| x["peak"].as_u64()).collect(); l.iter().enumerate().filter(|(k, _)| !named.contains(&(*k as u64))).map(|(_, p)| p.clone()).collect() };
         let (ua, ub) = (bare(a, &pa), bare(b, &pb));
-        let near = |p: &Value, l: &[Value]| l.iter().find(|q| (num(p, "retention_min") - num(q, "retention_min")).abs() <= p["width_half_min"].as_f64().unwrap_or(0.02) / 2.0).cloned();
+        let near = |p: &Value, l: &[Value]| {
+            // The nearest one, not the first in reach: a wide peak can have a narrow neighbour within its width.
+            let apart = |q: &Value| (num(p, "retention_min") - num(q, "retention_min")).abs();
+            l.iter().filter(|q| apart(q) <= p["width_half_min"].as_f64().unwrap_or(0.02) / 2.0).min_by(|a, b| apart(a).total_cmp(&apart(b))).cloned()
+        };
         for p in &ua {
             match near(p, &ub) {
                 Some(q) if !far(&p["area"], &q["area"]) => same_peaks += 1,

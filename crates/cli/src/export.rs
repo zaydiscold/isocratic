@@ -14,7 +14,7 @@ fn kind(to: &Path) -> Result<&'static str, String> {
 
 /// A saved project ends in .isocratic, one written by hand in .json. Anything else is a run.
 fn is_project(file: &str) -> bool {
-    Path::new(file).extension().is_some_and(|e| ["isocratic", "json"].iter().any(|w| e.eq_ignore_ascii_case(w)))
+    file == "demo" && !Path::new(file).exists() || Path::new(file).extension().is_some_and(|e| ["isocratic", "json"].iter().any(|w| e.eq_ignore_ascii_case(w)))
 }
 
 /// `from` is a project or a single run. `o` holds the options of `peaks`, which only a run takes.
