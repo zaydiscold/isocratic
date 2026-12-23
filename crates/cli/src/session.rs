@@ -5,7 +5,7 @@ use std::{fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTi
 
 #[derive(Default)]
 pub struct Session {
-    engine: Engine,
+    pub(crate) engine: Engine,
     /// "minutes" or "seconds", for text files that do not say.
     pub time_unit: Value,
 }
@@ -98,7 +98,7 @@ impl Session {
         Ok((traces, named("Result.xml").or_else(|| named("Report.TXT"))))
     }
 
-    fn raw(&mut self, file: &str) -> Result<Value, String> {
+    pub(crate) fn raw(&mut self, file: &str) -> Result<Value, String> {
         let unit = self.time_unit.clone();
         self.raw_in(file, &unit)
     }
@@ -225,7 +225,8 @@ impl Session {
         Ok((runs, changed))
     }
 
-    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+    /// Opens a project and gives back its method and runs, ready for the engine.
+    pub(crate) fn batch(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
         if p["trail"].as_array().is_some_and(|t| !t.is_empty()) {
             if let Some(problem) = self.engine.call("verify", p.clone(), &[])?["problem"].as_str() {
                 return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and process it as a new project"));
@@ -235,7 +236,12 @@ impl Session {
         if !changed.is_empty() {
             return Err(format!("these files changed since the project was saved: {}", changed.join(", ")));
         }
-        self.engine.call("process", json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs }), &[])
+        Ok(json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs }))
+    }
+
+    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+        let batch = self.batch(p, home)?;
+        self.engine.call("process", batch, &[])
     }
 
     /// Writes a project that opens in the app with every file inside it and its own audit trail, for

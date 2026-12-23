@@ -1,0 +1,163 @@
+//! One result, taken apart: for a person at the terminal and for an agent.
+use crate::session::{plain, Session};
+use serde_json::{json, Value};
+use std::{fmt::Write, path::Path, process::exit};
+
+pub const ABOUT: &str = "Take one result apart: every step from the trace to the amount with its numbers, the standards behind it, how steady it is when measured in other reasonable ways, and what each other choice would give. Also says when a standard seems to be labelled wrongly, with the evidence. It changes nothing. Name a run and a compound, or a run and the time of a peak. Leave both out for one word on every result: steady, moves (a little) or hangs (on choices). That word is not an error bar and cannot see a hidden peak.";
+
+pub fn input(project: &Value, folder: &Value, signal: &Value, unit: &Value) -> Value {
+    json!({
+        "project_file": { "type": "string", "description": "Path to a saved Isocratic project" }, "project": project, "folder": folder,
+        "file": { "type": "string", "description": "One run by itself, in place of a project" }, "signal": signal, "time_unit": unit,
+        "run": { "type": ["string", "integer"], "description": "The run: its sample name, its file name, or its place in the sequence, from 1" },
+        "compound": { "type": "string", "description": "Name of the compound" },
+        "at": { "type": "number", "description": "Time of a peak without a name, in minutes" },
+    })
+}
+
+/// Answers the agent tool `explain_result`.
+pub fn answer(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let batch = match (a["project_file"].as_str(), a["project"].is_object(), a["file"].as_str()) {
+        (Some(f), false, None) => project(s, f)?,
+        (None, true, None) => s.batch(&a["project"], Path::new(a["folder"].as_str().unwrap_or(".")))?,
+        (None, false, Some(f)) => single(s, f, &a["signal"])?,
+        _ => return Err("give one of project_file, project or file".into()),
+    };
+    about(s, batch, &a["run"], a["compound"].as_str(), a["at"].as_f64())
+}
+
+fn project(s: &mut Session, file: &str) -> Result<Value, String> {
+    s.batch(&Session::project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")))
+}
+
+fn single(s: &mut Session, file: &str, signal: &Value) -> Result<Value, String> {
+    let run = s.raw(file)?;
+    Ok(json!({ "runs": [{ "id": run["id"], "signal": signal }] }))
+}
+
+fn about(s: &mut Session, mut batch: Value, run: &Value, compound: Option<&str>, at: Option<f64>) -> Result<Value, String> {
+    let out = s.engine.call("process", batch.clone(), &[])?;
+    // Known from here on, so the widths are not measured again.
+    (batch["peak_width_min"], batch["widening"]) = (out["peak_width_min"].clone(), out["widening"].clone());
+    let runs = out["runs"].as_array().map_or(&[][..], Vec::as_slice);
+    if run.is_null() && compound.is_none() && at.is_none() {
+        return every(s, &batch, runs);
+    }
+    let k = if run.is_null() && runs.len() == 1 { 0 } else { which(runs, run)? };
+    batch["run"] = runs[k]["id"].clone();
+    match (compound, at) {
+        (Some(c), None) => {
+            let known = runs[k]["amounts"].as_array().into_iter().flatten().filter_map(|a| a["compound"].as_str());
+            batch["compound"] = json!(known.clone().find(|n| *n == c).or_else(|| known.clone().find(|n| n.eq_ignore_ascii_case(c))).unwrap_or(c));
+        }
+        (None, Some(t)) => {
+            let near = |p: &Value| (p["retention_min"].as_f64().unwrap_or(f64::MAX) - t).abs();
+            let peaks = runs[k]["peaks"].as_array().map_or(&[][..], Vec::as_slice);
+            let best = (0..peaks.len()).filter(|&i| t >= peaks[i]["start_min"].as_f64().unwrap_or(f64::MAX) && t <= peaks[i]["end_min"].as_f64().unwrap_or(f64::MIN)).min_by(|&a, &b| near(&peaks[a]).total_cmp(&near(&peaks[b])));
+            batch["peak"] = json!(best.ok_or_else(|| format!("no peak covers {t} min in {}", runs[k]["sample"].as_str().unwrap_or("this run")))?);
+        }
+        _ => return Err("name a compound, or give the time of a peak".into()),
+    }
+    s.engine.call("explain", batch, &[])
+}
+
+/// The run that is meant: by sample, by file, or by its place in the sequence.
+fn which(runs: &[Value], run: &Value) -> Result<usize, String> {
+    let want = match run { Value::String(t) => t.trim().to_string(), Value::Null => return Err("which run?".into()), v => v.to_string() };
+    for key in ["sample", "file"] {
+        let hits: Vec<usize> = (0..runs.len()).filter(|&i| runs[i][key].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(&want))).collect();
+        match hits[..] {
+            [] => {}
+            [k] => return Ok(k),
+            _ => return Err(format!("{} runs are called \"{want}\": number {}. Give the number", hits.len(), hits.iter().map(|k| (k + 1).to_string()).collect::<Vec<_>>().join(", "))),
+        }
+    }
+    match want.parse::<usize>() {
+        Ok(k) if k >= 1 && k <= runs.len() => Ok(k - 1),
+        _ => Err(format!("no run is called \"{want}\". There are: {}", runs.iter().take(40).filter_map(|r| r["sample"].as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// One word for every result, the doubtful ones first in each run.
+fn every(s: &mut Session, batch: &Value, runs: &[Value]) -> Result<Value, String> {
+    let said = s.engine.call("steady", batch.clone(), &[])?;
+    let list: Vec<Value> = runs.iter().zip(said["runs"].as_array().into_iter().flatten()).map(|(r, w)| {
+        let peaks: Vec<Value> = r["peaks"].as_array().into_iter().flatten().zip(w["peaks"].as_array().into_iter().flatten()).enumerate().map(|(k, (p, w))| {
+            let a = r["amounts"].as_array().into_iter().flatten().find(|a| a["peak"] == k);
+            json!({ "compound": a.map(|a| &a["compound"]), "retention_min": p["retention_min"], "amount": a.map(|a| &a["amount"]), "area": p["area"], "height": p["height"], "steady": w["steady"], "spread_percent": w["spread_percent"], "why": w["why"] })
+        }).collect();
+        json!({ "sample": r["sample"], "role": r["role"], "peaks": peaks })
+    }).collect();
+    Ok(json!({ "runs": list, "peak_width_min": said["peak_width_min"] }))
+}
+
+/// `isocratic explain <project or run> [--run name] [--compound name] [--at min]`
+pub fn run(args: &[String], as_json: bool) {
+    let wrong = |why: &str| -> ! { eprintln!("isocratic: {why}. Try isocratic --help"); exit(2) };
+    let (mut file, mut a) = (None, json!({}));
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        if !word.starts_with("--") {
+            if file.replace(word.as_str()).is_some() { wrong("explain takes one project or run") }
+            continue;
+        }
+        let value = rest.next().filter(|v| !v.is_empty()).unwrap_or_else(|| wrong(&format!("{word} needs a value")));
+        match word.as_str() {
+            "--run" | "--compound" | "--signal" | "--time-unit" => a[word[2..].replace('-', "_")] = json!(value),
+            "--at" => a["at"] = json!(value.parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or_else(|| wrong("--at needs a time in minutes"))),
+            _ => wrong(&format!("there is no option {word}")),
+        }
+    }
+    let file = file.unwrap_or_else(|| wrong("explain what? Give a project or a run"));
+    let lower = file.to_lowercase();
+    a[if lower.ends_with(".json") || lower.ends_with(".isocratic") { "project_file" } else { "file" }] = json!(file);
+    let mut s = Session { time_unit: a["time_unit"].clone(), ..Session::default() };
+    match answer(&mut s, &a) {
+        Ok(v) if as_json => crate::say(&format!("{v}\n")),
+        Ok(v) if v["steps"].is_array() => crate::say(&written(&v)),
+        Ok(v) => crate::say(&plain(&v)),
+        Err(e) => { if as_json { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}") } exit(1) }
+    }
+}
+
+fn word(class: &Value) -> &'static str {
+    match class.as_str() { Some("steady") => "Steady", Some("moves") => "Moves a little", _ => "Hangs on choices" }
+}
+
+/// A number with four digits.
+fn four(v: &Value) -> String {
+    match v.as_f64() {
+        None => "none".into(),
+        Some(v) if v == 0.0 => "0".into(),
+        Some(v) if v.abs() < 1e-4 => format!("{v:.3e}"),
+        Some(v) => format!("{v:.*}", (3 - v.abs().log10().floor() as i32).max(0) as usize),
+    }
+}
+
+fn written(v: &Value) -> String {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let unit = text(&v["unit"]);
+    let mut t = String::new();
+    let _ = writeln!(t, "{} in {}: {} {unit}", v["compound"].as_str().map_or_else(|| format!("Peak at {:.3} min", v["retention_min"].as_f64().unwrap_or(0.0)), String::from), text(&v["sample"]), four(&v["value"]));
+    if let Some(n) = v["note"].as_str() { let _ = writeln!(t, "Note: {n}."); }
+    let _ = writeln!(t, "\n{}. {}\n{}", word(&v["steadiness"]["steady"]), text(&v["steadiness"]["why"]), text(&v["limits_of_this"]));
+    if let Some(c) = v["curve_moves"].as_str() { let _ = writeln!(t, "{c}"); }
+    if let Some(l) = v["label"]["text"].as_str() { let _ = writeln!(t, "\nLook at this first\n  {l}"); }
+    for w in v["warnings"].as_array().into_iter().flatten() { let _ = writeln!(t, "Warning: {}", text(w)); }
+    let _ = writeln!(t, "\nHow it came about");
+    for (i, s) in v["steps"].as_array().into_iter().flatten().enumerate() {
+        let _ = writeln!(t, "  {}. {}. {}", i + 1, text(&s["title"]), text(&s["text"]));
+        if let Some(sum) = s["sum"].as_str() { let _ = writeln!(t, "     {sum}"); }
+    }
+    if let Some(list) = v["standards"].as_array().filter(|l| !l.is_empty()) {
+        let _ = writeln!(t, "\nThe standards behind it");
+        for q in list {
+            let _ = writeln!(t, "  {:<28} stated {:>8}   found {:>8}   {:>8}{}", text(&q["sample"]), four(&q["amount"]), four(&q["back"]), q["error_percent"].as_f64().map_or(String::new(), |e| format!("{e:+.2}%")), q["why_not"].as_str().map_or(String::new(), |w| format!("   {w}")));
+        }
+    }
+    let _ = writeln!(t, "\nWhat other choices give, from {} to {} {unit}", four(&v["moves"]["low"]), four(&v["moves"]["high"]));
+    for w in v["moves"]["ways"].as_array().into_iter().flatten() {
+        let _ = writeln!(t, "  {:<44} {:>10}  {:>9}{}", text(&w["what"]), if w["value"].is_null() { "not found".into() } else { four(&w["value"]) }, w["change_percent"].as_f64().map_or(String::new(), |c| format!("{c:+.2}%")), if w["counts"] == false { "   not in the range: it cuts real area away" } else { "" });
+    }
+    t
+}

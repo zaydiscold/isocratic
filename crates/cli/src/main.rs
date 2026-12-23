@@ -1,3 +1,4 @@
+mod explain;
 mod mcp;
 mod session;
 
@@ -13,6 +14,9 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic compare <file>          Our peaks beside the instrument software's, for every signal
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
+  isocratic explain <project> --run <name> --compound <name>
+                                    One result: how it came about, how steady it is, what would
+                                    move it. Without --run and --compound, a word for every result
   isocratic save <project.json> <new.isocratic>
                                     The same, kept as one sealed file that opens in the app
   isocratic verify <project>        Check the audit trail and the file fingerprints
@@ -82,6 +86,9 @@ fn main() {
         return say(&format!("{HELP}\n"));
     }
     let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
+    if args.first().is_some_and(|a| a == "explain") {
+        return explain::run(&args[1..], json);
+    }
     let mut flags = serde_json::Map::new();
     while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version") {
         let key = args.remove(i);

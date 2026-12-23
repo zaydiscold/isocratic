@@ -11,8 +11,11 @@ pub struct Engine {
     next: u32,
     /// Peaks found last time for each run and signal, with the settings used. A hand edit in one
     /// run then costs nothing in the others.
-    found: RefCell<HashMap<(u32, usize), (String, Found)>>,
+    pub(crate) found: RefCell<Memory>,
+    /// The same for the settings a result is tried with to see how steady it is, oldest first.
+    pub(crate) aside: Vec<(String, Memory)>,
 }
+pub(crate) type Memory = HashMap<(u32, usize), (String, Found)>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
