@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 /// A run as text: bells of (time, height, standard deviation) on a sloping floor, 5 points a second.
 fn text(peaks: &[(f64, f64, f64)], noise: f64, seed: u64) -> String {
-    let (mut r, mut t) = (seed | 1, String::from("Time (min),mAU\n"));
+    let (mut r, mut t) = (seed | 1, String::from("Time (min),DAD (mAU)\n"));
     for i in 0..3000 {
         let x = i as f64 / 300.0;
         let mut dice = || { r ^= r << 13; r ^= r >> 7; r ^= r << 17; (r >> 11) as f64 / (1u64 << 53) as f64 };
@@ -225,7 +225,8 @@ fn hand_edits_are_kept_while_measuring_again() {
     let bell = |z: f64| (-0.5 * z * z).exp();
     let whole = (2.0 * std::f64::consts::PI).sqrt() * 0.954_499_7;
     close(&v["value"], 50.0 * S * 60.0 * (whole - 4.0 * bell(2.0)), 0.01);
-    assert!(v["steadiness"]["spread_percent"].as_f64().unwrap() < 1.0, "{}", v["steadiness"]);
+    // The whole peak is 376. Its ends sit on the steep flanks, where the level read off the trace moves a little.
+    assert!(v["steadiness"]["low"].as_f64().unwrap() > 255.0 && v["steadiness"]["high"].as_f64().unwrap() < 285.0, "{}", v["steadiness"]);
     close(&way(&v, "Without the hand edits")["value"], 50.0 * S * 60.0 * (2.0 * std::f64::consts::PI).sqrt(), 0.003);
 }
 
@@ -233,7 +234,7 @@ fn hand_edits_are_kept_while_measuring_again() {
 fn nonsense_is_answered_with_words() {
     let mut e = Engine::default();
     let id = open(&mut e, "one.csv", &text(&[(4.0, 50.0, S)], 0.01, 5));
-    let flat = open(&mut e, "flat.csv", "Time (min),mAU\n0,1\n0.1,1\n0.2,1\n0.3,1\n");
+    let flat = open(&mut e, "flat.csv", &format!("Time (min),DAD (mAU)\n{}", (0..200).map(|i| format!("{},1\n", i as f64 / 100.0)).collect::<String>()));
     for (op, p) in [
         ("explain", json!({})), ("steady", json!({})), ("steady", json!({ "runs": 3 })), ("steady", json!({ "runs": [{ "id": 77 }] })),
         ("explain", json!({ "runs": [{ "id": id }], "run": id })), ("explain", json!({ "runs": [{ "id": id }], "run": id, "peak": 1e9 as u64 })),

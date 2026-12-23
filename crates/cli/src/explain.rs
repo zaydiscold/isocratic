@@ -84,7 +84,7 @@ fn every(s: &mut Session, batch: &Value, runs: &[Value]) -> Result<Value, String
     let list: Vec<Value> = runs.iter().zip(said["runs"].as_array().into_iter().flatten()).map(|(r, w)| {
         let peaks: Vec<Value> = r["peaks"].as_array().into_iter().flatten().zip(w["peaks"].as_array().into_iter().flatten()).enumerate().map(|(k, (p, w))| {
             let a = r["amounts"].as_array().into_iter().flatten().find(|a| a["peak"] == k);
-            json!({ "compound": a.map(|a| &a["compound"]), "retention_min": p["retention_min"], "amount": a.map(|a| &a["amount"]), "area": p["area"], "height": p["height"], "steady": w["steady"], "spread_percent": w["spread_percent"], "why": w["why"] })
+            json!({ "compound": a.map(|a| &a["compound"]), "retention_min": p["retention_min"], "amount": a.map(|a| &a["amount"]), "area": p["area"], "height": p["height"], "steady": w["steady"], "spread_percent": w["spread_percent"], "low": w["low"], "high": w["high"], "why": w["why"] })
         }).collect();
         json!({ "sample": r["sample"], "role": r["role"], "peaks": peaks })
     }).collect();
