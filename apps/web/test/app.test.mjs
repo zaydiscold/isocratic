@@ -229,6 +229,32 @@ check('a saved project reopens the same, and a changed one is reported', '#demo'
   assert.match(JSON.parse(cli('verify', again, '--json')).earlier_problems[0], /changed outside Isocratic/);
 });
 
+check('everything at once survives saving, and the command line agrees on every amount', '#demo', async (page) => {
+  // A new wavelength, weights, brackets, a reference run, a hand edit and a standard left out.
+  await page.keyboard.press('Delete');
+  await tab(page, 'Spectra'); await page.locator('#wave-box').fill('276'); await page.keyboard.press('Tab'); await press(page, 'Measure at 276 nm');
+  // An edit belongs to the wavelength it was made at, so there are two now.
+  await tab(page, 'Review'); await page.locator('.table tbody tr').first().click(); await page.keyboard.press('Delete');
+  await tab(page, 'Together'); await page.getByLabel('One of the reference runs').click();
+  await tab(page, 'Sequence'); await cell(page, 'Type', 14).selectOption('standard');
+  await tab(page, 'Calibration'); await page.getByLabel('Bracketing').selectOption('overall'); await page.getByRole('checkbox').first().click();
+  await tab(page, 'Sequence'); await press(page, 'Weights and volumes');
+  await type(cell(page, 'Weight', 9), '500'); await type(cell(page, 'Volume', 9), '100');
+  const first = await save(page, 'all.isocratic'), a = JSON.parse(readFileSync(first));
+  assert.match(cli('verify', first), /intact: yes/);
+  await tab(page, 'Results');
+  const ours = table(await download(page, () => pick(page, 'Export', 'Every peak as CSV'), 'all.csv')).filter((r) => r['Amount (mg/L)']);
+  await page.reload(); await page.waitForSelector('#chart'); await open(page, first); await page.waitForSelector('text=all');
+  const b = JSON.parse(readFileSync(await save(page, 'all again.isocratic')));
+  assert.deepEqual(b.runs, a.runs); assert.deepEqual(b.method, a.method);
+  for (const [k, seen] of [['bands', 14], ['edits', 1], ['prep', 1], ['skip', 1]]) assert.equal(a.runs.filter((r) => (Array.isArray(r[k]) ? r[k].length : r[k])).length, seen, k);
+  assert.equal(a.runs.filter((r) => Object.values(r.kept).some((k) => JSON.stringify(k).length > 4)).length, 1, 'the edit at the first wavelength');
+  assert.ok(a.runs.some((r) => r.reference === true || r.reference === false), 'the reference run');
+  const told = JSON.parse(cli('process', first, '--json')).runs.flatMap((r) => r.amounts.filter((x) => x.amount != null).map((x) => x.amount));
+  assert.equal(ours.length, told.length); assert.ok(ours.length > 30);
+  assert.deepEqual(ours.map((r) => +r['Amount (mg/L)']).sort((x, y) => x - y), told.sort((x, y) => x - y));
+});
+
 check('a project that cannot be read leaves the open one alone', '#demo', async (page) => {
   const list = await rows(page), data = JSON.parse(readFileSync(await save(page, 'whole.isocratic')));
   const broken = async (name, change) => { const d = structuredClone(data); change(d); const f = join(out, name); writeFileSync(f, JSON.stringify(d)); await open(page, f); await page.locator('.toast', { hasText: name }).waitFor(); assert.deepEqual(await rows(page), list); };

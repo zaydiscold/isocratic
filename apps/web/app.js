@@ -10,7 +10,7 @@ import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
 import { amountPart, markSoon, ringKey, steadyPart, wordMark } from './steady.js';
 import { figure } from './figure.js';
-import { VERDICT, bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictText } from './sums.js';
+import { bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictText, verdictWords } from './sums.js';
 import { takeAway, takeWays } from './take.js';
 
 // Every page: its name, what it shows, and what stands beside it. A new page is one more line.
@@ -56,8 +56,8 @@ function footer() {
   return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, 'Files stay on this computer'), el('span', {}, `Isocratic ${S.version}`));
 }
 
-const status = (r) => { const { checks: c = [], verdict: v } = result(r) ?? {}; if (S.out.problems.some((x) => x.run === r.id) || c.some((x) => !x.pass)) return 'bad'; return v ? { look: 'look', 'not usable': 'bad' }[v.state] ?? '' : c.length ? 'good' : ''; };
-const statusText = (r) => { const v = result(r)?.verdict; return v ? `${VERDICT[v.state][0]}${v.reasons.length ? `: ${v.reasons.join('. ')}` : ''}` : { good: 'All checks pass', bad: 'A check failed' }[status(r)] ?? 'Not tested'; };
+const status = (r) => { const { checks: c = [], verdict: v } = result(r) ?? {}; if (S.out.problems.some((x) => x.run === r.id) || c.some((x) => !x.pass)) return 'bad'; return v ? { look: 'look', 'partly usable': 'look', 'not usable': 'bad' }[v.state] ?? '' : c.length ? 'good' : ''; };
+const statusText = (r) => { const v = result(r)?.verdict; return v ? `${verdictWords(v)}${v.reasons.length ? `: ${v.reasons.join('. ')}` : ''}` : { good: 'All checks pass', bad: 'A check failed' }[status(r)] ?? 'Not tested'; };
 /** What a run holds, in a few words. */
 const holds = (r) => { const own = Object.values(r.amounts), have = stated(r); return r.role === 'blank' || r.role === 'unknown' ? (r.dilution && r.dilution !== 1 ? `, diluted ${plain(r.dilution)}×` : '') : have != null ? `, ${have === r.amount ? plain(have) : short(have)}${unit()}` : own.length ? `, ${own.length} amounts` : ', no amount yet'; };
 function sideList() {
@@ -236,7 +236,7 @@ function calibration() {
     return el('article', { className: 'card' }, head(f && !c.brackets ? el('span', { className: c.pass === false ? 'no' : 'soft' }, f.r2 == null ? 'One point' : `R² ${f.r2.toFixed(5)}`) : null),
       c.problem && el('p', { className: 'note' }, c.points.length ? c.problem : 'No standard with a stated amount holds this compound yet. Set types and amounts under Sequence.'),
       c.points.length > 0 && el('canvas', { 'data-curve': i, role: 'img', 'aria-label': `Calibration curve of ${c.compound}. The table below holds the same numbers`, title: 'Click a standard to leave it out or bring it back', onclick: (e) => { const hit = e.currentTarget.spots?.find((s) => Math.hypot(s.x - e.offsetX, s.y - e.offsetY) < 11); if (hit) toggleStandard(c.compound, runOf(hit.p.run)); } }),
-      f && el('p', { className: 'soft small' }, c.brackets ? 'The line shows all standards together. Samples use their own bracket below.' : equation(f), f.lod != null && !c.brackets && [el('br'), `Detection limit ${short(f.lod, 3)}${unit()}, quantitation limit ${short(f.loq, 3)}${unit()}`]), curveMore(c), c.notes.map((n) => el('p', { className: 'note' }, n)),
+      f && el('p', { className: 'soft small' }, c.brackets ? 'The line shows all standards together. Samples use their own bracket below.' : equation(f), f.lod != null && !c.brackets && [el('br'), `Detection limit ${short(f.lod, 3)}${unit()}, quantitation limit ${short(f.loq, 3)}${unit()}`]), c.detection_note && !c.brackets && el('p', { className: 'soft small' }, `${c.detection_note}.`), curveMore(c), c.notes.map((n) => el('p', { className: 'note' }, n)),
       c.points.length > 0 && el('table', {}, heads([['Standard', 'l'], 'Stated', 'Found', 'Error', 'Used']), el('tbody', {}, c.points.map((p) => { const r = runOf(p.run), out = p.skipped || p.zero; return el('tr', { className: out ? 'out' : '' }, el('td', { className: 'l' }, nameOf(r)), el('td', {}, plain(p.amount)), el('td', {}, short(p.back)), el('td', { className: !out && Math.abs(p.error_percent) > S.method.limits.max_error_percent ? 'no' : '' }, p.error_percent == null ? '' : `${signed(p.error_percent)}%`), el('td', {}, el('input', { type: 'checkbox', 'aria-label': `Use ${nameOf(r)} for ${c.compound}`, checked: !out, disabled: p.zero, title: p.zero ? 'Weighting divides by the amount, so 0 cannot take part' : '', onchange: () => toggleStandard(c.compound, r) }))); }))));
   };
   return [el('div', { className: 'bar' }, el('h1', {}, 'Calibration'), choose('Curve', 'curve', [['linear', 'Line'], ['linear_zero', 'Through zero'], ['quadratic', 'Quadratic'], ['one_point', 'One point']]), C.curve !== 'one_point' && choose('Weighting', 'weight', [['none', 'No weighting'], ['1/x', '1/x'], ['1/x2', '1/x²']]), choose('Response', 'height', [[false, 'Area'], [true, 'Height']]), bracketChoice(),
@@ -260,11 +260,13 @@ function amounts() {
   const best = C.map((_, c) => Math.max(1e-300, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
   const said = judged();
   return [el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
-    el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role], said && result(r).verdict && el('div', { className: 'tiny', title: 'What the standards, checks and blanks of this sequence say about it' }, verdictText(result(r).verdict))), result(r).amounts.map((a, c) => {
+    el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role], said && result(r).verdict && el('div', { className: 'tiny wraps', title: 'What the standards, checks and blanks of this sequence say about it' }, verdictText(result(r).verdict))), result(r).amounts.map((a, c) => {
       const notes = [a.note !== 'not found' && a.note !== 'internal standard' && a.note, a.manual && 'set by hand'].filter(Boolean);
-      return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : short(a.amount), wordMark(r, a.peak), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
+      return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : unfit(r, c) ? el('span', { className: 'no', title: 'Not usable. The reason stands under the table' }, short(a.amount)) : short(a.amount), wordMark(r, a.peak), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
     }))))), ringKey(), reasons()];
 }
+/** Whether this compound of a sample is one that cannot be used. */
+const unfit = (r, c) => { const v = result(r).verdict; return v?.state === 'not usable' || !!v?.not_usable?.includes(S.method.compounds[c].name); };
 function repeats() {
   const of = (g) => S.runs.filter((r) => g.runs.includes(r.id)), max = S.method.limits.max_rsd_percent;
   return [el('p', { className: 'lead' }, 'Runs of the same sample, and standards or checks with the same amount. Give two runs one name under Sequence and they are repeats.'),

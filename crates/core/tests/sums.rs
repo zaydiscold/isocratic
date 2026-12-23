@@ -559,3 +559,27 @@ fn a_method_from_before_still_works_unchanged() {
         assert!(out.get(field).is_some(), "{field}");
     }
 }
+
+#[test]
+fn a_fault_of_one_compound_leaves_the_others_standing() {
+    // Drug and Other both answer with 30 area units for one of amount.
+    let both = |internal: bool| json!({ "compounds": [{ "name": "Drug", "retention_min": 4.0, "window_min": 0.2 }, { "name": "Other", "retention_min": 7.0, "window_min": 0.2 }], "calibration": if internal { json!({ "internal": "Other" }) } else { json!({}) } });
+    let made: Vec<[(f64, f64); 2]> = LEVELS.iter().map(|l| [(4.0, l.1[0].1), (7.0, l.1[0].1)]).collect();
+    let mut runs: Vec<(&str, &[(f64, f64)], Value)> = LEVELS.iter().zip(&made).map(|(l, p)| (l.0, &p[..], json!({ "role": "standard", "amounts": { "Drug": l.2, "Other": l.2 } }))).collect();
+    // The check holds 10 of each, but Drug answers with twice that.
+    runs.push(("Check 10", &[(4.0, 600.0), (7.0, 300.0)], json!({ "role": "check", "amounts": { "Drug": 10.0, "Other": 10.0 } })));
+    runs.push(("sample", &[(4.0, 450.0), (7.0, 450.0)], json!({})));
+    let out = go(both(false), &runs);
+    assert_eq!(out["runs"][5]["verdict"], json!({ "state": "partly usable", "not_usable": ["Drug"], "others": "usable", "reasons": ["Check 10: Drug, too far from the stated amount"] }));
+
+    // When both are off, nothing of the sample is left.
+    runs[4].1 = &[(4.0, 600.0), (7.0, 600.0)];
+    let out = go(both(false), &runs);
+    assert_eq!(out["runs"][5]["verdict"]["state"], "not usable");
+    assert!(out["runs"][5]["verdict"].get("not_usable").is_none());
+
+    // The internal standard carries every amount, so losing it loses them all.
+    runs[4].1 = &[(4.0, 300.0)];
+    let kept = go(both(true), &runs);
+    assert_eq!(kept["runs"][5]["verdict"]["state"], "not usable", "{}", kept["runs"][5]["verdict"]);
+}

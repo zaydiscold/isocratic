@@ -357,7 +357,7 @@ export function amountRows() {
   const C = S.method.compounds;
   const claim = C.map((c, i) => S.runs.some((r) => result(r).amounts[i]?.prepared)), judged = S.out.runs.some((r) => r.verdict);
   return [['Sample', 'Type', ...C.flatMap((c, i) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`, `${c.name} steadiness`, ...(claim[i] ? [`${c.name} content`, `${c.name}, % of label`] : [])]), ...(judged ? ['Verdict', 'Why'] : []), 'File'],
-    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), a.peak == null ? '' : wordText(r, a.peak), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
+    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), a.peak == null ? '' : wordText(r, a.peak), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.not_usable ? `${result(r).verdict.state}: not ${result(r).verdict.not_usable.join(' and not ')}` : result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
 }
 export function peakRows() {
   allWords();

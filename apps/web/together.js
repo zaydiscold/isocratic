@@ -173,7 +173,7 @@ function stripsOf(cols, x0, x1) {
   const high = Math.max(...o.usual.map((v, k) => (v == null ? 0 : v - o.ground[k])), 0) || Math.max(1e-9, ...o.runs.map((r) => Math.max(0, ...(result(r.of)?.peaks ?? []).map((p) => p.height))));
   const img = new ImageData(cols, o.runs.length), w = (x1 - x0) / cols;
   o.runs.forEach((r, j) => {
-    const s = r.of.signal, v = s.values, lined = r.lined_up, own = (t) => (T.lined && lined ? ownTime(r, t) : t), floor = 2.5 * r.noise, most = lined ? high : Math.max(1e-9, floor, ...(result(r.of)?.peaks ?? []).map((p) => p.height));
+    const s = r.of.signal, v = s.values, lined = r.lined_up, own = (t) => (T.lined && lined ? ownTime(r, t) : t), floor = 2.5 * r.noise, most = lined || r.role === 'blank' || r.of.role === 'blank' ? high : Math.max(1e-9, floor, ...(result(r.of)?.peaks ?? []).map((p) => p.height));
     for (let c = 0; c < cols; c++) {
       const a = own(x0 + c * w), b = own(x0 + (c + 1) * w), i0 = Math.max(0, Math.floor((a - s.start_min) / s.step_min)), i1 = Math.min(v.length, Math.max(i0 + 1, Math.floor((b - s.start_min) / s.step_min)));
       const mid = lined ? r.at + r.by * ((a + b) / 2) : (a + b) / 2, k = Math.round((mid - g.start_min) / g.step_min);

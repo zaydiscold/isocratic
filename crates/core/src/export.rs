@@ -143,6 +143,15 @@ fn field(s: &str, len: usize) -> Vec<u8> {
     b
 }
 
+/// The word on one compound of a sample. When only some of them failed, each gets its own.
+fn state_of(verdict: &Value, compound: &Value) -> Value {
+    if verdict["state"] != "partly usable" || compound.as_str().unwrap_or("").is_empty() {
+        return verdict["state"].clone();
+    }
+    let lost = verdict["not_usable"].as_array().is_some_and(|l| l.contains(compound));
+    if lost { json!("not usable") } else { verdict["others"].clone() }
+}
+
 /// One signal of a run with its peaks, as a classic netCDF file (ASTM E1947). Times are seconds and
 /// numbers have four bytes, which is what other programs read.
 fn aia(run: &Run, signal: usize, result: &Value, notes: &mut Vec<String>) -> Result<Vec<u8>, String> {
@@ -296,7 +305,7 @@ fn tidy(engine: &Engine, m: &Method, results: &[Value], asked: &[Value]) -> Resu
         let mut add = |compound: &Value, p: &Value, a: &Value| {
             let has = !a["amount"].is_null();
             let mut row = vec![json!(i + 1), r["file"].clone(), r["sample"].clone(), r["role"].clone(), json!(s.name), r["sha256"].clone(), json!(run.acquired), compound.clone(), p["retention_min"].clone(), p["area"].clone(), p["height"].clone(), json!(s.units), p["area_percent"].clone(),
-                a["amount"].clone(), if has { json!(m.calibration.unit) } else { Value::Null }, a["error_percent"].clone(), a["prepared"]["content"].clone(), a["prepared"]["percent_of_label"].clone(), a["note"].clone(), if a["flags"].is_array() { a["flags"].clone() } else { p["warnings"].clone() }, p["manual"].clone(), r["verdict"]["state"].clone(), r["verdict"]["reasons"].clone()];
+                a["amount"].clone(), if has { json!(m.calibration.unit) } else { Value::Null }, a["error_percent"].clone(), a["prepared"]["content"].clone(), a["prepared"]["percent_of_label"].clone(), a["note"].clone(), if a["flags"].is_array() { a["flags"].clone() } else { p["warnings"].clone() }, p["manual"].clone(), state_of(&r["verdict"], compound), r["verdict"]["reasons"].clone()];
             if own { row.push(json!(s.along())) }
             out += &(row.iter().map(quoted).collect::<Vec<_>>().join(",") + "\r\n");
         };
@@ -535,7 +544,7 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
             row.push(done["content"].as_f64().zip(prep).map_or(Cell::Empty, |(v, p)| Cell::Formula(format!("{at_a}*{}", p.factor()), Some(v), Style::Three)));
             row.push(full(&done["label_claim"]));
             row.push(done["percent_of_label"].as_f64().map_or(Cell::Empty, |v| Cell::Formula(format!("100*{content}/{claim}"), Some(v), Style::Three)));
-            row.extend([words(&v["note"]), words(&v["flags"]), words(&r["verdict"]["state"])]);
+            row.extend([words(&v["note"]), words(&v["flags"]), words(&state_of(&r["verdict"], &v["compound"]))]);
             res.push(row);
         }
         cells.push(mine);
@@ -661,7 +670,7 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
     about.push(vec![]);
     about.push(head(&["Compound", "What to know about its curve"]));
     for q in list(&out["curves"]) {
-        let said: Vec<Value> = list(&q["notes"]).into_iter().chain(q["problem"].as_str().map(|p| json!(p))).collect();
+        let said: Vec<Value> = list(&q["notes"]).into_iter().chain(q["detection_note"].as_str().map(|p| json!(p))).chain(q["problem"].as_str().map(|p| json!(p))).collect();
         about.push(vec![words(&q["compound"]), words(&json!(said))]);
     }
     about.push(vec![]);

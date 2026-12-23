@@ -47,7 +47,7 @@ export async function download(page, act, name) { const [d] = await Promise.all(
 export const save = (page, name) => download(page, () => press(page, 'Save'), name);
 /** A result as the Results page shows it: one row of the table, by sample. */
 export const amounts = async (page, sample) => { await tab(page, 'Results'); return page.locator('.page tbody tr', { hasText: sample }).first().locator('td').allInnerTexts(); };
-export const table = (file) => { const [head, ...body] = readFileSync(file, 'utf8').replace(/^\ufeff/, '').split('\r\n').map((l) => l.split(',')); return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]))); };
+export const table = (file) => { const [head, ...body] = readFileSync(file, 'utf8').replace(/^\ufeff/, '').split('\r\n').map((l) => [...l.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((m) => (m[1] === undefined ? m[2] : m[1].replaceAll('""', '"')))); return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]))); };
 
 /** Where a time falls on the chart, in page pixels. The demo runs for just under 12 minutes. */
 export async function ruler(page) {

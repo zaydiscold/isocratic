@@ -379,7 +379,7 @@ addEventListener('resize', laterSpectra);
 
 const MARK = { Even: ['good', '✓'], Uneven: ['care', '!'], Mixed: ['bad', '✕'], 'Too small to say': ['dim', '–'] };
 const SAYS = { Even: 'One spectrum from front to tail', Uneven: 'The spectrum shifts more than noise explains', Mixed: 'More than one substance in this peak', 'Too small to say': 'Too small to judge' };
-const tally = (list) => Object.keys(MARK).map((w) => [w, list.filter((p) => p.word === w).length]).filter((x) => x[1]).map(([w, n]) => `${n} ${w === 'Too small to say' ? 'too small to say' : w}`).join(', ');
+const tally = (list) => Object.keys(MARK).map((w) => [w, list.filter((p) => p.word === w).length]).filter((x) => x[1]).map(([w, n]) => `${n} ${w.toLowerCase()}`).join(', ');
 export function spectraPage() {
   const r = now();
   if (!r.run.spectra) return [el('div', { className: 'bar' }, el('h1', {}, nameOf(r))), el('div', { className: 'page' }, el('p', { className: 'lead' }, 'This run holds no spectra. Choose another on the left.'))];

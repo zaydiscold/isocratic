@@ -25,6 +25,8 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
 - **It says when not to trust it.** A bent baseline, a saturated detector, a hidden shoulder, a run that came out late: each gets a sentence in plain words, beside the number it affects.
+- **It says how steady a number is.** Every amount is worked out again in the other ways a careful person might have chosen. If they agree, it says so. If the number hangs on a choice, it says which one, and shows every step of the sum. [How](docs/steady.md).
+- **It judges each compound on its own.** When the caffeine check fails, caffeine is marked as not usable and theobromine is not. [How](docs/sums.md).
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change any of them outside the app and Isocratic says so, on screen and in the report, for good.
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
 
@@ -32,6 +34,10 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
   <tr>
     <td width="50%"><img src="docs/images/merged-peaks.png" alt="Two merged peaks, each with its own fitted curve" /><br/><sub><strong>Merged peaks.</strong> Each gets its own curve and its own area.</sub></td>
     <td width="50%"><img src="docs/images/stacked-dark.png" alt="Fourteen runs stacked, in dark mode" /><br/><sub><strong>A whole sequence at a glance.</strong> One row per run, brighter where more was detected.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Measure at any wavelength, and see whether a peak is one substance from front to tail.</sub></td>
+    <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Lined up, with a word on which differ and where.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/images/calibration.png" alt="Two calibration curves, with the error of every standard below" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
@@ -73,6 +79,7 @@ isocratic spectra run.D                     # does each peak keep one spectrum?
 isocratic compare run.D                     # our areas beside ChemStation's
 isocratic peaks week.cmbx --injection 8     # one run out of an archive
 isocratic together runs/                    # which run differs from the rest, and where
+isocratic explain new.isocratic --run "Filter coffee" --compound Caffeine   # how one number came about
 isocratic help project                      # how to describe a whole sequence
 isocratic process project.json              # peaks, calibration, amounts, checks
 isocratic save project.json new.isocratic   # the same as a sealed file for the app

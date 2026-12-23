@@ -58,7 +58,7 @@ its areas are signal times ml.
 
 Options for peaks, compare and the export of a single run. Whatever you leave out is measured from the run itself:
   --signal <n or name>   Which detector signal, from 0
-  --injection <n or name>           Which run in a file or folder that holds several, from 1.
+  --injection <n or name>  Which run in a file or folder that holds several, from 1.
                          Also works for read and trace. read without it lists them
   --from <min>  --to <min>          Ignore peaks outside this time
   --width <min>          Width at half height of the narrowest peak
@@ -69,16 +69,13 @@ Options for peaks, compare and the export of a single run. Whatever you leave ou
                          drop always cuts at the valley, fit always fits
   --void <min>           Void time, for retention factors
 
-A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
-with --time-unit seconds, which also works for read, trace and export.
-
 Options for look: --signal, --from and --to as above, and
   --run <n>              Which run of the project, from 1
   --compound <name>  --peak <n>     Zoom to one peak
   --panels <word>        both, full (the whole height) or baseline (only the bottom)
 
 A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
-with --time-unit seconds, which also works for read, trace and look.
+with --time-unit seconds, which also works for read, trace, look and export.
 
 Add --json for machine-readable output. Exit codes: 0 fine, 1 could not be done,
 2 wrong usage, 3 process ran and some checks failed.";

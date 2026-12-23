@@ -151,7 +151,7 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 - Look at `measured_in`. Protein purification runs count in ml, and so do their fields: `retention_ml`, `width_half_ml`, `area_unit` "mAU x ml". Give such a method its retentions, windows and widths in ml too. The names in a project stay `retention_min` and so on.
 - Run `explain_result` without a run or compound for one word on every result. Look at those that say `hangs`, and tell the person which choice moves them. `steady` is not an error bar: see [steady.md](steady.md).
 - With an internal standard, give its amount in **every** run, samples too.
-- Read `verdict` on each sample: `usable`, `look` or `not usable`, with the reasons. `usable` only means that nothing spoke against it ([how it is decided](sums.md)).
+- Read `verdict` on each sample: `usable`, `look`, `partly usable` or `not usable`, with the reasons. With `partly usable`, the list `not_usable` names the compounds to leave out, and `others` is the word on the rest. `usable` only means that nothing spoke against it ([how it is decided](sums.md)).
 - A text file may not say whether its times are minutes or seconds. `read_run` then has a note. Settle it with `time_unit`.
 - `verify_project` needs a file that Isocratic saved. A project you wrote yourself has no audit trail.
 

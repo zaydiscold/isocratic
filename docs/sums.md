@@ -27,11 +27,12 @@ We found no public official text that defines these sums, so call them our rules
 
 ## A word on every sample
 
-When a sequence holds standards or checks, every sample gets one of three:
+When a sequence holds standards or checks, every sample gets one of four:
 
 - **Nothing against it**: no standard, check or blank that belongs to it raised an objection. That is all it means.
 - **Look**: a failed resolution, tailing or repeatability test, drift that nothing takes out, a blank that holds over 1% as much, a result outside the standards, an internal standard outside 50 to 150% of its usual response, or almost no peaks at all.
-- **Not usable**: a standard or the nearest check is missing its compound or too far from its stated amount, the curve failed, an amount of internal standard is missing, or a bracket is open.
+- **Partly usable**: what is said under "Not usable" is true of some compounds only. They are named, and the others stand. A caffeine check that fails says nothing about theobromine.
+- **Not usable**: a standard or the nearest check is missing its compound or too far from its stated amount, the curve failed, an amount of internal standard is missing, or a bracket is open. Anything wrong with the internal standard, or with the run as a whole, takes every compound with it.
 
 The reasons stand under the results. Something that could not be tested is counted and named. It has not passed.
 

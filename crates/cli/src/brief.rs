@@ -212,7 +212,12 @@ fn samples(v: &Value) -> Value {
     }
     let count = |s: &str| judged.iter().filter(|r| r["verdict"]["state"] == s).count();
     let mut why = vec![];
+    // Compounds that failed in samples whose other compounds stand.
+    let mut lost: Vec<(String, Vec<String>)> = vec![];
     for r in &judged {
+        for c in texts(&r["verdict"], "not_usable") {
+            add(&mut lost, c, r["run"].to_string());
+        }
         for t in texts(&r["verdict"], "reasons") {
             add(&mut why, &format!("{}: {t}", word(&r["verdict"]["state"])), r["run"].to_string());
         }
@@ -220,7 +225,7 @@ fn samples(v: &Value) -> Value {
     let rest = why.len().saturating_sub(REMARKS);
     let mut said: Vec<Value> = why.into_iter().take(REMARKS).map(|(t, at)| json!({ "text": t, "runs": ranges(&at) })).collect();
     if rest > 0 { said.push(json!({ "text": format!("{rest} more reasons. Ask for detail run") })) }
-    json!({ "nothing_against": count("usable"), "look": count("look"), "not_usable": count("not usable"), "reasons": said })
+    json!({ "nothing_against": count("usable"), "look": count("look"), "partly_usable": count("partly usable"), "not_usable": count("not usable"), "compounds_not_usable": lost.into_iter().map(|(c, at)| json!({ "compound": c, "runs": ranges(&at) })).collect::<Vec<_>>(), "reasons": said })
 }
 
 /// A sequence in few words.
@@ -230,7 +235,7 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     let failed = v["failed_checks"].as_array().cloned().unwrap_or_else(|| failed_checks(v));
     let curves: Vec<Value> = list(v, "curves").map(|c| {
         let f = &c["fit"];
-        let mut o = json!({ "compound": c["compound"], "problem": c["problem"], "notes": c["notes"] });
+        let mut o = json!({ "compound": c["compound"], "problem": c["problem"], "notes": c["notes"], "detection_note": c["detection_note"] });
         if c["internal"] == true {
             o["problem"] = Value::Null;
             o["is"] = json!("internal standard");

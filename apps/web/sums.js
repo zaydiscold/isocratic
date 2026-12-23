@@ -72,15 +72,18 @@ export function curveMore(c) {
 
 // Results ---------------------------------------------------------------
 
-export const VERDICT = { usable: ['Nothing against it', 'yes'], look: ['Look', 'care'], 'not usable': ['Not usable', 'no'] };
+export const VERDICT = { usable: ['Nothing against it', 'yes'], look: ['Look', 'care'], 'partly usable': ['Partly usable', 'care'], 'not usable': ['Not usable', 'no'] };
+/** In words. When only some compounds failed, they are named, or counted when that would be long. */
+export const verdictWords = (v) => (v.state !== 'partly usable' ? VERDICT[v.state][0] : v.not_usable.length < 3 ? `${v.not_usable.join(' and ')} not usable` : `${v.not_usable.length} compounds not usable`);
 export const judged = () => S.out.runs.some((r) => r.verdict);
-export const verdictText = (v) => (v ? el('span', { className: VERDICT[v.state][1] }, VERDICT[v.state][0]) : '');
+export const verdictText = (v) => (v ? el('span', { className: VERDICT[v.state][1] }, verdictWords(v)) : '');
+const RANK = ['not usable', 'partly usable', 'look'];
 /** Why samples need a look, under the table: samples with the same reasons share a line. */
 export function reasons() {
   const by = new Map();
   for (const r of S.runs) { const v = result(r).verdict; if (!v?.reasons.length) continue; const key = `${v.state}\n${v.reasons.join('\n')}`; if (!by.has(key)) by.set(key, { v, runs: [] }); by.get(key).runs.push(r); }
-  const list = [...by.values()].sort((a, b) => (a.v.state === 'look') - (b.v.state === 'look'));
-  return list.length > 0 && el('section', { className: 'why-not' }, el('h2', { className: 'part' }, 'Why'), list.map(({ v, runs }) => el('div', { className: v.state === 'look' ? 'note wide' : 'note bad wide' }, el('b', {}, [...new Set(runs.map(nameOf))].join(', ')), v.reasons.map((t) => el('p', {}, t)))));
+  const list = [...by.values()].sort((a, b) => RANK.indexOf(a.v.state) - RANK.indexOf(b.v.state));
+  return list.length > 0 && el('section', { className: 'why-not' }, el('h2', { className: 'part' }, 'Why'), list.map(({ v, runs }) => el('div', { className: v.state === 'not usable' ? 'note bad wide' : 'note wide' }, el('b', {}, [...new Set(runs.map(nameOf))].join(', '), v.state === 'partly usable' && `: ${verdictWords(v)}`), v.reasons.map((t) => el('p', {}, t)))));
 }
 const OF = { unit: 'in one unit', weight: 'per unit of weight', flask: 'in the flask', solution: 'before dilution' };
 /** What the amount in the solution comes to in the sample itself. */
