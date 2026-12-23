@@ -12,3 +12,8 @@
 | `ezchrom.asc` | A real EZChrom text export, `05_25_BB.asc` in [PlethoraChutney/Appia](https://github.com/PlethoraChutney/Appia/blob/main/test-files/05_25_BB.asc), MIT licence, see `LICENSE-instruments`. SHA-256 `63217e4d76adb9f00f569d3139f803f69c9184c4e0d4d8ea3c60ea506596b8b0`. |
 | `chemstation/DAD1A.ch`, `chemstation/REPORT01.CSV` | One trace of a real ChemStation run and the peak table ChemStation wrote beside it, from [HaasCP/mocca_tutorial](https://github.com/HaasCP/mocca_tutorial/tree/main/notebooks/tutorial_data/2022-01-26_19-48-52_ba_1.D), MIT licence, see `LICENSE-instruments`. |
 | `words.lzma2` | Invented words, packed with liblzma, to test our own unpacker. |
+| `thirty_lots.bin` | Invented: 30 injections of a tablet extract with four planted faults, made for the design study of the page that puts runs side by side. 1201 points each, one every 0.02 min from 0, in hundredths of mAU. |
+| `wasps.bin` | Ten real GC-FID runs of wasp surface wax (`PDOM_F_CO_002`, `006`, `012`, `PDOM_F_NY_013`, `014`, `015`, `017`, `021`, `PDOM_M_CO_023`, `PDOM_M_NY_024`) from [Zenodo 7378368](https://zenodo.org/records/7378368), CC0. 25 to 50 min, means of 16 points, divided by 4: 2344 points each, one every 0.0106667 min. 013 and 014 are failed injections. |
+
+Both `.bin` files hold the difference to the point before (each run starts from 0), as
+`(d << 1) ^ (d >> 63)`, seven bits to a byte, lowest first, the top bit set while more follow.

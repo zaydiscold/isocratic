@@ -112,6 +112,41 @@ fn the_workbook_keeps_the_two_units_apart() {
     fs::remove_dir_all(d).unwrap();
 }
 
+/// Six runs in millilitres, one of them late, and a stray one in minutes. Nothing about them may be
+/// told in minutes, and the stray one is named instead of being lined up.
+#[test]
+fn runs_side_by_side_keep_their_unit() {
+    let d = place("beside");
+    let write = |name: &str, head: &str, late: f64| {
+        let rows: String = (0..1500).map(|i| {
+            let t = i as f64 / 100.0;
+            // Ripples in place of noise, different in every run.
+            let y: f64 = [(4.0, 60.0), (7.5, 100.0), (11.0, 40.0)].iter().map(|(c, h)| h * (-((t - c - late) / 0.12f64).powi(2) / 2.0).exp()).sum::<f64>() + 0.02 * (i as f64 * (1.7 + late)).sin();
+            format!("{t},{y}\n")
+        }).collect();
+        fs::write(d.join(name), format!("{head},Signal (mAU)\n{rows}")).unwrap();
+    };
+    for (i, late) in [0.0, 0.004, -0.003, 0.002, 0.3, -0.002, 0.001].iter().enumerate() {
+        write(&format!("run {i}.csv"), "ml", *late);
+    }
+    write("stray.csv", "Time (min)", 0.0);
+    let v = ask("compare_runs", json!({ "files": [d], "table": true }));
+    let text = v.to_string();
+    never_minutes("compare_runs", &text.replace("measured in min,", ""));
+    assert_eq!(v["measured_in"], "ml", "{text}");
+    let odd = |name: &str| v["differ"].as_array().unwrap().iter().find(|r| r["file"] == name).unwrap_or_else(|| panic!("{name}: {text}")).clone();
+    assert_eq!(v["differ"].as_array().unwrap().len(), 2, "{text}");
+    let late = odd("run 4.csv");
+    assert_eq!(late["what"], json!(["0.30 ml late throughout"]));
+    assert!((late["late_ml"].as_f64().unwrap() - 0.3).abs() < 0.01, "{late}");
+    assert_eq!(odd("stray.csv")["what"], json!(["Not measured along the same axis"]));
+    assert_eq!(v["table"][0].as_array().unwrap()[2..], [json!("4.00 ml"), json!("7.50 ml"), json!("11.00 ml")]);
+    let (code, said) = run(&["together", &d.to_string_lossy(), "--json"]);
+    assert_eq!(code, 0);
+    never_minutes("together --json", &said.replace("is measured in min,", ""));
+    fs::remove_dir_all(d).unwrap();
+}
+
 /// What `time_unit` asks for has to arrive, over the agent server too.
 #[test]
 fn an_agent_can_settle_the_time_unit_and_the_injection() {

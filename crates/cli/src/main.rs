@@ -10,6 +10,7 @@ mod session;
 mod spectra;
 mod table;
 mod tools;
+mod together;
 
 use serde_json::{json, Value};
 use session::Session;
@@ -26,6 +27,8 @@ const HELP: &str = "isocratic: review and process chromatography data
                                     The spectrum at a time, the peaks at a wavelength
   isocratic compare <file>          Our peaks beside the instrument software's, for every signal
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
+  isocratic together <files or folder>
+                                    Many runs side by side: which differ from the rest, and where
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
   isocratic save <project.json> <new.isocratic>
                                     The same, kept as one sealed file that opens in the app
@@ -138,6 +141,9 @@ For runs measured in millilitres, such as those from UNICORN, every value that e
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "together") && !args.iter().any(|a| a == "--help" || a == "-h") {
+        return together::run(&args[1..]);
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return say(&format!("{HELP}\n"));
     }

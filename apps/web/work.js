@@ -37,7 +37,7 @@ const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length
 
 // Changes ---------------------------------------------------------------
 
-const KEPT = ['trace', 'kept', 'role', 'amount', 'amounts', 'dilution', 'prep', 'sample', 'edits', 'skip', 'bands'];
+const KEPT = ['trace', 'kept', 'role', 'amount', 'amounts', 'dilution', 'prep', 'sample', 'edits', 'skip', 'bands', 'reference'];
 const pickOf = (r, keys) => Object.fromEntries(keys.map((k) => [k, r[k]]));
 export const asked = (r) => ({ id: r.id, signal: r.trace, ...pickOf(r, ['role', 'amount', 'amounts', 'dilution', 'prep', 'sample', 'edits', 'skip']) });
 const processed = (method, runs) => (runs.length ? call('process', { method, runs: runs.map(asked), saved: true }) : null);
@@ -94,7 +94,7 @@ export const redo = () => step(S.next, S.past, 'Redo');
 // A run can hold several detector signals. One is worked on at a time, each with its own hand edits.
 export function show(r) { fitBands(r); r.signal = r.run.signals[r.trace] ?? r.run.signals[0]; r.floor = r.floors[r.trace] ??= median(r.signal.values); return r; }
 function record(run, more = {}) {
-  const r = { id: run.id, run, bytes: null, also: [], unit: null, demo: null, reported: false, floors: {}, trace: 0, kept: {}, role: 'unknown', amount: null, amounts: {}, dilution: null, prep: null, sample: null, edits: [], skip: [], bands: [], ...more };
+  const r = { id: run.id, run, bytes: null, also: [], unit: null, demo: null, reported: false, floors: {}, trace: 0, kept: {}, role: 'unknown', amount: null, amounts: {}, dilution: null, prep: null, sample: null, edits: [], skip: [], bands: [], reference: null, ...more };
   fitBands(r);
   if (!run.signals[r.trace]) r.trace = 0;
   S.all.set(r.id, r);
@@ -247,6 +247,17 @@ export async function openDemo() {
   S.dirty = false; render();
 }
 
+/** Thirty made-up injections of one product, for the page that puts runs side by side. */
+export async function openThirty() {
+  if (!(await settled())) return;
+  clear();
+  S.runs = call('thirty').map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
+  S.name = 'Thirty injections (made up)'; S.at = S.runs[0].id; S.tab = 'Together';
+  log('Open demo', 'Synthetic data, thirty injections with four planted faults');
+  compute(); home();
+  S.dirty = false; render();
+}
+
 const PROBLEM = 'Opened with a problem';
 export const troubles = () => S.trail.filter((t) => t.entry.action === PROBLEM);
 export function openProject(p, name = p.name ?? 'Project', place = null) {
@@ -267,7 +278,7 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
       if (reported) { call('report', { run: run.id, vendor: r.vendor }); run.signals.forEach((s, k) => { s.vendor = r.vendor[k] ?? []; }); }
       fitBands({ run, bands: r.bands });
       const at = typeof r.signal === 'string' ? run.signals.findIndex((s) => s.name === r.signal) : r.signal ?? 0;
-      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [], bands: r.bands ?? [] });
+      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [], bands: r.bands ?? [], reference: r.reference ?? null });
     });
     const method = merge(blank(), p.method), out = processed(method, runs), all = S.all;
     S.all = old.all; clear();
@@ -313,7 +324,7 @@ export async function saveProject(elsewhere) {
     if (native) { S.place = place; S.name = place.name; }
     const holder = (r) => S.runs.findIndex((x) => x.bytes && x.run.sha256 === r.run.sha256);
     const runs = S.runs.map((r, i) => ({
-      file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, prep: r.prep ?? undefined, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, bands: r.bands.length ? r.bands : undefined,
+      file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, prep: r.prep ?? undefined, edits: r.edits, skip: r.skip, reference: r.reference ?? undefined, signal: r.trace, kept: r.kept, bands: r.bands.length ? r.bands : undefined,
       vendor: r.reported ? r.run.signals.map((s) => s.vendor ?? []) : undefined, ...(r.demo != null ? { demo: r.demo } : { injection: r.run.injection ?? undefined, beside: r.run.beside?.length ? r.run.beside : undefined, ...(holder(r) < i ? { data_from: holder(r) } : { data: toBase64(r.bytes) }), also: r.run.also.map((x, i) => ({ ...x, data: toBase64(r.also[i]) })) }),
     }));
     log('Save project', '', call('seal', { method: S.method, runs }));

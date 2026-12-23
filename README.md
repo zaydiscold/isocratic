@@ -72,6 +72,7 @@ isocratic peaks run.cdf                     # find and measure peaks
 isocratic spectra run.D                     # does each peak keep one spectrum?
 isocratic compare run.D                     # our areas beside ChemStation's
 isocratic peaks week.cmbx --injection 8     # one run out of an archive
+isocratic together runs/                    # which run differs from the rest, and where
 isocratic help project                      # how to describe a whole sequence
 isocratic process project.json              # peaks, calibration, amounts, checks
 isocratic save project.json new.isocratic   # the same as a sealed file for the app

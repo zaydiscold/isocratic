@@ -39,6 +39,7 @@ args = ["mcp"]
 | `export_file` | One run or a sequence for other programs: `.xlsx` with formulas, `.csv`, or AIA `.cdf` ([more](export.md)) |
 | `save_project` | One sealed file for a person to open, check and correct in the app |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
+| `compare_runs` | Many runs side by side: which agree, and what stands out in the others |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
 | `run_demo` | The built-in sequence, to learn the shape of an answer |
 | `app_status`, `app_show`, `app_look`, `app_propose`, `app_proposal` | The window the person has open, below |

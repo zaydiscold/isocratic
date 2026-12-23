@@ -129,7 +129,7 @@ pub struct Item {
 }
 
 /// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
-const RUN_FIELDS: [&str; 23] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from", "bands"];
+const RUN_FIELDS: [&str; 24] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from", "bands", "reference"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -446,7 +446,14 @@ impl Engine {
         })
     }
 
-    pub fn process(&self, batch: &Batch) -> Result<Value, String> {
+    /// The peaks of every run in a sequence, hand edits included: name, role, trace and peaks.
+    pub(crate) fn peaks_of<'a>(&'a self, batch: &'a Batch) -> Result<Vec<(String, &'a str, &'a Signal, Vec<Peak>)>, String> {
+        let (rows, _) = self.measure(batch)?;
+        Ok(rows.into_iter().map(|r| (r.name().to_string(), r.role, &r.run.signals[r.signal], r.peaks)).collect())
+    }
+
+    /// Finds and measures the peaks of every run, with the settings that were used.
+    fn measure<'a>(&'a self, batch: &'a Batch) -> Result<(Vec<Row<'a>>, Settings), String> {
         let m = &batch.method;
         sensible(m)?;
         let mut rows = vec![];
@@ -503,9 +510,13 @@ impl Engine {
             r.notes.extend(notes);
             r.notes.extend(r.matches.moved(&m.compounds, &along));
         }
+        Ok((rows, set))
+    }
 
-        let mut out = work_out(m, &rows)?;
-        (out["peak_width_min"], out["widening"], out["axis"]) = (json!(set.peak_width_min), json!(set.widening), json!(axis));
+    pub fn process(&self, batch: &Batch) -> Result<Value, String> {
+        let (rows, set) = self.measure(batch)?;
+        let mut out = work_out(&batch.method, &rows)?;
+        (out["peak_width_min"], out["widening"], out["axis"]) = (json!(set.peak_width_min), json!(set.widening), json!(crate::sums::axis(&rows)));
         Ok(out)
     }
 }
@@ -528,7 +539,7 @@ fn area_above(s: &Signal, [a, b]: [[f64; 2]; 2]) -> Option<f64> {
 }
 
 /// The same work on every item, side by side where the machine has the hands for it. A browser has one.
-fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn side_by_side<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let hands = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
     if hands < 2 {
         return items.iter().map(work).collect();

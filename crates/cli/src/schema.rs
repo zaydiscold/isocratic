@@ -101,6 +101,7 @@ pub fn project() -> Value {
             "dilution": above_zero("Times the sample was diluted"), "signal": { "type": ["integer", "string"], "minimum": 0 }, "time_unit": { "type": "string", "enum": ["minutes", "seconds"] }, "injection": injection(),
             "prep": object(json!({ "weight": above_zero("Weighed amount"), "purity_percent": above_zero("Default 100"), "volumes": { "type": "array", "description": "Flask, then [taken, made up to] for each dilution" }, "unit_weight": above_zero("Average weight of a tablet"), "label_claim": above_zero("Stated content"), "label_claims": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }, "recovery_percent": above_zero("Default 100") }), &[]),
             "edits": { "type": "array", "items": edit() }, "skip": { "type": "array", "items": { "type": "string" }, "description": "Compounds to leave out of the curve" },
+            "reference": { "type": "boolean", "description": "One of the runs that show what is usual when many runs are put side by side in the app" },
             "bands": { "type": "array", "maxItems": 20, "description": "Traces to add out of the spectra of the run, by wavelength. signal then names one", "items": object(json!({ "nm": above_zero("Wavelength"), "width": { "type": "number", "minimum": 0, "description": "Default 4 nm" } }), &["nm"]) },
         }), &["file"]) },
     }), &["runs"]);

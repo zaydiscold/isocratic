@@ -1,0 +1,13 @@
+.tg-says { max-width: 88ch; margin-bottom: 14px; } .tg-says h2 { font-size: 22px; font-weight: 640; letter-spacing: -.02em; line-height: 1.2; } .tg-says p { margin-top: 5px; }
+.tg { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 0 28px; align-items: start; }
+.tg-picture canvas { display: block; width: 100%; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.tg-side section { padding: 0 0 14px; margin-bottom: 14px; border-bottom: 1px solid var(--grid); } .tg-side section:last-child { border: 0; margin: 0; }
+.tg-side h2 { font-size: 13px; font-weight: 600; margin-bottom: 6px; } .tg-side .tg-head { font-size: 18px; font-weight: 640; letter-spacing: -.015em; line-height: 1.25; margin: 2px 0 8px; text-wrap: pretty; }
+.tg-note { margin-bottom: 10px; } .tg-side .facts { margin: 4px 0 10px; }
+.tg-list { display: grid; margin: 0 -8px; max-height: 260px; overflow: auto; } .tg-list button { display: grid; grid-template-columns: minmax(0, 118px) minmax(0, 1fr); gap: 10px; padding: 7px 8px; border-radius: 6px; text-align: left; }
+.tg-list b { font-weight: 600; overflow-wrap: anywhere; } .tg-list span { color: var(--soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } .tg-list button:hover { background: var(--wash); } .tg-list button[aria-current="true"] { background: var(--focus-wash); }
+.tg-drift { width: 100%; height: 132px; display: block; margin: 2px 0 6px; } .tg-drift ~ p + p { margin-top: 5px; }
+.tg-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; } .tg-scroll { overflow: auto; margin-top: 10px; max-height: calc(100vh - 300px); min-height: 220px; }
+.tg-odd button { font-weight: 600; } .tg-odd button::after { content: ""; display: inline-block; margin-left: 7px; border: 4px solid transparent; border-right: 0; border-left: 6px solid var(--warn); } .tg-far { background: var(--warn-wash); font-weight: 600; } .fit .tg-far { background: var(--warn-wash); }
+@media (max-width: 1080px) { .tg { grid-template-columns: minmax(0, 1fr); gap: 20px; } }
+@media (max-width: 720px) { .tg-says h2 { font-size: 19px; } .tg-scroll { max-height: none; } }
