@@ -178,6 +178,15 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             file.insert(&PredefinedMenuItem::separator(app)?, items.len() + 2)?;
         }
     }
+    // The system's own Quit ends the app at once, unsaved work and all. Ours closes the window,
+    // and the page asks first.
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|i| i.as_submenu()) {
+        if let Some(last) = first.items()?.len().checked_sub(1) {
+            first.remove_at(last)?;
+            first.append(&MenuItem::with_id(app, "quit", "Quit Isocratic", true, Some("Cmd+Q"))?)?;
+        }
+    }
     Ok(menu)
 }
 
@@ -190,6 +199,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .menu(menu)
         .on_menu_event(|app, event| {
+            if event.id().as_ref() == "quit" {
+                for window in app.webview_windows().into_values() {
+                    let _ = window.close();
+                }
+                return;
+            }
             let _ = app.emit("menu", event.id().as_ref());
         })
         .manage(Files { waiting: Mutex::new(first), ..Files::default() })
