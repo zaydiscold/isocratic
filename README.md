@@ -75,7 +75,7 @@ isocratic save project.json new.isocratic   # the same as a sealed file for the 
 isocratic verify new.isocratic              # was it changed outside the app?
 ```
 
-Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline: see [docs/agents.md](docs/agents.md).
+Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
 
 ## What it does not do
 

@@ -322,6 +322,22 @@ fn tables_hold_the_numbers_and_replace_nothing() {
     assert!(s.no("export_table", json!({ "project": p, "folder": f.0, "what": "amounts", "save_as": f.file("amounts.csv") })).contains("already exists"));
 }
 
+#[test]
+fn many_peaks_stay_short_and_no_remark_is_cut() {
+    let f = Folder::new("many");
+    // No ripple at all, so there is no noise to compare with, and every other pair overlaps.
+    let bell = |t: f64, at: f64| 50.0 * (-0.5 * ((t - at) / 0.02).powi(2)).exp();
+    let text: String = (0..8000).map(|i| { let t = i as f64 * 0.0025; format!("{t:.4},{:.6}\n", (0..60).map(|k| bell(t, 0.5 + 0.3 * k as f64 + if k % 2 == 1 { -0.24 } else { 0.0 })).sum::<f64>()) }).collect();
+    let file = f.file("many.csv");
+    fs::write(&file, format!("Time (min),mAU\n{text}")).unwrap();
+    let v = Server::hello("t").ok("find_peaks", json!({ "file": file }));
+    assert_eq!(v["rows"].as_array().unwrap().len(), 60, "{v}");
+    assert_eq!(v["not_measured"], json!(["s/n"]), "{v}");
+    assert!(!v["columns"].as_array().unwrap().contains(&json!("s/n")));
+    assert!(!v.to_string().contains("more places"), "{v}");
+    assert!(v.to_string().len() < 9000, "{} characters", v.to_string().len());
+}
+
 // Pictures --------------------------------------------------------------
 
 /// The numbers of the first path that holds this text.

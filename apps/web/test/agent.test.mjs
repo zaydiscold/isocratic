@@ -111,6 +111,8 @@ check('a suggestion changes nothing until a real click accepts it, and undo brin
   const { state } = await asks(page, 'status'), p = await suggest(page);
   assert.equal(p.status, 'waiting'); assert.equal((await asks(page, 'status')).state, state);
   const [row] = p.amounts.rows; assert.equal(row[0], 9); assert.notEqual(row[3], row[4]);
+  // The same warning, with the same number, as try_changes gives.
+  assert.match(p.new_warnings[0], /end of the suggested baseline lies 4\.007 above the one there now, 5% of the height/);
   // A script cannot press the button.
   await card(page).getByRole('button', { name: 'Accept' }).evaluate((b) => { b.click(); b.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   assert.equal((await asks(page, 'proposal', { proposal: p.proposal })).status, 'waiting');

@@ -125,7 +125,7 @@ export function colours(forPaper) {
 }
 
 /** Where a peak's baseline runs, as time and level. Straight, or following a bend. */
-const under = (p) => p.baseline_curve ?? [[p.start_min, p.baseline[0]], [p.end_min, p.baseline[1]]];
+export const under = (p) => p.baseline_curve ?? [[p.start_min, p.baseline[0]], [p.end_min, p.baseline[1]]];
 const levelAt = (line, t) => { let k = 1; while (k < line.length - 1 && line[k][0] < t) k++; const [a, b] = [line[k - 1], line[k]]; return a[1] + ((b[1] - a[1]) * (t - a[0])) / (b[0] - a[0] || 1); };
 
 export function drawRun(ctx, w, h, o) {

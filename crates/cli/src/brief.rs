@@ -144,6 +144,18 @@ pub fn grouped(v: &Value) -> Vec<(String, Vec<String>)> {
     all
 }
 
+/// "1 to 4, 7" for 1, 2, 3, 4 and 7.
+fn ranges(at: &[String]) -> String {
+    let mut runs: Vec<(usize, usize)> = vec![];
+    for n in at.iter().filter_map(|t| t.parse().ok()) {
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == n => *end = n,
+            _ => runs.push((n, n)),
+        }
+    }
+    runs.iter().map(|(a, b)| match b - a { 0 => a.to_string(), 1 => format!("{a}, {b}"), _ => format!("{a} to {b}") }).collect::<Vec<_>>().join(", ")
+}
+
 /// Remarks as an agent reads them. A long list of places is counted rather than cut in silence.
 fn remarks(all: Vec<(String, Vec<String>)>, more: &str) -> Value {
     let rest = all.len().saturating_sub(REMARKS);
@@ -258,12 +270,14 @@ pub fn peaks(r: &Value) -> Value {
     let names: Vec<(u64, &Value)> = list(r, "amounts").filter_map(|a| Some((a["peak"].as_u64()?, a))).collect();
     let mut columns = vec!["peak"];
     if !names.is_empty() { columns.extend(["compound", "amount"]) }
-    columns.extend(used.iter().map(|(n, _)| *n));
     let few = |k: &str, v: &Value| match (k, v.as_f64()) {
         ("resolution" | "tailing" | "area_percent" | "retention_factor", Some(f)) if f.abs() >= 0.1 => json!((f * 100.0).round() / 100.0),
         ("plates" | "signal_to_noise", Some(f)) if f.abs() >= 10.0 => json!(f.round() as i64),
         _ => sig(v),
     };
+    // A column with nothing in it is named once and not written out for every peak.
+    let (used, empty): (Vec<&(&str, &str)>, Vec<&(&str, &str)>) = used.into_iter().partition(|(_, k)| all < 5 || list(r, "peaks").any(|p| !p[*k].is_null()));
+    columns.extend(used.iter().map(|(n, _)| *n));
     let rows: Vec<Value> = list(r, "peaks").enumerate().take(ROWS).map(|(k, p)| {
         let mut row = vec![json!(k + 1)];
         if !names.is_empty() {
@@ -285,7 +299,8 @@ pub fn peaks(r: &Value) -> Value {
     let missing: Vec<&Value> = list(r, "amounts").filter(|a| a["peak"].is_null()).map(|a| &a["compound"]).collect();
     let mut o = json!({
         "columns": columns, "rows": rows, "rows_not_listed": (all > ROWS).then(|| format!("peaks {} to {all}. Ask for detail full with save_as", ROWS + 1)),
-        "remarks": remarks(said, "Ask for detail full with save_as"), "not_found": missing,
+        "not_measured": empty.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        "remarks": remarks(said.into_iter().map(|(t, at)| (t, vec![ranges(&at)])).collect(), "Ask for detail full with save_as"), "not_found": missing,
     });
     for e in o["remarks"].as_array_mut().into_iter().flatten() {
         if let Some(at) = e.as_object_mut().and_then(|o| o.remove("at")) { e["peaks"] = at }

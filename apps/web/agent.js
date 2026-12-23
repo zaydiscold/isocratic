@@ -4,7 +4,7 @@
 import { call } from './engine.js';
 import { fixed, short, signed } from './names.js';
 import { $, button, choose, el, heads, say, toast } from './view.js';
-import { colourAt, drawCurve, drawRun, fitCanvas, ink } from './plot.js';
+import { colourAt, drawCurve, drawRun, fitCanvas, ink, under } from './plot.js';
 import { heightFor, home, png, single, zoomTo } from './chart.js';
 import { S, change, compoundAt, compute, log, nameOf, native, now, restore, result, snapshot, toBase64, unit } from './work.js';
 import { go, pick, render, shownPages } from './app.js';
@@ -206,7 +206,13 @@ function agentTry(changes) {
     const [h0, h1] = [heightFor(s, x0, x1, was[n]), heightFor(s, x0, x1, is[n])], view = { x0, x1, y0: Math.min(h0.y0, h1.y0), y1: Math.max(h0.y1, h1.y1) };
     const c = !odd.length && moved ? curves.findIndex((x, i) => JSON.stringify(x.fit) !== JSON.stringify(S.out.curves[i].fit)) : -1, curve = (x) => ({ curve: x, colour: colourAt(c), unit: S.method.calibration.unit, unknowns: [] });
     Object.assign(picture, c >= 0 ? { kind: 'curve', of: S.out.curves[c].compound, before: curve(curves[c]), after: curve(S.out.curves[c]) } : { kind: 'run', of: nameOf(r), before: { ...picture.before, view }, after: lone(r, view) });
-    const fresh = agentMarks().filter((m) => !marks.includes(m));
+    // A line drawn by hand that leaves the old baseline by much of the height cuts through a peak.
+    const cuts = S.runs.flatMap((x, i) => is[i].peaks.filter((p) => p.manual && !same(p, was[i].peaks)).flatMap((p) => ['start', 'end'].map((side, e) => {
+      const at = p[`${side}_min`], old = was[i].peaks.find((q) => at >= q.start_min && at <= q.end_min); if (!old) return null;
+      const line = under(old), k = Math.max(1, line.findIndex((q) => q[0] >= at)), [a, b] = [line[k - 1], line[k]], off = p.baseline[e] - (b[0] > a[0] ? a[1] + (b[1] - a[1]) * (at - a[0]) / (b[0] - a[0]) : a[1]), tall = Math.max(p.height, ...was[i].peaks.filter((q) => q.retention_min >= p.start_min && q.retention_min <= p.end_min).map((q) => q.height));
+      return Math.abs(off) > 0.05 * tall && `Run ${i + 1}: the ${side} of the suggested baseline lies ${short(Math.abs(off))} ${off > 0 ? 'above' : 'below'} the one there now, ${Math.round((Math.abs(off) / tall) * 100)}% of the height of the peak. It probably runs through a peak, and the area is then wrong`;
+    }).filter(Boolean)));
+    const fresh = cuts.concat(agentMarks().filter((m) => !marks.includes(m)));
     return { said, rows, other, picture, was: verdict(out), is: verdict(), fresh };
   } finally { restore(text); compute(); Object.assign(S, { at, peak, last }); }
 }
