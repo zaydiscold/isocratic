@@ -182,8 +182,20 @@ impl Engine {
             "record" => record(params),
             "seal" => Ok(json!({ "contents": contents(params) })),
             "verify" => verify(params),
-            _ => Err(format!("unknown operation {op}")),
+            // Parts with their own file answer to their own operations.
+            _ => [crate::spectra::call, crate::together::call, crate::steady::call, crate::export::call]
+                .iter()
+                .find_map(|part| part(self, op, &params, data))
+                .unwrap_or_else(|| Err(format!("unknown operation {op}"))),
         }
+    }
+
+    pub(crate) fn run(&self, id: &Value) -> Result<&Run, String> {
+        id.as_u64().and_then(|i| self.runs.get(&(i as u32))).ok_or_else(|| "no such run".into())
+    }
+
+    pub(crate) fn run_mut(&mut self, id: &Value) -> Result<&mut Run, String> {
+        id.as_u64().and_then(|i| self.runs.get_mut(&(i as u32))).ok_or_else(|| "no such run".into())
     }
 
     /// Reads one file. `time_unit` settles minutes or seconds for a text file that does not say.

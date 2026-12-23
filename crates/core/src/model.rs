@@ -18,6 +18,27 @@ pub struct Signal {
     /// The instrument software's own peaks on this trace, when they came with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vendor: Vec<VendorPeak>,
+    /// What the run is measured along when that is not minutes, for example "ml" for a column run
+    /// by volume. Everything named `_min` then counts in this unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<String>,
+}
+
+/// A whole spectrum for every moment, as a diode-array detector records it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Spectra {
+    pub units: String,
+    pub start_min: f64,
+    pub step_min: f64,
+    /// Number of moments.
+    pub times: usize,
+    pub start_nm: f64,
+    pub step_nm: f64,
+    /// Number of wavelengths.
+    pub wavelengths: usize,
+    /// `times` rows of `wavelengths` values each. Long, so it stays inside the engine.
+    #[serde(skip)]
+    pub values: Vec<f32>,
 }
 
 impl Signal {
@@ -57,6 +78,8 @@ pub struct Run {
     pub operator: String,
     pub method: String,
     pub signals: Vec<Signal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectra: Option<Spectra>,
     /// Further files of the same injection, such as other wavelengths.
     #[serde(default)]
     pub also: Vec<Part>,

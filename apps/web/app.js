@@ -5,10 +5,15 @@ import { colourAt, fitCanvas, ink } from './plot.js';
 import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveSvg, zoomTo, zoomed } from './chart.js';
 import { ROLE, S, addCompound, amountRows, change, compoundAt, copyTable, log, loose, nameOf, native, now, openDemo, openFiles, openProject, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
 import { report } from './report.js';
+import { spectraPage } from './spectra.js';
+import { togetherPage } from './together.js';
+import { steadyPart } from './steady.js';
 
 // Every page: its name, what it shows, and what stands beside it. A new page is one more line.
 const PAGES = [
   { name: 'Review', body: review, runs: true, side: inspector },
+  { name: 'Spectra', body: spectraPage, runs: true, only: () => S.runs.some((r) => r.run.spectra) },
+  { name: 'Together', body: togetherPage, only: () => S.runs.length > 2 },
   { name: 'Sequence', body: sequence },
   { name: 'Calibration', body: calibration, runs: true },
   { name: 'Results', body: results, runs: true },
@@ -16,6 +21,8 @@ const PAGES = [
   { name: 'Method', body: method },
   { name: 'Audit trail', body: audit },
 ];
+// Some pages only make sense for some runs.
+const shownPages = () => PAGES.filter((p) => !p.only || p.only());
 export function go(tab) { S.tab = tab; S.tool = null; render(); $('.page')?.scrollTo(0, 0); }
 
 /** Turns to a run and stays with the compound that was being looked at. */
@@ -35,7 +42,7 @@ const logo = () => icon('<path d="M1 17h5c3 0 3-15 5.500-15S14 17 17 17h8" fill=
 function top() {
   const some = S.runs.length > 0;
   return el('header', { className: 'top' }, el('div', { className: 'brand' }, logo(), 'Isocratic'),
-    some && el('nav', { className: 'tabs', 'aria-label': 'Pages' }, PAGES.map((p) => { const n = p.count?.() ?? 0; return el('button', { type: 'button', 'aria-current': S.tab === p.name ? 'page' : null, onclick: () => go(p.name) }, p.name, n > 0 && el('span', { className: 'count', title: `${n} failed` }, String(n))); })),
+    some && el('nav', { className: 'tabs', 'aria-label': 'Pages' }, shownPages().map((p) => { const n = p.count?.() ?? 0; return el('button', { type: 'button', 'aria-current': S.tab === p.name ? 'page' : null, onclick: () => go(p.name) }, p.name, n > 0 && el('span', { className: 'count', title: `${n} failed` }, String(n))); })),
     el('div', { className: 'grow' }),
     some && button([el('span', { className: 'wordy' }, 'Find a command '), el('kbd', {}, '⌘K')], palette, { className: 'btn quiet find', title: 'Find a command or a run' }),
     button('Open', chooseFiles), some && button('Save', () => saveProject()), some && button('Report', () => report(), { className: 'btn solid' }));
@@ -134,6 +141,7 @@ function inspector() {
       curve?.fit && el('canvas', { id: 'mini', className: 'mini', title: 'Where this result sits on the calibration curve' }))
       : el('section', {}, el('p', { className: 'soft' }, res.peaks.length ? 'Select a peak to see its amount, its shape and its place on the calibration curve. Its round handles move the baseline.' : 'Nothing to select in this run.')),
     p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${fixed(p.retention_min, 3)} min`], ['Area', size(p.area)], ['Height', `${size(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${fixed(p.width_half_min, 4)} min`], ['Plates', fixed(p.plates, 0)], ['Tailing', fixed(p.tailing)], ['Asymmetry', fixed(p.asymmetry)], ['Resolution', fixed(p.resolution)], ['Retention factor', fixed(p.retention_factor)], ['Signal to noise', fixed(p.signal_to_noise, 0), p.noise_widths && `Noise measured over ${p.noise_widths} peak widths${p.noise_span ? `, from ${fixed(p.noise_span[0])} to ${fixed(p.noise_span[1])} min` : ''}`], ['Baseline', `${fixed(p.start_min, 3)} to ${fixed(p.end_min, 3)}`], ['Type', p.manual && p.kind !== 'MM' ? `${p.kind}, by hand` : p.kind === 'MM' ? 'By hand' : p.kind, kindText(p)]])),
+    p && steadyPart(),
     p && beside(r, p),
     el('section', {}, el('h2', {}, 'Run'), notes.map((n) => el('p', { className: 'note' }, n)),
       loose(r) && el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Times are in'), segments('Times are in', [['minutes', 'Minutes'], ['seconds', 'Seconds']], timesIn(r), readTimes)),
@@ -318,7 +326,7 @@ function welcome() {
 
 let shown = null;
 export function render() {
-  const page = PAGES.find((p) => p.name === S.tab), some = S.runs.length > 0;
+  const page = shownPages().find((p) => p.name === S.tab) ?? PAGES[0], some = S.runs.length > 0;
   fields = 0;
   morph($('#app'), el('div', { id: 'app', className: some ? `${page.runs ? '' : 'no-runs'}${page.side ? '' : ' no-side'}`.trim() : 'empty' }, top(), ...(some ? [page.runs && sideList(), el('main', { className: 'main', 'data-page': S.tab }, page.body()), page.side?.()] : [welcome()]), footer()));
   bindChart($('#chart'));
@@ -336,7 +344,7 @@ function palette() {
   const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
-    ...PAGES.map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);
+    ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);
   let on = 0, shown = list; const box = el('ul', { role: 'listbox', id: 'commands' });
   const run = (f) => { close(); f(); };
   const draw = () => { box.replaceChildren(...shown.map(([t, f, k], i) => el('li', { role: 'option', id: `command-${i}`, 'aria-selected': String(i === on), onclick: () => run(f) }, t, k && el('kbd', {}, k)))); input.setAttribute('aria-activedescendant', `command-${on}`); box.children[on]?.scrollIntoView({ block: 'nearest' }); };

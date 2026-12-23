@@ -183,6 +183,7 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
             name: pick("detector_name").or_else(|| pick("detection_method_name")).unwrap_or_else(|| "Detector".into()),
             units: attrs.get("units").cloned().or_else(|| pick("detector_unit")).unwrap_or_else(|| "units".into()),
             start_min, step_min, values, gaps, vendor,
+            ..Signal::default()
         },
         text,
     })

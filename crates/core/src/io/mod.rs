@@ -75,7 +75,7 @@ pub fn trace(time: &[f64], y: &[Option<f64>], per: f64) -> Result<Signal, ReadEr
         return Err(ReadError::Damaged(format!("only {} points, which is too few for a trace. This may be a peak table", v.len())));
     }
     let (start, step, values) = even(&t, v)?;
-    Ok(Signal { name: "Signal".into(), units: "units".into(), start_min: start / per, step_min: step / per, values, gaps, vendor: vec![] })
+    Ok(Signal { name: "Signal".into(), units: "units".into(), start_min: start / per, step_min: step / per, values, gaps, ..Signal::default() })
 }
 
 /// The first time, the spacing and the values on evenly spaced times. Times that are even apart
