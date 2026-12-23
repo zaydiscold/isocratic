@@ -43,6 +43,9 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
     <td><img src="docs/images/calibration.png" alt="Two calibration curves, with the error of every standard below" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
     <td><img src="docs/images/checks.png" alt="System suitability table with one failed check" /><br/><sub><strong>System suitability.</strong> What failed comes first.</sub></td>
   </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/plan.png" alt="A map of gradients by length and start with the safe ones in green, beside the predicted chromatogram and its gradient" /><br/><sub><strong>The next gradient, before you inject it.</strong> Two or three runs say how every other gradient would do. <a href="docs/plan.md">How often that is right</a>.</sub></td>
+  </tr>
 </table>
 
 ## How accurate is it?
@@ -79,6 +82,7 @@ isocratic spectra run.D                     # does each peak keep one spectrum?
 isocratic compare run.D                     # our areas beside ChemStation's
 isocratic peaks week.cmbx --injection 8     # one run out of an archive
 isocratic together runs/                    # which run differs from the rest, and where
+isocratic plan demo                         # what another gradient would do, from three runs
 isocratic explain new.isocratic --run "Filter coffee" --compound Caffeine   # how one number came about
 isocratic help project                      # how to describe a whole sequence
 isocratic process project.json              # peaks, calibration, amounts, checks
@@ -124,8 +128,10 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `docs/steady.md` | How far to trust one number, and how often that word is wrong |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
+| `docs/plan.md` | Planning the next gradient from two or three runs, and how often that is right |
 | `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
-| `scripts/truth.py`, `scripts/hard.py` | The accuracy tests |
+| `scripts/truth.py`, `scripts/hard.py`, `scripts/plan.py` | The accuracy tests |
+| `apps/web/test/monkey.mjs` | Clicks at random and looks for errors |
 
 ```sh
 npm install && npx playwright install chromium-headless-shell

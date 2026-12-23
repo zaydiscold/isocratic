@@ -92,7 +92,11 @@ Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sam
 - `run`: every peak of one run. Give `run` too.
 - `full`: everything the engine returns. Add `save_as` to put it in a file.
 
-A 40-run study takes about 1,800 tokens as a summary. All 17 tool descriptions together take about 7,300.
+A 40-run study takes about 1,800 tokens as a summary. All 22 tool descriptions together take about 10,300.
+
+## Plan the next gradient
+
+`plan_gradient` takes two or more runs of one mixture with different gradients, as files, and answers with the shortest gradient that keeps every pair apart, the one with the most room, and the run that would teach the most. Without `compounds` it proposes which peak is which and hands the times back, so you can correct them and call again. Ask the person for the dwell time. A prediction is no result: say that it has to be run. How it works and how often it is right: [plan.md](plan.md).
 
 ## Try it, look at it
 

@@ -8,6 +8,7 @@ import { report } from './report.js';
 import { agentCheck, agentSwitch, joinAgents } from './agent.js';
 import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
+import { openPlanDemo, planPage } from './plan.js';
 import { amountPart, markSoon, ringKey, steadyPart, wordMark } from './steady.js';
 import { figure } from './figure.js';
 import { bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictText, verdictWords } from './sums.js';
@@ -18,6 +19,7 @@ const PAGES = [
   { name: 'Review', body: review, runs: true, side: inspector },
   { name: 'Spectra', body: spectraPage, runs: true, side: spectraSide, only: () => S.runs.some((r) => r.run.spectra) },
   { name: 'Together', body: togetherPage, only: () => S.runs.length > 2 },
+  { name: 'Plan', body: planPage, only: () => S.method?.plan || (S.runs.length > 1 && methodIn() === 'min') },
   { name: 'Sequence', body: sequence },
   { name: 'Calibration', body: calibration, runs: true },
   { name: 'Results', body: results, runs: true },
@@ -349,7 +351,7 @@ export function sketch(art) {
 }
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' })),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
     el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Chromeleon (.cmbx), Cytiva UNICORN (.zip), AIA/ANDI (.cdf) from any vendor, and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Nothing you open leaves this computer.')));
 }
 
@@ -372,7 +374,7 @@ function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Make a figure for a journal', figure], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);

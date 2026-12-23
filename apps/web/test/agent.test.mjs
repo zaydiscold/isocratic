@@ -36,7 +36,8 @@ const refused = async (page, ask, args, pattern) => assert.match((await raw(page
 const letIn = async (page) => { await press(page, 'Let agents in'); await page.locator('.choice').getByRole('button', { name: 'Let agents in' }).click(); await page.locator('#agents').waitFor(); };
 /** A person who has not touched anything for a while. */
 const rest = (page) => page.waitForTimeout(3100);
-const everything = async (page) => { await tab(page, 'Results'); return page.locator('.page tbody').first().innerText(); };
+/** Every result on the page. The marks for how steady each is come a moment later, so they are left out. */
+const everything = async (page) => { await tab(page, 'Results'); return (await page.locator('.page tbody').first().innerText()).replace(/ [○◐●◯]/g, ''); };
 const card = (page) => page.locator('#suggested');
 const HANDS = [{ run: 9, edit: { kind: 'set', start_min: 8.2, end_min: 8.7 } }];
 const suggest = async (page, changes = HANDS, reason = 'The baseline starts inside the peak') => asks(page, 'propose', { state: (await asks(page, 'status')).state, reason, changes });

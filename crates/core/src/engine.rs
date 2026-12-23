@@ -33,11 +33,14 @@ pub struct Method {
     /// Content uniformity, when the runs are single tablets or vials.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uniformity: Option<Uniformity>,
+    /// The search for a better gradient. No result of a run rests on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<crate::plan::Plan>,
 }
 
 impl Default for Method {
     fn default() -> Self {
-        Method { integration: Settings::default(), compounds: vec![], fixed_windows: false, calibration: Calibration::default(), void_min: None, limits: Limits::default(), related: None, uniformity: None }
+        Method { integration: Settings::default(), compounds: vec![], fixed_windows: false, calibration: Calibration::default(), void_min: None, limits: Limits::default(), related: None, uniformity: None, plan: None }
     }
 }
 
@@ -275,7 +278,7 @@ impl Engine {
             "seal" => Ok(json!({ "contents": contents(params) })),
             "verify" => verify(params),
             // Parts with their own file answer to their own operations.
-            _ => [crate::spectra::call, crate::together::call, crate::steady::call, crate::export::call]
+            _ => [crate::spectra::call, crate::together::call, crate::steady::call, crate::export::call, crate::plan::call]
                 .iter()
                 .find_map(|part| part(self, op, &params, data))
                 .unwrap_or_else(|| Err(format!("unknown operation {op}"))),

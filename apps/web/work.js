@@ -259,6 +259,19 @@ export async function openThirty() {
   S.dirty = false; render();
 }
 
+/** Three made-up scouting runs of one mixture, ready to plan the next gradient from. */
+export async function openScouting() {
+  if (!(await settled())) return;
+  clear();
+  const d = call('plan_demo');
+  S.runs = d.runs.map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
+  S.name = 'Scouting runs (made up)'; S.at = S.runs[0].id; S.tab = 'Plan';
+  S.method.plan = { dead_min: d.dead_min, dwell_min: d.dwell_min, goal: 1.5, runs: d.runs.map((r, i) => ({ name: S.runs[i].run.sample, from: S.runs[i].run.sha256, program: r.program })), compounds: [] };
+  log('Open demo', 'Synthetic data, three gradients of one made-up mixture');
+  compute(); home();
+  return S.dirty = false;
+}
+
 const PROBLEM = 'Opened with a problem';
 export const troubles = () => S.trail.filter((t) => t.entry.action === PROBLEM);
 export function openProject(p, name = p.name ?? 'Project', place = null) {

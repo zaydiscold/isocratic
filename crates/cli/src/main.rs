@@ -6,6 +6,7 @@ mod look;
 mod export;
 mod explain;
 mod mcp;
+mod plan;
 mod schema;
 mod session;
 mod spectra;
@@ -30,6 +31,8 @@ const HELP: &str = "isocratic: review and process chromatography data
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
   isocratic together <files or folder>
                                     Many runs side by side: which differ from the rest, and where
+  isocratic plan <plan.json>        When everything would leave under another gradient, from two or
+                                    more runs with different ones. isocratic help plan shows one
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
   isocratic explain <project> --run <name> --compound <name>
                                     One result: how it came about, how steady it is, what would
@@ -221,11 +224,13 @@ fn main() {
             (a[if project { "project_file" } else { "file" }], a["save_as"], a["allow_outside"]) = (json!(f), json!(to), json!(true));
             look::tool(&mut s, &a).map(|mut v| { v.as_object_mut().map(|o| o.remove("picture")); v })
         }
+        ["plan", f] => plan::file(&mut s, f, json),
         ["verify", f] => s.verify_file(f),
         ["demo"] => s.demo(),
         ["mcp"] => return mcp::serve(),
         ["--version"] => return println!("isocratic {}", isocratic_core::VERSION),
         [] | ["help"] => return say(&format!("{HELP}\n")),
+        ["help", "plan"] => return say(plan::EXAMPLE),
         ["help", "project"] if json => return say(EXAMPLE),
         ["help", "project"] => return say(&format!("{EXAMPLE}{ABOUT_PROJECT}")),
         _ => usage("unknown command"),

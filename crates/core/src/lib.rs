@@ -9,6 +9,7 @@ pub mod identify;
 pub mod integrate;
 pub mod io;
 pub mod model;
+pub mod plan;
 pub mod related;
 pub mod spectra;
 pub mod steady;

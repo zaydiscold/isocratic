@@ -4,7 +4,7 @@ use crate::session::Session;
 use serde_json::{json, Value};
 
 /// The pages of the app, in small letters.
-pub const PAGES: [&str; 9] = ["review", "spectra", "together", "sequence", "calibration", "results", "checks", "method", "audit trail"];
+pub const PAGES: [&str; 10] = ["review", "spectra", "together", "plan", "sequence", "calibration", "results", "checks", "method", "audit trail"];
 
 /// The fields of a tool that speaks to a window.
 pub fn takes(own: Value) -> Value {

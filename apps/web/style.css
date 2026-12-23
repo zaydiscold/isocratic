@@ -167,7 +167,8 @@ code { font: 11px var(--mono); }
 .toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--ink); color: var(--card); border-radius: 8px; padding: 10px 16px; font-weight: 500; z-index: 50; max-width: min(620px, 92vw); } .toast button { margin-left: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 #report { display: none; }
 
-@media (max-width: 1240px) { .wordy { display: none; } .top { gap: 10px; } .tabs button { padding: 0 8px; } .tabs button[aria-current]::after { inset: auto 8px 0; } }
+@media (max-width: 1320px) { .wordy { display: none; } .top { gap: 10px; } .tabs button { padding: 0 8px; } .tabs button[aria-current]::after { inset: auto 8px 0; } }
+@media (max-width: 1080px) { .top { gap: 8px; } .tabs button { padding: 0 6px; } .tabs button[aria-current]::after { inset: auto 6px 0; } }
 @media (max-width: 1080px) { .fit th, .fit td { padding-left: 9px; padding-right: 9px; } #app { grid-template: "top top" 48px "side main" minmax(0, 1fr) "side info" 270px "foot foot" 28px / 200px minmax(0, 1fr); } #app.no-side:not(.no-runs) { grid-template-columns: 200px minmax(0, 1fr); } }
 @media (max-width: 860px) { .brand { font-size: 0; gap: 0; } }
 @media (max-width: 720px) {
