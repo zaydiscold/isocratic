@@ -13,8 +13,11 @@
     <a href="docs/compare.md"><strong>What else is there?</strong></a>
   </p>
 
-  <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
-  <sub>The built-in demo: caffeine and friends in coffee, tea and cocoa.</sub>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
+    <img src="docs/images/film.webp" alt="A tour in 48 seconds: files from three makers open in one window. A baseline is dragged and the amount follows. The sums behind the amount. Thirty runs side by side with the odd ones named. Spectra as a map of time and wavelength. A gradient dragged over a map while the predicted peaks move." width="100%" />
+  </picture>
+  <sub>48 seconds, filmed from the app itself. The files at the start are real, the rest are its made-up demos.</sub>
 </div>
 
 ---
@@ -31,6 +34,8 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **It judges each compound on its own.** When the caffeine check fails, caffeine is marked as not usable and theobromine is not. [How](docs/sums.md).
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change any of them outside the app and Isocratic says so, on screen and in the report, for good.
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
+
+<img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
 
 <table>
   <tr>

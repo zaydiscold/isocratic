@@ -26,6 +26,19 @@ check('dragging a baseline handle changes the amount, and undo restores it exact
   assert.equal(await big(page), first);
 });
 
+check('runs of different length are each shown whole, and a stretch that was zoomed to stays', '', async (page) => {
+  const run = (name, end) => { const f = join(out, name); let text = 'Time (min),mAU\n'; for (let i = 0; i <= end * 100; i++) { const t = i / 100; text += `${t.toFixed(2)},${(80 * Math.exp(-0.5 * ((t - 3) / 0.06) ** 2) + 50 * Math.exp(-0.5 * ((t - end + 2) / 0.06) ** 2) + Math.sin(i * 1.7) * 0.01).toFixed(4)}\n`; } writeFileSync(f, text); return f; };
+  await open(page, [run('a-long.csv', 40), run('b-short.csv', 8)]);
+  const all = page.getByRole('button', { name: 'Show all', exact: true }), stretch = () => page.locator('.zoom').first().innerText(), go = (n) => page.locator('.run').nth(n).click();
+  assert.ok(await all.isDisabled(), 'the long run is shown whole');
+  await go(1); assert.ok(await all.isDisabled(), 'and so is the short one');
+  await page.locator('.table tbody tr').first().click(); await page.keyboard.press('z');
+  const near = await stretch(); await go(0); assert.equal(await stretch(), near);
+  // The last peak of the long run lies far beyond the end of the short one.
+  await page.locator('.table tbody tr').last().click(); await page.keyboard.press('z'); assert.match(await stretch(), /^3\d/);
+  await go(1); assert.ok(await all.isDisabled(), 'not an empty chart');
+});
+
 check('splitting, drawing and naming a peak', '#demo', async (page) => {
   const { box, x } = await ruler(page);
   await page.keyboard.press('s'); await page.mouse.click(x(8.453), box.y + box.height / 2);

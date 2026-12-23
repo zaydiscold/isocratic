@@ -30,15 +30,20 @@ export function heightFor(s, x0, x1, res) {
   const room = Math.max(hi - lo, (res?.noise ?? 0) * 60);
   return { y0: lo - room * 0.05, y1: lo + room * 1.12 };
 }
-let viewIn = null;
-export const home = () => { S.view = S.runs.length ? fullView() : null; viewIn = countsIn(); };
+let viewIn = null, whole = null;
+export const home = () => { S.view = S.runs.length ? fullView() : null; viewIn = countsIn(); whole = S.view && [S.view.x0, S.view.x1]; };
 export function zoomed() { if (!S.view) return false; const a = fullView(), v = S.view, off = (p, q, w) => Math.abs(p - q) > w * 1e-6; return off(a.x0, v.x0, a.x1 - a.x0) || off(a.x1, v.x1, a.x1 - a.x0) || (S.mode === 'One' && (off(a.y0, v.y0, a.y1 - a.y0) || off(a.y1, v.y1, a.y1 - a.y0))); }
 export function zoomTo(p) {
   const w = (p.width_half_min ?? 0.1) * 9, low = Math.min(...p.baseline);
   S.view = { x0: p.retention_min - w / 2, x1: p.retention_min + w / 2, y0: low - p.height * 0.08, y1: low + p.height * 1.16 };
 }
-/** Another run in the same stretch of time, at its own height. */
-export const refit = () => { if (viewIn !== countsIn()) home(); else if (S.mode === 'One' && S.view) S.view = { ...S.view, ...heightFor(now().signal, S.view.x0, S.view.x1, result()) }; };
+/** Another run. The whole of it when the last one was shown whole, or when it is over before the stretch being looked at. Otherwise the same stretch of time, at its own height. */
+export const refit = () => {
+  if (viewIn !== countsIn()) return home();
+  if (S.mode !== 'One' || !S.view) return;
+  const { x0, x1 } = S.view, s = now().signal;
+  if ((x0 === whole?.[0] && x1 === whole[1]) || x0 >= endOf(s) || x1 <= s.start_min) home(); else S.view = { ...S.view, ...heightFor(s, x0, x1, result()) };
+};
 
 // Painting --------------------------------------------------------------
 
