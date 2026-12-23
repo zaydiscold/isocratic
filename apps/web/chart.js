@@ -4,6 +4,7 @@ import { NAMES, SvgPen, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanv
 import { S, change, compared, compoundAt, compute, countsIn, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
 import { fixed } from './names.js';
 import { pick, render, sketch } from './app.js';
+import { trialNow } from './steady.js';
 
 const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);
 
@@ -54,7 +55,7 @@ export function paint() {
 }
 export const single = (forPaper = false, r = now(), view = S.view) => {
   const res = result(r), I = countsIn(r) === methodIn() ? S.method.integration : {}, live = !forPaper && r === now();
-  return { signal: r.signal, view, peaks: res.peaks, selected: live ? S.peak : null, hover: live ? S.hover : null, draft: live ? S.draft : null, from: I.from_min, to: I.to_min, marks: r.run.marks, forPaper, theirs: S.theirs ? r.signal.vendor : null,
+  return { signal: r.signal, view, peaks: res.peaks, selected: live ? S.peak : null, hover: live ? S.hover : null, draft: live ? S.draft : null, trial: live ? trialNow() : null, from: I.from_min, to: I.to_min, marks: r.run.marks, forPaper, theirs: S.theirs ? r.signal.vendor : null,
     colour: (k) => { const c = compoundAt(res, k); return c < 0 ? null : colourAt(c, forPaper); }, names: (k) => res.amounts[compoundAt(res, k)]?.compound };
 };
 const many = (forPaper = false) => ({ list: compared().map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: nameOf(r) })), view: S.view, stacked: S.mode === 'Stacked', current: now().id, units: now().signal.units, forPaper, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });

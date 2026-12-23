@@ -38,6 +38,7 @@ args = ["mcp"]
 | `export_table` | Amounts, peaks, checks or calibration to a new CSV |
 | `export_file` | One run or a sequence for other programs: `.xlsx` with formulas, `.csv`, or AIA `.cdf` ([more](export.md)) |
 | `save_project` | One sealed file for a person to open, check and correct in the app |
+| `explain_result` | One result taken apart: every step from the trace to the amount, how steady it is, what other choices would give, and whether a standard seems wrongly labelled |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
 | `compare_runs` | Many runs side by side: which agree, and what stands out in the others |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
@@ -148,6 +149,7 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 - A run whose notes say the time windows moved along came early or late. `"fixed_windows": true` forbids it.
 - `problems` names runs measured on another signal than the standards, or counted in another unit. Their amounts mean nothing.
 - Look at `measured_in`. Protein purification runs count in ml, and so do their fields: `retention_ml`, `width_half_ml`, `area_unit` "mAU x ml". Give such a method its retentions, windows and widths in ml too. The names in a project stay `retention_min` and so on.
+- Run `explain_result` without a run or compound for one word on every result. Look at those that say `hangs`, and tell the person which choice moves them. `steady` is not an error bar: see [steady.md](steady.md).
 - With an internal standard, give its amount in **every** run, samples too.
 - Read `verdict` on each sample: `usable`, `look` or `not usable`, with the reasons. `usable` only means that nothing spoke against it ([how it is decided](sums.md)).
 - A text file may not say whether its times are minutes or seconds. `read_run` then has a note. Settle it with `time_unit`.
@@ -156,6 +158,8 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 ## On the command line
 
 `isocratic help` lists the commands. Add `--json` for data.
+
+`isocratic explain coffee.json --run "Filter coffee" --compound Caffeine` takes one result apart at the terminal. For a peak without a name, use `--at 8.45` in place of `--compound`.
 
 | Exit code | Meaning |
 |---|---|

@@ -8,7 +8,8 @@ import { report } from './report.js';
 import { agentCheck, agentSwitch, joinAgents } from './agent.js';
 import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
-import { steadyPart } from './steady.js';
+import { amountPart, markSoon, ringKey, steadyPart, wordMark } from './steady.js';
+import { figure } from './figure.js';
 import { VERDICT, bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictText } from './sums.js';
 import { takeAway, takeWays } from './take.js';
 
@@ -101,7 +102,7 @@ function review() {
         near && el('span', { className: 'zoom' }, `${fixed(S.view.x0, 2)} to ${fixed(S.view.x1, 2)} ${countsIn()}`),
         !one && leftOut().length > 0 && el('span', { className: 'zoom' }, `${leftOut().length} counted in ${[...new Set(leftOut().map(countsIn))].join(', ')}, not drawn`),
         button('Show all', () => { home(); render(); }, { className: near ? 'btn on' : 'btn quiet', disabled: !near, title: 'Show the whole run (F)' }),
-        button('Figure', (e) => menu(e.currentTarget, [['Copy picture', copyPng], ['Save as PNG', savePng, 'for slides'], ['Save as SVG', saveSvg, 'for papers'], ['Save the run', () => takeAway('aia'), 'AIA .cdf']]), { className: 'btn quiet', 'aria-haspopup': 'menu' })),
+        button('Figure', (e) => menu(e.currentTarget, [['Copy picture', copyPng], ['Save as PNG', savePng, 'for slides'], ['Save as SVG', saveSvg, 'as on screen'], ['Figure for a journal', figure, 'exact size'], ['Save the run', () => takeAway('aia'), 'AIA .cdf']]), { className: 'btn quiet', 'aria-haspopup': 'menu' })),
       S.tool && el('div', { className: 'hint' }, S.tool === 'Split' ? 'Click where the peak should be cut. Esc to stop' : 'Drag from the start of the peak to its end. Esc to stop')),
     el('div', { className: 'table' }, peakTable(res)),
   ];
@@ -144,15 +145,15 @@ function inspector() {
   const r = now(), res = result(), p = res.peaks[S.peak], c = compoundAt(res, S.peak), a = res.amounts[c], curve = S.out.curves[c], notes = [...r.run.notes, ...res.notes];
   return el('aside', { className: 'info', 'aria-label': 'Selected peak and run' },
     p ? el('section', {}, el('h2', {}, c >= 0 && el('span', { className: 'chip', style: `background:${colourAt(c)}` }), a?.compound ?? `Peak ${S.peak + 1}`, el('button', { type: 'button', className: 'link right', onclick: async () => addCompound(await ask(a ? 'New name' : 'Name this peak', a?.compound ?? ''), p) }, a ? 'Rename' : 'Name this peak')),
-      a?.amount != null ? el('div', { className: 'big' }, short(a.amount), el('small', {}, S.method.calibration.unit)) : el('div', { className: 'big' }, fixed(p.retention_min, 3), el('small', {}, countsIn(r))),
+      a?.amount != null ? amountPart() : el('div', { className: 'big' }, fixed(p.retention_min, 3), el('small', {}, countsIn(r))),
       a?.error_percent != null && el('p', { className: 'soft', style: 'margin-top:4px' }, `${signed(a.error_percent)}% from the stated ${r.amounts[a.compound] != null ? plain(r.amounts[a.compound]) : stated(r) === r.amount ? plain(r.amount) : short(stated(r))}${unit()}`),
       a?.prepared && el('p', { style: 'margin-top:4px' }, contentText(a.prepared)), a?.prepared && el('p', { className: 'soft small' }, a.prepared.sum),
       a?.note && el('p', { className: a.note === 'internal standard' ? 'soft' : 'note' }, sentence(a.note)),
       (a?.flags ?? p.warnings).map((w) => el('p', { className: 'note' }, w)),
       curve?.fit && el('canvas', { id: 'mini', className: 'mini', title: 'Where this result sits on the calibration curve' }))
       : el('section', {}, el('p', { className: 'soft' }, res.peaks.length ? 'Select a peak to see its amount, its shape and its place on the calibration curve. Its round handles move the baseline.' : 'Nothing to select in this run.')),
-    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${fixed(p.retention_min, 3)} ${countsIn(r)}`], [`Area${areaIn(r)}`, size(p.area)], ['Height', `${size(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${fixed(p.width_half_min, 4)} ${countsIn(r)}`], ['Plates', fixed(p.plates, 0)], ['Tailing', fixed(p.tailing)], ['Asymmetry', fixed(p.asymmetry)], ['Resolution', fixed(p.resolution)], ['Retention factor', fixed(p.retention_factor)], ['Signal to noise', fixed(p.signal_to_noise, 0), p.noise_widths && `Noise measured over ${p.noise_widths} peak widths${p.noise_span ? `, from ${fixed(p.noise_span[0])} to ${fixed(p.noise_span[1])} ${countsIn(r)}` : ''}`], ['Baseline', `${fixed(p.start_min, 3)} to ${fixed(p.end_min, 3)}`], ['Fraction marks', fractions(r, p), 'The fractions the file marks between the start and the end of this peak. The volume between detector and collector is not taken into account'], ['Type', p.manual && p.kind !== 'MM' ? `${p.kind}, by hand` : p.kind === 'MM' ? 'By hand' : p.kind, kindText(p)]])),
     p && steadyPart(),
+    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${fixed(p.retention_min, 3)} ${countsIn(r)}`], [`Area${areaIn(r)}`, size(p.area)], ['Height', `${size(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${fixed(p.width_half_min, 4)} ${countsIn(r)}`], ['Plates', fixed(p.plates, 0)], ['Tailing', fixed(p.tailing)], ['Asymmetry', fixed(p.asymmetry)], ['Resolution', fixed(p.resolution)], ['Retention factor', fixed(p.retention_factor)], ['Signal to noise', fixed(p.signal_to_noise, 0), p.noise_widths && `Noise measured over ${p.noise_widths} peak widths${p.noise_span ? `, from ${fixed(p.noise_span[0])} to ${fixed(p.noise_span[1])} ${countsIn(r)}` : ''}`], ['Baseline', `${fixed(p.start_min, 3)} to ${fixed(p.end_min, 3)}`], ['Fraction marks', fractions(r, p), 'The fractions the file marks between the start and the end of this peak. The volume between detector and collector is not taken into account'], ['Type', p.manual && p.kind !== 'MM' ? `${p.kind}, by hand` : p.kind === 'MM' ? 'By hand' : p.kind, kindText(p)]])),
     p && beside(r, p),
     el('section', {}, el('h2', {}, 'Run'), S.out.problems.filter((x) => x.run === r.id).map((x) => el('p', { className: 'note bad' }, sentence(x.problem))), notes.map((n) => el('p', { className: 'note' }, n)),
       loose(r) && el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Times are in'), segments('Times are in', [['minutes', 'Minutes'], ['seconds', 'Seconds']], timesIn(r), readTimes)),
@@ -255,13 +256,14 @@ function results() {
 }
 function amounts() {
   const C = S.method.compounds; if (!C.length) return noCompounds('Amounts');
+  markSoon();
   const best = C.map((_, c) => Math.max(1e-300, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
   const said = judged();
   return [el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
     el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role], said && result(r).verdict && el('div', { className: 'tiny', title: 'What the standards, checks and blanks of this sequence say about it' }, verdictText(result(r).verdict))), result(r).amounts.map((a, c) => {
       const notes = [a.note !== 'not found' && a.note !== 'internal standard' && a.note, a.manual && 'set by hand'].filter(Boolean);
-      return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : short(a.amount), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
-    }))))), reasons()];
+      return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : short(a.amount), wordMark(r, a.peak), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
+    }))))), ringKey(), reasons()];
 }
 function repeats() {
   const of = (g) => S.runs.filter((r) => g.runs.includes(r.id)), max = S.method.limits.max_rsd_percent;
@@ -370,7 +372,7 @@ function palette() {
   if ($('.veil')) return;
   const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
-    ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
+    ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Make a figure for a journal', figure], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);
   let on = 0, shown = list; const box = el('ul', { role: 'listbox', id: 'commands' });
   const run = (f) => { close(); f(); };

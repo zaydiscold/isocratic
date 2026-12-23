@@ -1,0 +1,40 @@
+/* How steady a result is, what moves it, and the sums behind it. */
+.big .loose { color: var(--faint); font-weight: 400; }
+.word { font-size: 15px; font-weight: 600; margin-bottom: 3px; } .word span { font-size: 12px; color: var(--soft); } .word.hangs, .word.hangs span { color: var(--warn); }
+#steady > .note { margin: 0 0 10px; }
+.wait { height: 150px; }
+.strip { margin-top: 12px; } .strip b { white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+.line { position: relative; height: 26px; margin: 4px 5px 0; } .line::before { content: ""; position: absolute; inset: 13px -5px auto; height: 1px; background: var(--line); }
+.line i { position: absolute; } .line .span { top: 11px; height: 5px; border-radius: 3px; background: var(--axis); opacity: .55; }
+.line .tick { top: 5px; width: 9px; height: 17px; margin-left: -4.5px; } .line .tick::after { content: ""; position: absolute; left: 4px; top: 2px; width: 1px; height: 13px; background: var(--soft); } .line .tick.aside::after { opacity: .4; }
+.line .tick:hover::after { width: 3px; left: 3px; background: var(--focus); opacity: 1; }
+.line .here { top: 9px; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
+.ends { display: grid; grid-template-columns: 1fr auto 1fr; font-size: 11px; color: var(--faint); } .ends span:last-child { text-align: right; }
+.ways { list-style: none; margin: 8px -6px 4px; padding: 0; }
+.way { display: flex; justify-content: space-between; gap: 10px; width: 100%; padding: 3px 6px; border-radius: 5px; text-align: left; font-variant-numeric: tabular-nums; } .way span:last-child { color: var(--soft); white-space: nowrap; } .way small { color: var(--faint); }
+button.way:hover, button.way:focus-visible { background: var(--focus-wash); }
+.ring.on { color: var(--warn); cursor: help; } .ringkey { margin-top: 12px; } .ringkey span { color: var(--warn); }
+
+.sums { width: min(760px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: 80vh; } .veil:has(.sums, .figure) { padding-top: 6vh; }
+.sums header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--line); } .sums h2 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.sums .body { overflow: auto; padding: 16px 20px 22px; } .sums .body:focus-visible { outline-offset: -2px; }
+.sums .answer { font-size: 13px; } .sums .answer b { font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+.sums h3 { font-size: 13px; font-weight: 600; } .sums section { margin-top: 20px; } .sums section p { max-width: 74ch; }
+.steps { margin: 16px 0 0; padding: 0; list-style: none; counter-reset: step; } .steps li { display: block; border-radius: 0; cursor: auto; position: relative; padding: 0 0 14px 30px; counter-increment: step; } .steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 20px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.steps p { max-width: 74ch; color: var(--soft); } .steps code { display: block; margin-top: 5px; padding: 7px 10px; border-radius: 6px; background: var(--wash); font-size: 12px; overflow-wrap: anywhere; }
+.sums table { margin-top: 6px; } .sums th { position: static; } .sums th, .sums td { padding: 4px 10px 4px 0; } .sums .scroll { overflow-x: auto; } .sums .source { margin-top: 20px; font-size: 11.5px; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .sums { max-height: 88dvh; } .veil:has(.sums, .figure) { padding-top: 3vh; } .sums header, .sums .body { padding-left: 14px; padding-right: 14px; } }
+@media print { #report .sums { display: block; width: auto; max-height: none; } #report .steps code { background: none; border: 1px solid #ccc; } #report .steps li { break-inside: avoid; } }
+
+/* A figure for a journal: the sheet is white in the dark too, because paper is. */
+.figure { width: min(1040px, calc(100vw - 32px)); display: flex; flex-direction: column; max-height: 88vh; }
+.figure header { padding: 14px 20px 10px; } .figure h2 { font-size: 15px; font-weight: 600; }
+.figure .parts { display: grid; grid-template-columns: minmax(0, 1fr) 310px; min-height: 0; flex: 1; border-top: 1px solid var(--line); }
+.figure .view { overflow: auto; padding: 20px; background: var(--wash); display: flex; flex-direction: column; gap: 8px; } .figure .view p { max-width: 70ch; }
+.sheet { display: grid; place-items: center; flex: none; margin: auto 0; } .sheet svg { display: block; width: 100%; max-height: 56vh; background: #fff; box-shadow: 0 0 0 1px var(--line), 0 6px 20px rgb(0 0 0 / .08); }
+.controls { overflow: auto; padding: 8px 18px 14px; border-left: 1px solid var(--line); } .controls fieldset { border: 0; border-bottom: 1px solid var(--grid); margin: 0; padding: 10px 0 12px; display: grid; gap: 8px; min-width: 0; } .controls fieldset:last-child { border: 0; }
+.controls legend { font-weight: 600; float: left; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .controls .seg { display: flex; } .controls .seg button { flex: 1; padding: 0 6px; }
+.pairs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; } .pair { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 6px; color: var(--soft); } .pair input { color: var(--ink); } .pair small { font-size: 11.5px; } .controls .tick { padding: 1px 0; }
+.pickruns { max-height: 132px; overflow: auto; } .pickruns .tick { padding: 3px 1px; overflow-wrap: anywhere; }
+.figure .act { padding: 12px 20px; border-top: 1px solid var(--line); align-items: center; flex-wrap: wrap; }
+@media (max-width: 720px) { .figure { max-height: 92dvh; } .figure .parts { display: block; overflow: auto; } .controls { border-left: 0; border-top: 1px solid var(--line); overflow: visible; } .figure .view { padding: 14px; overflow: visible; } .sheet svg { max-height: 44vh; } .figure .act { padding: 10px 14px; } .figure .act .grow { display: none; } }

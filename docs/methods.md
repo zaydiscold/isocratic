@@ -71,6 +71,10 @@ Weighted least squares with a straight line, a line through zero or a quadratic,
 
 Detection limit 3.3σ/S and quantitation limit 10σ/S, with S the slope and σ the residual standard deviation of the regression, as described in ICH Q2(R2), section 3.2.3.3 [5]. With weighting, σ is taken at the lowest standard. The guideline asks for such estimates to be confirmed with samples near the limit, and so do we.
 
+## How steady a result is (`steady.rs`)
+
+Each peak is measured again with other peak widths, and each amount with other reasonable choices. How that works, how often it is wrong and what it cannot see: [steady.md](steady.md).
+
 ## Records
 
 Each source file is stored with the SHA-256 of its exact bytes. Each entry in the audit trail holds the hash of the one before it, so changing or reordering entries breaks the chain. Each save adds an entry with a hash of everything that can change a result: the method, and each run's role, amount, preparation, hand edits, left-out standards and fingerprint. A project must end with a save that matches what is in it. That also catches entries cut from the end, which a chain alone cannot show.

@@ -12,7 +12,7 @@ describe('the app', { concurrency: 5 }, () => {
 
 check('dragging a baseline handle changes the amount, and undo restores it exactly', '#demo', async (page) => {
   const { box, x } = await ruler(page), first = await big(page);
-  const [start] = (await page.locator('.info').innerText()).match(/([\d.]+) to ([\d.]+)/).slice(1).map(Number);
+  const [start] = (await page.locator('.info').innerText()).match(/Baseline\s+([\d.]+) to ([\d.]+)/).slice(1).map(Number);
   let held = false;
   for (let y = box.y + box.height - 30; y > box.y + box.height - 80 && !held; y -= 4) {
     await page.mouse.move(x(start), y);

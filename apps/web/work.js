@@ -6,6 +6,7 @@ import { home } from './chart.js';
 import { fitBands } from './spectra.js';
 import { render } from './app.js';
 import { folderOf, inOneArchive, sortedOut, whichToOpen } from './files.js';
+import { allWords, wordText, wordFor } from './steady.js';
 
 // Present only inside the desktop app.
 export const native = window.__TAURI__;
@@ -352,18 +353,20 @@ function download(name, body, type) {
 
 export const ROLE = { standard: 'Standard', unknown: 'Sample', check: 'Check', blank: 'Blank' };
 export function amountRows() {
+  allWords();
   const C = S.method.compounds;
   const claim = C.map((c, i) => S.runs.some((r) => result(r).amounts[i]?.prepared)), judged = S.out.runs.some((r) => r.verdict);
-  return [['Sample', 'Type', ...C.flatMap((c, i) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`, ...(claim[i] ? [`${c.name} content`, `${c.name}, % of label`] : [])]), ...(judged ? ['Verdict', 'Why'] : []), 'File'],
-    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
+  return [['Sample', 'Type', ...C.flatMap((c, i) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`, `${c.name} steadiness`, ...(claim[i] ? [`${c.name} content`, `${c.name}, % of label`] : [])]), ...(judged ? ['Verdict', 'Why'] : []), 'File'],
+    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), a.peak == null ? '' : wordText(r, a.peak), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
 }
 export function peakRows() {
+  allWords();
   // Runs counted in different units say so in a column of their own.
   const units = [...new Set(S.runs.map(countsIn))], u = units.length > 1 ? '' : ` (${units[0]})`, own = units.some((x) => x !== 'min'), areas = [...new Set(S.runs.map((r) => areaIn(r)))];
-  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', `Retention${u}`, `Area${areas.length > 1 ? '' : areas[0]}`, 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', `Start${u}`, `End${u}`, `Width at half height${u}`, 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'SHA-256', ...(own ? ['Injection', 'Counted in', 'Unit of area'] : [])]];
+  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', `Retention${u}`, `Area${areas.length > 1 ? '' : areas[0]}`, 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', `Start${u}`, `End${u}`, `Width at half height${u}`, 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'Steadiness', 'Spread with other peak widths (%)', 'SHA-256', ...(own ? ['Injection', 'Counted in', 'Unit of area'] : [])]];
   S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => {
     const a = res.amounts[compoundAt(res, k)];
-    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, r.run.sha256, ...(own ? [r.run.injection, countsIn(r), areaIn(r).replace(/^ \(|\)$/g, '') || `${r.signal.units} × s`] : [])]);
+    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, wordText(r, k), wordFor(r, k)?.spread_percent, r.run.sha256, ...(own ? [r.run.injection, countsIn(r), areaIn(r).replace(/^ \(|\)$/g, '') || `${r.signal.units} × s`] : [])]);
   }); });
   return rows;
 }

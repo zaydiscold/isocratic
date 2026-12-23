@@ -129,7 +129,7 @@ export const under = (p) => p.baseline_curve ?? [[p.start_min, p.baseline[0]], [
 const levelAt = (line, t) => { let k = 1; while (k < line.length - 1 && line[k][0] < t) k++; const [a, b] = [line[k - 1], line[k]]; return a[1] + ((b[1] - a[1]) * (t - a[0])) / (b[0] - a[0] || 1); };
 
 export function drawRun(ctx, w, h, o) {
-  const { signal, view, peaks, names, colour, selected, from, to, hover, forPaper, draft, theirs } = o;
+  const { signal, view, peaks, names, colour, selected, from, to, hover, forPaper, draft, theirs, trial } = o;
   const c = colours(forPaper), f = frame(w, h, view);
   axes(ctx, f, view, c, signal.units, signal.axis);
   ctx.save(); ctx.beginPath(); ctx.rect(f.pad.l, f.pad.t, f.iw, f.ih); ctx.clip();
@@ -163,6 +163,12 @@ export function drawRun(ctx, w, h, o) {
   });
   if (theirs) { ctx.setLineDash([5, 4]); ctx.strokeStyle = c.focus; ctx.lineWidth = 1.6; for (const p of theirs) if (p.baseline) { line(p.baseline); ctx.stroke(); } ctx.setLineDash([]); }
   ctx.beginPath(); tracePath(ctx, f, signal, view.x0, view.x1); ctx.strokeStyle = c.ink; ctx.lineWidth = 1.35; ctx.stroke();
+  if (trial) {
+    // Another way to measure the selected peak, in place of the one in use.
+    ctx.strokeStyle = c.focus; ctx.lineWidth = 2;
+    line(trial.outline ?? trial.baseline); ctx.stroke();
+    if (!trial.outline) for (const t of trial.cuts ?? []) { line([[t, levelAt(trial.baseline, t)], [t, valueAt(signal, t)]]); ctx.stroke(); }
+  }
   events(ctx, f, c, view, o.marks);
   if (draft) {
     const [a, b] = [Math.min(draft.a, draft.b), Math.max(draft.a, draft.b)], tall = draft.v0 != null;

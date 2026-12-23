@@ -4,6 +4,7 @@ mod folder;
 mod live;
 mod look;
 mod export;
+mod explain;
 mod mcp;
 mod schema;
 mod session;
@@ -30,6 +31,9 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic together <files or folder>
                                     Many runs side by side: which differ from the rest, and where
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
+  isocratic explain <project> --run <name> --compound <name>
+                                    One result: how it came about, how steady it is, what would
+                                    move it. Without --run and --compound, a word for every result
   isocratic save <project.json> <new.isocratic>
                                     The same, kept as one sealed file that opens in the app
   isocratic export <file or project> <new file>
@@ -151,6 +155,9 @@ fn main() {
         return spectra::run(&args[1..]);
     }
     let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
+    if args.first().is_some_and(|a| a == "explain") {
+        return explain::run(&args[1..], json);
+    }
     let mut flags = serde_json::Map::new();
     while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version") {
         let key = args.remove(i);
