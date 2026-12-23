@@ -1,4 +1,5 @@
 // Takes the pictures in docs/images from the built-in demo. Run after build-web.sh.
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 const at = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
@@ -31,4 +32,14 @@ await open('dark'); await page.getByRole('button', { name: 'Stacked' }).click();
 // The plan for the next gradient, from its own made-up runs.
 await open('light'); await page.keyboard.press('ControlOrMeta+k'); await page.keyboard.type('scouting'); await page.keyboard.press('Enter'); await page.waitForSelector('#plan-map');
 { const m = await page.locator('main').boundingBox(); await shot('plan', { x: m.x, y: m.y + 46, width: m.width, height: 560 }); }
+// The picture that a link to the page shows, 1200 by 630.
+{
+  const data = (f, type) => `data:${type};base64,${readFileSync(f).toString('base64')}`;
+  const card = await browser.newPage({ viewport: { width: 1200, height: 630 } });
+  await card.setContent(`<style>*{margin:0}body{width:1200px;height:630px;overflow:hidden;background:#e9edee;color:#14181b;font:26px/1.35 -apple-system,"Segoe UI",system-ui,sans-serif}
+    .words{position:absolute;left:56px;top:44px;right:56px;display:flex;align-items:center;gap:24px}.words img{width:76px}h1{white-space:nowrap;font-size:40px;letter-spacing:-.025em;line-height:1.1}p{color:#4f5a60;margin-top:6px}
+    .shot{position:absolute;left:56px;top:176px;width:1088px;border-radius:12px;border:1px solid #cfd7d9}</style>
+    <div class="words"><img src="${data(at('docs/images/icon.svg'), 'image/svg+xml')}"><div><h1>Open your chromatograms without the vendor’s software</h1><p>Isocratic. Free, open source, and nothing leaves your computer.</p></div></div><img class="shot" src="${data(`${out}/review-light.png`, 'image/png')}">`);
+  await card.waitForTimeout(200); await card.screenshot({ path: `${out}/social.png` });
+}
 await browser.close();

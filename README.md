@@ -2,13 +2,15 @@
   <img src="docs/images/icon.svg" alt="" width="88" height="88" />
   <h1>Isocratic</h1>
   <p><strong>Open your chromatograms without the vendor's software.</strong><br/>
-  Peaks, calibration curves, amounts and system suitability, on your desktop, in a browser, on the command line or through an agent.</p>
+  Peaks, amounts, checks, spectra and your next gradient. On your desktop, in a browser, on the command line or through an agent.<br/>
+  Free, open source, and nothing leaves your computer.</p>
 
   <p>
     <a href="https://zaydiscold.github.io/isocratic/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
     <a href="https://github.com/zaydiscold/isocratic/releases/latest"><strong>Download</strong></a> &nbsp;·&nbsp;
     <a href="docs/agents.md"><strong>Command line and agents</strong></a> &nbsp;·&nbsp;
-    <a href="docs/accuracy.md"><strong>How accurate is it?</strong></a>
+    <a href="docs/accuracy.md"><strong>How accurate is it?</strong></a> &nbsp;·&nbsp;
+    <a href="docs/compare.md"><strong>What else is there?</strong></a>
   </p>
 
   <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
@@ -61,6 +63,8 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 | The same if every pair were cut at the valley | 1.15% |
 | Peaks reported that are not there | **0** |
 
+Where it is weak: on 1,021 peaks sitting on steep solvent steps it invented 16, each with a warning, and two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
+
 On a real Agilent run that anyone can download, the two largest peaks come out within 0.04% of the instrument's own numbers. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
 
 Against other free software on 360 runs with known areas, Isocratic without any settings is level with a SciPy script tuned for the job and ahead of pyOpenMS. The full tables, the weak spots and the scripts are in [docs/accuracy.md](docs/accuracy.md).
@@ -69,7 +73,7 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 **Browser.** Open [the web version](https://zaydiscold.github.io/isocratic/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it.
 
-**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*.
+**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The Windows and Linux apps come from the same code and are built and tested automatically, but so far only the Mac one has been used by a person. If yours misbehaves, the browser version does the same work.
 
 **Command line.** Needs [Rust](https://rustup.rs).
 
@@ -108,14 +112,19 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
 
+**Data stuck on the instrument computer?** [Which file to copy, or how to export it](docs/get-your-files.md), program by program.
+
 ## What it does not do
 
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows tampering, but it is not an electronic signature.
 - It does not read the native files of Empower, Waters `.raw`, Clarity `.prm`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
+- It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
 - It reads diode array spectra ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
-Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/issues) and attach it if you are free to share it. Real files are the most useful thing you can give this project.
+Other programs do some of these. [Which, and when to use them instead](docs/compare.md).
+
+Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/issues/new?template=file.yml) and attach it if you are free to share it. Real files are the most useful thing you can give this project.
 
 ## Under the hood
 
@@ -140,4 +149,6 @@ npm run build       # dist/isocratic.html
 npm run desktop     # the desktop app for this computer
 ```
 
-MIT licence. The name comes from isocratic elution, where the solvent stays the same from start to finish.
+How to help: [CONTRIBUTING.md](CONTRIBUTING.md). To report a weakness in private: [SECURITY.md](SECURITY.md). To cite it: [CITATION.cff](CITATION.cff). What changed: [CHANGELOG.md](CHANGELOG.md).
+
+[MIT licence](LICENSE), and so free is [everything it is built with](THIRD_PARTY.md). Product names belong to their owners, who have not made, checked or endorsed this. The name comes from isocratic elution, where the solvent stays the same from start to finish.

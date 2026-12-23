@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: If Isocratic helped your work, please cite it like this.
+title: Isocratic
+type: software
+abstract: Free chromatography software. Reads the files of common instrument programs, finds and measures peaks, builds calibration curves, reports amounts and system suitability, and plans gradients.
+authors:
+  - family-names: Khan
+    given-names: Zayd
+license: MIT
+version: 0.1.0
+repository-code: https://github.com/zaydiscold/isocratic
+url: https://zaydiscold.github.io/isocratic/
+keywords:
+  - chromatography
+  - HPLC
+  - GC
+  - FPLC
+  - peak integration
+  - calibration
+  - method development

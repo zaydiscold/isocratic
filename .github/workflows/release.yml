@@ -57,5 +57,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          python3 scripts/notices.py > out/THIRD-PARTY-LICENCES.txt
           cd out && sha256sum ./* > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --draft --title "Isocratic $GITHUB_REF_NAME" --generate-notes --repo "$GITHUB_REPOSITORY" ./*

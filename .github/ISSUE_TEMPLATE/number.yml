@@ -1,0 +1,14 @@
+name: A number looks wrong
+description: An area, an amount, a check, a prediction.
+title: "Number: "
+body:
+  - type: textarea
+    id: which
+    attributes: { label: "Which number, what you expected, and why" }
+    validations: { required: true }
+  - type: textarea
+    id: explain
+    attributes: { label: How it came about, description: "In the app, choose the peak, then Show the sums under How steady it is, and Copy. Or paste what isocratic explain prints." }
+  - type: textarea
+    id: file
+    attributes: { label: The project or run, description: "Only if you are free to share it. Everything here is public." }

@@ -1,6 +1,6 @@
 # Opening instrument files
 
-People get locked out of their own runs when a licence ends, a computer dies or they leave the lab. This page says which files Isocratic opens, how each reader was checked, and where it stops.
+People get locked out of their own runs when a licence ends, a computer dies or they leave the lab. This page says which files Isocratic opens, how each reader was checked, and where it stops. How to get the files in the first place: [get-your-files.md](get-your-files.md).
 
 Two rules hold for all of them. A file that cannot be read with certainty is refused, with a sentence that says how to export it. And whatever a file holds that is not shown is named in a note beside the run.
 
@@ -12,8 +12,8 @@ Two rules hold for all of them. A file that cannot be read with certainty is ref
 | UNICORN text, `.csv` or `.txt` | The same curves, in ml, CV or minutes, as the file says | UNICORN's peaks |
 | LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample, time, operator | Spectra, LabSolutions' own peaks |
 | Chromeleon 7 `.cmbx` | Every signal of every injection | The unit of a signal, Chromeleon's own peaks, sequence details |
-| OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace of every run | Spectra, pressure and temperature, results |
-| ChemStation `.D` | Every `.ch` trace, and the peaks in its text or XML report | Spectra, mass spectra |
+| OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace of every run, and diode array spectra | Pressure and temperature, results |
+| ChemStation `.D`, `.uv` | Every `.ch` trace, diode array spectra (`.uv`), and the peaks in its text or XML report | Mass spectra |
 | EZChrom text, `.asc` | Every channel | |
 | LabSolutions, Chromeleon, Empower text, CSV | Traces, and the peak table where LabSolutions prints one | |
 
@@ -62,8 +62,8 @@ The `.cmbx` with 97 injections has one that never ran and one damaged pressure t
 
 ## What it cannot do
 
-- **Read spectra or masses.** They are named in a note.
-- **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Waters `.raw`, Clarity `.prm`. Those are refused with the way to export them.
+- **Read masses, or the spectra inside a `.lcd` or `.cmbx`.** They are named in a note. Agilent's spectra open, see [spectra.md](spectra.md).
+- **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Waters `.raw`, Clarity `.prm`. Those are refused with the way to export them. [rainbow](https://github.com/evanyeyeye/rainbow), a Python library, opens Waters `.raw` and Clarity `.prm`.
 - **Tell the unit of a Chromeleon archive.** Heights are given in plain "units". The text and AIA exports do have it.
 - **Vouch for every version.** The `.cmbx` reader was checked on files of two versions of Chromeleon 7, the `.lcd` and `.gcd` reader on four files, the UNICORN archive on three results of versions 6 and 7. If yours is refused or looks wrong, that is worth an issue.
 - **Judge a volume trace as well as a time trace.** The peak finder was tuned on runs in minutes. A very smooth protein trace can bring many tiny peaks far below 0.1% of the area. Set a smallest height under Method when they are in the way.

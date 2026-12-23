@@ -1,11 +1,17 @@
 # Isocratic
 
-> Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, .rslt and .sirslt, Shimadzu .lcd and .gcd, Chromeleon .cmbx, Cytiva UNICORN results (.zip, in millilitres), text exports of LabSolutions, Chromeleon, UNICORN, EZChrom and Empower, and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
+> Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, .rslt and .sirslt, Shimadzu .lcd and .gcd, Chromeleon .cmbx, Cytiva UNICORN results (.zip, in millilitres), text exports of LabSolutions, Chromeleon, UNICORN, EZChrom and Empower, and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability; shows diode array spectra; puts many runs side by side; plans the next gradient from two or three runs. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
 
-- [Command line and agents](docs/agents.md): installation, the 17 MCP tools, tested example calls, suggesting changes in the open Mac app, exit codes, what to check before trusting a number
+- [Command line and agents](docs/agents.md): installation, the 22 MCP tools, tested example calls, suggesting changes in the open Mac app, exit codes, what to check before trusting a number
 
 Start with `read_folder` or `read_run`, then `process_sequence`. Answers are short by default and never leave out a failed check. Try edits with `try_changes`, judge baselines with `look`, hand over with `save_project`. Only a person can accept a change in the app.
 
 - [Methods](docs/methods.md): every step and formula with its source, and the file formats
 - [Accuracy](docs/accuracy.md): measured error on peaks of known area, comparisons, and the weak spots
+- [Spectra](docs/spectra.md): diode array spectra, whether a peak keeps one spectrum, and what that cannot see
+- [Many runs side by side](docs/together.md): which run differs from the rest, and where
+- [How steady a result is](docs/steady.md): what would move an amount, and every sum behind it
+- [Planning a gradient](docs/plan.md): what another gradient would do, and how often that is right
+- [Which files open](docs/readers.md), and [how to get them off the instrument computer](docs/get-your-files.md)
+- [What else is there](docs/compare.md): other free and paid programs, and when to use them instead
 - [README](README.md): overview and limits

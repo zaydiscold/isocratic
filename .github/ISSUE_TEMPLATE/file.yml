@@ -1,0 +1,21 @@
+name: A file will not open, or opens wrongly
+description: The most useful report there is.
+title: "File: "
+body:
+  - type: markdown
+    attributes:
+      value: "**Everything here is public**, attachments too. Instrument files often hold sample names, operators and folder paths."
+  - type: input
+    id: program
+    attributes: { label: Which program wrote it, and which version, placeholder: "LabSolutions 5.97" }
+    validations: { required: true }
+  - type: textarea
+    id: message
+    attributes: { label: What Isocratic says or shows }
+    validations: { required: true }
+  - type: textarea
+    id: truth
+    attributes: { label: What the instrument's software shows, description: "A text export, or a picture of the trace and peak table. This is what a reader is checked against." }
+  - type: textarea
+    id: file
+    attributes: { label: The file, description: "Zip it and drop it here, if you are free to share it." }
