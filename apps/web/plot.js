@@ -212,7 +212,7 @@ function events(ctx, f, c, view, marks) {
   };
   for (const m of seen.filter((e) => e.kind === 'injection')) {
     ctx.strokeStyle = c.axis; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(x(m), f.pad.t); ctx.lineTo(x(m), base); ctx.stroke(); ctx.setLineDash([]);
-    put('Injection', x(m) + 4, f.pad.t + 9);
+    if (!put('Injection', x(m) + 4, f.pad.t + 9)) put('Injection', x(m) - 4 - ctx.measureText('Injection').width, f.pad.t + 9);
   }
   const cuts = seen.filter((e) => e.kind !== 'injection'); let free = -Infinity;
   ctx.strokeStyle = c.axis; ctx.beginPath(); for (const m of cuts) { ctx.moveTo(x(m), base); ctx.lineTo(x(m), base - 4); } ctx.stroke();

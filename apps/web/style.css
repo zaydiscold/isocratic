@@ -106,7 +106,7 @@ tr.out td { color: var(--faint); } tr.out td:nth-child(2), tr.out td:nth-child(3
 .facts { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin: 0; }
 .facts dt { color: var(--soft); } .facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; } .facts small { color: var(--soft); font-size: 11.5px; }
 .note { padding: 8px 10px; border-radius: 6px; background: var(--warn-wash); color: var(--warn); margin-top: 8px; }
-.note + .field, .note + label { margin-top: 12px; }
+.note + .field, .note + label, .note + .lead { margin-top: 12px; }
 .note.bad { background: var(--bad-wash); color: var(--bad); }
 .row { display: flex; flex-wrap: wrap; gap: 6px; }
 .mini { width: 100%; height: 150px; display: block; margin-top: 4px; }

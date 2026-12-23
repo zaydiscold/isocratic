@@ -1,0 +1,69 @@
+# Opening instrument files
+
+People get locked out of their own runs when a licence ends, a computer dies or they leave the lab. This page says which files Isocratic opens, how each reader was checked, and where it stops.
+
+Two rules hold for all of them. A file that cannot be read with certainty is refused, with a sentence that says how to export it. And whatever a file holds that is not shown is named in a note beside the run.
+
+## What is read
+
+| File | What you get | What you do not get |
+|---|---|---|
+| UNICORN 6 and 7 result, `.zip` | Every curve, in ml from the injection. UV at 280 nm first. Fractions, injection, UNICORN's own peaks | Column data, evaluations |
+| UNICORN text, `.csv` or `.txt` | The same curves, in ml, CV or minutes, as the file says | UNICORN's peaks |
+| LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample, time, operator | Spectra, LabSolutions' own peaks |
+| Chromeleon 7 `.cmbx` | Every signal of every injection | The unit of a signal, Chromeleon's own peaks, sequence details |
+| OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace of every run | Spectra, pressure and temperature, results |
+| ChemStation `.D` | Every `.ch` trace, and the peaks in its text or XML report | Spectra, mass spectra |
+| EZChrom text, `.asc` | Every channel | |
+| LabSolutions, Chromeleon, Empower text, CSV | Traces, and the peak table where LabSolutions prints one | |
+
+Drop files or whole folders on the page, or choose them. Settings, logs and reports that lie beside a run are passed over. An archive with several runs shows a list, and you tick the ones you want. On the command line, `isocratic read week.cmbx` prints the list and `--injection 8` takes one, by number or by name.
+
+A project saved from an archive holds the archive once, however many of its runs are open.
+
+## Runs in millilitres
+
+Protein purification is recorded against volume, because the flow changes during a run. Such a run stays in millilitres from the file to the report: the axis, the peak table, the settings, the exported tables. Its areas are signal times ml, for instance mAU × ml, as UNICORN gives them. Nothing is multiplied by 60 or turned into minutes behind your back.
+
+- **Zero is the injection.** The file counts from the start of the method. UNICORN shows volumes from the injection, and so do we. What the system pumped before that has negative volumes, and a note says how much it was.
+- **The points are moved to even steps.** When the flow changes, so does the volume between two points. The new step is the one at which the first half of the volume was recorded, and each new point is the mean of the trace around it. Areas survive this. A note says that it happened and gives the step.
+- **Fractions are ticks below the trace.** The panel of a peak lists the marks between its start and its end. The volume between the detector and the collector is not known to us and not taken into account.
+- **Minutes and millilitres do not mix.** A method belongs to one of them: that of its first standard, or of the first run. A run on the other axis is shown with automatic settings. It gets no amounts and one failed check that says why, and it is not drawn over the others. A message says so when the files are opened.
+
+## How each reader was checked
+
+The numbers on the right come from the instrument's own software or from a separate Python script that shares no code with ours.
+
+| File | Checked against | Largest difference |
+|---|---|---|
+| UNICORN 7 result, 20 curves | The file's own 20 peak areas, by the trapezoid over the original points | 0.026% |
+| The same after moving to even steps | Area under the whole curve, 22,597 points | under 0.2% |
+| `.lcd`, 3 detectors, 3,359 points each | LabSolutions' text export of the same file | 0.0005 mV, the rounding of the text |
+| `.lcd` with a diode array, one analogue trace | LabSolutions' text export | 0.0005 mV |
+| `.gcd`, 66,255 points | Count, first and highest value from the separate script | none |
+| `.cmbx`, 9,241 points | Chromeleon's text export of the same injection | 0.000001 |
+| `.cmbx` packed another way, 3,601 points | Chromeleon's AIA export of the same run | 0.0000005 |
+
+On its own baselines, UNICORN's largest peak in that result comes out the same to 0.01%. With ours it is 3.360 instead of 3.392 mAU × ml, because we start the baseline a little higher.
+
+The `.cmbx` with 97 injections has one that never ran and one damaged pressure trace. All other signals open. The damaged one is left out and named.
+
+**The tests.** `crates/core/tests/readers.rs` runs on small files that lie in the repository. `crates/core/tests/samples.rs` runs on the full ones, which are too large or not free to copy: put them in a folder and give it in `ISOCRATIC_SAMPLES`. Without it those tests do nothing. The browser tests are in `apps/web/test/readers.test.mjs`.
+
+**Broken files.** Each reader is fed its own file cut short at 40 places and with bytes changed 200 times. It may refuse or read, but never crash. No member of an archive may unpack to more than 256 MB, nor all members of one UNICORN result to more than 512 MB, so a zip bomb is refused.
+
+## How the files are built
+
+- **UNICORN result.** A zip with 64-bit sizes. `Chrom.1.Xml` lists the curves. Each curve is a zip of its own, followed by padding, with volumes and values as 32-bit floats. When a curve promises more points than it holds, that curve is left out and named.
+- **`.lcd` and `.gcd`.** A compound file, the container old Office documents used. Each channel stores differences between neighbouring points in one to a few bytes, or plain numbers in a `.gcd`. The factor that turns counts into mV stands in two places. When they disagree the channel is refused. The time zone in the file ignores summer time, so times are given in UTC.
+- **`.cmbx`.** A zip with `header.xml` and one member per signal. Points are stored at even steps, as pairs, or packed with LZMA2, for which we wrote our own unpacker.
+- **ChemStation tables.** `REPORT01.CSV` is a list of peaks and looks like a trace: time and a number. It is recognised by its columns and refused, with a hint to the `.ch` file beside it.
+- **Diode-array text from LabSolutions.** Some versions write these wavelengths a thousand times too large for the unit they give. When a value is above 10,000 mAU, which no detector reaches, all of them are divided by 1,000 and a note says so. When the numbers are smaller but all whole, a note asks you to check.
+
+## What it cannot do
+
+- **Read spectra or masses.** They are named in a note.
+- **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Waters `.raw`, Clarity `.prm`. Those are refused with the way to export them.
+- **Tell the unit of a Chromeleon archive.** Heights are given in plain "units". The text and AIA exports do have it.
+- **Vouch for every version.** The `.cmbx` reader was checked on files of two versions of Chromeleon 7, the `.lcd` and `.gcd` reader on four files, the UNICORN archive on three results of versions 6 and 7. If yours is refused or looks wrong, that is worth an issue.
+- **Judge a volume trace as well as a time trace.** The peak finder was tuned on runs in minutes. A very smooth protein trace can bring many tiny peaks far below 0.1% of the area. Set a smallest height under Method when they are in the way.

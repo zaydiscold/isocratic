@@ -152,4 +152,12 @@ def shimadzu():
     (here / "labsolutions.lcd").write_bytes(b)
 
 
-unicorn(), chromeleon(), shimadzu()
+def openlab():
+    """One trace, the list of what the instrument recorded, and an empty member where the spectra were."""
+    z = zipfile.ZipFile(given / "MeOH1.dx")
+    trace = next(n for n in z.namelist() if n.endswith(".CH"))
+    spectra = next(n for n in z.namelist() if n.endswith(".UV"))
+    pack("openlab.dx", [("injection.acmd", z.read("injection.acmd")), (trace, z.read(trace)), (spectra, b"")])
+
+
+unicorn(), chromeleon(), shimadzu(), openlab()

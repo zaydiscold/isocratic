@@ -63,6 +63,12 @@ Only `save_project` writes anything, and it never replaces a file.
 }
 ```
 
+Some files hold a whole sequence: Chromeleon `.cmbx`, OpenLab `.rslt` and `.sirslt`. `read_run` lists what is inside. Then give each run its `injection`, by number or by name:
+
+```json
+{ "file": "week.cmbx", "injection": 8, "role": "standard", "amount": 200 }
+```
+
 Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sample. Leave the integration settings out: the engine measures them from the standards.
 
 ## Work that a person can check
@@ -79,7 +85,8 @@ Say in `prepared_by` that an agent made it. The app shows the name as it was giv
 - Read `warnings` on each peak and `flags` on each amount. They say why a number may be wrong.
 - Check `note` on each amount: it marks results outside the calibrated range or below the detection limit.
 - Read `notes` on each run. One that says the time windows moved along means that the run came early or late. Set `"fixed_windows": true` in the method to forbid it.
-- Look at `problems`. It names runs measured on another detector signal than the standards. Their amounts mean nothing.
+- Look at `measured_in`. Protein purification runs count in ml, and so do their fields: `retention_ml`, `width_half_ml`, `area_unit` "mAU x ml". Give such a method its retentions, windows and widths in ml too. The names in a project stay `retention_min` and so on.
+- Look at `problems`. It names runs measured on another detector signal than the standards, or counted in another unit. Their amounts mean nothing.
 - With an internal standard, give its amount in **every** run, samples too.
 - Count the compounds you got back. A compound that was found in no standard fails no check.
 - `noise_widths` below 5 makes signal to noise a rough guide.

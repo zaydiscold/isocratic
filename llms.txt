@@ -1,6 +1,6 @@
 # Isocratic
 
-> Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, text exports of LabSolutions, Chromeleon and Empower, and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
+> Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, .rslt and .sirslt, Shimadzu .lcd and .gcd, Chromeleon .cmbx, Cytiva UNICORN results (.zip, in millilitres), text exports of LabSolutions, Chromeleon, UNICORN, EZChrom and Empower, and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
 
 - [Command line and agents](docs/agents.md): installation, the eight MCP tools, a full example, what to check before trusting a number
 - [Methods](docs/methods.md): every step and formula with its source, and the file formats

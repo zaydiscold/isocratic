@@ -141,3 +141,12 @@ check('a broken archive says so and leaves the page as it was', '', async (page)
   assert.match(await toast(page), /half\.zip: .*(damaged|missing)/);
   assert.equal(await page.locator('.start').count(), 1);
 });
+
+check('an OpenLab result folder opens the runs inside', '', async (page) => {
+  const dx = file('openlab.dx'), other = file('README.md');
+  await drop(page, { 'day.sirslt/one.dx': dx, 'day.sirslt/day.acaml': other, 'day.sirslt/day.rx': other, 'day.sirslt/._one.dx': other });
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.choice').count(), 0);
+  const said = await page.locator('.info').innerText();
+  assert.match(said, /Agilent OpenLab/); assert.match(said, /diode-array spectra, which are not shown/);
+});

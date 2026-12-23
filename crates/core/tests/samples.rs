@@ -130,7 +130,7 @@ fn chromeleon_archives() {
     let text = open("open/chromeleon-cmbx-ccby/200uL_std_mix.txt", json!({})).unwrap().unwrap();
     let worst = s.values.iter().zip(&text.signals[0].values).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
     assert!(worst < 1e-6, "{worst}");
-    // Two members are damaged. Every other injection must open, and those two with what is left.
+    // Two members are damaged: a pressure trace, which is left out by name, and an audit trail, which nobody reads.
     let mut notes = vec![];
     for i in list["injections"].as_array().unwrap().iter().filter(|i| i["empty"] == false) {
         match open(name, json!({ "injection": i["number"] })).unwrap() { Ok(r) => notes.extend(r.notes), Err(e) => panic!("{i}: {e}") }

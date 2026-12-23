@@ -197,3 +197,100 @@ fn the_project_in_the_help_works_as_it_stands() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+const FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/");
+
+/// A folder of its own for one test, gone when the test is.
+struct Folder(std::path::PathBuf);
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let dir = std::env::temp_dir().join(format!("isocratic-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Folder(dir)
+    }
+    fn at(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().into()
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every name of a field, at any depth.
+fn names(v: &Value) -> Vec<String> {
+    match v {
+        Value::Object(o) => o.iter().flat_map(|(k, v)| std::iter::once(k.clone()).chain(names(v))).collect(),
+        Value::Array(a) => a.iter().flat_map(names).collect(),
+        _ => vec![],
+    }
+}
+
+#[test]
+fn a_run_in_millilitres_never_says_minutes() {
+    let file = format!("{FILES}unicorn.zip");
+    let v: Value = serde_json::from_str(&run(&["peaks", &file, "--json"]).1).unwrap();
+    assert_eq!((&v["measured_in"], &v["area_unit"]), (&json!("ml"), &json!("mAU x ml")));
+    assert!((v["peaks"][0]["retention_ml"].as_f64().unwrap() + 12.228).abs() < 0.01, "{}", v["peaks"][0]);
+    assert!(!names(&v).iter().any(|n| n.ends_with("_min")), "{:?}", names(&v));
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| ["min", "minute", "minutes"].contains(&w) || w.ends_with("_min"));
+    for command in ["peaks", "read"] {
+        let (code, text) = run(&[command, &file]);
+        assert!(code == 0 && text.contains("_ml") && !words(&text), "{text}");
+    }
+    assert!(run(&["trace", &file]).1.starts_with("ml,"));
+    let said = ask("read_trace", json!({ "file": file, "points": 40 }))["structuredContent"].clone();
+    assert!(!names(&said).iter().any(|n| n.ends_with("_min")), "{said}");
+}
+
+#[test]
+fn one_run_out_of_an_archive_is_asked_for_by_number_or_name() {
+    let file = format!("{FILES}chromeleon.cmbx");
+    let list = ask("read_run", json!({ "file": file }))["structuredContent"].clone();
+    assert_eq!(list["injections"].as_array().unwrap().len(), 3);
+    assert_eq!(run(&["peaks", &file]).0, 1);
+    let by = |i: &str| { let (code, out) = run(&["peaks", &file, "--injection", i, "--json"]); assert_eq!(code, 0, "{out}"); out };
+    assert_eq!(by("3"), by("50-fold sugar standard mix  L7"));
+    assert_eq!(run(&["peaks", &format!("{FILES}labsolutions.lcd"), "--injection", "2"]).0, 1);
+}
+
+#[test]
+fn a_project_from_an_archive_stores_it_once_and_verifies() {
+    let dir = Folder::new("archive");
+    fs::copy(format!("{FILES}chromeleon.cmbx"), dir.at("week.cmbx")).unwrap();
+    fs::write(dir.at("p.json"), json!({ "runs": [{ "file": "week.cmbx", "injection": 2 }, { "file": "week.cmbx", "injection": 3 }] }).to_string()).unwrap();
+    let (saved, project) = (dir.at("week.isocratic"), dir.at("p.json"));
+    assert_eq!(run(&["save", &project, &saved]).0, 0);
+    let p: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert!(p["runs"][0]["data"].is_string() && p["runs"][1]["data"].is_null() && p["runs"][1]["data_from"] == 0);
+    fs::remove_file(dir.at("week.cmbx")).unwrap();
+    assert_eq!(run(&["verify", &saved]).0, 0);
+    let out: Value = serde_json::from_str(&run(&["process", &saved, "--json"]).1).unwrap();
+    assert_eq!(out["runs"].as_array().unwrap().len(), 2);
+    assert_ne!(out["runs"][0]["peaks"], out["runs"][1]["peaks"]);
+    // Pointing at a run that is not there, or at itself, is refused and not followed for ever.
+    for wrong in [json!(1), json!(7), json!(-1), json!("a")] {
+        let mut q = p.clone();
+        q["runs"][1]["data_from"] = wrong;
+        fs::write(dir.at("q.isocratic"), q.to_string()).unwrap();
+        assert_ne!(run(&["process", &dir.at("q.isocratic")]).0, 0);
+    }
+}
+
+#[test]
+fn an_openlab_result_folder_opens_the_runs_inside() {
+    let dir = Folder::new("sirslt");
+    let folder = dir.at("day.sirslt");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(format!("{folder}/day.acaml"), "<x/>").unwrap();
+    assert_eq!(run(&["read", &folder]).0, 1);
+    fs::copy(format!("{FILES}openlab.dx"), format!("{folder}/one.dx")).unwrap();
+    let v: Value = serde_json::from_str(&run(&["read", &folder, "--json"]).1).unwrap();
+    assert_eq!((&v["format"], v["signals"][0]["points"].as_u64()), (&json!("Agilent OpenLab"), Some(4050)));
+    assert!(v["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("diode-array spectra")), "{}", v["notes"]);
+    fs::copy(format!("{FILES}openlab.dx"), format!("{folder}/two.dx")).unwrap();
+    let v: Value = serde_json::from_str(&run(&["read", &folder, "--json"]).1).unwrap();
+    assert_eq!(v["injections"].as_array().map(Vec::len), Some(2), "{v}");
+    assert_eq!(run(&["peaks", &folder, "--injection", "2"]).0, 0);
+}
