@@ -6,11 +6,13 @@
     steep    Peaks on the rises and falls of a solvent gradient.
     moved    Runs that came early or late, or in which some compounds are missing. Is each name
              on its own peak? Once with time windows that follow the run, once with fixed ones.
+    hidden   A second peak in the side of a taller one, often without a top of its own. Is it
+             measured, named in a warning, or passed over? And is a single peak ever split?
 
-    python3 scripts/hard.py [blank] [end] [steep] [moved] [--check] [--fresh]
+    python3 scripts/hard.py [blank] [end] [steep] [moved] [hidden] [--check] [--fresh]
 
-Every run goes through the ordinary command line. Needs numpy. Without a name all four are run,
-in about half a minute. --fresh uses runs nobody has looked at, --check fails when the engine got
+Every run goes through the ordinary command line. Needs numpy and scipy. Without a name all five
+are run, in about a minute. --fresh uses runs nobody has looked at, --check fails when the engine got
 worse. ISOCRATIC chooses another build.
 """
 import json, os, subprocess, sys, tempfile
@@ -18,6 +20,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from scipy.special import erfcx
 
 TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "target/release/isocratic"
 NOISE = 0.02
@@ -151,7 +154,11 @@ def moved(seed):
         for fixed in (False, True):
             method = dict(compounds=[dict(name=f"C{i}", retention_min=x, window_min=window) for i, x in enumerate(home)], fixed_windows=fixed)
             (Path(d) / "p.json").write_text(json.dumps(dict(method=method, runs=runs)))
-            got = json.loads(subprocess.run([TOOL, "process", Path(d) / "p.json", "--json"], capture_output=True, check=True, text=True).stdout)["runs"]
+            done = subprocess.run([TOOL, "process", Path(d) / "p.json", "--json"], capture_output=True, text=True)
+            # 3 says that a check failed, as it must when a compound is missing.
+            if done.returncode not in (0, 3):
+                raise RuntimeError(done.stderr)
+            got = json.loads(done.stdout)["runs"]
             for kind, run, true in zip(MOVES, got[1:], truth[1:]):
                 line = out.setdefault((kind, fixed), dict(right=0, wrong=0, unflagged=0, none=0, of=0, followed=0, runs=1))
                 line["followed"] += any("moved along" in m for m in run["notes"])
@@ -169,8 +176,57 @@ def moved(seed):
     return out
 
 
+def tailed(t, centre, sigma, tau):
+    """A Gaussian with an exponential tail, 1 high."""
+    if not tau:
+        return bell(t, centre, 1, sigma)
+    x, z = (t - centre) / sigma, (sigma / tau - (t - centre) / sigma) / np.sqrt(2)
+    # Far down the tail the first form overflows, and the second is exact.
+    y = np.where(z > -6, np.exp(-0.5 * x * x) * erfcx(np.maximum(z, -6)), 2 * np.exp(np.minimum(0.5 * (sigma / tau) ** 2 - (t - centre) / tau, 0)))
+    return y / y.max()
+
+
+APART = [0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.5]
+SHARES = [0.01, 0.03, 0.1, 0.2, 0.5]
+OUTLINES = ["bell", "short tail", "long tail", "slow start"]
+
+
+def hidden(seed):
+    """Two peaks of one shape, `apart` in units of resolution. Every sixth run has one peak only,
+    and half of those have a slow tail that a second peak could be mistaken for."""
+    r, s = np.random.default_rng([5, FIRST + seed]), 0.05
+    single, slow = seed % 6 == 0, seed % 12 == 0
+    apart, share = APART[seed // 6 % 8], SHARES[seed // 48 % 5]
+    outline = r.choice(OUTLINES)
+    height, side = NOISE * 10 ** r.uniform(2.5, 4.5), r.choice([-1, 1])
+    t = np.arange(0, 12, 2.355 * s / r.choice([8, 15, 40]))
+    if slow:
+        part, times = r.choice([0.02, 0.05, 0.1, 0.2]), r.choice([2, 4, 8])
+        def one(c):
+            a, b = tailed(t, c, s, 0.5 * s), tailed(t, c, s, times * s)
+            y = (1 - part) * a / a.sum() + part * b / b.sum()
+            return y / y.max()
+    elif outline == "slow start":
+        one = lambda c: np.exp(-0.5 * ((t - c) / np.where(t < c, 1.35 * s, s)) ** 2)
+    else:
+        one = lambda c: tailed(t, c, s, {"bell": 0, "short tail": 0.6 * s, "long tail": 1.8 * s}[outline])
+    main = height * one(6)
+    width = np.ptp(t[main > main.max() / 2]) + t[1]
+    other = 0 * t if single else share * height * one(6 + side * apart * 2 * width / 1.18 + r.uniform(-0.5, 0.5) * t[1])
+    y = main + other + height * (0.5 * one(3) + 0.3 * one(9.5) + 0.02 * r.uniform(-0.2, 0.2) * t / 12) + r.normal(size=len(t)) * NOISE
+    top, second = t[np.argmax(main)], t[np.argmax(other)]
+    near = [p for p in ask("peaks", "hidden.csv", t, y)["peaks"] if 4 < p["retention_min"] < 8.6]
+    host = min(near, key=lambda p: abs(p["retention_min"] - top))
+    off = 100 * (host["area"] / (main.sum() * t[1] * 60) - 1)
+    if single:
+        return dict(single=True, slow=slow, how="split" if len(near) > 1 else "named" if host["warnings"] else "clean")
+    found = [p for p in near if p is not host and abs(p["retention_min"] - second) < 0.7 * width]
+    return dict(single=False, seen=share * height > 10 * NOISE, apart=apart, share=share, off=off, how="found" if found else "named" if host["warnings"] else "silent",
+                part=min((abs(100 * (p["area"] / (other.sum() * t[1] * 60) - 1)) for p in found), default=None))
+
+
 def main():
-    named = [a for a in sys.argv[1:] if not a.startswith("--")] or ["blank", "end", "steep", "moved"]
+    named = [a for a in sys.argv[1:] if not a.startswith("--")] or ["blank", "end", "steep", "moved", "hidden"]
     worse = []
     limit = lambda ok, what: None if ok else worse.append(what)
     with ProcessPoolExecutor(max(1, (os.cpu_count() or 4) // 2)) as pool:
@@ -217,6 +273,24 @@ def main():
             limit(at_home["followed"] <= 0.005 * at_home["runs"], "windows moved in runs that had not")
             for kind in MOVES[2:]:
                 limit(table[kind, False]["right"] >= 1.35 * table[kind, True]["right"], f"windows no longer follow: {kind}")
+        if "hidden" in named:
+            done = run(hidden, 2880)
+            pairs = [d for d in done if not d["single"] and d["seen"]]
+            print("\nA second peak in the side of a taller one: measured / named in a warning / passed over")
+            print("  resolution" + "".join(f"{f'{q:.0%} as tall':>15}" for q in SHARES))
+            for apart in APART:
+                cells = [[d["how"] for d in pairs if d["apart"] == apart and d["share"] == q] for q in SHARES]
+                print(f"  {apart:10}" + "".join(f"{' / '.join(str(c.count(k)) for k in ('found', 'named', 'silent')):>15}" for c in cells))
+            how = [d["how"] for d in pairs]
+            silent = [d for d in pairs if d["how"] == "silent" and abs(d["off"]) > 2]
+            found = [d for d in pairs if d["how"] == "found"]
+            print(f"  Of {len(pairs)}: measured {how.count('found')}, named {how.count('named')}, passed over {how.count('silent')}. Passed over with the tall peak off by more than 2%: {len(silent)}, of which {sum(d['apart'] > 0.6 for d in silent)} above resolution 0.6")
+            print(f"  Where both are measured, half the small ones are within {np.median([d['part'] for d in found]):.1f}% and half the tall ones within {np.median([abs(d['off']) for d in found]):.2f}%")
+            for slow in (False, True):
+                how = [d["how"] for d in done if d["single"] and d["slow"] == slow]
+                print(f"  {'One peak with a slow tail' if slow else 'One peak alone':26}{len(how):5} runs: split {how.count('split')}, a shoulder named {how.count('named')}")
+                limit(how.count("split") <= 0.02 * len(how) and (slow or how.count("named") <= 0.02 * len(how)), "single peaks are split or doubted")
+            limit(len(silent) <= 0.25 * len(pairs) and len(found) >= 0.59 * len(pairs), "peaks hidden in the side of another")
     if "--check" in sys.argv:
         sys.exit("\nWorse than it was:\n  " + "\n  ".join(worse) if worse else print("\nAs good as before."))
 

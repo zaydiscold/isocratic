@@ -73,3 +73,9 @@ fn slips_get_a_plain_answer() {
     assert_eq!(ask(json!({}))["isError"], true);
     assert_eq!(ask(json!({ "file": REAL, "run": 1 }))["isError"], true);
 }
+
+#[test]
+fn sound_standards_leave_no_word_about_labels() {
+    let v: Value = serde_json::from_str(&run(&["explain", "demo", "--run", "Filter coffee", "--compound", "Caffeine", "--json"]).1).unwrap();
+    assert_eq!(v["label"], Value::Null, "nothing is wrong, so there is nothing to read");
+}

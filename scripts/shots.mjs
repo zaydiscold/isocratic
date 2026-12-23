@@ -19,7 +19,7 @@ const open = async (theme) => {
 };
 const tab = (name) => page.getByRole('navigation').getByRole('button', { name }).click();
 await open('light'); await shot('review-light');
-await tab('Spectra'); await part('spectra', 1440);
+await tab('Spectra'); await page.setViewportSize({ width: 1440, height: 900 }); await shot('spectra'); await page.setViewportSize({ width: 1440, height: 880 });
 await tab('Together'); await part('together', 1440);
 await tab('Calibration'); await part('calibration', 1300);
 await tab('Checks'); await part('checks', 1300);

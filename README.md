@@ -54,11 +54,11 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 | Separate peaks, over 1,000 times the noise | 0.01% or less |
 | Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.09% |
 | Merged peaks, 100 to 1,000 times the noise | 0.14% |
-| The same with a peak shape the engine was not built for | 0.59% |
+| The same with a peak shape the engine was not built for | 0.58% |
 | The same if every pair were cut at the valley | 1.15% |
 | Peaks reported that are not there | **0** |
 
-On a real Agilent run that anyone can download, the two largest peaks come out within 0.03% of the instrument's own numbers. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
+On a real Agilent run that anyone can download, the two largest peaks come out within 0.04% of the instrument's own numbers. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
 
 Against other free software on 360 runs with known areas, Isocratic without any settings is level with a SciPy script tuned for the job and ahead of pyOpenMS. The full tables, the weak spots and the scripts are in [docs/accuracy.md](docs/accuracy.md).
 

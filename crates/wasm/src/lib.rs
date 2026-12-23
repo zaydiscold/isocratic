@@ -1,4 +1,5 @@
 //! The engine for browsers. Text goes in and out as JSON in plain memory.
+use std::alloc::{GlobalAlloc, Layout, System};
 use isocratic_core::engine::Engine;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -40,3 +41,19 @@ pub unsafe extern "C" fn iso_call(req: *const u8, req_len: usize, data: *const u
     let len = out.len() as u64;
     (len << 32) | (Box::into_raw(out) as *mut u8 as usize as u64 & 0xFFFF_FFFF)
 }
+
+/// The usual memory manager, but called and not copied into every place that needs memory. That
+/// makes the engine, which travels inside the page, smaller.
+struct Heap;
+unsafe impl GlobalAlloc for Heap {
+    #[inline(never)]
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { System.alloc(l) }
+    #[inline(never)]
+    unsafe fn dealloc(&self, at: *mut u8, l: Layout) { System.dealloc(at, l) }
+    #[inline(never)]
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { System.alloc_zeroed(l) }
+    #[inline(never)]
+    unsafe fn realloc(&self, at: *mut u8, l: Layout, size: usize) -> *mut u8 { System.realloc(at, l, size) }
+}
+#[global_allocator]
+static HEAP: Heap = Heap;

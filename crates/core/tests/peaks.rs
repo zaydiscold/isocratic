@@ -256,3 +256,83 @@ fn a_hump_as_long_as_the_gradient_is_doubted() {
     let f = auto(&run(20.0, 0.02, |t| bell(t, 10.0, 200.0, 0.6) + (1..8).map(|k| bell(t, k as f64 * 0.9, 1.0, 0.02)).sum::<f64>()));
     assert!(at(&f, 10.0).warnings.is_empty(), "{:?}", at(&f, 10.0));
 }
+
+#[test]
+fn small_peaks_beside_a_giant_solvent_are_kept() {
+    // Counts from a GC detector: the solvent is a million times the noise.
+    let sig = run(30.0, 30.0, |t| bell(t, 2.0, 4e8, 0.05) + bell(t, 9.0, 2e4, 0.05) + bell(t, 15.0, 1e3, 0.05) + bell(t, 22.0, 5e5, 0.06));
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 4, "{:?}", f.peaks.iter().map(|p| p.retention_min).collect::<Vec<_>>());
+    near(at(&f, 9.0), area(2e4, 0.05), 0.02);
+    near(at(&f, 15.0), area(1e3, 0.05), 0.06);
+}
+
+#[test]
+fn whole_numbers_are_a_kind_of_noise() {
+    // Less than one step of real noise, so most neighbours are equal.
+    let mut sig = run(20.0, 0.35, |t| bell(t, 4.0, 300.0, 0.05) + bell(t, 12.0, 40.0, 0.05));
+    sig.values.iter_mut().for_each(|v| *v = v.round());
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 2, "{:?}", f.peaks);
+    near(at(&f, 4.0), area(300.0, 0.05), 0.02);
+    // With no noise at all the peaks are stairs, and that is worth a word.
+    let mut sig = run(20.0, 0.0, |t| bell(t, 4.0, 300.0, 0.05) + bell(t, 12.0, 10.0, 0.05));
+    sig.values.iter_mut().for_each(|v| *v = v.round());
+    assert!(auto(&sig).notes.iter().any(|n| n.contains("in steps of 1")));
+}
+
+#[test]
+fn a_peak_without_a_top_of_its_own_is_measured_or_named() {
+    // Resolution 0.7 to 0.8. The trace has one top and a bend.
+    for (gap, share) in [(0.16, 0.1), (0.16, 0.2), (-0.16, 0.2), (0.18, 0.05), (-0.18, 0.05)] {
+        let (a, b) = (Curve { area: 20.0, centre: 5.0, sigma: 0.05, tau: 0.02 }, Curve { area: 20.0 * share, centre: 5.0 + gap, sigma: 0.05, tau: 0.02 });
+        let f = auto(&run(12.0, 0.02, |t| a.at(t) + b.at(t)));
+        match f.peaks.len() {
+            1 => says(&f.peaks[0], "shoulder"),
+            n => {
+                assert_eq!(n, 2);
+                near(&f.peaks[(gap < 0.0) as usize], a.area * 60.0, 0.02);
+                near(&f.peaks[(gap > 0.0) as usize], b.area * 60.0, 0.15);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slow_tail_is_not_a_second_peak() {
+    for (part, tau) in [(0.05, 0.1), (0.1, 0.2), (0.2, 0.2), (0.2, 0.4)] {
+        let (a, b) = (Curve { area: 20.0 * (1.0 - part), centre: 5.0, sigma: 0.05, tau: 0.02 }, Curve { area: 20.0 * part, centre: 5.0, sigma: 0.05, tau });
+        let f = auto(&run(14.0, 0.02, |t| a.at(t) + b.at(t)));
+        assert_eq!(f.peaks.len(), 1, "{part} {tau}: {:?}", f.peaks);
+        near(&f.peaks[0], 1200.0, 0.02);
+    }
+}
+
+#[test]
+fn curves_that_do_not_suit_the_peaks_are_doubted() {
+    // Both peaks start slowly and end fast. The curves can only do the reverse.
+    let lean = |t: f64, c: f64, h: f64| bell(t, c, h, if t < c { 0.07 } else { 0.05 });
+    let f = auto(&run(12.0, 0.02, |t| lean(t, 5.0, 100.0) + lean(t, 5.17, 60.0)));
+    assert!(f.peaks.iter().all(|p| !p.warnings.is_empty()), "{:?}", f.peaks);
+}
+
+#[test]
+fn a_late_hump_thirty_times_wider_is_a_peak_or_gets_a_note() {
+    let f = auto(&run(40.0, 0.02, |t| (1..12).map(|k| bell(t, k as f64 * 1.5, 40.0, 0.04)).sum::<f64>() + bell(t, 31.0, 30.0, 1.2)));
+    let seen = f.peaks.iter().any(|p| (p.retention_min - 31.0).abs() < 1.0) || f.notes.iter().any(|n| n.contains("not in any peak"));
+    assert!(seen, "{:?}", f.notes);
+}
+
+#[test]
+fn a_run_in_millilitres_is_never_told_about_minutes() {
+    use isocratic_core::integrate::{complete, find, Edit, Settings};
+    // A shoulder, hand edits that work and one that does not.
+    let values: Vec<f64> = (0..4000).map(|i| { let x = i as f64 * 0.005; let bell = |c: f64, h: f64, w: f64| h * (-0.5 * ((x - c) / w).powi(2)).exp(); bell(8.0, 100.0, 0.1) + bell(8.27, 12.0, 0.1) + bell(14.0, 60.0, 0.1) + 0.02 * ((i * 7919 % 101) as f64 / 101.0 - 0.5) }).collect();
+    let sig = isocratic_core::model::Signal { values, step_min: 0.005, axis: Some("ml".into()), ..Default::default() };
+    let set = Settings { overlap: isocratic_core::integrate::Overlap::Drop, ..Default::default() };
+    let edits = [Edit::Set { start_min: 13.95, end_min: 14.6 }, Edit::Split { at_min: 8.1 }, Edit::Remove { start_min: 1.0, end_min: 2.0 }];
+    let found = complete(&sig, &set, find(&sig, &set), &edits, None);
+    let words: Vec<String> = found.notes.iter().chain(found.done.iter().map(|d| &d.text)).chain(found.peaks.iter().flat_map(|p| &p.warnings)).cloned().collect();
+    assert!(words.iter().any(|w| w.contains(" ml")), "{words:?}");
+    assert!(!words.iter().any(|w| w.contains(" min ") || w.ends_with(" min")), "{words:?}");
+}

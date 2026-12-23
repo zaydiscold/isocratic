@@ -131,6 +131,8 @@ pub struct Found {
     sway: f64,
     /// Height that stands clear of noise and baseline wander.
     clear: f64,
+    /// Stretches far above the baseline that are in no peak: start, highest point, end and area.
+    bare: Vec<[f64; 4]>,
 }
 
 /// The width at half height to expect of a narrow peak. Under a constant solvent it grows with
@@ -177,6 +179,7 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
     let last = part.time(part.values.len() - 1);
     let mut out = vec![integrate(part, set, w.narrowest, 0.0)];
     let mut width = 2.0 * w.narrowest;
+    let mut spare: Vec<Peak> = vec![];
     while width <= w.at(last) && part.values.len() >= 8 * half_window(part, width) {
         let ideal = width / 2f64.sqrt() / w.widening;
         // A wider window leaves less calm trace to learn from, but the run is as noisy as it was.
@@ -187,6 +190,8 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
         let places = before.peaks.iter().chain(&next.peaks).flat_map(|p| [p.start_min, p.end_min]).chain([ideal]);
         let cut = places.filter(|t| *t >= from && *t <= 1.5 * ideal && clear(t)).min_by(|a, b| (a - ideal).abs().total_cmp(&(b - ideal).abs()));
         if let Some(cut) = cut {
+            // A narrow window can miss a peak that is far wider than it. Then this one's stands.
+            spare.extend(next.peaks.iter().filter(|p| p.start_min < cut && p.height > 20.0 * next.clear).cloned());
             next.peaks.retain(|p| p.start_min >= cut);
             next.unquiet.retain(|u| u.1 > cut);
             next.notes.retain(|n| n.starts_with("The trace is still"));
@@ -198,11 +203,18 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
         }
         width *= 2.0;
     }
+    for p in spare {
+        if out.iter().flat_map(|f| &f.peaks).all(|q| q.end_min <= p.start_min || q.start_min >= p.end_min) {
+            out[0].peaks.push(p);
+        }
+    }
+    out[0].peaks.sort_by(|a, b| a.retention_min.total_cmp(&b.retention_min));
     out
 }
 
 /// The part that depends only on the trace and the settings.
 pub fn find(sig: &Signal, set: &Settings) -> Found {
+    let along = sig.along();
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
     let Some(part) = window(sig, set) else { return Found::default() };
     let w = widths_for(sig, set);
@@ -214,6 +226,22 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
         found.peaks.append(&mut layer.peaks);
         found.unquiet.append(&mut layer.unquiet);
         found.notes.append(&mut layer.notes);
+        found.bare.append(&mut layer.bare);
+    }
+    // It is worth a word when it is as large as a peak that matters. The largest one is often the solvent.
+    let mut areas: Vec<f64> = found.peaks.iter().map(|p| p.area).collect();
+    areas.sort_by(f64::total_cmp);
+    let worth = 0.01 * areas.iter().rev().skip(1).sum::<f64>();
+    found.bare.retain(|b| b[3] > worth && b[0] > part.time(2) && b[2] < part.time(part.values.len() - 3) && found.peaks.iter().all(|p| p.end_min <= b[0] || p.start_min >= b[2]));
+    found.bare.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    found.bare.dedup_by(|b, a| b[0] <= a[2]);
+    for b in &found.bare {
+        found.notes.push(format!("The trace is far above its baseline at {:.3} {along}, but that is not in any peak. Look there, and add the peak by hand if it is one", b[1]));
+    }
+    // Stairs without noise on them: rounded so coarsely that the smaller peaks lost their shape.
+    let step = grain(&part.values) * 12f64.sqrt();
+    if step > 0.0 && jitter(&part.values) == 0.0 && found.peaks.iter().any(|p| p.height < 50.0 * step) {
+        found.notes.push(format!("The values come in steps of {step}, which is coarse for the smallest peaks here. Export the run with more decimals if you can"));
     }
     // A rise already under way at the first point has no visible start, so its area means nothing.
     if set.from_min.is_none_or(|t| t <= sig.start_min) {
@@ -265,6 +293,7 @@ const HIGH_END: f64 = 0.05;
 
 /// Carries out one change by hand and says what came of it. `own` are the peaks as they were found.
 fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit) -> Done {
+    let along = sig.along();
     let inside = |p: &Peak, a: f64, b: f64| p.retention_min >= a.min(b) && p.retention_min <= a.max(b);
     let half = |t: f64| half_window(sig, w.at(t));
     let nothing = |text: String| Done { text, ..Done::default() };
@@ -274,16 +303,16 @@ fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit)
         Edit::Remove { start_min, end_min } => {
             let gone: Vec<Peak> = peaks.iter().filter(|p| inside(p, start_min, end_min)).cloned().collect();
             if gone.is_empty() {
-                return nothing(format!("Remove: no peak has its top between {start_min:.3} and {end_min:.3} min"));
+                return nothing(format!("Remove: no peak has its top between {start_min:.3} and {end_min:.3} {along}"));
             }
             peaks.retain(|p| !inside(p, start_min, end_min));
-            Done { changed: true, text: format!("Removed {} between {start_min:.3} and {end_min:.3} min", count(gone.len())), area_before: sum(&gone), area_after: 0.0 }
+            Done { changed: true, text: format!("Removed {} between {start_min:.3} and {end_min:.3} {along}", count(gone.len())), area_before: sum(&gone), area_after: 0.0 }
         }
         Edit::Set { start_min, end_min } => {
             let (from, to) = (start_min.min(end_min), start_min.max(end_min));
             let (a, b) = (index(sig, from), index(sig, to));
             if b < a + 3 {
-                return nothing(format!("Draw baseline: too few points between {from:.3} and {to:.3} min. The run goes from {:.3} to {:.3} min", sig.start_min, sig.time(sig.values.len().saturating_sub(1))));
+                return nothing(format!("Draw baseline: too few points between {from:.3} and {to:.3} {along}. The run goes from {:.3} to {:.3} {along}", sig.start_min, sig.time(sig.values.len().saturating_sub(1))));
             }
             let gone: Vec<Peak> = peaks.iter().filter(|p| inside(p, from, to)).cloned().collect();
             peaks.retain(|p| !inside(p, from, to));
@@ -301,18 +330,18 @@ fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit)
             let before = sum(&own.iter().filter(|q| inside(q, from, to)).cloned().collect::<Vec<_>>());
             if let Some((up, t)) = high {
                 let less = if before > 0.0 && p.area < before { format!(", and leaves {:.0}% of the area found without it", 100.0 * (p.area / before).max(0.0)) } else { String::new() };
-                p.warnings.push(format!("This hand baseline cuts through a peak: at {t:.3} min it stands at {:.0}% of the height{less}", 100.0 * up));
+                p.warnings.push(format!("This hand baseline cuts through a peak: at {t:.3} {along} it stands at {:.0}% of the height{less}", 100.0 * up));
             }
-            let done = Done { changed: true, text: format!("Measured one peak from {from:.3} to {to:.3} min in place of {}", if gone.is_empty() { "none".into() } else { count(gone.len()) }), area_before: sum(&gone), area_after: p.area };
+            let done = Done { changed: true, text: format!("Measured one peak from {from:.3} to {to:.3} {along} in place of {}", if gone.is_empty() { "none".into() } else { count(gone.len()) }), area_before: sum(&gone), area_after: p.area };
             peaks.push(p);
             done
         }
         Edit::Split { at_min } => {
-            let Some(k) = peaks.iter().position(|p| at_min > p.start_min && at_min < p.end_min) else { return nothing(format!("Split: there is no peak at {at_min:.3} min")) };
+            let Some(k) = peaks.iter().position(|p| at_min > p.start_min && at_min < p.end_min) else { return nothing(format!("Split: there is no peak at {at_min:.3} {along}")) };
             let p = peaks[k].clone();
             let (a, m, b) = (index(sig, p.start_min), index(sig, at_min), index(sig, p.end_min));
             if m < a + 2 || b < m + 2 {
-                return nothing(format!("Split: {at_min:.3} min is at the very edge of the peak"));
+                return nothing(format!("Split: {at_min:.3} {along} is at the very edge of the peak"));
             }
             let (s, _) = smooth(&sig.values, half(at_min));
             let line = |i: usize| drawn(&p, sig.time(i));
@@ -325,7 +354,7 @@ fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit)
                 after += q.area;
                 peaks.push(q);
             }
-            Done { changed: true, text: format!("Cut the peak at {:.3} min in two at {at_min:.3} min", p.retention_min), area_before: p.area, area_after: after }
+            Done { changed: true, text: format!("Cut the peak at {:.3} {along} in two at {at_min:.3} {along}", p.retention_min), area_before: p.area, area_after: after }
         }
     }
 }
@@ -407,12 +436,18 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
     }).collect();
     let smallest = group.iter().map(|p| p.height).fold(f64::MAX, f64::min);
     let good = |f: &Fit, smallest: f64| f.left_over <= (1.3 * grain).max(0.03 * smallest) && sound(f);
+    // Real peaks are not always of the shape these curves have. What is left over shows that, and then
+    // the total is right but its division between the peaks is not.
+    let doubt = |f: &Fit, smallest: f64| (f.left_over > (1.3 * grain).max(0.01 * smallest)).then(|| format!("These peaks have another shape than the fitted curves, which miss the trace by {} of the smallest peak's height. How the area is divided between them may be well off", percent(f.left_over / smallest)));
     let plain = separate(&t, &y, &seen, grain, sway).filter(|f| good(f, smallest));
     let without_them = |mut group: Vec<Peak>| {
         match &plain {
             // One curve on one peak says nothing the trace does not.
             Some(_) if group.len() == 1 => {}
-            Some(f) => group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, sig.area_factor(), &base)).collect(),
+            Some(f) => {
+                group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, sig.area_factor(), &base)).collect();
+                group.iter_mut().for_each(|p| p.warnings.extend(doubt(f, smallest)));
+            }
             None => misfit(&mut group, "Fitted curves did not match these merged peaks"),
         }
         group
@@ -440,12 +475,20 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
         let (l, r) = c.sides(0.5);
         (c.top().0 - g.0).abs() < 0.6 * (l + r) && f.curves.iter().all(|o| o.centre == c.centre || (o.top().0 - c.top().0).abs() > 0.4 * (l + r))
     });
-    let Some(f) = separate(&t, &y, &guess, grain, sway).filter(|f| good(f, smallest.min(least(f))) && least(f) > 5.0 * noise && stays(f) && plain.as_ref().is_none_or(|p| f.left_over < 0.5 * p.left_over)) else {
+    // Two peaks side by side went through the same column and are about as wide. A second curve that
+    // is much wider describes a slow tail, not a second peak.
+    let alike = |f: &Fit| f.curves.iter().zip(&all).filter(|(_, g)| g.3).all(|(c, g)| {
+        let wide = |c: &Curve| { let (l, r) = c.sides(0.5); l + r };
+        let own = f.curves.iter().zip(&all).find(|(_, o)| o.2 == g.2 && !o.3).map_or(0.0, |(o, _)| wide(o));
+        wide(c) < 1.4 * own && own < 1.4 * wide(c)
+    });
+    let Some(f) = separate(&t, &y, &guess, grain, sway).filter(|f| good(f, smallest.min(least(f))) && least(f) > 5.0 * noise && stays(f) && alike(f) && plain.as_ref().is_none_or(|p| f.left_over < 0.5 * p.left_over)) else {
         return without_them(group);
     };
     let mut whole: Vec<Peak> = f.curves.iter().zip(&all).map(|(c, &(.., k, extra))| {
         let mut p = fitted(&group[k], c, sig.area_factor(), &base);
         p.shoulders.clear();
+        p.warnings.extend(doubt(&f, smallest.min(least(&f))));
         if extra {
             p.warnings.push("Shows only as a shoulder on its neighbour. Its size comes from the fitted curves".into());
         }
@@ -494,13 +537,16 @@ fn fitted(p: &Peak, c: &Curve, factor: f64, base: &dyn Fn(f64) -> f64) -> Peak {
 }
 
 fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unquiet: Vec<(f64, f64)>, void_min: Option<f64>) {
+    let along = sig.along();
     let total: f64 = peaks.iter().map(|p| p.area).filter(|a| *a > 0.0).sum();
     let mut busy = unquiet;
+    let chosen = [set.from_min.map(|t| (f64::MIN, t)), set.to_min.map(|t| (t, f64::MAX))];
     busy.extend(peaks.iter().map(|p| (p.start_min, p.end_min)));
-    busy.extend(set.from_min.map(|t| (f64::MIN, t)));
-    busy.extend(set.to_min.map(|t| (t, f64::MAX)));
+    busy.extend(chosen.into_iter().flatten());
     let fast = noise(&sig.values);
     let sizes: Vec<(f64, f64, Option<f64>)> = peaks.iter().map(|p| (p.retention_min, p.height, p.width_half_min)).collect();
+    let spans: Vec<(f64, f64, f64)> = peaks.iter().map(|p| (p.start_min, p.end_min, p.height)).collect();
+    let tall_spans = |height: f64| spans.iter().filter(|s| s.2 > 0.05 * height).map(|s| (s.0, s.1)).chain(chosen.into_iter().flatten()).collect::<Vec<_>>();
     for k in 0..peaks.len() {
         let before = (k > 0).then(|| (peaks[k - 1].retention_min, peaks[k - 1].width_half_min));
         let after = peaks.get(k + 1).map(|q| (q.retention_min, q.width_half_min));
@@ -510,7 +556,9 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
         p.retention_factor = void_min.filter(|t| *t > 0.0).map(|t| (p.retention_min - t) / t);
         p.resolution = before.and_then(|(t, w)| Some(1.18 * (p.retention_min - t) / (w? + p.width_half_min?)));
         // Ph. Eur. 2.2.46 asks for 20 widths and allows 5. Shorter ones serve crowded runs and are reported as such.
-        let noise = p.width_half_min.and_then(|w| [20.0, 10.0, 5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, &busy, p.retention_min, m * w, (15.0 + m / 2.0) * w).map(|(h, span)| (h, *m, span))));
+        let noise_by = |busy: &[(f64, f64)]| p.width_half_min.and_then(|w| [20.0, 10.0, 5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, busy, p.retention_min, m * w, (15.0 + m / 2.0) * w).map(|(h, span)| (h, *m, span))));
+        // Where bumps leave no quiet stretch at all, those far smaller than this peak are its noise.
+        let noise = noise_by(&busy).or_else(|| noise_by(&tall_spans(p.height)));
         // A computed or heavily filtered trace has no noise worth dividing by.
         p.signal_to_noise = noise.filter(|(h, ..)| *h > 0.0 && *h > 1e-7 * p.height.abs()).map(|(h, ..)| 2.0 * p.height / h);
         p.noise_widths = noise.map(|(_, m, _)| m);
@@ -555,8 +603,20 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
                 }
             }
         }
-        if let Some(at) = p.shoulders.first() {
-            p.warnings.push(format!("There is a shoulder at {at:.3} {}. A second peak is probably hidden in this one", sig.along()));
+        let base = |t: f64| p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / (p.end_min - p.start_min).max(f64::MIN_POSITIVE);
+        let share = |t: f64| (sig.values[index(sig, t)] - base(t)) / p.height;
+        p.shoulders.retain(|t| share(*t) > 0.005);
+        if !p.shoulders.is_empty() {
+            let mut tallest = p.shoulders.clone();
+            tallest.sort_by(|a, b| share(*b).total_cmp(&share(*a)));
+            tallest.truncate(3);
+            tallest.sort_by(f64::total_cmp);
+            let mut each: Vec<String> = tallest.iter().map(|&t| format!("{t:.3} {along} ({} of its height)", percent(share(t)))).collect();
+            let slow = if p.shoulders.iter().any(|t| *t > p.retention_min) { "A second peak may be hidden there, or this one tails slowly" } else { "A second peak is probably hidden there" };
+            let (what, more) = (if each.len() == 1 { "is a shoulder" } else { "are shoulders" }, p.shoulders.len() - each.len());
+            let last = if more > 0 { format!("{more} more") } else { each.pop().unwrap_or_default() };
+            let first = each.join(", ");
+            p.warnings.push(format!("There {what} at {first}{}{last}. {slow}", if first.is_empty() { "" } else { " and " }));
         }
     }
 }
@@ -634,32 +694,14 @@ fn in_dip(sig: &Signal, p: &Peak, noise: f64) -> bool {
     p.baseline[0] < near(p.start_min) - limit || p.baseline[1] < near(p.end_min) - limit
 }
 
-/// Noise as a standard deviation, from second differences so drift and peaks barely count.
-/// Zero means that there is none to measure, as in a computed trace.
+/// Noise as a standard deviation. A trace in whole numbers is at least as noisy as its rounding.
 pub fn noise(y: &[f64]) -> f64 {
-    noise_in(y, None)
+    jitter(y).max(grain(y))
 }
 
-/// The same, from the calm parts only when those are known.
-///
-/// A fast detector that writes whole numbers repeats most of them: 659 659 659 660. More than half
-/// of the differences are then exactly zero although the trace does move. So neighbouring points are
-/// averaged first, a few more each time, until there is something to see.
-fn noise_in(y: &[f64], calm: Option<&[bool]>) -> f64 {
-    let bends = |y: &[f64], calm: Option<&[bool]>| {
-        let d = y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
-        noise_of(match calm { Some(c) => pick(d, c, 3), None => d.collect() })
-    };
-    let fine = bends(y, calm);
-    if fine > 0.0 {
-        return fine;
-    }
-    [5, 15, 45].iter().map(|&k: &usize| {
-        let means: Vec<f64> = y.chunks_exact(k).map(|c| c.iter().sum::<f64>() / k as f64).collect();
-        let quiet: Option<Vec<bool>> = calm.map(|c| c.chunks_exact(k).map(|c| c.iter().all(|v| *v)).collect());
-        // An average over k points carries noise smaller by the root of k.
-        bends(&means, quiet.as_deref()) * (k as f64).sqrt()
-    }).find(|v| *v > 0.0).unwrap_or(0.0)
+/// Noise from second differences, so drift and peaks barely count.
+fn jitter(y: &[f64]) -> f64 {
+    noise_of(y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).collect())
 }
 
 fn noise_of(mut d: Vec<f64>) -> f64 {
@@ -669,6 +711,45 @@ fn noise_of(mut d: Vec<f64>) -> f64 {
     let mid = d.len() / 2;
     let m = *d.select_nth_unstable_by(mid, f64::total_cmp).1;
     m / 0.674_489_750_2 / 6f64.sqrt()
+}
+
+/// The least noise to assume. A computed or heavily filtered trace can have none at all, and then
+/// every slope would count as a rise and one peak would take the whole run. So it gets a millionth
+/// of its range. A trace with noise of its own does not need that, and one solvent peak a billion
+/// counts high would drown everything else in it.
+fn least_noise(y: &[f64]) -> f64 {
+    let grain = grain(y);
+    if grain > 0.0 {
+        return grain;
+    }
+    let (top, bottom) = y.iter().fold((f64::MIN, f64::MAX), |(a, b), v| (a.max(*v), b.min(*v)));
+    let assumed = 1e-6 * (top - bottom);
+    // Real noise is as rough in its fourth differences as in its second. A smooth curve is not.
+    let rough = median(y.windows(5).map(|w| (w[0] - 4.0 * w[1] + 6.0 * w[2] - 4.0 * w[3] + w[4]).abs()).collect()) / 0.674_489_750_2 / 70f64.sqrt();
+    if jitter(y) < assumed && rough > 0.4 * jitter(y) { 0.0 } else { assumed }
+}
+
+/// Noise of a trace that comes in whole steps, such as counts, and 0 where there are no steps to be
+/// seen. Rounding alone moves every value by the step over the root of twelve. Noise of less than a
+/// step moves only some values and by a whole step. Half of the differences are then 0 and say
+/// nothing, so it is measured by squares, in the calmer half of the run.
+fn grain(y: &[f64]) -> f64 {
+    let moves: Vec<f64> = y.windows(2).map(|w| (w[1] - w[0]).abs()).filter(|d| *d > 0.0).collect();
+    let step = moves.iter().copied().fold(f64::MAX, f64::min);
+    let whole = |d: &&f64| ((*d / step).round() - *d / step).abs() < 0.01;
+    if moves.is_empty() || median(moves.clone()) > 50.0 * step || moves.iter().filter(whole).count() < moves.len() * 99 / 100 {
+        return 0.0;
+    }
+    let parts = y.chunks(100).filter(|c| c.len() > 2).map(|c| (c.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).powi(2)).sum::<f64>() / (c.len() - 2) as f64 / 6.0).sqrt()).collect();
+    median(parts).max(step / 12f64.sqrt())
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let mid = v.len() / 2;
+    *v.select_nth_unstable_by(mid, f64::total_cmp).1
 }
 
 /// Standard deviation estimated from the median absolute deviation.
@@ -688,18 +769,37 @@ fn spread(v: &[f64]) -> f64 {
 /// The fit at each point needs three sums over its window: the values, and the values times the
 /// distance to the centre and its square. Moving the centre by one updates them with a few
 /// additions, so the work does not grow with the window.
+///
+/// The sums start over every half window or so. Between two such places nothing depends on what
+/// came before, so away from the ends many of these stretches are worked out side by side.
 fn smooth(y: &[f64], half: usize) -> (Vec<f64>, Vec<f64>) {
     let n = y.len();
-    let (mut s, mut d) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut s, mut d) = (vec![0.0; n], vec![0.0; n]);
+    let first = one_by_one(y, half, 0, half, &mut s, &mut d);
+    let whole = SIDE * (half / 2 + 1);
+    let all = n.saturating_sub(half + first) / whole * whole;
+    if all > 0 {
+        together(&y[first - half..], half, &mut s[first..first + all], &mut d[first..first + all]);
+    }
+    one_by_one(y, half, first + all, usize::MAX, &mut s, &mut d);
+    (s, d)
+}
+
+/// Starts at `from` and ends where the sums would start over at or after `until`. Returns that place.
+fn one_by_one(y: &[f64], half: usize, from: usize, until: usize, s: &mut [f64], d: &mut [f64]) -> usize {
+    let n = y.len();
     let (mut lo, mut hi) = (0, 0);
     let (mut v0, mut v1, mut v2) = (0.0, 0.0, 0.0);
-    let mut fresh = 0;
-    for i in 0..n {
+    let mut fresh = from;
+    for i in from..n {
         let m = half.min(i).min(n - 1 - i);
         let (a, b) = (i - m, i + m);
         // Starting over twice per window keeps rounding errors from building up, also at the ends
         // where the window shrinks.
         if i == fresh {
+            if i >= until {
+                return i;
+            }
             fresh = i + m / 2 + 1;
             (v0, v1, v2) = (0.0, 0.0, 0.0);
             (lo, hi) = (a, a);
@@ -719,14 +819,60 @@ fn smooth(y: &[f64], half: usize) -> (Vec<f64>, Vec<f64>) {
         let mf = m as f64;
         let norm = (2.0 * mf - 1.0) * (2.0 * mf + 1.0) * (2.0 * mf + 3.0) / 3.0;
         if m == 0 {
-            s.push(y[i]);
-            d.push(0.0);
+            (s[i], d[i]) = (y[i], 0.0);
         } else {
-            s.push(((3.0 * mf * mf + 3.0 * mf - 1.0) * v0 - 5.0 * v2) / norm);
-            d.push(v1 / (mf * (mf + 1.0) * (2.0 * mf + 1.0) / 3.0));
+            s[i] = ((3.0 * mf * mf + 3.0 * mf - 1.0) * v0 - 5.0 * v2) / norm;
+            d[i] = v1 / (mf * (mf + 1.0) * (2.0 * mf + 1.0) / 3.0);
         }
     }
-    (s, d)
+    n
+}
+
+/// Stretches worked out together.
+const SIDE: usize = 8;
+
+/// The same sums for `SIDE` stretches at once, as often as they fit. `y` begins `half` points
+/// before the first. Every point takes the same steps as in `one_by_one`, in the same order.
+fn together(y: &[f64], half: usize, s: &mut [f64], d: &mut [f64]) {
+    type Row = [f64; SIDE];
+    let long = half / 2 + 1;
+    let mf = half as f64;
+    let (top, norm, slope) = (3.0 * mf * mf + 3.0 * mf - 1.0, (2.0 * mf - 1.0) * (2.0 * mf + 1.0) * (2.0 * mf + 3.0) / 3.0, mf * (mf + 1.0) * (2.0 * mf + 1.0) / 3.0);
+    for (g, (s, d)) in s.chunks_exact_mut(SIDE * long).zip(d.chunks_exact_mut(SIDE * long)).enumerate() {
+        let y: [&[f64]; SIDE] = std::array::from_fn(|j| &y[(g * SIDE + j) * long..][..2 * half + long]);
+        let row = |k: usize| -> Row { std::array::from_fn(|j| y[j][k]) };
+        let (mut s, mut d) = (s.chunks_exact_mut(long), d.chunks_exact_mut(long));
+        let s: [&mut [f64]; SIDE] = std::array::from_fn(|_| s.next().unwrap());
+        let d: [&mut [f64]; SIDE] = std::array::from_fn(|_| d.next().unwrap());
+        let (mut v0, mut v1, mut v2): (Row, Row, Row) = ([0.0; SIDE], [0.0; SIDE], [0.0; SIDE]);
+        for k in 0..=2 * half {
+            let (x, r) = (k as f64 - mf, row(k));
+            for j in 0..SIDE {
+                v0[j] += r[j];
+                v1[j] += x * r[j];
+                v2[j] += x * x * r[j];
+            }
+        }
+        for t in 0..long {
+            if t > 0 {
+                let (new, old) = (row(t + 2 * half), row(t - 1));
+                for j in 0..SIDE {
+                    v2[j] += v0[j] - 2.0 * v1[j];
+                    v1[j] -= v0[j];
+                    v0[j] += new[j];
+                    v1[j] += mf * new[j];
+                    v2[j] += mf * mf * new[j];
+                    v0[j] -= old[j];
+                    v1[j] += (mf + 1.0) * old[j];
+                    v2[j] -= (mf + 1.0) * (mf + 1.0) * old[j];
+                }
+            }
+            for j in 0..SIDE {
+                s[j][t] = (top * v0[j] - 5.0 * v2[j]) / norm;
+                d[j][t] = v1[j] / slope;
+            }
+        }
+    }
 }
 
 /// Part of the noise's variance that is left after smoothing.
@@ -753,27 +899,35 @@ fn faithful(y: &[f64], wide: &[f64], half: usize, sigma: f64, calm: &[bool]) -> 
     let mut steps: Vec<(usize, Vec<f64>)> = vec![(0, y.to_vec())];
     steps.extend(halves.iter().rev().map(|&h| (h, smooth(y, h).0)));
     steps.push((half, wide.to_vec()));
-    let mut out = y.to_vec();
-    let mut open = vec![true; y.len()];
+    // Noise that is not white from point to point differs by more than theory says. The calm
+    // stretches show by how much. They are the same for every pair, so they are picked only once.
+    let still: Vec<Vec<f64>> = steps.iter().map(|(_, s)| pick(s.iter().copied(), calm, 1)).collect();
+    let mut most = vec![];
     for k in 1..steps.len() {
-        let (h, s) = &steps[k];
-        let mut agrees = open.clone();
-        for (g, t) in &steps[..k] {
-            // Noise that is not white from point to point differs by more than theory says. The calm
-            // stretches show by how much.
-            let seen = pick(s.iter().zip(t).map(|(a, b)| a - b), calm, 1);
+        for g in 0..k {
+            let seen: Vec<f64> = still[k].iter().zip(&still[g]).map(|(a, b)| a - b).collect();
             let spread = if seen.len() > 100 { spread(&seen) } else { 0.0 };
-            let most = 4.0 * spread.max(sigma * (left(*g) - left(*h)).max(0.0).sqrt());
-            for i in 0..y.len() {
-                agrees[i] &= (s[i] - t[i]).abs() <= most;
+            most.push(4.0 * spread.max(sigma * (left(steps[g].0) - left(steps[k].0)).max(0.0).sqrt()));
+        }
+    }
+    // A few points at a time, so that all their smoothings stay close at hand.
+    const FEW: usize = 512;
+    let mut out = y.to_vec();
+    for (part, out) in out.chunks_mut(FEW).enumerate() {
+        let near = part * FEW..part * FEW + out.len();
+        let mut most = most.iter();
+        let mut open = [u64::MAX; FEW];
+        for k in 1..steps.len() {
+            let s = &steps[k].1[near.clone()];
+            for (t, most) in steps[..k].iter().zip(&mut most) {
+                for ((o, s), t) in open.iter_mut().zip(s).zip(&t.1[near.clone()]) {
+                    *o &= if (s - t).abs() <= *most { u64::MAX } else { 0 };
+                }
+            }
+            for ((out, o), s) in out.iter_mut().zip(&open).zip(s) {
+                *out = if *o != 0 { *s } else { *out };
             }
         }
-        for i in 0..y.len() {
-            if agrees[i] {
-                out[i] = s[i];
-            }
-        }
-        open = agrees;
     }
     out
 }
@@ -891,11 +1045,21 @@ struct Limits {
 
 /// Values where the whole stretch of `len` points after them is calm.
 fn pick(v: impl Iterator<Item = f64>, calm: &[bool], len: usize) -> Vec<f64> {
-    let mut busy = vec![0u32; calm.len() + 1];
-    for (i, c) in calm.iter().enumerate() {
-        busy[i + 1] = busy[i] + !c as u32;
+    let mut v: Vec<f64> = v.collect();
+    // Calm points come in long runs, and a run moves up in one go.
+    let (mut from, mut kept) = (0, 0);
+    for run in calm.chunk_by(|a, b| a == b) {
+        let to = from + run.len();
+        // A stretch cut short by the end of the trace counts too.
+        let end = if to == calm.len() { v.len() } else { v.len().min((to + 1).saturating_sub(len)) };
+        if run[0] && from < end {
+            v.copy_within(from..end, kept);
+            kept += end - from;
+        }
+        from = to;
     }
-    v.enumerate().filter(|(i, _)| busy[(i + len).min(calm.len())] == busy[*i]).map(|(_, x)| x).collect()
+    v.truncate(kept);
+    v
 }
 
 /// Sum of squares behind the slope of a smoothing window, which sets how much noise is left in it.
@@ -1032,7 +1196,7 @@ struct Learned {
 fn learn(y: &[f64], s: &[f64], d: &[f64], half: usize, floor: f64) -> Learned {
     let n = y.len();
     let measure = |calm: &[bool], d: &[f64], s: &[f64], base: &[f64]| {
-        let sigma = noise_in(y, Some(calm)).max(floor);
+        let sigma = noise_of(pick(y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()), calm, 3)).max(floor);
         // Real baselines also wander slowly, which fast noise alone does not show.
         let moves = pick(s.windows(2 * half + 1).map(|w| w[2 * half] - w[0]), calm, 2 * half + 1);
         // Too few of them say nothing, and then what was known before stands.
@@ -1077,6 +1241,16 @@ fn learn(y: &[f64], s: &[f64], d: &[f64], half: usize, floor: f64) -> Learned {
         if left < n {
             base = course(s, &mut calm, half, now.sway, now.clear);
             (level, flat) = without(d, s, &base);
+        }
+        // On a real column the baseline itself carries many small bumps. Once these cover a good part
+        // of the run and are a tiny share of what stands above it, looking closer only turns the
+        // baseline into peaks. They then belong to the unrest that the limits allow for.
+        if (left as f64) < 0.75 * n as f64 {
+            let mut tall = flat.clone();
+            let tall = *tall.select_nth_unstable_by(n - 1 - n / 50, f64::total_cmp).1;
+            if now.clear < 0.001 * tall && now.up > 10.0 * fast {
+                break;
+            }
         }
         let limits = measure(&calm, &level, &flat, &base);
         let better = Limits { sigma: limits.sigma.min(now.sigma), sway: limits.sway.min(now.sway), up: limits.up.min(now.up), clear: limits.clear.min(now.clear) };
@@ -1215,6 +1389,61 @@ fn shoulders(d: &[f64], p: Span, least: f64, part: f64) -> Vec<(usize, usize)> {
     out
 }
 
+/// Places where the side of a peak bends outwards. The logarithm of one peak, tailing or not, only
+/// ever bends downwards. That of two peaks bends upwards between them, however small the second is.
+/// `z` is the trace over its baseline, `apex` the top, `wide` the width at half height in points.
+/// `off` is how far the baseline may be wrong. A side that touches a neighbour counts only high above the valley.
+fn bulges(z: &[f64], apex: usize, wide: f64, sigma: f64, off: f64, valley: (f64, f64)) -> Vec<usize> {
+    let mut out: Vec<usize> = vec![];
+    for (part, reach) in [(8.0, 3.0), (4.0, 3.0), (4.0, 2.0), (2.0, 2.0)] {
+        let (len, gap) = (((wide / part) as usize) | 1, (wide / reach).round() as usize);
+        if len < 3 && part < 8.0 || gap < 2 || z.len() < 3 * len {
+            continue;
+        }
+        // Averaging three times keeps one peak one peak: it cannot make a bend that was not there.
+        let mut v = z.to_vec();
+        for _ in 0..3 {
+            v = averaged(&v, len);
+        }
+        let error = sigma * (0.564 / len as f64).sqrt();
+        let height = v[apex];
+        for (rising, valley) in [(true, valley.0), (false, valley.1)] {
+            let least = (0.01 * height).max(8.0 * error).max(4.0 * off).max(10.0 * valley);
+            let side: Vec<usize> = if rising { (gap..=apex.saturating_sub(gap)).rev().collect() } else { (apex + gap..z.len().saturating_sub(gap)).collect() };
+            let mut best: Option<(f64, usize)> = None;
+            for i in side {
+                let (near, far) = if rising { (v[i + gap], v[i - gap]) } else { (v[i - gap], v[i + gap]) };
+                if far < least {
+                    break;
+                }
+                let bend = libm::log(near * far / (v[i] * v[i]));
+                let doubt = error * (1.0 / (near * near) + 4.0 / (v[i] * v[i]) + 1.0 / (far * far)).sqrt();
+                let shift = off * (1.0 / near + 1.0 / far - 2.0 / v[i]).max(0.0);
+                let clear = bend - shift - 6.0 * doubt;
+                // The one nearest the top matters most.
+                match best {
+                    Some(b) if clear <= b.0 => break,
+                    None if clear <= 0.1 * (2.355 / reach).powi(2) => {}
+                    _ => best = Some((clear, i)),
+                }
+            }
+            if let Some((_, i)) = best.filter(|b| out.iter().all(|o| (*o < apex) != (b.1 < apex))) {
+                out.push(i);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Each point becomes the average of the `len` points around it.
+fn averaged(v: &[f64], len: usize) -> Vec<f64> {
+    let half = len / 2;
+    let mut sums = vec![0.0; v.len() + 1];
+    v.iter().enumerate().for_each(|(i, x)| sums[i + 1] = sums[i] + x);
+    (0..v.len()).map(|i| { let k = half.min(i).min(v.len() - 1 - i); (sums[i + k + 1] - sums[i - k]) / (2 * k + 1) as f64 }).collect()
+}
+
 /// A step in the baseline only ever goes one way. A peak goes up and comes down again: its sides are
 /// steeper than the ground at both feet, one upwards and one downwards. That only needs asking where
 /// the baseline moves under the peak.
@@ -1274,10 +1503,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     if n < 4 * half {
         return Found { peak_width_min: width, ..Found::default() };
     }
-    // A synthetic or heavily filtered trace can have no noise at all. Without a floor every
-    // slope would count as a rise and one peak would take the whole run.
-    let (top, bottom) = y.iter().fold((f64::MIN, f64::MAX), |(a, b), v| (a.max(*v), b.min(*v)));
-    let floor = 1e-6 * (top - bottom);
+    let floor = least_noise(y);
     let (mut s, d) = smooth(y, half);
     let (plain, steep) = (s.clone(), d.clone());
     let Learned { limits: Limits { sigma, sway, up: auto, clear }, calm, full, base } = learn(y, &s, &d, half, floor);
@@ -1571,7 +1797,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
         for k in a..=b {
             let kind = format!("{}{}", if k == a { 'B' } else { 'V' }, if k == b { 'B' } else { 'V' });
             let mut p = measure(sig, &s, spans[k], &line, kind);
-            if a == b && p.height < 0.6 * min_height {
+            if a == b && (p.height < 0.6 * min_height || p.area <= 0.0) {
                 continue;
             }
             if bent {
@@ -1588,7 +1814,23 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
             if valley > 0.0 && p.height > 0.0 {
                 p.peak_to_valley = Some(p.height / valley);
             }
-            p.shoulders = shoulders(&d, spans[k], bend, 0.08).into_iter().map(|(i, _)| sig.time(i)).collect();
+            let mut seen: Vec<usize> = shoulders(&d, spans[k], bend, 0.08).into_iter().map(|(i, _)| i).collect();
+            if let Some(wide) = p.width_half_min.map(|w| w / sig.step_min) {
+                let (from, to) = (spans[k].start, spans[k].end);
+                let own: Vec<f64> = (from..=to).map(|i| y[i] - line(i)).collect();
+                let top = index(sig, p.retention_min).clamp(from, to);
+                let beside = |shared: bool, at: usize| if shared { (s[at] - line(at)).max(0.0) } else { 0.0 };
+                let bent = bulges(&own, top - from, wide, sigma, sway, (beside(k > a, from), beside(k < b, to)));
+                for i in bent.into_iter().map(|i| i + from) {
+                    if seen.iter().all(|&q| (q < top) != (i < top)) {
+                        // The second peak stands a little further out than the bend it makes.
+                        let out = (0.2 * wide) as usize;
+                        seen.push(if i < top { i.saturating_sub(out).max(from) } else { (i + out).min(to) });
+                    }
+                }
+                seen.sort();
+            }
+            p.shoulders = seen.into_iter().map(|i| sig.time(i)).collect();
             if k == a && off_start || k == b && off_end {
                 let (place, chosen) = if k == a && off_start { ("starts", set.from_min.is_some()) } else { ("ends", set.to_min.is_some()) };
                 p.warnings.push(format!("Cut off: {} {place} on this peak, so its area is not complete", if chosen { "the chosen time window" } else { "the run" }));
@@ -1596,7 +1838,20 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
             out.push(p);
         }
     }
-    Found { peaks: out, unquiet, notes, done: vec![], peak_width_min: width, widening: 0.0, sway, clear }
+    // Nothing big may go missing without a word.
+    let mut covered = vec![false; n];
+    out.iter().for_each(|p| covered[index(sig, p.start_min)..=index(sig, p.end_min)].fill(true));
+    let high = |i: usize| !covered[i] && z[i] > 5.0 * clear;
+    let (mut bare, mut at) = (vec![], 0);
+    while at < n {
+        let end = (at..n).find(|&i| !high(i)).unwrap_or(n);
+        if end - at > half {
+            let top = (at..end).max_by(|&a, &b| z[a].total_cmp(&z[b])).unwrap_or(at);
+            bare.push([sig.time(at), sig.time(top), sig.time(end - 1), z[at..end].iter().sum::<f64>() * sig.step_min * sig.area_factor()]);
+        }
+        at = end + 1;
+    }
+    Found { peaks: out, unquiet, notes, done: vec![], peak_width_min: width, widening: 0.0, sway, clear, bare }
 }
 
 /// A bent baseline as a row of points, close enough together to look and measure like a curve.
@@ -1610,6 +1865,11 @@ fn over(z: &[f64], a: usize, b: usize) -> f64 {
 }
 
 /// A number short enough to read.
+fn percent(part: f64) -> String {
+    let v = 100.0 * part.max(0.0);
+    if v < 10.0 { format!("{v:.1}%") } else { format!("{v:.0}%") }
+}
+
 fn short(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return "0".into();
@@ -1790,6 +2050,32 @@ mod tests {
             let ((s, d), (s0, d0)) = (smooth(&y, half), smooth_plainly(&y, half));
             for i in 0..n {
                 assert!((s[i] - s0[i]).abs() < 1e-6 && (d[i] - d0[i]).abs() < 1e-8, "n {n} half {half} at {i}: {} {} {} {}", s[i], s0[i], d[i], d0[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn stretches_side_by_side_change_nothing() {
+        let y: Vec<f64> = (0..3000).map(|i| (i as f64 * 0.01).sin() * 50.0 + (i as f64 * 12.9898).sin() * 0.3).collect();
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for (n, half) in [(3000, 1), (3000, 2), (3000, 7), (2999, 25), (2001, 50), (3000, 400), (40, 25), (1, 3), (0, 3)] {
+            let (mut s, mut d) = (vec![0.0; n], vec![0.0; n]);
+            one_by_one(&y[..n], half, 0, usize::MAX, &mut s, &mut d);
+            let (fast_s, fast_d) = smooth(&y[..n], half);
+            assert_eq!((bits(&s), bits(&d)), (bits(&fast_s), bits(&fast_d)), "{n} points, half {half}");
+        }
+    }
+
+    #[test]
+    fn picks_only_where_the_whole_stretch_is_calm() {
+        let n = 500;
+        for every in [1, 2, 3, 17, 90, 600] {
+            let calm: Vec<bool> = (0..n).map(|i| (i * i / 7 + i) % every != every - 1).collect();
+            for len in [1, 2, 3, 20, 499, 500, 700] {
+                for count in [n, n - 2, (n + 1usize).saturating_sub(len)] {
+                    let plainly: Vec<f64> = (0..count).filter(|&i| calm[i..(i + len).min(n)].iter().all(|c| *c)).map(|i| i as f64).collect();
+                    assert_eq!(pick((0..count).map(|i| i as f64), &calm, len), plainly, "every {every}, len {len}, {count} values");
+                }
             }
         }
     }

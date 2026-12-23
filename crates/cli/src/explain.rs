@@ -69,7 +69,8 @@ fn about(s: &mut Session, mut batch: Value, run: &Value, compound: Option<&str>,
     v["run"] = json!(k + 1);
     v["peak"] = json!(v["peak"].as_u64().map(|k| k + 1));
     v["standards"].as_array_mut().into_iter().flatten().for_each(|q| q["run"] = json!(place(&q["run"])));
-    if let Some(list) = v["label"]["runs"].as_array_mut() {
+    // Reaching in with brackets would turn "nothing wrong" into an entry with nothing in it.
+    if let Some(list) = v.pointer_mut("/label/runs").and_then(Value::as_array_mut) {
         list.iter_mut().for_each(|r| *r = json!(place(r)));
     }
     Ok(v)

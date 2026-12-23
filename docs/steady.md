@@ -20,11 +20,11 @@ Isocratic looks for the peak again with 0.6 times and with 1.7 times the peak wi
 
 | Runs, from number | Peak shape | Peaks found | Called Steady | Of those, wrong | Wrong peaks called Steady | Good peaks not called Steady |
 |---|---|---:|---:|---:|---:|---:|
-| 300, from 9,000,000 | textbook | 4,785 | 82.0% | 1.38% | 16.8% | 13.3% |
-| 300, from 9,500,000 | another | 4,882 | 76.4% | 1.66% | 12.6% | 16.4% |
-| **Both** | | **9,667** | **79.2%** | **1.52%** | **14.2%** | **14.8%** |
+| 300, from 9,000,000 | textbook | 4,816 | 81.2% | 1.10% | 13.5% | 13.9% |
+| 300, from 9,500,000 | another | 4,885 | 75.3% | 1.22% | 9.1% | 17.3% |
+| **Both** | | **9,701** | **78.2%** | **1.16%** | **10.8%** | **15.6%** |
 
-So about 1 in 66 peaks called Steady is off by more than 2%, and about 1 in 7 bad peaks slips through. Of the 299 peaks that hang on choices, 66% were wrong.
+So about 1 in 86 peaks called Steady is off by more than 2%, and about 1 in 9 bad peaks slips through. Of the 301 peaks that hang on choices, 65% were wrong.
 
 The true area lies between the three answers for only a third of all peaks. That is why the app never prints them as "plus or minus".
 
