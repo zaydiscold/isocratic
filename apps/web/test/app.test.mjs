@@ -66,8 +66,10 @@ check('merged peaks can be cut or fitted, and one hand edit stays quick', '#demo
   assert.equal(await fits(), 0);
   await tab(page, 'Method'); await press(page, 'Curve fit'); await tab(page, 'Review');
   assert.ok(await fits() >= 2);
-  const time = await page.evaluate(() => { const t = performance.now(); [...document.querySelectorAll('.bar button')].find((b) => b.textContent === 'Remove').click(); return performance.now() - t; });
-  assert.ok(time < 300, `${time} ms`);
+  // The best of five, because other tests share the processor. The machines that test each push are about half as fast as a laptop.
+  const times = [];
+  for (let i = 0; i < 5; i++) { times.push(await page.evaluate(() => { const t = performance.now(); [...document.querySelectorAll('.bar button')].find((b) => b.textContent === 'Remove').click(); return performance.now() - t; })); await undo(page); }
+  assert.ok(Math.min(...times) < (process.env.CI ? 400 : 200), `${times.map(Math.round)} ms`);
 });
 
 check('the keyboard alone walks through peaks and runs', '#demo', async (page) => {
@@ -329,17 +331,31 @@ check('the figure and the report are drawn', '#demo', async (page) => {
 // Looks -----------------------------------------------------------------
 
 const PAGES = ['Sequence', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail', 'Review'];
-for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768]]) check(`nothing is cut off at ${width} by ${height}, in light and dark`, '#demo', async (page) => {
+// Letters are wider on many Linux computers, so every size is looked at with a wide font too.
+const WIDE = ':root{--font:Verdana,"DejaVu Sans",sans-serif!important}';
+const cutOff = (page) => page.evaluate(() => [...document.querySelectorAll('.top, .bar, .page, .table, .info, .side')].filter((x) => x.scrollWidth > x.clientWidth + 1).map((x) => `${x.className} ${x.scrollWidth} in ${x.clientWidth}`));
+for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768]]) check(`nothing is cut off at ${width} by ${height}, in light and dark, in narrow and wide letters`, '#demo', async (page) => {
   for (const scheme of ['light', 'dark']) {
     await page.evaluate((s) => { document.documentElement.dataset.theme = s; }, scheme);
+    if (scheme === 'dark') await page.addStyleTag({ content: WIDE });
     for (const name of PAGES) {
       await tab(page, name);
       assert.ok((await page.locator('.main').innerText()).length > 20, name);
-      const cut = await page.evaluate(() => [...document.querySelectorAll('.top, .bar, .page, .table, .info, .side')].filter((x) => x.scrollWidth > x.clientWidth + 1).map((x) => `${x.className} ${x.scrollWidth} in ${x.clientWidth}`));
-      assert.deepEqual(cut, [], name);
+      assert.deepEqual(await cutOff(page), [], `${name}, ${scheme}`);
     }
   }
 }, { width, height });
+
+check('on a small screen the whole chart and the peak table can be seen', '#demo', async (page) => {
+  const low = (sel) => page.locator(sel).evaluate((e) => Math.round(e.getBoundingClientRect().bottom)), end = () => low('.main');
+  assert.ok(await low('.chart') <= await end() && await low('.table') <= await end(), `the table ends at ${await low('.table')}, the page part at ${await end()}`);
+  // In a very small window it takes a scroll, and the tabs that do not fit scroll as well.
+  await page.setViewportSize({ width: 740, height: 540 }); await page.addStyleTag({ content: WIDE });
+  await page.locator('.main').evaluate((m) => { m.scrollTop = m.scrollHeight; }); assert.ok(await low('.table') <= await end() + 1);
+  await tab(page, 'Audit trail');
+  assert.ok(await page.locator('.tabs [aria-current]').evaluate((t) => { const a = t.getBoundingClientRect(), b = t.parentElement.getBoundingClientRect(); return a.left >= b.left - 1 && a.right <= b.right + 1; }), 'the chosen tab is in sight');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}, { width: 1024, height: 768 });
 
 check('a phone shows every page without scrolling the page sideways', '#demo', async (page) => {
   for (const name of PAGES) { await tab(page, name); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name); }

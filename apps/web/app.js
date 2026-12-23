@@ -366,6 +366,7 @@ export function render() {
   const row = $('.table tr[aria-selected="true"]'), box = $('.table');
   if (row && (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + 30)) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2);
   if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} ${now().signal.axis ?? 'minutes'}${(a?.flags ?? p.warnings).length ? ', with a warning' : ''}` : ''); }
+  $('.tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (S.at !== shown) { shown = S.at; $('.run[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
   paint(); agentCheck();
 }

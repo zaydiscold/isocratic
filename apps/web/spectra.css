@@ -20,7 +20,7 @@
 .mark.good { background: var(--good-wash); color: var(--good); } .mark.care { background: var(--warn-wash); color: var(--warn); } .mark.bad { background: var(--bad-wash); color: var(--bad); }
 .scale { display: block; width: 100%; height: 50px; margin: 12px 0 8px; }
 .proof { display: block; width: 100%; height: 170px; margin-top: 10px; }
-@media (max-width: 1240px) { .main[data-page="Spectra"] .bar { flex-wrap: wrap; } }
+@media (max-width: 1320px) { .main[data-page="Spectra"] .bar { flex-wrap: wrap; } }
 @media (max-width: 720px) {
   .stage { flex: none; height: 640px; } .stage .corner { bottom: 141px; }
   #app:has(.main[data-page="Spectra"]) .side { display: flex; }

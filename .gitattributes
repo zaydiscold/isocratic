@@ -1,0 +1,4 @@
+# The same bytes on every computer. Without this, Windows would change the line ends in the test files.
+* text=auto eol=lf
+crates/core/tests/fixtures/** -text
+crates/cli/font/inter.txt text eol=lf

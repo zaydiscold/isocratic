@@ -167,7 +167,7 @@ fn slips_are_named_with_what_is_allowed() {
         ("read_trace", json!({ "file": file, "points": "10" }), &["points must be a whole number"]),
         ("read_run", json!({ "file": file, "time_unit": "hours" }), &["time_unit can be minutes, seconds, not the text \"hours\""]),
         ("read_run", json!({ "file": 5 }), &["file must be text, not 5"]),
-        ("read_run", json!({ "file": "/dev/zero" }), &["not a file"]),
+        ("read_run", json!({ "file": if cfg!(unix) { "/dev/zero" } else { "none.csv" } }), if cfg!(unix) { &["not a file"] } else { &["there is no such file"] }),
         ("read_run", json!({ "file": "nowhere.csv" }), &["there is no such file", "looked for in"]),
         ("run_demo", json!({ "detial": "full" }), &["no option \"detial\"", "Did you mean \"detail\"?"]),
         ("process_sequence", json!({ "project": p, "project_file": "x.json" }), &["give only one of"]),
@@ -441,6 +441,7 @@ fn a_project_from_a_stranger_stays_in_its_folder() {
         fs::write(f.file("sub/p.json"), json!({ "runs": [{ "file": "link.csv" }] }).to_string()).unwrap();
         assert!(s.no("process_sequence", json!({ "project_file": f.file("sub/p.json") })).contains("outside its own folder"));
     }
+    fs::write(f.file("sub/p.json"), json!({ "runs": [{ "file": "../std1.csv" }] }).to_string()).unwrap();
     s.ok("process_sequence", json!({ "project_file": f.file("sub/p.json"), "allow_outside": true }));
 }
 
