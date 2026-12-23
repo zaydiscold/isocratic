@@ -118,6 +118,9 @@ pub struct Batch {
 
 /// What to do instead, for files that are not text and that no reader here understands.
 fn unreadable(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x11, 0x47, 0x11, 0x47]) {
+        return Some("This is a result of UNICORN 3 to 5 (.res), which this version does not read. In UNICORN, export its curves as text and open that");
+    }
     if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }

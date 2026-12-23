@@ -173,7 +173,7 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
         return Err(if !bad.is_empty() {
             ReadError::Damaged(format!("no trace in this file can be read: {}. {EXPORT}", listed(&bad)))
         } else if !more.is_empty() {
-            ReadError::NotThisFormat(format!("this file holds {}, and no single-wavelength trace. Add the wavelengths you need as channels in LabSolutions. {EXPORT}", more.join(" and ")))
+            ReadError::NotThisFormat(format!("this file holds {}, and no single-wavelength trace. {EXPORT}. Diode-array runs export single wavelengths once they are added as channels", more.join(" and ")))
         } else {
             ReadError::NotThisFormat("this file holds no detector trace. It may be a method or a run that never started".into())
         });

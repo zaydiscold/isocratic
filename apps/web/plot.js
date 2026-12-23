@@ -100,7 +100,7 @@ function tracePath(ctx, f, s, a, b, shift = 0, scale = 1, up = 0) {
   }
 }
 
-function axes(ctx, f, view, c, units) {
+function axes(ctx, f, view, c, units, along) {
   ctx.font = `11px ${FONT}`; ctx.lineWidth = 1;
   const yt = ticks(view.y0, view.y1, f.ih / 48), xt = ticks(view.x0, view.x1, f.iw / 78), base = f.pad.t + f.ih;
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
@@ -116,7 +116,7 @@ function axes(ctx, f, view, c, units) {
   ctx.stroke();
   ctx.fillStyle = c.soft; axisText(xt).forEach((t, i) => ctx.fillText(t, f.x(xt[i]), base + 8));
   ctx.textAlign = 'left'; ctx.fillText(units, 10, 10);
-  ctx.textAlign = 'right'; ctx.fillText('minutes', f.pad.l + f.iw, base + 20);
+  ctx.textAlign = 'right'; ctx.fillText(along ?? 'minutes', f.pad.l + f.iw, base + 20);
 }
 
 export function colours(forPaper) {
@@ -131,7 +131,7 @@ const levelAt = (line, t) => { let k = 1; while (k < line.length - 1 && line[k][
 export function drawRun(ctx, w, h, o) {
   const { signal, view, peaks, names, colour, selected, from, to, hover, forPaper, draft, theirs } = o;
   const c = colours(forPaper), f = frame(w, h, view);
-  axes(ctx, f, view, c, signal.units);
+  axes(ctx, f, view, c, signal.units, signal.axis);
   ctx.save(); ctx.beginPath(); ctx.rect(f.pad.l, f.pad.t, f.iw, f.ih); ctx.clip();
   const shade = (a, b, text) => {
     if (a == null || b == null || Math.min(b, view.x1) <= Math.max(a, view.x0)) return;
@@ -163,6 +163,7 @@ export function drawRun(ctx, w, h, o) {
   });
   if (theirs) { ctx.setLineDash([5, 4]); ctx.strokeStyle = c.focus; ctx.lineWidth = 1.6; for (const p of theirs) if (p.baseline) { line(p.baseline); ctx.stroke(); } ctx.setLineDash([]); }
   ctx.beginPath(); tracePath(ctx, f, signal, view.x0, view.x1); ctx.strokeStyle = c.ink; ctx.lineWidth = 1.35; ctx.stroke();
+  events(ctx, f, c, view, o.marks);
   if (draft) {
     const [a, b] = [Math.min(draft.a, draft.b), Math.max(draft.a, draft.b)], tall = draft.v0 != null;
     ctx.fillStyle = c.focus; ctx.globalAlpha = 0.12; ctx.fillRect(f.x(a), tall ? f.y(Math.max(draft.v0, draft.v1)) : f.pad.t, f.x(b) - f.x(a), tall ? Math.abs(f.y(draft.v0) - f.y(draft.v1)) : f.ih); ctx.globalAlpha = 1;
@@ -201,6 +202,20 @@ export function drawRun(ctx, w, h, o) {
   cross(ctx, f, c, view, hover);
   return f;
 }
+/** What the instrument did along the way: a tick for every fraction with its name where there is room, a line for an injection. */
+function events(ctx, f, c, view, marks) {
+  const seen = (marks ?? []).filter((m) => m.at >= view.x0 && m.at <= view.x1), base = f.pad.t + f.ih;
+  ctx.font = `10px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.lineWidth = 1; ctx.strokeStyle = c.axis;
+  let free = -Infinity;
+  seen.forEach((m) => {
+    const x = Math.round(f.x(m.at)) + 0.5, put = m.kind === 'injection', text = put ? 'Injection' : m.text;
+    ctx.beginPath(); ctx.moveTo(x, base); ctx.lineTo(x, base - (put ? 24 : 7)); ctx.stroke();
+    if (x < free || x + ctx.measureText(text).width > f.pad.l + f.iw) return;
+    const y = base - (put ? 16 : 4); ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.strokeText(text, x + 3, y); ctx.fillStyle = c.soft; ctx.fillText(text, x + 3, y);
+    ctx.strokeStyle = c.axis; ctx.lineWidth = 1;
+    if (!put) free = x + ctx.measureText(text).width + 9;
+  });
+}
 function cross(ctx, f, c, view, hover) {
   if (hover == null || hover < view.x0 || hover > view.x1) return;
   const x = f.x(hover); ctx.strokeStyle = c.axis; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
@@ -212,7 +227,7 @@ export function drawMany(ctx, w, h, o) {
   // A handful of runs get a colour each. With more, the one being looked at stands out from the rest.
   const few = list.length <= 8, c = colours(forPaper), f = frame(w, h, view, { ...PAD, r: stacked ? NAMES : PAD.r });
   const tint = (r, i) => (few ? colourAt(i, forPaper) : r.id === current ? c.focus : c.ink);
-  axes(ctx, f, view, c, o.units);
+  axes(ctx, f, view, c, o.units, list[0]?.signal.axis);
   ctx.save(); ctx.beginPath(); ctx.rect(f.pad.l, 4, f.iw, f.pad.t + f.ih - 4); ctx.clip();
   const gap = stacked ? ((view.y1 - view.y0) * 0.72) / Math.max(1, list.length - 1) : 0, squeeze = stacked ? 0.34 : 1;
   list.map((r, i) => ({ r, i })).sort((a, b) => (a.r.id === current) - (b.r.id === current)).forEach(({ r, i }) => {
@@ -257,6 +272,7 @@ export function drawMap(canvas, o) {
   const img = new ImageData(cols, rows.length), peak = Math.max(1e-9, ...rows.map((r) => r.top));
   rows.forEach((r, j) => {
     const s = r.signal;
+    if (r.other) return;
     for (let k = 0; k < cols; k++) {
       const a = Math.floor((view.x0 + (k / cols) * (view.x1 - view.x0) - s.start_min) / s.step_min);
       const b = Math.max(a + 1, Math.floor((view.x0 + ((k + 1) / cols) * (view.x1 - view.x0) - s.start_min) / s.step_min));
@@ -271,6 +287,7 @@ export function drawMap(canvas, o) {
     const on = r.id === current;
     ctx.fillStyle = on ? c.wash : c.card; ctx.fillRect(x0, top + j * rh, iw, rh - 1);
     ctx.drawImage(small, 0, j, cols, 1, x0, top + j * rh, iw, rh - 1);
+    if (r.other && rh > 9) { ctx.fillStyle = c.soft; ctx.font = `10px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(`counted in ${r.other}`, x0 + 6, top + (j + 0.5) * rh); }
     if (on) { ctx.fillStyle = c.focus; ctx.fillRect(x0 - 6, top + j * rh, 3, rh - 1); }
     if (rh > 9) { ctx.fillStyle = on ? c.focus : c.soft; ctx.font = `${on ? 600 : 400} 10px ${FONT}`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(String(j + 1), x0 - 12, top + (j + 0.5) * rh); }
   });

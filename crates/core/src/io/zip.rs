@@ -33,7 +33,7 @@ impl Part<'_> {
         let most = LIMIT.min(*room);
         let out = match self.method {
             0 if self.packed.len() <= most => self.packed.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, most).map_err(|_| ReadError::Damaged(format!("{} does not unpack", self.base())))?,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, most).map_err(|e| ReadError::Damaged(format!("{} {}", self.base(), if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput { "is larger than any trace" } else { "does not unpack" })))?,
             0 => return Err(ReadError::Damaged(format!("{} is larger than any trace", self.base()))),
             n => return Err(ReadError::NotThisFormat(format!("{} is packed in a way this version cannot unpack (method {n})", self.base()))),
         };
