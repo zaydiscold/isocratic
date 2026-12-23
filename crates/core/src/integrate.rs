@@ -161,24 +161,35 @@ fn window(sig: &Signal, set: &Settings) -> Option<Signal> {
     Some(Signal { start_min: sig.time(a), values: part.to_vec(), name: String::new(), units: sig.units.clone(), step_min: sig.step_min, axis: sig.axis.clone(), ..Signal::default() })
 }
 
-/// Points no detector can have seen: a single one far off, while those on both sides of it agree with
-/// each other. The narrowest peak there is still moves its neighbours. With more than a few of them
-/// this is how the trace is made, and nothing is taken for a slip.
+/// Single readings that no detector saw: one point far away, while those on either side of it agree
+/// with each other. A peak has flanks, and even the sharpest one that can be measured at all lifts
+/// its neighbours. Several of them are the nature of the data and stay.
 pub fn strays(sig: &Signal) -> Vec<usize> {
     let y = &sig.values;
-    let near = |i: usize| (i.saturating_sub(2)..(i + 3).min(y.len())).filter(move |j| *j != i).map(|j| y[j]);
-    let off = |i: usize| {
-        let (low, high) = near(i).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
-        let by = (y[i] - high).max(low - y[i]);
-        (by > 10.0 * (high - low)).then_some(by)
-    };
-    let odd: Vec<(usize, f64)> = (0..y.len()).filter(|_| y.len() > 20).filter_map(|i| Some((i, off(i)?))).collect();
+    const FAR: f64 = 12.0;
+    if y.len() < 20 {
+        return vec![];
+    }
+    let odd: Vec<(usize, f64)> = (0..y.len()).filter_map(|i| {
+        let near = (i.saturating_sub(2)..(i + 3).min(y.len())).filter(|j| *j != i).map(|j| y[j]);
+        let (low, high) = near.fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let off = (y[i] - high).max(low - y[i]);
+        (off > FAR * (high - low) && off > 0.0).then_some((i, off))
+    }).collect();
+    // The noise takes longer to measure, and most traces never get here.
     if odd.is_empty() {
         return vec![];
     }
-    let usual = noise(y);
-    let odd: Vec<usize> = odd.into_iter().filter(|(_, by)| *by > 50.0 * usual).map(|(i, _)| i).collect();
+    let floor = noise(y).max(least_of(y, &odd));
+    let odd: Vec<usize> = odd.into_iter().filter(|(_, off)| *off > FAR * floor).map(|(i, _)| i).collect();
     if odd.len() > 3 { vec![] } else { odd }
+}
+
+/// The least noise of the trace without the points in question, as one of them can be larger than all else.
+fn least_of(y: &[f64], odd: &[(usize, f64)]) -> f64 {
+    let mut rest = y.to_vec();
+    odd.iter().for_each(|&(i, _)| rest[i] = rest[if i > 0 { i - 1 } else { 1 }]);
+    least_noise(&rest)
 }
 
 /// The trace with its stray points bridged. The one that was read stays as it is.
@@ -249,7 +260,7 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
     if !odd.is_empty() {
         let mut found = find_in(&bridged(sig, &odd), set);
         for i in odd {
-            found.notes.push(format!("A single point at {:.3} {along} reads {}, far from the points on both sides of it. No peak is that narrow, so it was bridged", sig.time(i), if sig.values[i].abs() < 1e6 { short(sig.values[i]) } else { format!("{:.0e}", sig.values[i]) }));
+            found.notes.push(format!("One reading at {:.3} {along} is {}, far from the ones beside it. No peak is that narrow, so the line between its neighbours was used instead", sig.time(i), if sig.values[i].abs() < 1e6 { short(sig.values[i]) } else { format!("{:.0e}", sig.values[i]) }));
         }
         return found;
     }
@@ -457,7 +468,7 @@ fn unmerge(sig: &Signal, set: &Settings, found: &mut Found) {
 fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64, sway: f64, around: &dyn Fn(f64, f64) -> f64) -> Vec<Peak> {
     let misfit = |group: &mut Vec<Peak>, why: &str| {
         for p in group.iter_mut().filter(|p| p.peak_to_valley.is_some_and(|r| r < 1.0 / DEEP_VALLEY)) {
-            p.warnings.push(format!("{why}, so they were cut at the valley instead"));
+            p.warnings.push(format!("{why}. They were cut at the valley instead"));
         }
     };
     if group.len() + hidden.len() > 10 {
@@ -494,7 +505,7 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
                 group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, sig.area_factor(), &base)).collect();
                 group.iter_mut().for_each(|p| p.warnings.extend(doubt(f, smallest)));
             }
-            None => misfit(&mut group, "Fitted curves did not match these merged peaks"),
+            None => misfit(&mut group, "Fitted curves did not match these merged peaks and their areas may be well off"),
         }
         group
     };
@@ -522,11 +533,13 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
         (c.top().0 - g.0).abs() < 0.6 * (l + r) && f.curves.iter().all(|o| o.centre == c.centre || (o.top().0 - c.top().0).abs() > 0.4 * (l + r))
     });
     // Two peaks side by side went through the same column and are about as wide. A second curve that
-    // is much wider describes a slow tail, not a second peak.
+    // is much wider describes a slow tail, not a second peak. A tail never makes a narrower one, so
+    // that may ride on a peak that tails badly, where the curves then explain all there is.
+    let rides = |f: &Fit| f.left_over <= 1.3 * grain && plain.as_ref().is_none_or(|p| p.left_over > 10.0 * grain);
     let alike = |f: &Fit| f.curves.iter().zip(&all).filter(|(_, g)| g.3).all(|(c, g)| {
         let wide = |c: &Curve| { let (l, r) = c.sides(0.5); l + r };
         let own = f.curves.iter().zip(&all).find(|(_, o)| o.2 == g.2 && !o.3).map_or(0.0, |(o, _)| wide(o));
-        wide(c) < 1.4 * own && own < 1.4 * wide(c)
+        wide(c) < 1.4 * own && (own < 1.4 * wide(c) || rides(f))
     });
     let Some(f) = separate(&t, &y, &guess, grain, sway).filter(|f| good(f, smallest.min(least(f))) && least(f) > 5.0 * noise && stays(f) && alike(f) && plain.as_ref().is_none_or(|p| f.left_over < 0.5 * p.left_over)) else {
         return without_them(group);

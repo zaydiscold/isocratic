@@ -353,7 +353,7 @@ fn one_absurd_point_changes_no_result() {
         for (p, q) in found.peaks.iter().zip(&want) {
             assert!((p.area / q.area - 1.0).abs() < 1e-3 && (p.area_percent - q.area_percent).abs() < 0.1 && p.warnings == q.warnings, "{value} at {at}: {} and {} {:?}", p.area, q.area, p.warnings);
         }
-        assert!(found.notes.iter().any(|n| n.contains("A single point at")), "{value} at {at}: {:?}", found.notes);
+        assert!(found.notes.iter().any(|n| n.contains("One reading at")), "{value} at {at}: {:?}", found.notes);
         assert_eq!(sig.values[at], value, "the trace is left as it was read");
     }
 }
@@ -363,5 +363,41 @@ fn a_peak_of_two_points_is_no_stray() {
     // Hardly two points wide at half height, and tall.
     let sig = run(10.0, 0.02, |t| 500.0 * (-0.5 * ((t - 5.0) / 0.003).powi(2)).exp() + 100.0 * (-0.5 * ((t - 2.0) / 0.05).powi(2)).exp());
     let found = find(&sig, &Settings::default());
-    assert!(!found.notes.iter().any(|n| n.contains("single point")), "{:?}", found.notes);
+    assert!(!found.notes.iter().any(|n| n.contains("One reading at")), "{:?}", found.notes);
+}
+
+/// The main peak tails so badly that it is far wider than the small one riding on it.
+#[test]
+fn a_rider_on_a_bad_tail_gets_its_own_area() {
+    let (big, small) = (Curve { area: 1000.0, centre: 5.0, sigma: 0.06, tau: 0.15 }, Curve { area: 8.0, centre: 5.55, sigma: 0.05, tau: 0.003 });
+    let f = auto(&run(12.0, 0.05, |t| big.at(t) + small.at(t)));
+    near(at(&f, 5.55), small.area * 60.0, 0.05);
+    near(at(&f, big.top().0), big.area * 60.0, 0.001);
+    // Alone, the same tail is one peak.
+    assert_eq!(auto(&run(12.0, 0.05, |t| big.at(t))).peaks.len(), 1);
+}
+
+#[test]
+fn one_stray_reading_changes_nothing_and_is_named() {
+    let clean = run(8.0, 0.2, |t| bell(t, 4.0, 1000.0, 0.05));
+    for (i, v) in [(600, 1e308), (600, 5000.0), (600, -5000.0), (1206, 9000.0), (1206, -1000.0)] {
+        let mut sig = clean.clone();
+        sig.values[i] = v;
+        let f = auto(&sig);
+        assert_eq!(f.peaks.len(), 1, "{v} at {i}");
+        near(&f.peaks[0], area(1000.0, 0.05), 0.005);
+        assert!(f.notes.iter().any(|n| n.starts_with("One reading at")), "{v} at {i}: {:?}", f.notes);
+    }
+    assert!(auto(&clean).notes.is_empty());
+}
+
+/// Four points across at half height is little, but it is a peak.
+#[test]
+fn a_very_sharp_peak_is_not_a_stray_reading() {
+    for points in [0.6, 0.8, 1.2, 1.7] {
+        let sig = run(8.0, 0.2, |t| bell(t, 4.0, 1000.0, points / 300.0) + bell(t, 6.0, 500.0, 0.05));
+        let f = auto(&sig);
+        assert!(f.notes.iter().all(|n| !n.starts_with("One reading")), "{points}: {:?}", f.notes);
+        at(&f, 4.0);
+    }
 }

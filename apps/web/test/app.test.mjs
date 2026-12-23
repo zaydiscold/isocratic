@@ -213,7 +213,7 @@ check('one absurd point is named, and neither hides the peaks nor flattens the p
   lines[1501] = lines[1501].replace(/,.*/, ',1e300'); writeFileSync(file, lines.join('\n'));
   await open(page, file); await page.waitForSelector('#chart');
   assert.equal((await rows(page)).length, 2);
-  assert.match(await page.locator('.info').innerText(), /A single point at 7\.500 min reads 1e300.*bridged/s);
+  assert.match(await page.locator('.info').innerText(), /One reading at 7\.500 min is 1e300.*line between its neighbours/s);
   // The taller peak fills the chart: far up in its column there is ink.
   const ink = () => page.locator('#chart').evaluate((c) => { const d = c.getContext('2d').getImageData(Math.round(c.width * 0.3), Math.round(c.height * 0.2), Math.round(c.width * 0.25), 3).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 60 && d[i - 1] < 200) n++; return n; });
   assert.ok(await ink() > 0, 'the peak reaches up');
