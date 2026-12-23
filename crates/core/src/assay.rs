@@ -42,6 +42,11 @@ pub struct Prep {
     pub recovery_percent: Option<f64>,
 }
 
+/// A number as a spreadsheet formula takes it, with every digit it has.
+pub fn exact(v: f64) -> String {
+    if v == 0.0 || (1e-9..1e15).contains(&v.abs()) { v.to_string() } else { format!("{v:e}") }
+}
+
 /// A number with up to six digits that say something.
 pub fn digits(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
@@ -97,6 +102,25 @@ impl Prep {
         let steps: String = self.dilutions().map(|[a, b]| format!(" × {}/{}", digits(a), digits(b))).collect();
         let pure = if self.purity_percent.is_some() { format!(" × {}%", digits(purity)) } else { String::new() };
         Some((c, format!("{}{pure} / {}{steps} = {}", digits(weight), digits(flask), digits(c))))
+    }
+
+    /// What the amount in the injected solution is multiplied by to give the content, written out for
+    /// a spreadsheet: "250*50/5*305.8/612.4".
+    pub fn factor(&self) -> String {
+        let mut f = String::from("1");
+        if let Some(v) = self.flask() {
+            f = exact(v);
+        }
+        for [taken, to] in self.dilutions() {
+            f += &format!("*{}/{}", exact(to), exact(taken));
+        }
+        if let Some(w) = self.weight {
+            f += &format!("*{}/{}", exact(self.unit_weight.unwrap_or(1.0)), exact(w));
+        }
+        if let Some(r) = self.recovery_percent {
+            f += &format!("/{}*100", exact(r));
+        }
+        f
     }
 
     /// Back from the solution that was injected to what was weighed or dissolved.

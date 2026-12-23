@@ -13,6 +13,7 @@ pub mod related;
 pub mod spectra;
 pub mod steady;
 mod sums;
+mod xlsx;
 pub mod together;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

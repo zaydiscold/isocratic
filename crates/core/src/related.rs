@@ -173,5 +173,5 @@ pub fn table(r: &Related, compounds: &[Compound], s: &Sample) -> Value {
     if r.against != Against::Reference && top.warnings.iter().any(|w| w.starts_with("Flat top")) {
         notes.push("The main peak is cut off at the detector's limit, so every percentage is too high".into());
     }
-    json!({ "problem": null, "peaks": rows, "total": total, "total_rounded": rounded, "total_limit": r.limit_total_percent, "total_pass": total_pass, "threshold_signal_to_noise": at_threshold, "pass": good, "notes": notes })
+    json!({ "problem": null, "compared_with": full, "stands_for_percent": stands_for, "peaks": rows, "total": total, "total_rounded": rounded, "total_limit": r.limit_total_percent, "total_pass": total_pass, "threshold_signal_to_noise": at_threshold, "pass": good, "notes": notes })
 }

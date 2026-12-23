@@ -1,3 +1,4 @@
+mod export;
 mod mcp;
 mod session;
 
@@ -15,6 +16,10 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
   isocratic save <project.json> <new.isocratic>
                                     The same, kept as one sealed file that opens in the app
+  isocratic export <file or project> <new file>
+                                    For other programs. The ending says what it becomes: .xlsx with
+                                    live formulas, .csv with one row per run and compound, or .cdf
+                                    for chromatography software, one file per run
   isocratic verify <project>        Check the audit trail and the file fingerprints
   isocratic demo                    Process the built-in demo sequence
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
@@ -23,7 +28,7 @@ const HELP: &str = "isocratic: review and process chromatography data
 A file is AIA/ANDI .cdf, Agilent .ch, .dx or a .D folder, or text from LabSolutions, Chromeleon,
 Empower or a spreadsheet.
 
-Options for peaks and compare. Whatever you leave out is measured from the run itself:
+Options for peaks, compare and the export of a single run. Whatever you leave out is measured from the run itself:
   --signal <n or name>   Which detector signal, from 0
   --from <min>  --to <min>          Ignore peaks outside this time
   --width <min>          Width at half height of the narrowest peak
@@ -34,7 +39,7 @@ Options for peaks and compare. Whatever you leave out is measured from the run i
   --void <min>           Void time, for retention factors
 
 A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
-with --time-unit seconds, which also works for read and trace.
+with --time-unit seconds, which also works for read, trace and export.
 
 Add --json for machine-readable output. Exit codes: 0 fine, 1 failed, 2 wrong usage.";
 
@@ -59,18 +64,35 @@ const ABOUT_PROJECT: &str = "
 File names start from the folder this file is in. A run without a role is a sample.
 
 Also possible, all optional:
-  method.calibration   curve: linear, linear_zero or quadratic. weight: none, 1/x or 1/x2.
+  method.calibration   curve: linear, linear_zero, quadratic or one_point (a single standard, for
+                       samples from 80 to 120% of it). weight: none, 1/x or 1/x2.
                        height: true for heights in place of areas. internal: the name of the
-                       compound that serves as internal standard
+                       compound that serves as internal standard. Give what was added as an
+                       amount of it in every run, or in none when it is always the same.
+                       bracketing: each uses the standards before and after a sample, which takes
+                       out drift. overall wants standards on both sides and pools them all
   method.integration   peak_width_min, widening, slope, min_height, from_min, to_min,
                        overlap: auto, drop or fit. Measured from the standards when left out
   method.fixed_windows true keeps the time windows in place in a run that came early or late
   method.void_min      Void time, for retention factors
   method.limits        min_resolution, min_tailing, max_tailing, min_plates,
-                       min_signal_to_noise, min_r2, max_error_percent, max_rsd_percent
+                       min_signal_to_noise, min_r2, max_error_percent (standards and checks, 15
+                       unless you say so), max_rsd_percent, max_drift_percent,
+                       internal_range_percent: [50, 150], max_blank_percent
+  method.related       Impurities as percentages. main: the compound to compare with. against:
+                       total, main or reference. reference: { sample, percent } for a diluted
+                       solution. threshold_percent, limit_percent, limit_total_percent,
+                       ignore_before_min, round_first. A compound may have relative_response and
+                       limit_percent of its own
+  method.uniformity    { compound }: content uniformity over 10 or 30 runs, each with a prep that
+                       has a label_claim and no weight
   a run                amounts: { compound: amount } where a standard holds different amounts
                        signal: number or name of the detector signal
                        time_unit: minutes or seconds, for text that does not say
+                       dilution: times a sample was diluted. Taken from the file when it says so
+                       prep: how the solution was made. weight, purity_percent, volumes: [50, [5,
+                       50]] for 50 mL and then 5 to 50, unit_weight, label_claim, recovery_percent.
+                       In a standard it gives the amount, in a sample the content
                        skip: compounds to leave out of the curve
                        edits: { kind: set, start_min, end_min }, { kind: split, at_min }
                        or { kind: remove, start_min, end_min }
@@ -101,10 +123,10 @@ fn main() {
     }
     let mut s = Session::default();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare"].contains(w)) {
+    if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare", "export"].contains(w)) {
         s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
     }
-    if !flags.is_empty() && !matches!(words.first(), Some(&("peaks" | "compare"))) && !(words.first() == Some(&"trace") && flags.keys().all(|k| k == "signal")) {
+    if !flags.is_empty() && !matches!(words.first(), Some(&("peaks" | "compare" | "export"))) && !(words.first() == Some(&"trace") && flags.keys().all(|k| k == "signal")) {
         usage(&format!("--{} does nothing here", flags.keys().next().map_or(String::new(), |k| k.replace('_', "-"))));
     }
     let flags = Value::Object(flags);
@@ -117,6 +139,7 @@ fn main() {
         },
         ["process", f] => s.process_file(f),
         ["save", f, to] => Session::project(f).and_then(|p| s.save(&p, folder_of(f), to, "command line")),
+        ["export", f, to] => export::file(&mut s, f, to, &flags),
         ["compare", f] => s.compare(f, &flags),
         ["verify", f] => s.verify_file(f),
         ["demo"] => s.demo(),
