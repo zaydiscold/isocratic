@@ -1,5 +1,5 @@
 //! One entry point for the app, the command line and agents.
-use crate::{calibrate::*, demo, identify::*, integrate::*, io, model::*};
+use crate::{assay::{Bracketing, Prep, Uniformity}, calibrate::*, demo, identify::*, integrate::*, io, model::*, related::Related, sums::{self, work_out, Row}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,11 +24,17 @@ pub struct Method {
     pub calibration: Calibration,
     pub void_min: Option<f64>,
     pub limits: Limits,
+    /// Every other peak as a percentage of the main one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related: Option<Related>,
+    /// Content uniformity, when the runs are single tablets or vials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uniformity: Option<Uniformity>,
 }
 
 impl Default for Method {
     fn default() -> Self {
-        Method { integration: Settings::default(), compounds: vec![], fixed_windows: false, calibration: Calibration::default(), void_min: None, limits: Limits::default() }
+        Method { integration: Settings::default(), compounds: vec![], fixed_windows: false, calibration: Calibration::default(), void_min: None, limits: Limits::default(), related: None, uniformity: None }
     }
 }
 
@@ -39,6 +45,12 @@ pub struct Compound {
     pub retention_min: f64,
     #[serde(default = "window")]
     pub window_min: f64,
+    /// Response per amount against that of the main compound, for related substances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_response: Option<f64>,
+    /// Largest percentage allowed for this impurity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_percent: Option<f64>,
 }
 fn window() -> f64 {
     0.15
@@ -54,6 +66,8 @@ pub struct Calibration {
     pub unit: String,
     /// The compound added to every run in a known amount. Responses are then ratios to its own.
     pub internal: Option<String>,
+    /// Whether samples count against the standards around them or against all.
+    pub bracketing: Bracketing,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,16 +83,22 @@ pub struct Limits {
     pub max_error_percent: Option<f64>,
     /// Largest allowed spread between repeats, in percent of their mean.
     pub max_rsd_percent: Option<f64>,
+    /// Largest allowed drift of the standards from the first set to the last, in percent.
+    pub max_drift_percent: Option<f64>,
+    /// Where the internal standard of a sample may lie, in percent of what it is in the standards.
+    pub internal_range_percent: Option<[f64; 2]>,
+    /// Largest part of a sample that a blank may hold before the sample is marked, in percent.
+    pub max_blank_percent: Option<f64>,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         // Tailing: USP <621> and Ph. Eur. 2.2.46 allow a symmetry factor of 0.8 to 1.8.
-        Limits { min_resolution: Some(1.5), min_tailing: Some(0.8), max_tailing: Some(1.8), min_plates: Some(2000.0), min_signal_to_noise: Some(10.0), min_r2: Some(0.995), max_error_percent: Some(15.0), max_rsd_percent: None }
+        Limits { min_resolution: Some(1.5), min_tailing: Some(0.8), max_tailing: Some(1.8), min_plates: Some(2000.0), min_signal_to_noise: Some(10.0), min_r2: Some(0.995), max_error_percent: Some(15.0), max_rsd_percent: None, max_drift_percent: None, internal_range_percent: Some([50.0, 150.0]), max_blank_percent: Some(1.0) }
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Item {
     pub id: u32,
     /// Number, from 0, or name.
@@ -98,6 +118,9 @@ pub struct Item {
     /// Times the sample was diluted. Its amounts are multiplied by it.
     #[serde(default)]
     pub dilution: Option<f64>,
+    /// How the solution was made, for a content in what was weighed or a percentage of the label.
+    #[serde(default)]
+    pub prep: Option<Prep>,
     #[serde(default)]
     pub edits: Vec<Edit>,
     /// Compounds left out of the calibration for this run.
@@ -106,7 +129,7 @@ pub struct Item {
 }
 
 /// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
-const RUN_FIELDS: [&str; 18] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
+const RUN_FIELDS: [&str; 19] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +137,9 @@ pub struct Batch {
     #[serde(default)]
     pub method: Method,
     pub runs: Vec<Item>,
+    /// The project was written by a program, now or earlier, so what does not fit is noted and not refused.
+    #[serde(default)]
+    pub saved: bool,
 }
 
 /// What to do instead, for files that are not text and that no reader here understands.
@@ -345,13 +371,8 @@ impl Engine {
                 r @ ("unknown" | "standard" | "check" | "blank") => r,
                 r => return Err(format!("{}: there is no role \"{r}\". Use standard, check, blank or unknown", run.file)),
             };
-            if item.amount.iter().chain(item.amounts.values()).any(|a| !(*a >= 0.0)) {
-                return Err(format!("{}: an amount cannot be below zero", run.file));
-            }
-            if item.dilution.is_some_and(|d| !(d > 0.0)) {
-                return Err(format!("{}: the dilution must be above zero", run.file));
-            }
-            rows.push(Row { item, run, role, signal: Self::signal(run, &item.signal)?, peaks: vec![], matches: Matches::default(), notes: vec![] });
+            let notes = sums::sensible(m, item, run, role, batch.saved)?;
+            rows.push(Row { item, run, role, signal: Self::signal(run, &item.signal)?, peaks: vec![], matches: Matches::default(), notes, done: vec![] });
         }
         // Every run in a sequence is treated alike, so a width that is not set is measured once: the
         // middle one of the standards, or of all runs when there are none.
@@ -382,197 +403,16 @@ impl Engine {
         for r in &mut rows {
             let sig = &r.run.signals[r.signal];
             let last = &memory[&(r.item.id, r.signal)];
-            let Found { peaks, notes, .. } = complete(sig, &set, last.1.clone(), &r.item.edits, m.void_min);
+            let Found { peaks, notes, done, .. } = complete(sig, &set, last.1.clone(), &r.item.edits, m.void_min);
             r.matches = identify(&m.compounds, &peaks, m.fixed_windows);
-            (r.peaks, r.notes) = (peaks, notes);
+            (r.peaks, r.done) = (peaks, done);
+            r.notes.extend(notes);
             r.notes.extend(r.matches.moved(&m.compounds));
         }
 
-        let internal = m.calibration.internal.as_ref().and_then(|n| m.compounds.iter().position(|c| c.name == *n));
-        let plain = |r: &Row, c: usize| r.matches.peaks[c].map(|k| if m.calibration.height { r.peaks[k].height } else { r.peaks[k].area });
-        let given = |r: &Row, c: usize| r.item.amounts.get(&m.compounds[c].name).copied().or(r.item.amount);
-        let response = |r: &Row, c: usize| match internal {
-            Some(i) if i != c => {
-                let beside = plain(r, i).filter(|v| *v > 0.0)?;
-                Some(plain(r, c)? / beside * r.item.amounts.get(&m.compounds[i].name).copied().unwrap_or(1.0))
-            }
-            _ => plain(r, c),
-        };
-
-        let mut fits: Vec<Option<Fit>> = vec![];
-        let mut curves = vec![];
-        for (c, q) in m.compounds.iter().enumerate() {
-            if internal == Some(c) {
-                curves.push(json!({ "compound": q.name, "fit": null, "problem": null, "internal": true, "points": [] }));
-                fits.push(None);
-                continue;
-            }
-            // (run, amount, response, left out by hand, left out because it is zero)
-            let points: Vec<(u32, f64, f64, bool, bool)> = rows.iter().filter(|r| r.role == "standard")
-                .filter_map(|r| given(r, c).zip(response(r, c)).map(|(x, y)| (r.item.id, x, y, r.item.skip.contains(&q.name), x == 0.0 && m.calibration.weight != Weight::None)))
-                .collect();
-            let used: Vec<(f64, f64)> = points.iter().filter(|p| !p.3 && !p.4).map(|p| (p.1, p.2)).collect();
-            let result = fit(&used, m.calibration.curve, m.calibration.weight);
-            let f = result.as_ref().ok();
-            let rows: Vec<Value> = points
-                .iter()
-                .map(|&(id, x, y, skip, zero)| {
-                    let back = f.and_then(|f| f.amount(y));
-                    json!({ "run": id, "amount": x, "response": y, "skipped": skip, "zero": zero, "back": back, "error_percent": back.filter(|_| x > 0.0).map(|b| (b / x - 1.0) * 100.0) })
-                })
-                .collect();
-            let mut notes = vec![];
-            if points.iter().any(|p| p.4) {
-                notes.push("The standard with amount 0 is not on this curve, because weighting divides by the amount");
-            }
-            if f.is_some_and(Fit::turns) {
-                notes.push("This curve turns down again within the range of the standards. A straight line or fewer standards will serve better");
-            }
-            curves.push(json!({ "compound": q.name, "fit": f, "problem": result.as_ref().err(), "notes": notes, "points": rows }));
-            fits.push(result.ok());
-        }
-        // How wide each compound is in the standards. A peak hidden under it in a sample shows as extra width.
-        let usual: Vec<Option<f64>> = (0..m.compounds.len()).map(|c| {
-            let mut w: Vec<f64> = rows.iter().filter(|r| r.role == "standard").filter_map(|r| r.peaks[r.matches.peaks[c]?].width_half_min).collect();
-            w.sort_by(f64::total_cmp);
-            w.get(w.len() / 2).copied()
-        }).collect();
-
-        let mut runs = vec![];
-        let mut values: Vec<Vec<Option<f64>>> = vec![];
-        let (mut passed, mut failed) = (0, 0);
-        for r in &rows {
-            let (item, peaks) = (r.item, &r.peaks);
-            let mut amounts = vec![];
-            let mut checks = vec![];
-            // Something that cannot be measured has not passed.
-            let mut check = |compound: &str, what: &str, value: Option<f64>, limit: Option<f64>, least: bool| {
-                if let Some(l) = limit {
-                    let ok = value.is_some_and(|v| if least { v >= l } else { v.abs() <= l });
-                    if ok { passed += 1 } else { failed += 1 }
-                    checks.push(json!({ "compound": compound, "check": what, "value": value, "limit": l, "at_least": least, "pass": ok }));
-                }
-            };
-            let tested = matches!(r.role, "standard" | "check");
-            let mut row = vec![None; m.compounds.len()];
-            for (c, q) in m.compounds.iter().enumerate() {
-                let Some(k) = r.matches.peaks[c] else {
-                    amounts.push(json!({ "compound": q.name, "peak": null, "amount": null, "note": "not found", "flags": [], "manual": false }));
-                    // A compound that no standard contains is not expected in the checks either.
-                    if tested && given(r, c) != Some(0.0) && rows.iter().any(|r| r.role == "standard" && r.matches.peaks[c].is_some()) {
-                        check(&q.name, "Found", Some(0.0), Some(1.0), true);
-                    }
-                    continue;
-                };
-                let p = &peaks[k];
-                let y = response(r, c);
-                let f = fits[c].as_ref();
-                let on_curve = f.zip(y).and_then(|(f, y)| f.amount(y));
-                let value = on_curve.map(|v| if r.role == "standard" { v } else { v * item.dilution.unwrap_or(1.0) });
-                let note = if internal == Some(c) {
-                    Some("internal standard")
-                } else if y.is_none() {
-                    Some("internal standard not found")
-                } else {
-                    f.zip(y).and_then(|(f, y)| match on_curve {
-                        None if y > f.response(f.low) => Some("above highest standard"),
-                        None => Some("does not fit the curve"),
-                        Some(v) if f.lod.is_some_and(|l| v < l) => Some("below detection limit"),
-                        Some(v) if v < f.low * 0.999 && r.role != "standard" => Some("below lowest standard"),
-                        Some(v) if v > f.high * 1.001 && r.role != "standard" => Some("above highest standard"),
-                        Some(_) => None,
-                    })
-                };
-                let error = value.zip(given(r, c).filter(|a| *a > 0.0)).map(|(v, n)| (v / n - 1.0) * 100.0);
-                let mut flags = p.warnings.clone();
-                if let Some(o) = rival(c, &m.compounds, peaks, &r.matches) {
-                    flags.push(format!("A peak {:.0} times as large lies in the same time window, at {:.3} min. Check that this is the right one", o.area / p.area, o.retention_min));
-                }
-                if let Some((w, u)) = p.width_half_min.zip(usual[c]).filter(|(w, u)| r.role != "standard" && *w > 1.3 * u) {
-                    flags.push(format!("{:.0}% wider than in the standards. Another peak may be hidden under it", (w / u - 1.0) * 100.0));
-                }
-                amounts.push(json!({ "compound": q.name, "peak": k, "amount": value, "note": note, "error_percent": error, "flags": flags, "manual": p.manual }));
-                row[c] = value.or(y);
-                if tested {
-                    let l = &m.limits;
-                    // Resolution counts towards the nearer neighbour, on whichever side it is.
-                    let sides = [(k > 0).then(|| p.resolution), peaks.get(k + 1).map(|q| q.resolution)];
-                    if sides.iter().any(Option::is_some) {
-                        let worst = sides.into_iter().flatten().collect::<Option<Vec<f64>>>().map(|v| v.into_iter().fold(f64::MAX, f64::min));
-                        check(&q.name, "Resolution", worst, l.min_resolution, true);
-                    }
-                    let fronts = p.tailing.is_some_and(|t| t < 1.0);
-                    check(&q.name, "Tailing", p.tailing, if fronts { l.min_tailing } else { l.max_tailing }, fronts);
-                    check(&q.name, "Plates", p.plates, l.min_plates, true);
-                    // A computed trace has no noise to speak of, and then there is nothing to test.
-                    if p.signal_to_noise.is_some() || p.noise_widths.is_none() {
-                        check(&q.name, "Signal to noise", p.signal_to_noise, l.min_signal_to_noise, true);
-                    }
-                    if !item.skip.contains(&q.name) && error.is_some() {
-                        check(&q.name, "Error %", error, l.max_error_percent, false);
-                    }
-                }
-            }
-            values.push(row);
-            runs.push(json!({ "id": item.id, "file": r.run.file, "sample": r.name(), "role": r.role, "sha256": r.run.sha256, "noise": noise(&r.run.signals[r.signal].values), "notes": r.notes, "peaks": peaks, "amounts": amounts, "checks": checks }));
-        }
-        for (c, f) in fits.iter().enumerate() {
-            if let (Some(f), Some(l)) = (f, m.limits.min_r2) {
-                let ok = f.r2 >= l;
-                if ok { passed += 1 } else { failed += 1 }
-                curves[c]["pass"] = json!(ok);
-            }
-        }
-
-        // Injections of the same thing: samples by name, standards and checks by what they hold.
-        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.role != "blank") {
-            let what = if r.role == "unknown" { r.name().trim().to_lowercase() } else { format!("{:?} {:?}", r.item.amount, r.item.amounts) };
-            groups.entry(format!("{} {what}", r.role)).or_default().push(i);
-        }
-        let mut repeats = vec![];
-        for list in groups.values().filter(|g| g.len() > 1) {
-            for (c, q) in m.compounds.iter().enumerate() {
-                let v: Vec<f64> = list.iter().filter_map(|&i| values[i][c]).collect();
-                let mean = v.iter().sum::<f64>() / v.len() as f64;
-                if v.len() < 2 || !(mean > 0.0) {
-                    continue;
-                }
-                let rsd = 100.0 * (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (v.len() - 1) as f64).sqrt() / mean;
-                let ok = m.limits.max_rsd_percent.map(|l| rsd <= l);
-                match ok { Some(true) => passed += 1, Some(false) => failed += 1, None => {} }
-                repeats.push(json!({ "compound": q.name, "runs": list.iter().map(|&i| rows[i].item.id).collect::<Vec<_>>(), "count": v.len(), "mean": mean, "rsd_percent": rsd, "of": if fits[c].is_some() { "amount" } else { "response" }, "pass": ok }));
-            }
-        }
-
-        // Responses at two wavelengths cannot share a calibration curve.
-        let trace = |r: &Row| r.run.signals[r.signal].name.clone();
-        let mut problems = vec![];
-        if let Some(first) = rows.iter().find(|r| r.role == "standard" && r.matches.peaks.iter().any(Option::is_some)).map(trace) {
-            for r in rows.iter().filter(|r| r.role != "blank" && trace(r) != first) {
-                failed += 1;
-                problems.push(json!({ "run": r.item.id, "problem": format!("measured on {}, while the first standard was measured on {first}", trace(r)) }));
-            }
-        }
-        Ok(json!({ "engine": crate::VERSION, "runs": runs, "curves": curves, "repeats": repeats, "problems": problems, "passed": passed, "failed": failed, "peak_width_min": set.peak_width_min, "widening": set.widening }))
-    }
-}
-
-/// One run on its way through a sequence.
-struct Row<'a> {
-    item: &'a Item,
-    run: &'a Run,
-    role: &'a str,
-    signal: usize,
-    peaks: Vec<Peak>,
-    /// Which peak each compound is.
-    matches: Matches,
-    notes: Vec<String>,
-}
-
-impl Row<'_> {
-    fn name(&self) -> &str {
-        self.item.sample.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&self.run.sample)
+        let mut out = work_out(m, &rows)?;
+        (out["peak_width_min"], out["widening"]) = (json!(set.peak_width_min), json!(set.widening));
+        Ok(out)
     }
 }
 
@@ -627,6 +467,23 @@ fn sensible(m: &Method) -> Result<(), String> {
         }
         if m.compounds[..k].iter().any(|o| o.name == c.name) {
             return Err(format!("Two compounds are called {}", c.name));
+        }
+    }
+    if let Some(c) = m.compounds.iter().find(|c| c.relative_response.is_some_and(|r| !(r > 0.0)) || c.limit_percent.is_some_and(|l| !(l >= 0.0))) {
+        return Err(format!("{}: a relative response must be above zero and a limit cannot be below it", c.name));
+    }
+    if m.limits.internal_range_percent.is_some_and(|[a, b]| !(a <= b)) {
+        return Err("The range of the internal standard ends before it starts".into());
+    }
+    if let Some(r) = &m.related {
+        r.sound(&m.compounds)?;
+    }
+    if let Some(u) = &m.uniformity {
+        if !m.compounds.iter().any(|c| c.name == u.compound) {
+            return Err(format!("Content uniformity: {} is not in the list of compounds", u.compound));
+        }
+        if !(u.target_percent > 0.0) {
+            return Err("Content uniformity: the target must be above zero".into());
         }
     }
     match &m.calibration.internal {

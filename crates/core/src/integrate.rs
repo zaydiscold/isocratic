@@ -37,7 +37,7 @@ pub enum Overlap {
 
 /// A change made by hand. The raw trace never changes; edits replay on top of it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
     /// One peak between two times, on a straight baseline. Replaces any peak whose apex is inside.
     Set { start_min: f64, end_min: f64 },
@@ -100,6 +100,18 @@ pub struct Peak {
     pub outline: Option<Vec<[f64; 2]>>,
 }
 
+/// What one change by hand came to.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Done {
+    /// False when nothing was there to change.
+    pub changed: bool,
+    /// The same in plain words.
+    pub text: String,
+    /// Area of the peaks it touched, before and after.
+    pub area_before: f64,
+    pub area_after: f64,
+}
+
 /// What the detector saw before any change by hand.
 #[derive(Clone, Debug, Default)]
 pub struct Found {
@@ -109,6 +121,8 @@ pub struct Found {
     pub unquiet: Vec<(f64, f64)>,
     /// What to know about the run as a whole, in plain words.
     pub notes: Vec<String>,
+    /// One line for every change by hand, in their order.
+    pub done: Vec<Done>,
     /// The peak width that was used, measured or set.
     pub peak_width_min: f64,
     /// How much wider peaks get with every minute, 0 where they do not.
@@ -215,12 +229,30 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
 /// The quick part: hand edits, then everything that depends on neighbours.
 pub fn complete(sig: &Signal, set: &Settings, mut found: Found, edits: &[Edit], void_min: Option<f64>) -> Found {
     let w = Widths { narrowest: found.peak_width_min, widening: found.widening };
-    for e in edits {
-        apply(sig, w, &mut found.peaks, e);
+    let own = if edits.is_empty() { vec![] } else { found.peaks.clone() };
+    for (i, e) in edits.iter().enumerate() {
+        let done = apply(sig, w, &mut found.peaks, &own, e);
+        if !done.changed {
+            found.notes.push(format!("Hand edit {} did nothing. {}", i + 1, done.text));
+        }
+        found.done.push(done);
     }
     found.peaks.sort_by(|a, b| a.retention_min.total_cmp(&b.retention_min));
     let unquiet = std::mem::take(&mut found.unquiet);
     finish(sig, set, w, &mut found.peaks, unquiet, void_min);
+    let below = found.peaks.iter().filter(|p| p.area < 0.0).count();
+    if below > 0 {
+        found.notes.push(format!("{} with a negative area. {} left out of every percentage and total", if below == 1 { "One peak".into() } else { format!("{below} peaks") }, if below == 1 { "It is" } else { "They are" }));
+    }
+    // A failed injection still shows bumps where the baseline wanders.
+    let mut clear: Vec<f64> = found.peaks.iter().filter_map(|p| p.signal_to_noise).collect();
+    if found.peaks.len() >= 20 && clear.len() >= 10 {
+        clear.sort_by(f64::total_cmp);
+        let half = clear[clear.len() / 2];
+        if half < 10.0 {
+            found.notes.push(format!("{} peaks, and half of those that can be compared with noise stand less than {} times above it. A wandering baseline or a failed injection looks like this", found.peaks.len(), short(half)));
+        }
+    }
     found
 }
 
@@ -228,40 +260,72 @@ fn index(sig: &Signal, t: f64) -> usize {
     (((t - sig.start_min) / sig.step_min).round().max(0.0) as usize).min(sig.values.len().saturating_sub(1))
 }
 
-fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, e: &Edit) {
+/// How far up a peak the end of a hand baseline may stand before it cuts the peak, as part of its height.
+const HIGH_END: f64 = 0.05;
+
+/// Carries out one change by hand and says what came of it. `own` are the peaks as they were found.
+fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit) -> Done {
     let inside = |p: &Peak, a: f64, b: f64| p.retention_min >= a.min(b) && p.retention_min <= a.max(b);
     let half = |t: f64| half_window(sig, w.at(t));
+    let nothing = |text: String| Done { text, ..Done::default() };
+    let count = |n: usize| if n == 1 { "one peak".to_string() } else { format!("{n} peaks") };
+    let sum = |list: &[Peak]| list.iter().map(|p| p.area).sum::<f64>();
     match *e {
-        Edit::Remove { start_min, end_min } => peaks.retain(|p| !inside(p, start_min, end_min)),
-        Edit::Set { start_min, end_min } => {
-            let (a, b) = (index(sig, start_min.min(end_min)), index(sig, start_min.max(end_min)));
-            if b < a + 3 {
-                return;
+        Edit::Remove { start_min, end_min } => {
+            let gone: Vec<Peak> = peaks.iter().filter(|p| inside(p, start_min, end_min)).cloned().collect();
+            if gone.is_empty() {
+                return nothing(format!("Remove: no peak has its top between {start_min:.3} and {end_min:.3} min"));
             }
             peaks.retain(|p| !inside(p, start_min, end_min));
-            let (s, _) = smooth(&sig.values, half(start_min.min(end_min)));
+            Done { changed: true, text: format!("Removed {} between {start_min:.3} and {end_min:.3} min", count(gone.len())), area_before: sum(&gone), area_after: 0.0 }
+        }
+        Edit::Set { start_min, end_min } => {
+            let (from, to) = (start_min.min(end_min), start_min.max(end_min));
+            let (a, b) = (index(sig, from), index(sig, to));
+            if b < a + 3 {
+                return nothing(format!("Draw baseline: too few points between {from:.3} and {to:.3} min. The run goes from {:.3} to {:.3} min", sig.start_min, sig.time(sig.values.len().saturating_sub(1))));
+            }
+            let gone: Vec<Peak> = peaks.iter().filter(|p| inside(p, from, to)).cloned().collect();
+            peaks.retain(|p| !inside(p, from, to));
+            let (s, _) = smooth(&sig.values, half(from));
             let (ya, yb) = (s[a], s[b]);
             let line = |i: usize| ya + (yb - ya) * (i as f64 - a as f64) / (b - a) as f64;
             let mut p = measure(sig, &s, Span { start: a, apex: a, end: b }, &line, "MM".into());
             p.manual = true;
+            // An end that stands on the side of a peak cuts off whatever lies below the line.
+            let high = [(sig.time(a), ya), (sig.time(b), yb)].into_iter().filter_map(|(t, y)| {
+                let q = own.iter().filter(|q| t > q.start_min && t < q.end_min || (t == q.start_min || t == q.end_min) && inside(q, from, to)).max_by(|p, q| p.height.total_cmp(&q.height))?;
+                let up = (y - drawn(q, t)) / q.height;
+                (q.height > 0.0 && up > HIGH_END).then_some((up, t))
+            }).max_by(|p, q| p.0.total_cmp(&q.0));
+            let before = sum(&own.iter().filter(|q| inside(q, from, to)).cloned().collect::<Vec<_>>());
+            if let Some((up, t)) = high {
+                let less = if before > 0.0 && p.area < before { format!(", and leaves {:.0}% of the area found without it", 100.0 * (p.area / before).max(0.0)) } else { String::new() };
+                p.warnings.push(format!("This hand baseline cuts through a peak: at {t:.3} min it stands at {:.0}% of the height{less}", 100.0 * up));
+            }
+            let done = Done { changed: true, text: format!("Measured one peak from {from:.3} to {to:.3} min in place of {}", if gone.is_empty() { "none".into() } else { count(gone.len()) }), area_before: sum(&gone), area_after: p.area };
             peaks.push(p);
+            done
         }
         Edit::Split { at_min } => {
-            let Some(k) = peaks.iter().position(|p| at_min > p.start_min && at_min < p.end_min) else { return };
+            let Some(k) = peaks.iter().position(|p| at_min > p.start_min && at_min < p.end_min) else { return nothing(format!("Split: there is no peak at {at_min:.3} min")) };
             let p = peaks[k].clone();
             let (a, m, b) = (index(sig, p.start_min), index(sig, at_min), index(sig, p.end_min));
             if m < a + 2 || b < m + 2 {
-                return;
+                return nothing(format!("Split: {at_min:.3} min is at the very edge of the peak"));
             }
             let (s, _) = smooth(&sig.values, half(at_min));
             let line = |i: usize| drawn(&p, sig.time(i));
             peaks.remove(k);
+            let mut after = 0.0;
             for (x, y, kind) in [(a, m, "MV"), (m, b, "VM")] {
                 let mut q = measure(sig, &s, Span { start: x, apex: x, end: y }, &line, kind.into());
                 q.baseline_curve = p.baseline_curve.as_ref().map(|_| traced(sig, x, y, &line));
                 q.manual = true;
+                after += q.area;
                 peaks.push(q);
             }
+            Done { changed: true, text: format!("Cut the peak at {:.3} min in two at {at_min:.3} min", p.retention_min), area_before: p.area, area_after: after }
         }
     }
 }
@@ -448,7 +512,7 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
         // Ph. Eur. 2.2.46 asks for 20 widths and allows 5. Shorter ones serve crowded runs and are reported as such.
         let noise = p.width_half_min.and_then(|w| [20.0, 10.0, 5.0, 3.0, 2.0].iter().find_map(|m| quiet_noise(sig, &busy, p.retention_min, m * w, (15.0 + m / 2.0) * w).map(|(h, span)| (h, *m, span))));
         // A computed or heavily filtered trace has no noise worth dividing by.
-        p.signal_to_noise = noise.filter(|(h, ..)| *h > 1e-7 * p.height.abs()).map(|(h, ..)| 2.0 * p.height / h);
+        p.signal_to_noise = noise.filter(|(h, ..)| *h > 0.0 && *h > 1e-7 * p.height.abs()).map(|(h, ..)| 2.0 * p.height / h);
         p.noise_widths = noise.map(|(_, m, _)| m);
         p.noise_span = noise.map(|(.., span)| span);
         if p.width_half_min.is_some_and(|w| w / sig.step_min < 6.0) {
@@ -500,6 +564,9 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
 /// Peak-to-peak noise in the nearest quiet stretch, after removing its slope, and where that is.
 fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64, reach_min: f64) -> Option<(f64, [f64; 2])> {
     let n = sig.values.len();
+    if n < 60 {
+        return None;
+    }
     let len = ((len_min / sig.step_min) as usize).clamp(20, n / 3);
     let mut best: Option<(f64, usize)> = None;
     let step = (len / 4).max(1);
@@ -533,7 +600,8 @@ fn quiet_noise(sig: &Signal, spans: &[(f64, f64)], at: f64, len_min: f64, reach_
         lo = lo.min(r);
         hi = hi.max(r);
     }
-    (hi > lo).then(|| (hi - lo, [sig.time(from), sig.time(from + len - 1)]))
+    // A stretch that is flat to the last digit has no noise. That is something else than no stretch.
+    Some(((hi - lo).max(0.0), [sig.time(from), sig.time(from + len - 1)]))
 }
 
 /// The middle of the flat stretch at the top, when there is one. A round top stays near its highest
@@ -567,8 +635,31 @@ fn in_dip(sig: &Signal, p: &Peak, noise: f64) -> bool {
 }
 
 /// Noise as a standard deviation, from second differences so drift and peaks barely count.
+/// Zero means that there is none to measure, as in a computed trace.
 pub fn noise(y: &[f64]) -> f64 {
-    noise_of(y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).collect())
+    noise_in(y, None)
+}
+
+/// The same, from the calm parts only when those are known.
+///
+/// A fast detector that writes whole numbers repeats most of them: 659 659 659 660. More than half
+/// of the differences are then exactly zero although the trace does move. So neighbouring points are
+/// averaged first, a few more each time, until there is something to see.
+fn noise_in(y: &[f64], calm: Option<&[bool]>) -> f64 {
+    let bends = |y: &[f64], calm: Option<&[bool]>| {
+        let d = y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+        noise_of(match calm { Some(c) => pick(d, c, 3), None => d.collect() })
+    };
+    let fine = bends(y, calm);
+    if fine > 0.0 {
+        return fine;
+    }
+    [5, 15, 45].iter().map(|&k: &usize| {
+        let means: Vec<f64> = y.chunks_exact(k).map(|c| c.iter().sum::<f64>() / k as f64).collect();
+        let quiet: Option<Vec<bool>> = calm.map(|c| c.chunks_exact(k).map(|c| c.iter().all(|v| *v)).collect());
+        // An average over k points carries noise smaller by the root of k.
+        bends(&means, quiet.as_deref()) * (k as f64).sqrt()
+    }).find(|v| *v > 0.0).unwrap_or(0.0)
 }
 
 fn noise_of(mut d: Vec<f64>) -> f64 {
@@ -941,7 +1032,7 @@ struct Learned {
 fn learn(y: &[f64], s: &[f64], d: &[f64], half: usize, floor: f64) -> Learned {
     let n = y.len();
     let measure = |calm: &[bool], d: &[f64], s: &[f64], base: &[f64]| {
-        let sigma = noise_of(pick(y.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()), calm, 3)).max(floor);
+        let sigma = noise_in(y, Some(calm)).max(floor);
         // Real baselines also wander slowly, which fast noise alone does not show.
         let moves = pick(s.windows(2 * half + 1).map(|w| w[2 * half] - w[0]), calm, 2 * half + 1);
         // Too few of them say nothing, and then what was known before stands.
@@ -1505,7 +1596,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
             out.push(p);
         }
     }
-    Found { peaks: out, unquiet, notes, peak_width_min: width, widening: 0.0, sway, clear }
+    Found { peaks: out, unquiet, notes, done: vec![], peak_width_min: width, widening: 0.0, sway, clear }
 }
 
 /// A bent baseline as a row of points, close enough together to look and measure like a curve.

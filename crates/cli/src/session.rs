@@ -192,7 +192,9 @@ impl Session {
     }
 
     /// Opens every file a project names and checks each against its stored fingerprint.
+    /// A project written by hand that says nothing about a dilution gets the one its file states.
     fn gather(&mut self, p: &Value, home: &Path) -> Result<(Vec<Value>, Vec<String>), String> {
+        let by_hand = !has_trail(p);
         let mut demo: Option<Value> = None;
         let (mut runs, mut changed) = (vec![], vec![]);
         for r in p["runs"].as_array().ok_or("the project lists no runs")? {
@@ -220,13 +222,18 @@ impl Session {
             }
             let mut item = r.clone();
             item["id"] = opened["id"].clone();
+            let sample = matches!(r["role"].as_str(), None | Some("" | "unknown" | "sample"));
+            let made = r["prep"]["volumes"].as_array().is_some_and(|v| v.iter().any(Value::is_array));
+            if let Some(d) = opened["hints"]["dilution"].as_f64().filter(|d| *d > 0.0 && *d != 1.0 && by_hand && sample && !made && r["dilution"].is_null()) {
+                item["dilution"] = json!(d);
+            }
             runs.push(item);
         }
         Ok((runs, changed))
     }
 
     pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
-        if p["trail"].as_array().is_some_and(|t| !t.is_empty()) {
+        if has_trail(p) {
             if let Some(problem) = self.engine.call("verify", p.clone(), &[])?["problem"].as_str() {
                 return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and process it as a new project"));
             }
@@ -235,7 +242,16 @@ impl Session {
         if !changed.is_empty() {
             return Err(format!("these files changed since the project was saved: {}", changed.join(", ")));
         }
-        self.engine.call("process", json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs }), &[])
+        let mut out = self.engine.call("process", json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs, "saved": has_trail(p) }), &[])?;
+        for ((run, asked), said) in out["runs"].as_array_mut().into_iter().flatten().zip(&runs).zip(p["runs"].as_array().into_iter().flatten()) {
+            if said["dilution"].is_null() && !asked["dilution"].is_null() {
+                if let Some(n) = run["notes"].as_array_mut() {
+                    n.push(json!(format!("Diluted {} times, as the file says. Set \"dilution\" to change that", asked["dilution"])));
+                }
+                run["dilution"] = asked["dilution"].clone();
+            }
+        }
+        Ok(out)
     }
 
     /// Writes a project that opens in the app with every file inside it and its own audit trail, for
@@ -253,8 +269,13 @@ impl Session {
             Ok(())
         };
         let mut runs = vec![];
-        for r in p["runs"].as_array().into_iter().flatten() {
+        for (r, done) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()) {
             let mut r = r.clone();
+            // What the file said and the sums used has to be in the project too.
+            if !done["dilution"].is_null() {
+                r["dilution"] = done["dilution"].clone();
+                add(self, "Set dilution", format!("{}: {} times, as the file says", done["file"].as_str().unwrap_or(""), done["dilution"]), Value::Null)?;
+            }
             if r["data"].is_null() && r["demo"].is_null() {
                 let file = home.join(r["path"].as_str().or(r["file"].as_str()).unwrap_or_default());
                 let (traces, report) = Self::parts(&file)?;
@@ -318,6 +339,11 @@ impl Session {
         let r = self.raw(file)?;
         self.engine.call("compare", json!({ "run": r["id"], "integration": settings(o) }), &[])
     }
+}
+
+/// Whether a program wrote this project. One written by hand has no trail yet.
+fn has_trail(p: &Value) -> bool {
+    p["trail"].as_array().is_some_and(|t| !t.is_empty())
 }
 
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
