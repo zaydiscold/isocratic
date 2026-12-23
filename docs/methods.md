@@ -85,8 +85,8 @@ A project that fails is still opened, with a warning, and the problem goes into 
 |---|---|---|
 | AIA/ANDI `.cdf` (ASTM E1947) [6] | Trace, sample details, stored peak table | netCDF classic and 64-bit offset. Times in seconds or minutes, as the file states |
 | Agilent `.ch` | One detector signal per file, layouts 30, 81, 130, 179 and 181 | ChemStation, OpenLab and MassHunter GC. Signals of one injection join into one run |
-| Agilent ChemStation `.D` | Every `.ch` inside, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra (`.uv`) are not read |
-| Agilent OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace inside | A note names spectra, mass spectra and instrument traces that are not read |
+| Agilent ChemStation `.D` | Every `.ch` inside and the spectra in `.uv`, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra: see [spectra.md](spectra.md) |
+| Agilent OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace inside, and the spectra | See [spectra.md](spectra.md). A note names mass spectra and instrument traces that are not read |
 | Shimadzu LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample details | Spectra are named in a note |
 | Chromeleon 7 `.cmbx` | Every signal of the injection you choose | The unit of a signal is not read |
 | UNICORN 6 and 7 result `.zip` and text | Every curve, fractions, injection, UNICORN's own peaks | Counted in ml from the injection |

@@ -100,11 +100,11 @@ check('the runs of a Chromeleon archive are chosen, saved once and come back', '
 
 check('a run folder brings its traces, and what else lies in it is named', '', async (page) => {
   const ch = file('chemstation/DAD1A.ch'), csv = file('chemstation/REPORT01.CSV');
-  await drop(page, { 'day/ba_1.D/DAD1A.ch': ch, 'day/ba_1.D/REPORT01.CSV': csv, 'day/ba_1.D/DAD1.UV': csv, 'day/ba_1.D/RUN.LOG': csv, 'day/notes.pdf': csv });
+  await drop(page, { 'day/ba_1.D/DAD1A.ch': ch, 'day/ba_1.D/REPORT01.CSV': csv, 'day/ba_1.D/MSD1.MS': csv, 'day/ba_1.D/RUN.LOG': csv, 'day/notes.pdf': csv });
   await page.waitForSelector('#chart');
   assert.equal(await page.locator('.run').count(), 1);
   assert.equal(await page.locator('.choice').count(), 0);
-  assert.match(await page.locator('.info').innerText(), /also holds diode-array spectra, which are not shown/);
+  assert.match(await page.locator('.info').innerText(), /also holds mass spectra, which are not shown/);
 });
 
 check('a folder is opened by the picker, and a peak table on its own is refused with a way out', '', async (page) => {
@@ -148,5 +148,5 @@ check('an OpenLab result folder opens the runs inside', '', async (page) => {
   await page.waitForSelector('#chart');
   assert.equal(await page.locator('.choice').count(), 0);
   const said = await page.locator('.info').innerText();
-  assert.match(said, /Agilent OpenLab/); assert.match(said, /diode-array spectra, which are not shown/);
+  assert.match(said, /Agilent OpenLab/); assert.match(said, /spectra in this file could not be read/);
 });

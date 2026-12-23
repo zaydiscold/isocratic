@@ -1,4 +1,5 @@
 //! File readers. Every reader checks bounds and reports what is wrong with a file.
+pub mod agilent_uv;
 pub mod chemstation;
 pub mod chemstation_report;
 pub mod chromeleon;
@@ -12,7 +13,7 @@ pub mod table;
 pub mod unicorn;
 pub mod xml;
 pub mod zip;
-use crate::model::{Hints, Mark, Signal};
+use crate::model::{Hints, Mark, Signal, Spectra};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReadError {
@@ -41,6 +42,7 @@ pub struct Read {
     pub operator: String,
     pub method: String,
     pub signals: Vec<Signal>,
+    pub spectra: Option<Spectra>,
     pub marks: Vec<Mark>,
     pub notes: Vec<String>,
     pub hints: Hints,

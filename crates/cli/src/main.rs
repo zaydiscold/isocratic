@@ -7,6 +7,7 @@ mod export;
 mod mcp;
 mod schema;
 mod session;
+mod spectra;
 mod table;
 mod tools;
 
@@ -20,6 +21,9 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic read <file>             What a file holds
   isocratic peaks <file> [options]  Find and measure peaks
   isocratic trace <file>            The trace as CSV
+  isocratic spectra <file>          Whether each peak keeps one spectrum across its width
+        [--at min] [--nm nm] [--width nm] [--blank file]
+                                    The spectrum at a time, the peaks at a wavelength
   isocratic compare <file>          Our peaks beside the instrument software's, for every signal
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
@@ -38,7 +42,7 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
   isocratic help project            A project.json to start from
 
-A file is AIA/ANDI .cdf, Agilent .ch, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
+A file is AIA/ANDI .cdf, Agilent .ch, .uv, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
 Shimadzu .lcd or .gcd, Chromeleon .cmbx, a UNICORN result .zip, or text from LabSolutions,
 Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
 
@@ -124,6 +128,8 @@ Also possible, all optional:
                        In a standard it gives the amount, in a sample the content
                        injection: number or name of the run in a file that holds several
                        skip: compounds to leave out of the curve
+                       bands: [{ nm: 280, width: 4 }] adds traces out of its spectra, as signals
+                       named 280 nm, 4 nm wide
                        edits: { kind: set, start_min, end_min }, { kind: split, at_min }
                        or { kind: remove, start_min, end_min }
 
@@ -134,6 +140,9 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return say(&format!("{HELP}\n"));
+    }
+    if args.first().is_some_and(|a| a == "spectra") {
+        return spectra::run(&args[1..]);
     }
     let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
     let mut flags = serde_json::Map::new();
@@ -239,7 +248,7 @@ fn quiet(text: &str) -> String {
 /// The rows of a folder as things with names, which `plain` lays out as a table.
 fn listing(mut v: Value, json: bool) -> Value {
     if !json {
-        let rows: Vec<Value> = v["rows"].as_array().into_iter().flatten().map(|r| json!({ "file": r[0], "sample": r[1], "role": r[2], "amount": r[3], "unit": r[4], "why": r[5], "signals": r[6], "minutes": r[7] })).collect();
+        let rows: Vec<Value> = v["rows"].as_array().into_iter().flatten().map(|r| json!({ "file": r[0], "sample": r[1], "role": r[2], "amount": r[3], "unit": r[4], "why": r[5], "signals": r[6], "minutes": r[7], "injection": r[8] })).collect();
         v["rows"] = json!(rows);
         v.as_object_mut().map(|o| o.remove("columns"));
     }

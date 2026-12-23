@@ -6,19 +6,19 @@ import { choose, el } from './view.js';
 export const folderOf = (path) => path.match(/(.*\.d)\//i)?.[1];
 const base = (path) => path.split('/').pop();
 // Settings, reports and logs that instrument software keeps beside its runs. Hidden files too.
-const ASIDE = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xlsx?|uv|ms|acaml|scml|rx|amx|sqx|lcm|gcm|lcb|gcb|mtx|met|seq|html?)$|(^|\/)\.[^/]*$/i;
+const ASIDE = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xlsx?|ms|acaml|scml|rx|amx|sqx|lcm|gcm|lcb|gcb|mtx|met|seq|html?)$|(^|\/)\.[^/]*$/i;
 
 /** Looks at all names together, since what a file is worth depends on what lies beside it. */
 export function sortedOut(paths) {
-  const traces = new Set(paths.filter((p) => /\.ch$/i.test(p)).map(folderOf).filter(Boolean));
+  const traces = new Set(paths.filter((p) => /\.(ch|uv)$/i.test(p)).map(folderOf).filter(Boolean));
   const skip = (path) => {
     const dir = folderOf(path);
     // Text in a run folder is a printed table or a copy of the traces. It counts only where there are no traces.
-    if (dir) return !(traces.has(dir) ? /\.(ch|cdf)$/i : /\.(ch|cdf|csv|txt)$/i).test(path);
+    if (dir) return !(traces.has(dir) ? /\.(ch|uv|cdf)$/i : /\.(ch|cdf|csv|txt)$/i).test(path);
     if (/\.(rslt|sirslt)\//i.test(path)) return !/\.dx$/i.test(path) || base(path).startsWith('.');
     return paths.length > 1 && ASIDE.test(path);
   };
-  return { skip, beside: (dir) => paths.filter((p) => folderOf(p) === dir && !/\.ch$/i.test(p)).map(base) };
+  return { skip, beside: (dir) => paths.filter((p) => folderOf(p) === dir && !/\.(ch|uv)$/i.test(p)).map(base) };
 }
 
 /** The injections in a file that holds a sequence. Null for a file that is one run. */

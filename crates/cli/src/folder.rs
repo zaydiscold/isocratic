@@ -1,11 +1,10 @@
 //! What lies in a folder of runs, and what each run probably is.
-use crate::session::{tidy, Session};
+use crate::session::{tidy, Session, RUNS, RUN_FOLDERS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// Most names to look at in one folder.
 const NAMES: usize = 5000;
-const RUNS: [&str; 5] = ["cdf", "ch", "dx", "csv", "txt"];
 
 // Names -----------------------------------------------------------------
 
@@ -132,21 +131,32 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
     let (mut runs, mut projects, mut folders, mut other) = (vec![], vec![], vec![], 0);
     for p in names {
         match (p.is_dir(), end(&p).as_str()) {
-            (true, "d") => runs.push(p),
+            (true, e) if RUN_FOLDERS.contains(&e) => runs.push(p),
             (true, _) => folders.push(name(&p)),
             (false, "isocratic") => projects.push(name(&p)),
             (false, e) if RUNS.contains(&e) => runs.push(p),
             _ => other += 1,
         }
     }
-    let (total, mut rows, mut bad, mut notes, mut seen) = (runs.len(), vec![], vec![], Vec::<(String, Vec<String>)>::new(), Vec::<(String, String)>::new());
-    for p in runs.iter().take(most) {
+    // An archive stands for every injection in it that holds something.
+    let mut all: Vec<(PathBuf, Value)> = vec![];
+    for p in runs {
+        let list = if all.len() < most { s.inside(&p.to_string_lossy()).ok().flatten() } else { None };
+        match list {
+            Some(v) => all.extend(v["injections"].as_array().into_iter().flatten().filter(|i| i["note"].is_null()).map(|i| (p.clone(), i["injection"].clone()))),
+            None => all.push((p, Value::Null)),
+        }
+    }
+    let several = all.iter().any(|x| !x.1.is_null());
+    let (total, mut rows, mut bad, mut notes, mut seen) = (all.len(), vec![], vec![], Vec::<(String, Vec<String>)>::new(), Vec::<(String, String)>::new());
+    for (p, injection) in all.iter().take(most) {
         // Every run is let go again, or a large folder would fill the memory.
-        *s = Session { agent: s.agent.take(), ..Session::default() };
+        *s = Session { agent: s.agent.take(), injection: injection.clone(), ..Session::default() };
         let r = match s.open(&p.to_string_lossy()) {
             Ok(r) => r,
             Err(e) => { bad.push(json!([name(p), e.replace(&*p.to_string_lossy(), "").trim_start_matches(": ")])); continue }
         };
+        let within = |p: &Path| if injection.is_null() { name(p) } else { format!("{}, injection {injection}", name(p)) };
         let (file, sample) = (name(p), r["sample"].as_str().unwrap_or("").to_string());
         let from_sample = guess(&sample);
         // The name of the file helps out where the sample's says nothing.
@@ -158,14 +168,16 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
         let signals: Vec<&Value> = r["signals"].as_array().into_iter().flatten().collect();
         let first = signals.first().copied().unwrap_or(&Value::Null);
         let same = sample == file || file.strip_suffix(&format!(".{}", end(p))).is_some_and(|f| f == sample);
-        rows.push(json!([file, if same { Value::Null } else { json!(sample) }, g.role, g.amount, g.unit, g.why, signals.len(), crate::brief::sig(&json!((first["end_min"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0))]));
+        rows.push(json!([file, if same { Value::Null } else { json!(sample) }, g.role, g.amount, g.unit, g.why, signals.len(), if first["measured_in"].is_string() { Value::Null } else { crate::brief::sig(&json!((first["end_min"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0)) }]));
+        if several { rows.last_mut().and_then(Value::as_array_mut).into_iter().for_each(|r| r.push(injection.clone())) }
+        if let Some(u) = first["measured_in"].as_str() { notes.push((format!("measured in {u}, not in minutes, up to {} {u}", crate::brief::sig(&first["end_min"])), vec![within(p)])) }
         for n in r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            match notes.iter_mut().find(|(t, _)| t == n) { Some((_, l)) => l.push(name(p)), None => notes.push((n.into(), vec![name(p)])) }
+            match notes.iter_mut().find(|(t, _)| t == n) { Some((_, l)) => l.push(within(p)), None => notes.push((n.into(), vec![within(p)])) }
         }
-        let hash = r["sha256"].as_str().unwrap_or("").to_string();
+        let hash = format!("{} {injection}", r["sha256"].as_str().unwrap_or(""));
         match seen.iter().find(|(h, _)| *h == hash) {
-            Some((_, first)) => notes.push((format!("holds exactly the same data as {first}"), vec![name(p)])),
-            None => seen.push((hash, name(p))),
+            Some((_, first)) => notes.push((format!("holds exactly the same data as {first}"), vec![within(p)])),
+            None => seen.push((hash, within(p))),
         }
     }
     let units: Vec<&Value> = rows.iter().map(|r| &r[4]).filter(|u| !u.is_null()).collect();
@@ -179,6 +191,7 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
         "units_differ": mixed.then_some("The amounts are in different units. Bring them to one before calibrating"),
         "roles_are": "guesses from the names",
     });
+    if several { o["columns"].as_array_mut().into_iter().for_each(|c| c.push(json!("injection"))) }
     crate::brief::lean(&mut o);
     o["runs"] = json!(total);
     Ok(o)

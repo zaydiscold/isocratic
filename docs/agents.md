@@ -31,6 +31,7 @@ args = ["mcp"]
 | `read_run` | What one file holds |
 | `find_peaks` | The peaks of one run, measured |
 | `read_trace` | The trace itself, thinned without losing a peak |
+| `read_spectra` | Diode array spectra: whether each peak keeps one spectrum, the spectrum at a time, the peaks at a wavelength. See [spectra.md](spectra.md) |
 | `process_sequence` | A whole sequence: peaks, calibration, amounts, repeats, checks |
 | `try_changes` | Hand edits or other settings, answered with only what differs |
 | `look` | A picture of a run or a peak with its baselines, as PNG, or SVG to a file |

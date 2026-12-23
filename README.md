@@ -69,6 +69,7 @@ cargo install --git https://github.com/zaydiscold/isocratic isocratic
 
 isocratic demo                              # process the built-in sequence
 isocratic peaks run.cdf                     # find and measure peaks
+isocratic spectra run.D                     # does each peak keep one spectrum?
 isocratic compare run.D                     # our areas beside ChemStation's
 isocratic peaks week.cmbx --injection 8     # one run out of an archive
 isocratic help project                      # how to describe a whole sequence
@@ -100,7 +101,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows tampering, but it is not an electronic signature.
 - It does not read the native files of Empower, Waters `.raw`, Clarity `.prm`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
-- It has no spectra: no diode array peak purity, no mass spectra, no library search.
+- It reads diode array spectra ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
 Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/issues) and attach it if you are free to share it. Real files are the most useful thing you can give this project.
 
@@ -114,6 +115,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
+| `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
 | `scripts/truth.py`, `scripts/hard.py` | The accuracy tests |
 
 ```sh

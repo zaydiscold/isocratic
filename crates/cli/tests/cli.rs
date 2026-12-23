@@ -24,7 +24,7 @@ fn agents_can_list_and_call_every_tool() {
     let out = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
     let r: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(r.len(), 5, "{out}");
-    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 19);
     assert_eq!(r[2]["result"]["structuredContent"]["failed"], 1);
     assert_eq!(r[3]["result"]["isError"], true);
     assert_eq!(r[4]["error"]["code"], -32700);
@@ -289,7 +289,7 @@ fn an_openlab_result_folder_opens_the_runs_inside() {
     fs::copy(format!("{FILES}openlab.dx"), format!("{folder}/one.dx")).unwrap();
     let v: Value = serde_json::from_str(&run(&["read", &folder, "--json"]).1).unwrap();
     assert_eq!((&v["format"], v["signals"][0]["points"].as_u64()), (&json!("Agilent OpenLab"), Some(4050)));
-    assert!(v["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("diode-array spectra")), "{}", v["notes"]);
+    assert!(v["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("spectra in this file could not be read")), "{}", v["notes"]);
     fs::copy(format!("{FILES}openlab.dx"), format!("{folder}/two.dx")).unwrap();
     let v: Value = serde_json::from_str(&run(&["read", &folder, "--json"]).1).unwrap();
     assert_eq!(v["injections"].as_array().map(Vec::len), Some(2), "{v}");

@@ -60,6 +60,16 @@ export function trace(name, peaks, head = 'Time (min),mAU', scale = 1) {
   for (let i = 0; i < 3000; i++) { const t = i / 300; r = (r * 48271) % 2147483647; text += `${(t * scale).toFixed(5)},${(peaks.reduce((v, [c, h]) => v + h * Math.exp(-0.5 * ((t - c) / 0.05) ** 2), 0) + (r / 2147483647 - 0.5) * 0.02).toFixed(5)}\n`; }
   const file = join(out, name); writeFileSync(file, text); return file;
 }
+/** The same trace the way Agilent software keeps it: a .ch file of layout 179, plain doubles after a header. */
+export function chFile(path, peaks) {
+  const values = readFileSync(trace('as text.csv', peaks), 'utf8').trim().split('\n').slice(1).map((l) => +l.split(',')[1]);
+  const b = Buffer.alloc(0x1800 + values.length * 8), wide = (at, s) => { b[at] = s.length; b.write(s, at + 1, 'utf16le'); };
+  b[0] = 3; b.write('179', 1); b.writeInt32BE(13, 0x108); b.writeUInt32BE(b.length >> 9, 0x116);
+  b.writeFloatBE(0, 0x11a); b.writeFloatBE((values.length - 1) / 300 * 60000, 0x11e);
+  wide(0x104c, 'mAU'); wide(0x1075, 'DAD1A, Sig=254'); b.writeDoubleBE(0, 0x1274); b.writeDoubleBE(1, 0x127c);
+  values.forEach((v, i) => b.writeDoubleLE(v, 0x1800 + i * 8));
+  writeFileSync(path, b); return path;
+}
 /** Writes a run as text without any noise: bells of [time, area in signal x seconds]. */
 export function areas(name, peaks) {
   let text = 'Time (min),Signal (mAU)\n';

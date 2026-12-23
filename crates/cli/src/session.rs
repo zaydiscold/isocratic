@@ -18,6 +18,10 @@ pub struct Session {
     pub injection: Value,
 }
 
+/// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
+pub const RUNS: [&str; 11] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "csv", "txt", "asc", "zip"];
+pub const RUN_FOLDERS: [&str; 3] = ["d", "rslt", "sirslt"];
+
 /// The files that make up one run.
 struct Parts {
     /// The first one, then the other wavelengths.
@@ -179,7 +183,7 @@ fn now() -> String {
 }
 
 /// The run without its points, which are long.
-fn summary(run: &Value) -> Value {
+pub(crate) fn summary(run: &Value) -> Value {
     let mut r = run.clone();
     for (i, s) in r["signals"].as_array_mut().into_iter().flatten().enumerate() {
         s["signal"] = json!(i);
@@ -211,7 +215,9 @@ impl Session {
         }
         let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {e}", file.display()))?.flatten().map(|e| e.path()).collect();
         all.sort();
-        let traces: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).cloned().collect();
+        // Traces before spectra, so that a run keeps its name and fingerprint from its first trace.
+        let of = |kind: &str| all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(kind))).cloned().collect::<Vec<_>>();
+        let traces = [of("ch"), of("uv")].concat();
         let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if traces.is_empty() {
             let runs = Self::runs_in(file);
@@ -223,8 +229,8 @@ impl Session {
             return match k.and_then(|k| runs.get(k)) {
                 Some(p) => Ok(Parts { traces: vec![p.clone()], report: None, beside: vec![], injection: Value::Null }),
                 None if runs.is_empty() => {
-                    let run = file.extension().is_some_and(|x| ["d", "rslt", "sirslt"].iter().any(|e| x.eq_ignore_ascii_case(e)));
-                    Err(format!("{}: {}", file.display(), if run { "no .ch or .dx trace inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
+                    let run = file.extension().is_some_and(|x| RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
+                    Err(format!("{}: {}", file.display(), if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
                 }
                 None => Err(format!("{}: this folder holds {} runs. Choose one with its number or name: {}", file.display(), runs.len(), runs.iter().enumerate().map(|(i, p)| format!("{} ({})", i + 1, name(p))).collect::<Vec<_>>().join(", "))),
             };
@@ -242,7 +248,7 @@ impl Session {
     }
 
     /// Everything a file or folder with several injections holds. Nothing when it is one run.
-    fn inside(&mut self, file: &str) -> Result<Option<Value>, String> {
+    pub fn inside(&mut self, file: &str) -> Result<Option<Value>, String> {
         let path = Path::new(file);
         let list: Vec<Value> = if path.is_dir() {
             Self::runs_in(path).iter().enumerate().map(|(i, p)| json!({ "injection": i + 1, "name": p.file_name().map(|n| n.to_string_lossy()) })).collect()
@@ -425,6 +431,14 @@ impl Session {
                 opened["notes"] = run["notes"].clone();
                 if run["also"].as_array().and_then(|a| a.last()).is_none_or(|p| p["sha256"] != part["sha256"]) {
                     changed.push(file.to_string());
+                }
+            }
+            if r["bands"].as_array().is_some_and(|b| !b.is_empty()) {
+                let made = self.engine.call("bands", json!({ "run": opened["id"], "bands": r["bands"] }), &[])?;
+                let first = made["first"].as_u64().unwrap_or(0) as usize;
+                if let Some(all) = opened["signals"].as_array_mut() {
+                    all.truncate(first);
+                    all.extend(made["signals"].as_array().into_iter().flatten().cloned());
                 }
             }
             self.signals.insert(Self::id(&opened), opened["signals"].take());

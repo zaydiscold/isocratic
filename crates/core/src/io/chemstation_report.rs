@@ -39,7 +39,7 @@ pub fn decode(b: &[u8]) -> String {
 }
 
 /// The text of the first element with this name.
-fn inside<'a>(x: &'a str, tag: &str) -> Option<&'a str> {
+pub(super) fn inside<'a>(x: &'a str, tag: &str) -> Option<&'a str> {
     let from = x.find(&format!("<{tag}>"))? + tag.len() + 2;
     Some(x[from..from + x[from..].find(&format!("</{tag}>"))?].trim())
 }

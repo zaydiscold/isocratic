@@ -129,7 +129,7 @@ pub struct Item {
 }
 
 /// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
-const RUN_FIELDS: [&str; 22] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from"];
+const RUN_FIELDS: [&str; 23] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from", "bands"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -210,7 +210,7 @@ fn hex(b: &[u8]) -> String {
 impl Run {
     fn take(&mut self, r: io::Read) {
         (self.format, self.sample, self.acquired, self.operator, self.method) = (r.format.into(), r.sample, r.acquired, r.operator, r.method);
-        (self.signals, self.marks, self.notes, self.hints) = (r.signals, r.marks, r.notes, r.hints);
+        (self.signals, self.spectra, self.marks, self.notes, self.hints) = (r.signals, r.spectra, r.marks, r.notes, r.hints);
     }
 }
 
@@ -287,6 +287,11 @@ impl Engine {
         id.as_u64().and_then(|i| self.runs.get_mut(&(i as u32))).ok_or_else(|| "no such run".into())
     }
 
+    /// Drops what was found in the signals of a run from number `first` on, because they changed.
+    pub(crate) fn forget(&mut self, id: u32, first: usize) {
+        self.found.get_mut().retain(|k, _| k.0 != id || k.1 < first);
+    }
+
     /// Reads one file. `time_unit` settles minutes or seconds for a text file that does not say.
     pub fn open(&mut self, name: &str, b: &[u8], time_unit: Option<&str>) -> Result<u32, String> {
         self.open_one(name, b, time_unit, &Value::Null)
@@ -309,6 +314,8 @@ impl Engine {
             // Clarity calls every run a control, so that word says nothing here.
             run.hints.role = io::table::role(&get("sample_type")).filter(|r| r != "check");
             run.signals = vec![f.signal];
+        } else if io::agilent_uv::version(b).is_some() {
+            run.take(io::agilent_uv::read_uv(b, 1.0).map_err(|e| e.to_string())?);
         } else if io::chemstation::version(b).is_some() {
             let f = io::chemstation::read_ch(b).map_err(|e| e.to_string())?;
             run.format = "Agilent ChemStation".into();
@@ -330,6 +337,7 @@ impl Engine {
         if run.sample.is_empty() {
             run.sample = name.rsplit_once('.').map_or(name, |n| n.0).into();
         }
+        crate::spectra::settle(&mut run);
         for s in &run.signals {
             let missing: f64 = s.gaps.iter().map(|g| g[1] - g[0]).sum();
             if let Some(g) = s.gaps.iter().max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))) {
@@ -342,8 +350,9 @@ impl Engine {
 
     /// Adds the signals of run `id` to run `to`, for detectors that save one file per wavelength.
     fn join(&mut self, to: u32, id: u32) -> Result<Value, String> {
-        let part = self.runs.remove(&id).ok_or("no such run")?;
+        let mut part = self.runs.remove(&id).ok_or("no such run")?;
         let run = self.runs.get_mut(&to).ok_or("the run to add to is not open")?;
+        crate::spectra::join(run, &mut part);
         run.also.push(Part { file: part.file, sha256: part.sha256 });
         run.signals.extend(part.signals);
         run.notes.extend(part.notes);
@@ -404,9 +413,9 @@ impl Engine {
         let runs: Vec<Value> = demo::runs()
             .iter()
             .map(|d| {
-                let signal = d.signal();
+                let (signal, spectra) = d.recorded();
                 let bytes: Vec<u8> = signal.values.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let id = self.add(Run { file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), method: "Demo".into(), signals: vec![signal], ..Run::default() });
+                let id = self.add(Run { file: d.file.into(), sha256: hex(&bytes), format: "Synthetic demo".into(), sample: d.file[3..].into(), method: "Demo".into(), signals: vec![signal], spectra: Some(spectra), ..Run::default() });
                 json!({ "run": self.runs[&id], "role": d.role, "amount": d.amount })
             })
             .collect();

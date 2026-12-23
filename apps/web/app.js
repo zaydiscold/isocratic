@@ -6,7 +6,7 @@ import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveS
 import { ROLE, S, addCompound, amountRows, areaIn, change, compoundAt, copyTable, countsIn, leftOut, log, methodIn, loose, nameOf, native, now, openDemo, openFiles, openProject, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
 import { report } from './report.js';
 import { agentCheck, agentSwitch, joinAgents } from './agent.js';
-import { spectraPage } from './spectra.js';
+import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
 import { steadyPart } from './steady.js';
 import { VERDICT, bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictText } from './sums.js';
@@ -15,7 +15,7 @@ import { takeAway, takeWays } from './take.js';
 // Every page: its name, what it shows, and what stands beside it. A new page is one more line.
 const PAGES = [
   { name: 'Review', body: review, runs: true, side: inspector },
-  { name: 'Spectra', body: spectraPage, runs: true, only: () => S.runs.some((r) => r.run.spectra) },
+  { name: 'Spectra', body: spectraPage, runs: true, side: spectraSide, only: () => S.runs.some((r) => r.run.spectra) },
   { name: 'Together', body: togetherPage, only: () => S.runs.length > 2 },
   { name: 'Sequence', body: sequence },
   { name: 'Calibration', body: calibration, runs: true },
@@ -346,7 +346,7 @@ export function sketch(art) {
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
     el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo)),
-    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Chromeleon (.cmbx), Cytiva UNICORN (.zip), AIA/ANDI (.cdf) from any vendor, and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Nothing you open leaves this computer.')));
+    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Chromeleon (.cmbx), Cytiva UNICORN (.zip), AIA/ANDI (.cdf) from any vendor, and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Nothing you open leaves this computer.')));
 }
 
 // Everything on the screen ----------------------------------------------

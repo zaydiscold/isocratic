@@ -103,15 +103,12 @@ fn the_workbook_keeps_the_two_units_apart() {
     let d = place("book");
     let to = d.join("demo.xlsx");
     assert_eq!(run(&["export", "demo", &to.to_string_lossy()]).0, 0);
-    let text = String::from_utf8_lossy(&fs::read(&to).unwrap()).into_owned();
-    if text.contains("<sheetData") {
-        for want in ["Retention (min)", "Amount (mg/L)"] {
-            assert!(text.contains(want), "no heading {want}");
-        }
-        assert!(!text.contains("Amount (min)"));
-    } else {
-        panic!("the workbook is packed, so this test has to unpack it");
+    let book = fs::read(&to).unwrap();
+    let text: String = isocratic_core::io::zip::Zip::read(&book).unwrap().parts.iter().filter(|p| p.ends(".xml")).map(|p| String::from_utf8(p.unpack(&mut (1 << 26)).unwrap()).unwrap()).collect();
+    for want in ["Retention (min)", "Amount (mg/L)"] {
+        assert!(text.contains(want), "no heading {want}");
     }
+    assert!(!text.contains("Amount (min)"));
     fs::remove_dir_all(d).unwrap();
 }
 
