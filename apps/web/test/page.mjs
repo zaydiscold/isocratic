@@ -58,3 +58,17 @@ export function trace(name, peaks, head = 'Time (min),mAU', scale = 1) {
   for (let i = 0; i < 3000; i++) { const t = i / 300; r = (r * 48271) % 2147483647; text += `${(t * scale).toFixed(5)},${(peaks.reduce((v, [c, h]) => v + h * Math.exp(-0.5 * ((t - c) / 0.05) ** 2), 0) + (r / 2147483647 - 0.5) * 0.02).toFixed(5)}\n`; }
   const file = join(out, name); writeFileSync(file, text); return file;
 }
+/** Writes a run as text without any noise: bells of [time, area in signal x seconds]. */
+export function areas(name, peaks) {
+  let text = 'Time (min),Signal (mAU)\n';
+  for (let i = 0; i <= 2000; i++) { const t = i * 0.005; text += `${t.toFixed(4)},${peaks.reduce((v, [c, a]) => v + (a / (0.05 * Math.sqrt(2 * Math.PI) * 60)) * Math.exp(-0.5 * ((t - c) / 0.05) ** 2), 0).toFixed(9)}\n`; }
+  const file = join(out, name); writeFileSync(file, text); return file;
+}
+/** A project made as a person would by hand, then packed with its files by the command line. `runs` are [file, peaks, settings]. */
+let packs = 0;
+export function project(name, method, runs) {
+  const plan = join(out, `${name} ${++packs}.json`), packed = plan.replace(/json$/, 'isocratic');
+  writeFileSync(plan, JSON.stringify({ format: 'isocratic-project', version: 1, name, method, runs: runs.map(([file, peaks, more]) => ({ ...more, file: areas(file, peaks) })) }));
+  cli('save', plan, packed);
+  return packed;
+}

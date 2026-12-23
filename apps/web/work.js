@@ -30,10 +30,10 @@ const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length
 
 // Changes ---------------------------------------------------------------
 
-const KEPT = ['trace', 'kept', 'role', 'amount', 'amounts', 'dilution', 'sample', 'edits', 'skip'];
+const KEPT = ['trace', 'kept', 'role', 'amount', 'amounts', 'dilution', 'prep', 'sample', 'edits', 'skip'];
 const pickOf = (r, keys) => Object.fromEntries(keys.map((k) => [k, r[k]]));
-const asked = (r) => ({ id: r.id, signal: r.trace, ...pickOf(r, ['role', 'amount', 'amounts', 'dilution', 'sample', 'edits', 'skip']) });
-const processed = (method, runs) => (runs.length ? call('process', { method, runs: runs.map(asked) }) : null);
+export const asked = (r) => ({ id: r.id, signal: r.trace, ...pickOf(r, ['role', 'amount', 'amounts', 'dilution', 'prep', 'sample', 'edits', 'skip']) });
+const processed = (method, runs) => (runs.length ? call('process', { method, runs: runs.map(asked), saved: true }) : null);
 export function compute() {
   S.out = processed(S.method, S.runs);
   if (S.runs.length && !S.runs.some((r) => r.id === S.at)) S.at = S.runs[0].id;
@@ -87,7 +87,7 @@ export const redo = () => step(S.next, S.past, 'Redo');
 // A run can hold several detector signals. One is worked on at a time, each with its own hand edits.
 function show(r) { r.signal = r.run.signals[r.trace] ?? r.run.signals[0]; r.floor = r.floors[r.trace] ??= median(r.signal.values); return r; }
 function record(run, more = {}) {
-  const r = { id: run.id, run, bytes: null, also: [], unit: null, demo: null, reported: false, floors: {}, trace: 0, kept: {}, role: 'unknown', amount: null, amounts: {}, dilution: null, sample: null, edits: [], skip: [], ...more };
+  const r = { id: run.id, run, bytes: null, also: [], unit: null, demo: null, reported: false, floors: {}, trace: 0, kept: {}, role: 'unknown', amount: null, amounts: {}, dilution: null, prep: null, sample: null, edits: [], skip: [], ...more };
   if (!run.signals[r.trace]) r.trace = 0;
   S.all.set(r.id, r);
   return show(r);
@@ -123,11 +123,20 @@ export function renameCompound(i, to) {
   const c = S.method.compounds[i], from = c.name;
   change('Rename compound', `${from} to ${to}`, () => {
     c.name = to;
-    if (S.method.calibration.internal === from) S.method.calibration.internal = to;
-    for (const r of S.runs) { r.skip = r.skip.map((n) => (n === from ? to : n)); if (from in r.amounts) { r.amounts[to] = r.amounts[from]; delete r.amounts[from]; } }
+    const M = S.method, swap = (o) => { if (o && from in o) { o[to] = o[from]; delete o[from]; } };
+    if (M.calibration.internal === from) M.calibration.internal = to;
+    if (M.related?.main === from) M.related.main = to;
+    if (M.uniformity?.compound === from) M.uniformity.compound = to;
+    for (const r of S.runs) { r.skip = r.skip.map((n) => (n === from ? to : n)); swap(r.amounts); swap(r.prep?.label_claims); }
   });
 }
-export const removeCompound = (i) => { const { name } = S.method.compounds[i]; change('Remove compound', name, () => { S.method.compounds.splice(i, 1); if (S.method.calibration.internal === name) S.method.calibration.internal = null; }); };
+export const removeCompound = (i) => { const { name } = S.method.compounds[i]; change('Remove compound', name, () => {
+  const M = S.method; M.compounds.splice(i, 1);
+  if (M.calibration.internal === name) M.calibration.internal = null;
+  if (M.related?.main === name) delete M.related;
+  if (M.uniformity?.compound === name) delete M.uniformity;
+  for (const r of S.runs) { r.skip = r.skip.filter((n) => n !== name); delete r.amounts[name]; if (r.prep?.label_claims) delete r.prep.label_claims[name]; }
+}); };
 export function addCompound(name, p) {
   if (!name) return;
   const was = compoundAt(result(), S.peak);
@@ -240,7 +249,7 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
       const reported = Array.isArray(r.vendor?.[0]);
       if (reported) { call('report', { run: run.id, vendor: r.vendor }); run.signals.forEach((s, i) => { s.vendor = r.vendor[i] ?? []; }); }
       const at = typeof r.signal === 'string' ? run.signals.findIndex((s) => s.name === r.signal) : r.signal ?? 0;
-      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [] });
+      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [] });
     });
     const method = merge(blank(), p.method), out = processed(method, runs), all = S.all;
     S.all = old.all; clear();
@@ -262,7 +271,7 @@ export const saveMethod = () => saveText(`${S.name}.isomethod`, JSON.stringify({
 // Saving ----------------------------------------------------------------
 
 export const toBase64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
-const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+export const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 /** True when it is fine to leave the open sequence: nothing to save, saved now, or let go on purpose. */
 export async function settled() {
@@ -283,7 +292,7 @@ export async function saveProject(elsewhere) {
     if (!place) return false;
     if (native) { S.place = place; S.name = place.name; }
     const runs = S.runs.map((r) => ({
-      file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept,
+      file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, prep: r.prep ?? undefined, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept,
       vendor: r.reported ? r.run.signals.map((s) => s.vendor ?? []) : undefined, ...(r.demo != null ? { demo: r.demo } : { data: toBase64(r.bytes), also: r.run.also.map((x, i) => ({ ...x, data: toBase64(r.also[i]) })) }),
     }));
     log('Save project', '', call('seal', { method: S.method, runs }));
@@ -312,8 +321,9 @@ function download(name, body, type) {
 export const ROLE = { standard: 'Standard', unknown: 'Sample', check: 'Check', blank: 'Blank' };
 export function amountRows() {
   const C = S.method.compounds;
-  return [['Sample', 'Type', ...C.flatMap((c) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`]), 'File'],
-    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. ')]), r.run.file])];
+  const claim = C.map((c, i) => S.runs.some((r) => result(r).amounts[i]?.prepared)), judged = S.out.runs.some((r) => r.verdict);
+  return [['Sample', 'Type', ...C.flatMap((c, i) => [`${c.name}${unit() && ` (${unit().trim()})`}`, `${c.name} notes`, ...(claim[i] ? [`${c.name} content`, `${c.name}, % of label`] : [])]), ...(judged ? ['Verdict', 'Why'] : []), 'File'],
+    ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
 }
 export function peakRows() {
   const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', 'Start (min)', 'End (min)', 'Width at half height (min)', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'SHA-256']];
