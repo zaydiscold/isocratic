@@ -9,18 +9,20 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 export const at = (path) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
-export const cli = (...args) => execFileSync(at('target/release/isocratic'), args, { maxBuffer: 1e9 }).toString();
+// Exit code 3 means that it ran and some checks of the sequence failed, which is an answer like any other.
+export const cli = (...args) => { try { return execFileSync(at('target/release/isocratic'), args, { maxBuffer: 1e9 }).toString(); } catch (e) { if (e.status !== 3) throw e; return e.stdout.toString(); } };
 export const out = mkdtempSync(join(tmpdir(), 'isocratic-'));
 export const REAL = at('crates/core/tests/fixtures/agilent_hplc.cdf');
 let browser;
 before(async () => { browser = await chromium.launch(); });
 after(() => browser.close());
 
-/** Runs one check on a fresh page and fails it if the page reported any error. */
-export function check(name, hash, run, viewport = { width: 1440, height: 900 }) {
+/** Runs one check on a fresh page and fails it if the page reported any error. `first` runs in the page before its own script. */
+export function check(name, hash, run, viewport = { width: 1440, height: 900 }, first) {
   test(name, async () => {
     const context = await browser.newContext({ viewport, acceptDownloads: true }), page = await context.newPage(), errors = [];
     page.setDefaultTimeout(8000);
+    if (first) await context.addInitScript(first);
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
     await page.goto(`file://${at('dist/isocratic.html')}${hash}`);

@@ -62,15 +62,15 @@ export function hold(p) {
 }
 
 /** One change that can be undone and that the audit trail remembers. What is refused never happened. */
-export function change(action, detail, work) {
+export function change(action, detail, work, more) {
   const before = snapshot(), at = S.at, was = result()?.peaks[S.peak];
   try { work(); compute(); } catch (e) { restore(before); compute(); toast(e.message); render(); return false; }
-  keep(before, action, detail);
+  keep(before, action, detail, more);
   if (was && at === S.at) hold(was);
   render();
   return true;
 }
-export function keep(before, action, detail) { S.past.push(before); S.next = []; log(action, detail); }
+export function keep(before, action, detail, more) { S.past.push(before); S.next = []; log(action, detail, more); }
 function step(from, to, word) {
   if (!from.length) return;
   const was = result()?.peaks[S.peak], at = S.at;

@@ -1,0 +1,15 @@
+/* The bar while agents can look in, and the card with what one of them suggests. */
+body:has(#agents) { display: flex; flex-direction: column; } body:has(#agents) #app { flex: 1; min-height: 0; }
+#agents { flex: none; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 12px 4px 16px; background: var(--focus-wash); border-bottom: 1px solid var(--focus); }
+#agents b { font-weight: 600; overflow-wrap: anywhere; } #agents .btn { height: 26px; }
+#agents .eye { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--focus); }
+#suggested { position: fixed; right: 16px; bottom: 44px; z-index: 20; width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 116px); overflow: auto; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 14px 44px rgb(0 0 0 / .24); }
+#suggested header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; } #suggested h2 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; } #suggested header small { color: var(--soft); }
+#suggested .todo { margin: 6px 0 0; padding-left: 18px; font-weight: 500; overflow-wrap: anywhere; }
+#suggested blockquote { margin: 10px 0; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); overflow-wrap: anywhere; } #suggested blockquote footer { color: var(--soft); font-size: 11.5px; }
+#suggested .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } #suggested figure { margin: 0; min-width: 0; } #suggested figcaption { font-weight: 600; font-size: 12px; } #suggested canvas { display: block; width: 100%; height: 180px; }
+#suggested table { margin: 8px 0; } #suggested th, #suggested td { padding: 4px 6px; } #suggested th { position: static; } #suggested td:first-child { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+#suggested .note { margin: 8px 0; } #suggested input { margin: 10px 0; height: 30px; }
+@media (max-width: 720px) { body:has(#agents) { display: block; } #agents { flex-wrap: wrap; } #suggested { right: 8px; bottom: 8px; width: calc(100vw - 16px); max-height: 82dvh; padding: 12px; } }
+@media (max-width: 480px) { #suggested th, #suggested td { padding: 4px 3px; font-size: 12px; } #suggested td:first-child { max-width: 84px; } #suggested .pair { grid-template-columns: 1fr; } #suggested canvas { height: 150px; } }
+@media print { #agents, #suggested { display: none; } }

@@ -5,6 +5,7 @@ import { colourAt, fitCanvas, ink } from './plot.js';
 import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveSvg, zoomTo, zoomed } from './chart.js';
 import { ROLE, S, addCompound, amountRows, change, compoundAt, copyTable, log, loose, nameOf, native, now, openDemo, openFiles, openProject, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
 import { report } from './report.js';
+import { agentCheck, agentSwitch, joinAgents } from './agent.js';
 import { spectraPage } from './spectra.js';
 import { togetherPage } from './together.js';
 import { steadyPart } from './steady.js';
@@ -22,7 +23,7 @@ const PAGES = [
   { name: 'Audit trail', body: audit },
 ];
 // Some pages only make sense for some runs.
-const shownPages = () => PAGES.filter((p) => !p.only || p.only());
+export const shownPages = () => PAGES.filter((p) => !p.only || p.only());
 export function go(tab) { S.tab = tab; S.tool = null; render(); $('.page')?.scrollTo(0, 0); }
 
 /** Turns to a run and stays with the compound that was being looked at. */
@@ -49,7 +50,7 @@ function top() {
 }
 function footer() {
   const o = S.out;
-  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), el('span', {}, 'Files stay on this computer'), el('span', {}, `Isocratic ${S.version}`));
+  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, 'Files stay on this computer'), el('span', {}, `Isocratic ${S.version}`));
 }
 
 const status = (r) => { const c = result(r)?.checks ?? []; if (S.out.problems.some((x) => x.run === r.id)) return 'bad'; return !c.length ? '' : c.every((x) => x.pass) ? 'good' : 'bad'; };
@@ -334,7 +335,7 @@ export function render() {
   if (row && (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + 30)) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2);
   if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} minutes${(a?.flags ?? p.warnings).length ? ', with a warning' : ''}` : ''); }
   if (S.at !== shown) { shown = S.at; $('.run[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
-  paint();
+  paint(); agentCheck();
 }
 
 function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple: true, onchange: () => openFiles([...i.files]) }); if (folder) i.webkitdirectory = true; i.click(); }
@@ -389,6 +390,7 @@ async function joinDesktop() {
   await win.onCloseRequested(async (e) => { if (!(await settled())) e.preventDefault(); });
   await native.event.listen('projects-waiting', take);
   await native.event.listen('menu', ({ payload }) => { if ($('.veil')) return; if (payload === 'open') chooseFiles(); else if (S.runs.length) ({ save: () => saveProject(), 'save-as': () => saveProject(true), report: () => report() })[payload]?.(); });
+  await joinAgents();
   await take();
 }
 
