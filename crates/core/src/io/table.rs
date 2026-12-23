@@ -3,24 +3,13 @@
 //!
 //! A text file says little about itself, so whatever had to be assumed, left out or filled in ends
 //! up in `notes`, for the reader of the result to see.
-use super::{trace, ReadError};
-use crate::model::{Hints, Signal, VendorPeak};
+use super::{trace, Read, ReadError};
+use crate::model::{Hints, VendorPeak};
 use std::collections::HashMap;
-
-pub struct Table {
-    pub format: &'static str,
-    pub sample: String,
-    pub acquired: String,
-    pub operator: String,
-    pub method: String,
-    pub signals: Vec<Signal>,
-    pub notes: Vec<String>,
-    pub hints: Hints,
-}
 
 /// The number in one cell. The sign that does not mark decimals may only group thousands, so
 /// "1,234.5" and "1.234,5" are read right and "0,5" is never taken for 5.
-fn number(s: &str, point: char) -> Option<f64> {
+pub(super) fn number(s: &str, point: char) -> Option<f64> {
     let s = s.trim().trim_matches('"').trim();
     let groups = |c: char| matches!(c, '\'' | '\u{2019}' | '\u{a0}' | '\u{202f}') || c == if point == '.' { ',' } else { '.' };
     if !s.contains(|c: char| c == ',' || groups(c)) {
@@ -66,7 +55,7 @@ fn clock(s: &str, point: char) -> Option<f64> {
 }
 
 /// The cells of a line. A separator inside quotes belongs to the cell.
-fn cells(l: &str, sep: char) -> Vec<&str> {
+pub(super) fn cells(l: &str, sep: char) -> Vec<&str> {
     if sep == ' ' {
         return l.split_whitespace().collect();
     }
@@ -86,6 +75,30 @@ pub(crate) fn per_minute(label: &str) -> Option<f64> {
         "h" | "hr" | "hrs" | "hour" | "hours" => Some(1.0 / 60.0),
         _ => None,
     })
+}
+
+/// What a heading such as "Volume (ml)" counts, when that is not time.
+fn volume(label: &str) -> Option<&'static str> {
+    label.to_lowercase().split(|c: char| !c.is_alphanumeric()).find_map(|w| match w {
+        "ml" | "milliliter" | "milliliters" | "millilitre" | "millilitres" => Some("ml"),
+        "\u{b5}l" | "\u{3bc}l" | "ul" => Some("\u{b5}l"),
+        "cv" => Some("CV"),
+        _ => None,
+    })
+}
+
+/// The tables ChemStation writes beside a run look like traces, and are none.
+fn not_a_trace(lines: &[&str]) -> Option<&'static str> {
+    let first = cells(lines.first()?, ',');
+    if first[0] == "Sample Name" && lines.iter().any(|l| l.starts_with("\"Acq. Instrument\"")) {
+        return Some("this is the page ChemStation writes about a run (Report00.CSV), not a trace. Open the .ch file in the same folder, or drop the whole .D folder");
+    }
+    // Number, retention time, type such as "BV", width, area, height, area percent. No heading.
+    let peak = |(i, l): (usize, &&str)| {
+        let c = cells(l, ',');
+        c.len() >= 6 && c[0].parse() == Ok(i + 1) && !c[2].is_empty() && c[2].len() <= 5 && c[2].bytes().all(|b| b.is_ascii_alphabetic() || b == b' ') && c[1].parse::<f64>().is_ok() && c[4].parse::<f64>().is_ok()
+    };
+    lines.iter().enumerate().all(peak).then_some("this is a ChemStation peak table (REPORT01.CSV), not a trace. Open the .ch file in the same folder, or drop the whole .D folder. To set these peaks beside ours, save the report as text or XML")
 }
 
 /// Splits "Signal (mAU)", "Signal/mAU" or "Signal, mAU" into the name and its unit.
@@ -172,6 +185,9 @@ fn score(lines: &[&str], sep: char, point: char) -> (usize, usize) {
     (up, full)
 }
 
+/// How LabSolutions heads a wavelength taken from the diode array.
+const DIODES: &str = "[PDA Multi Chromatogram";
+
 const SEPARATORS: [char; 4] = ['\t', ';', ',', ' '];
 
 fn layout(lines: &[&str]) -> Result<(char, char), ReadError> {
@@ -215,10 +231,17 @@ pub fn role(word: &str) -> Option<String> {
     Some(r.into())
 }
 
-pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
+pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
     // Empower ends its lines the way old Macs did.
     let text = super::chemstation_report::decode(b).replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty()).collect();
+    let text = text.trim_start_matches('\u{feff}');
+    if let Some(run) = super::unicorn::read_text(text).or_else(|| super::ezchrom::read(text)) {
+        return run;
+    }
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if let Some(what) = not_a_trace(&lines) {
+        return Err(ReadError::NotThisFormat(what.into()));
+    }
     let (sep, point) = layout(&lines)?;
     let mut found = blocks(&lines, sep, point);
     if found.is_empty() {
@@ -263,18 +286,32 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
         }
     }
 
+    // Some versions of LabSolutions write the diode-array wavelengths in thousandths of a mAU and call
+    // them mAU. No detector reaches 10,000 mAU, so a value above that gives it away.
+    let diodes: Vec<&Block> = if format == "LabSolutions text" { found.iter().filter(|b| lines[..b.from].iter().rposition(|l| l.starts_with('[')).is_some_and(|i| lines[i].starts_with(DIODES) && lines[i..b.from].iter().any(|l| cells(l, sep)[..] == ["Intensity Units", "mAU"]) && lines[i..b.from].iter().any(|l| cells(l, sep)[..] == ["Intensity Multiplier", "1"]))).collect() } else { vec![] };
+    let largest = |b: &&Block| lines[b.from..b.to].iter().filter_map(|l| number(cells(l, sep).get(1)?, point)).fold(0.0f64, |m, v| m.max(v.abs()));
+    let micro = diodes.iter().map(largest).any(|v| v > 10_000.0);
+    if micro {
+        notes.push("LabSolutions wrote the diode-array wavelengths a thousand times too large for the unit it gives, mAU. They were divided by 1000.".into());
+    } else if diodes.iter().any(|b| largest(b) > 0.0 && lines[b.from..b.to].iter().all(|l| !cells(l, sep).get(1).is_some_and(|c| c.contains(point)))) {
+        notes.push("Check the size of the diode-array wavelengths. They hold only whole numbers, and some versions of LabSolutions write them a thousand times too large.".into());
+    }
+
     let mut signals = vec![];
     for b in &found {
         let top = lines[..b.from].iter().rposition(|l| l.starts_with('[')).filter(|_| format == "LabSolutions text");
         let near = top.map(|i| facts(i, b.from)).unwrap_or_default();
-        let times = near.get("intensity multiplier").and_then(|m| number(m, point).or_else(|| number(m, '.'))).filter(|m| *m > 0.0).unwrap_or(1.0);
+        let mut times = near.get("intensity multiplier").and_then(|m| number(m, point).or_else(|| number(m, '.'))).filter(|m| *m > 0.0).unwrap_or(1.0);
         let rows: Vec<Vec<&str>> = lines[b.from..b.to].iter().map(|l| cells(l, sep)).collect();
         let wide = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if micro && times == 1.0 && top.is_some_and(|i| lines[i].starts_with(DIODES)) {
+            times = 0.001;
+        }
 
         // The heading, and a line of units under it when there is one.
         let line = |up: usize| b.from.checked_sub(up).filter(|_| format != "Empower text").map(|i| cells(lines[i], sep)).filter(|h| h.len() >= 2 && clock(h[0], point).is_none()).unwrap_or_default();
         let (mut head, mut under) = (line(1), vec![]);
-        if head.iter().any(|h| per_minute(h).is_some() && !h.contains(['(', '['])) && !head.iter().any(|h| h.to_lowercase().contains("time")) && line(2).len() == head.len() {
+        if head.iter().any(|h| (per_minute(h).is_some() || volume(h).is_some()) && !h.contains(['(', '['])) && !head.iter().any(|h| ["time", "volume"].iter().any(|w| h.to_lowercase().contains(w))) && line(2).len() == head.len() {
             (under, head) = (head, line(2));
         }
         let label = |c: usize| head.get(c).copied().unwrap_or("");
@@ -298,8 +335,10 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
         let clocked = rows[0].get(at).is_some_and(|t| t.contains(':'));
         let step = (time[time.len() - 1] - time[0]) / (time.len() - 1) as f64;
         let said = unit.and_then(per_minute).or(clocked.then_some(1.0)).or_else(|| under.get(at).and_then(|u| per_minute(u))).or_else(|| per_minute(label(at))).or((format == "Empower text").then_some(1.0));
-        let per = said.unwrap_or(if step > 0.16 { 60.0 } else { 1.0 });
-        if said.is_none() {
+        // Millilitres are no time at all.
+        let axis = if said.is_some() { None } else { under.get(at).and_then(|u| volume(u)).or_else(|| volume(label(at))) };
+        let per = said.unwrap_or(if step > 0.16 && axis.is_none() { 60.0 } else { 1.0 });
+        if said.is_none() && axis.is_none() {
             notes.push(format!("The file does not say whether its times are in minutes or seconds. They were read as {}, so the run lasts {:.1} min.", if per == 60.0 { "seconds" } else { "minutes" }, (time[time.len() - 1] - time[0]) / per));
         }
 
@@ -339,7 +378,18 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
             let section = top.and_then(|i| lines[i].split_once('(')).map(|(_, n)| n.trim_end().trim_end_matches(']').trim_end_matches(')').to_string());
             let light = near.get("wavelength(nm)").filter(|w| number(w, point).is_some()).map(|w| format!(", {w} nm")).unwrap_or_default();
             let channel = about.get("channel").filter(|c| one && !c.is_empty()).cloned();
-            let mut s = trace(&t, &y, per)?;
+            let mut s = match y.iter().copied().collect::<Option<Vec<f64>>>().filter(|_| axis.is_some()) {
+                Some(y) => {
+                    let (mut s, uneven) = super::along(&t, y)?;
+                    s.axis = axis.map(String::from);
+                    if uneven {
+                        notes.push(super::redrawn(&s));
+                    }
+                    s
+                }
+                None => trace(&t, &y, per)?,
+            };
+            s.axis = axis.map(String::from);
             s.vendor = section.as_ref().map(|n| peak_table(&lines, sep, point, n, times)).unwrap_or_default();
             s.name = section.map(|s| s + &light).or(channel).or(in_title.map(|(n, _)| n).or(title).map(String::from)).unwrap_or_else(|| if one { "Signal".into() } else { format!("Signal {}", c - at) });
             s.units = near.get("intensity units").cloned().or(units).or_else(|| about.get("signal unit").cloned()).unwrap_or_else(|| {
@@ -357,11 +407,12 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
     if signals.is_empty() {
         return Err(ReadError::Damaged("no signal column is complete".into()));
     }
-    notes.dedup();
+    let mut said = std::collections::HashSet::new();
+    notes.retain(|n: &String| said.insert(n.clone()));
     let get = |names: &[&str]| names.iter().find_map(|n| about.get(*n)).cloned().unwrap_or_default();
     let factor = |names: &[&str]| number(&get(names), point).filter(|v| *v > 0.0 && *v != 1.0);
     let (day, hour) = (get(&["injection date", "date acquired", "acquired"]), get(&["injection time"]));
-    Ok(Table {
+    Ok(Read {
         format,
         sample: get(&["sample name", "samplename", "injection name", "injection", "sample"]),
         acquired: format!("{day} {hour}").trim().to_string(),
@@ -374,6 +425,7 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Table, ReadError> {
             dilution: factor(&["dilution factor", "dilution"]),
             weight: factor(&["weight"]).filter(|_| format == "Chromeleon text"),
         },
+        ..Read::default()
     })
 }
 

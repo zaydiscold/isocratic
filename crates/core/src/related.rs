@@ -97,6 +97,8 @@ pub struct Sample<'a> {
     /// Mean response of the reference solution, and its signal to noise.
     pub reference: Option<(f64, Option<f64>)>,
     pub height: bool,
+    /// What stands behind a place in the run, such as "min".
+    pub along: &'a str,
 }
 
 /// The table of one run: every peak with its percentage, or the reason why it does not count.
@@ -123,7 +125,7 @@ pub fn table(r: &Related, compounds: &[Compound], s: &Sample) -> Value {
             return Some("nothing above the baseline".into());
         }
         if let Some(t) = r.ignore_before_min.filter(|t| p.retention_min < *t) {
-            return Some(format!("before {t} min"));
+            return Some(format!("before {t} {}", s.along));
         }
         blank(p).filter(|(_, b)| size(b) >= FROM_BLANK * size(p)).map(|(name, _)| format!("also in the blank {name}"))
     }).collect();
@@ -152,7 +154,7 @@ pub fn table(r: &Related, compounds: &[Compound], s: &Sample) -> Value {
             good &= pass != Some(false);
         }
         if let Some((name, b)) = blank(p).filter(|(_, b)| ignored[k].is_none() && size(b) >= SOME_BLANK * size(p)) {
-            notes.push(format!("The blank {name} holds {:.0}% of the peak at {:.3} min. It still counts here", 100.0 * size(b) / size(p), p.retention_min));
+            notes.push(format!("The blank {name} holds {:.0}% of the peak at {:.3} {}. It still counts here", 100.0 * size(b) / size(p), p.retention_min, s.along));
         }
         json!({
             "peak": k, "compound": who(k).map(|c| &c.name), "main": k == main, "retention_min": p.retention_min, "relative_retention": p.retention_min / top.retention_min, "area": size(p),

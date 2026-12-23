@@ -1,5 +1,5 @@
 //! Hand edits and settings: making them, trying them, and saying plainly what each one did.
-use crate::{brief::{amount_of, checks_of, grouped, sig, verdict}, schema};
+use crate::{brief::{along, amount_of, checks_of, grouped, sig, verdict}, schema};
 use isocratic_core::engine::Engine;
 use serde_json::{json, Value};
 
@@ -12,8 +12,18 @@ fn place(setting: &str) -> &'static str {
     }
 }
 
+/// A change in words, with `UNIT` where the unit belongs, and the run it is about. Only the files say
+/// whether a run counts in minutes, and they are read later.
+pub struct Made(String, Option<usize>);
+const UNIT: &str = "\u{0}";
+
+/// The words for changes, once `result` tells what each run is measured in.
+pub fn in_words(made: Vec<Made>, result: &Value) -> Vec<String> {
+    made.into_iter().map(|Made(text, run)| text.replace(UNIT, along(run.map_or(result, |n| &result["runs"][n - 1])))).collect()
+}
+
 /// Makes changes to a project and says what each was, in words for the audit trail.
-pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
+pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<Made>, String> {
     schema::check(wanted, &schema::changes(), "changes")?;
     let names: Vec<String> = p["method"]["compounds"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(String::from)).collect();
     let known = |i: usize, name: &str| names.iter().position(|n| n == name).ok_or_else(|| format!("changes[{i}] names \"{name}\", which is not in method.compounds.{} It has: {}", schema::meant(name, names.iter().map(String::as_str)), names.join(", ")));
@@ -40,12 +50,12 @@ pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
             match act {
                 "edit" => {
                     let e = &c["edit"];
-                    let span = || format!("{} to {} min", sig(&e["start_min"]), sig(&e["end_min"]));
-                    said.push(match e["kind"].as_str() {
+                    let span = || format!("{} to {} {UNIT}", sig(&e["start_min"]), sig(&e["end_min"]));
+                    said.push(Made(match e["kind"].as_str() {
                         Some("set") => format!("Run {n}: baseline drawn from {}", span()),
                         Some("remove") => format!("Run {n}: peaks removed from {}", span()),
-                        _ => format!("Run {n}: peak split at {} min", sig(&e["at_min"])),
-                    });
+                        _ => format!("Run {n}: peak split at {} {UNIT}", sig(&e["at_min"])),
+                    }, Some(n)));
                     edits.push(e.clone());
                 }
                 "clear_edit" => {
@@ -54,7 +64,7 @@ pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
                         return Err(format!("changes[{i}]: run {n} has {} hand edits, so there is no edit {k}", edits.len()));
                     }
                     edits.remove(k - 1);
-                    said.push(format!("Run {n}: hand edit {k} taken back"));
+                    said.push(Made(format!("Run {n}: hand edit {k} taken back"), None));
                 }
                 _ => {
                     let name = c[act].as_str().unwrap_or("");
@@ -64,7 +74,7 @@ pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
                         return Err(format!("changes[{i}]: {name} is {} its curve in run {n} already", if out { "left out of" } else { "on" }));
                     }
                     if out { skip.push(json!(name)) } else { skip.retain(|s| s != name) }
-                    said.push(format!("Run {n}: {name} {} its curve", if out { "left out of" } else { "put back on" }));
+                    said.push(Made(format!("Run {n}: {name} {} its curve", if out { "left out of" } else { "put back on" }), None));
                 }
             }
             (r["edits"], r["skip"]) = (json!(edits), json!(skip));
@@ -77,7 +87,7 @@ pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
             for (field, word) in [("retention_min", "looked for at"), ("window_min", "window")] {
                 if has(field) {
                     p["method"]["compounds"][k][field] = c[field].clone();
-                    said.push(format!("{name}: {word} {} min", sig(&c[field])));
+                    said.push(Made(format!("{name}: {word} {} {UNIT}", sig(&c[field])), None));
                 }
             }
         } else {
@@ -99,7 +109,7 @@ pub fn apply(p: &mut Value, wanted: &Value) -> Result<Vec<String>, String> {
                     .map_err(|e| e.replace(&format!(".value.{name}"), ".value"))?;
                 home[name] = c["value"].clone();
             }
-            said.push(format!("{name}: {}", if c["value"].is_null() { "automatic".into() } else { c["value"].to_string().replace('"', "") }));
+            said.push(Made(format!("{name}: {}", if c["value"].is_null() { "automatic".into() } else { c["value"].to_string().replace('"', "") }), None));
         }
     }
     Ok(said)
@@ -140,6 +150,7 @@ pub fn what_edits_did(engine: &mut Engine, method: &Value, items: &[Value], out:
         if edits.is_empty() {
             continue;
         }
+        let unit = along(&json!({ "measured_in": engine.axis(item["id"].as_u64().map_or(0, |i| i as u32), &item["signal"]) })).to_string();
         let mut peaks = |upto: usize| -> Result<Vec<Value>, String> {
             let mut v = engine.call("process", json!({ "method": method, "runs": [{ "id": item["id"], "signal": item["signal"], "edits": edits[..upto] }] }), &[])?;
             Ok(v["runs"][0]["peaks"].as_array_mut().map(std::mem::take).unwrap_or_default())
@@ -153,16 +164,16 @@ pub fn what_edits_did(engine: &mut Engine, method: &Value, items: &[Value], out:
             let new: Vec<&Value> = after.iter().filter(|a| !before.iter().any(|b| same(a, b))).collect();
             let times = |l: &[&Value]| l.iter().map(|p| format!("{:.3}", num(p, "retention_min"))).collect::<Vec<_>>().join(" and ");
             let total = |l: &[&Value]| l.iter().map(|p| num(p, "area")).sum::<f64>();
-            let span = format!("between {} and {} min", sig(&e["start_min"]), sig(&e["end_min"]));
+            let span = format!("between {} and {} {unit}", sig(&e["start_min"]), sig(&e["end_min"]));
             let did = match (e["kind"].as_str(), gone.is_empty(), new.is_empty()) {
                 (Some("set"), true, true) if before.iter().any(|p| p["manual"] == true) => "nothing: the peak was measured there already".into(),
                 (Some("set"), true, true) => format!("nothing: the run has too few points {span}"),
-                (Some("set"), true, false) => format!("added a peak at {} min", times(&new)),
-                (Some("set"), false, _) => format!("measured the peak at {} min again, on a baseline drawn by hand", times(&gone)),
+                (Some("set"), true, false) => format!("added a peak at {} {unit}", times(&new)),
+                (Some("set"), false, _) => format!("measured the peak at {} {unit} again, on a baseline drawn by hand", times(&gone)),
                 (Some("remove"), true, _) => format!("nothing: no peak has its top {span}"),
-                (Some("remove"), false, _) => format!("removed the peak at {} min", times(&gone)),
-                (_, true, _) => format!("nothing: no peak lies at {} min, or that is its very edge", sig(&e["at_min"])),
-                (_, false, _) => format!("cut the peak at {} min in two", times(&gone)),
+                (Some("remove"), false, _) => format!("removed the peak at {} {unit}", times(&gone)),
+                (_, true, _) => format!("nothing: no peak lies at {} {unit}, or that is its very edge", sig(&e["at_min"])),
+                (_, false, _) => format!("cut the peak at {} {unit} in two", times(&gone)),
             };
             let mut line = json!({ "run": n + 1, "edit": k + 1, "did": did });
             if !gone.is_empty() { line["area_before"] = json!(total(&gone)) }
@@ -244,7 +255,7 @@ pub fn compare(before: &Value, after: &Value, wanted: &[String]) -> Value {
     let only = |x: &[(String, Vec<String>)], y: &[(String, Vec<String>)]| -> Vec<Value> { x.iter().filter_map(|(t, at)| { let old = y.iter().find(|(u, _)| u == t).map_or(&[][..], |(_, l)| l); let at: Vec<&String> = at.iter().filter(|p| !old.contains(p)).collect(); (!at.is_empty()).then(|| json!({ "text": t, "at": at })) }).collect() };
     let nothing = amounts.is_empty() && peaks.is_empty() && checks.is_empty() && curves.is_empty();
     let mut v = json!({
-        "tried": wanted, "saved": false, "verdict_before": verdict(before), "verdict_after": verdict(after),
+        "measured_in": after["measured_in"], "tried": wanted, "saved": false, "verdict_before": verdict(before), "verdict_after": verdict(after),
         "amounts": { "columns": ["run", "sample", "compound", "before", "after", "change_percent", "area_before", "area_after"], "rows": amounts },
         "unnamed_peaks": { "columns": ["run", "retention_min", "area_before", "area_after"], "rows": peaks }, "checks": { "columns": ["run", "compound", "check", "before", "after"], "rows": checks },
         "curves": curves, "edits": after["edits"], "new_warnings": only(&mb, &ma), "warnings_gone": only(&ma, &mb),

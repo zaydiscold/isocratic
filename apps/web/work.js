@@ -4,6 +4,7 @@ import { convert, guess, inOrder, merge, readCells, toCsv, toTabs } from './name
 import { choose, el, toast } from './view.js';
 import { home } from './chart.js';
 import { render } from './app.js';
+import { folderOf, inOneArchive, sortedOut, whichToOpen } from './files.js';
 
 // Present only inside the desktop app.
 export const native = window.__TAURI__;
@@ -23,8 +24,13 @@ export const nameOf = (r) => r.sample || r.run.sample;
 export const compoundAt = (res, k) => (k == null ? -1 : res?.amounts.findIndex((a) => a.peak === k) ?? -1);
 export const unit = () => (S.method.calibration.unit ? ` ${S.method.calibration.unit}` : '');
 export const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.map((s) => s.name)))];
-/** The runs drawn over each other: the chosen ones, or all. */
-export const compared = () => { const some = S.runs.filter((r) => S.chosen.has(r.id)); return some.length ? some : S.runs; };
+// Most runs count in minutes. Protein purification counts in millilitres, and areas follow: signal times ml.
+export const countsIn = (r = now()) => r?.signal.axis ?? 'min';
+export const methodIn = () => S.out?.axis ?? 'min';
+export const areaIn = (r = now()) => (countsIn(r) === 'min' ? '' : ` (${r.signal.units ? `${r.signal.units} × ` : ''}${countsIn(r)})`);
+/** The runs drawn over each other: the chosen ones, or all. Only those counted in the same unit share an axis. */
+export const compared = () => { const some = S.runs.filter((r) => S.chosen.has(r.id)), alike = (list) => list.filter((r) => countsIn(r) === countsIn()); const list = alike(some); return list.length ? list : alike(S.runs); };
+export const leftOut = () => { const some = S.runs.filter((r) => S.chosen.has(r.id)); return (some.length ? some : S.runs).filter((r) => countsIn(r) !== countsIn()); };
 const blank = () => call('defaults');
 const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length >> 1]; };
 
@@ -139,9 +145,10 @@ export const removeCompound = (i) => { const { name } = S.method.compounds[i]; c
 }); };
 export function addCompound(name, p) {
   if (!name) return;
+  if (countsIn() !== methodIn()) { toast(`The method counts in ${methodIn()} and this run in ${countsIn()}, so its peaks cannot be named in the same method`); return; }
   const was = compoundAt(result(), S.peak);
   if (was >= 0) return renameCompound(was, name);
-  if (change('Add compound', `${name} at ${p.retention_min.toFixed(3)} min`, () => S.method.compounds.push({ name, retention_min: +p.retention_min.toFixed(4), window_min: +Math.max(0.05, (p.width_half_min ?? 0.1) * 1.5).toFixed(3) }))) S.last = S.method.compounds.length - 1;
+  if (change('Add compound', `${name} at ${p.retention_min.toFixed(3)} ${countsIn()}`, () => S.method.compounds.push({ name, retention_min: +p.retention_min.toFixed(4), window_min: +Math.max(0.05, (p.width_half_min ?? 0.1) * 1.5).toFixed(3) }))) S.last = S.method.compounds.length - 1;
 }
 /** Takes the selected peak out. The span is wide enough to find it again after a change of settings, and never reaches a neighbour. */
 export function removePeak() {
@@ -149,20 +156,20 @@ export function removePeak() {
   if (!p || S.mode !== 'One') return;
   const near = Math.min(...[list[S.peak - 1], list[S.peak + 1]].filter(Boolean).map((q) => Math.abs(q.retention_min - p.retention_min))), room = Math.min((p.width_half_min ?? 0.02) / 2, near / 2.5);
   const at = S.peak;
-  change('Remove peak', `${now().run.file} at ${p.retention_min.toFixed(3)} min`, () => now().edits.push({ kind: 'remove', start_min: p.retention_min - room, end_min: p.retention_min + room }));
+  change('Remove peak', `${now().run.file} at ${p.retention_min.toFixed(3)} ${countsIn()}`, () => now().edits.push({ kind: 'remove', start_min: p.retention_min - room, end_min: p.retention_min + room }));
   S.peak = Math.min(at, result().peaks.length - 1); if (S.peak < 0) S.peak = null; render();
 }
 
 // Opening ---------------------------------------------------------------
 
-const SKIP = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xlsx?|uv|ms)$|(^|\/)\.[^/]*$/i;
 export async function openFiles(files) {
-  const pathOf = (f) => f.webkitRelativePath || f.name, inside = (path) => path.match(/(.*\.d)\//i)?.[1];
+  const pathOf = (f) => f.webkitRelativePath || f.name;
   files.sort((a, b) => pathOf(a).localeCompare(pathOf(b), 'en'));
   const bad = [], fresh = [], empty = new Set(), reports = new Map();
+  const { skip, beside } = sortedOut(files.map(pathOf));
   let shown = performance.now();
   for (const [i, f] of files.entries()) {
-    const path = pathOf(f), dir = inside(path);
+    const path = pathOf(f), dir = folderOf(path);
     if (performance.now() - shown > 250) { shown = performance.now(); toast(`Opening ${i + 1} of ${files.length}`); await new Promise((go) => setTimeout(go)); }
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
@@ -175,10 +182,11 @@ export async function openFiles(files) {
       }
       // The instrument software's own results. Its Result.xml also tells where the baselines ran.
       if (/^(report\.txt|result\.xml)$/i.test(f.name) && dir) { if (/xml$/i.test(f.name) || !reports.has(dir)) reports.set(dir, bytes); continue; }
-      if (dir && !/\.(ch|cdf|csv|txt)$/i.test(f.name)) { empty.add(dir); continue; }
-      if (files.length > 1 && SKIP.test(path)) continue;
+      if (skip(path)) { if (dir) empty.add(dir); continue; }
       const twin = dir && fresh.find((x) => x.dir === dir), name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
-      const run = call('open', { name, join: twin?.run.id }, bytes);
+      const list = inOneArchive(bytes);
+      if (list) { for (const injection of await whichToOpen(f.name, list)) try { fresh.push({ run: call('open', { name, injection }, bytes), bytes, also: [], archive: name }); } catch (e) { bad.push(`${f.name}: ${e.message}`); } continue; }
+      const run = call('open', { name, join: twin?.run.id, beside: dir && !twin ? beside(dir) : undefined }, bytes);
       if (twin) { twin.run = run; twin.also.push(bytes); } else fresh.push({ run, dir, bytes, also: [] });
     } catch (e) { bad.push(e.message.startsWith(f.name) ? e.message : `${f.name}: ${e.message}`); }
   }
@@ -188,9 +196,12 @@ export async function openFiles(files) {
   else if (bad.length) toast(bad.join('. '));
 }
 
+const numbered = (run) => (run.injection == null ? '' : `, injection ${run.injection}`);
 function add(fresh, reports, bad) {
   for (const f of fresh) if (reports.has(f.dir)) { const v = call('report', { run: f.run.id }, reports.get(f.dir)).vendor; f.run.signals.forEach((s, i) => { s.vendor = v[i]; }); f.reported = v.some((x) => x.length); }
-  fresh = fresh.sort((x, y) => inOrder(x.run.sample, y.run.sample)).filter(({ run }) => { const twice = S.runs.some((r) => r.run.sha256 === run.sha256); if (twice) { bad.push(`${run.file} is already open`); call('close', { id: run.id }); } return !twice; });
+  // The runs of one archive stay in the order they were injected.
+  const lead = (f) => f.archive ?? f.run.sample;
+  fresh = fresh.sort((x, y) => inOrder(lead(x), lead(y)) || (x.run.injection ?? 0) - (y.run.injection ?? 0)).filter(({ run }) => { const twice = S.runs.some((r) => r.run.sha256 === run.sha256 && r.run.injection === run.injection); if (twice) { bad.push(`${run.file}${numbered(run)} is already open`); call('close', { id: run.id }); } return !twice; });
   if (!fresh.length) { render(); return; }
   const first = !S.runs.length, before = S.method && snapshot();
   if (first && !S.past.length) S.method = blank();
@@ -206,10 +217,12 @@ function add(fresh, reports, bad) {
   }
   if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; S.at = S.runs[0].id; S.tab = 'Review'; }
   compute();
-  const text = fresh.map(({ run }) => [run, ...run.also].map((x) => `${x.file} (${x.sha256.slice(0, 12)})`).join(', ')).join(', ');
+  const text = fresh.map(({ run }) => [run, ...run.also].map((x) => `${x.file}${numbered(x)} (${x.sha256.slice(0, 12)})`).join(', ')).join(', ');
   if (before && !first) keep(before, 'Open files', text); else log('Open files', text);
   home(); render();
-  if (odd.length) toast(`${odd.slice(0, 3).join(', ')}: the amount in the name is not in ${S.method.calibration.unit}. Type it in under Sequence`);
+  const units = [...new Set(S.runs.map(countsIn))];
+  if (units.length > 1) toast(`These runs are not measured along the same axis: ${units.map((u) => `${S.runs.filter((r) => countsIn(r) === u).length} in ${u}`).join(', ')}. The method counts in ${methodIn()}. The others are shown, but not compared`, 12000);
+  else if (odd.length) toast(`${odd.slice(0, 3).join(', ')}: the amount in the name is not in ${S.method.calibration.unit}. Type it in under Sequence`);
   else if (read) toast(`${read > 1 ? `The amounts of ${read} standards and checks` : 'The amount of one standard'} came from the name${read > 1 ? 's' : ''}. Have a look under Sequence`);
   else if (S.runs.some(loose)) toast(`The file does not say minutes or seconds. It was read as ${timesIn(S.runs.find(loose))}. Change it under Run, on the right`);
 }
@@ -240,14 +253,15 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
   // Everything is read and measured first. A project that fails leaves the open one as it was.
   S.all = new Map();
   try {
-    const runs = p.runs.map((r) => {
-      const bytes = r.demo != null ? null : fromBase64(r.data ?? ''), also = (r.also ?? []).map((x) => fromBase64(x.data));
+    // Injections of one archive share its bytes, which are stored with the first of them.
+    const stored = [], runs = p.runs.map((r, i) => {
+      const bytes = r.demo != null ? null : (stored[r.data == null ? r.data_from : i] ??= fromBase64((r.data == null ? p.runs[r.data_from]?.data : r.data) ?? '')), also = (r.also ?? []).map((x) => fromBase64(x.data));
       if (bytes && !bytes.length) throw new Error(`${r.file} is only named in this project, not stored in it. Prepare it with "isocratic save" to open it here`);
-      let run = bytes ? call('open', { name: r.file, time_unit: r.time_unit }, bytes) : structuredClone((demo ??= call('demo')).runs[r.demo].run);
+      let run = bytes ? call('open', { name: r.file, time_unit: r.time_unit, injection: r.injection, beside: r.beside }, bytes) : structuredClone((demo ??= call('demo')).runs[r.demo].run);
       if (r.sha256 && run.sha256 !== r.sha256) changed.push(r.file);
-      also.forEach((b, i) => { run = call('open', { name: r.also[i].file, join: run.id }, b); if (run.also.at(-1).sha256 !== r.also[i].sha256) changed.push(r.also[i].file); });
+      also.forEach((b, k) => { run = call('open', { name: r.also[k].file, join: run.id }, b); if (run.also.at(-1).sha256 !== r.also[k].sha256) changed.push(r.also[k].file); });
       const reported = Array.isArray(r.vendor?.[0]);
-      if (reported) { call('report', { run: run.id, vendor: r.vendor }); run.signals.forEach((s, i) => { s.vendor = r.vendor[i] ?? []; }); }
+      if (reported) { call('report', { run: run.id, vendor: r.vendor }); run.signals.forEach((s, k) => { s.vendor = r.vendor[k] ?? []; }); }
       const at = typeof r.signal === 'string' ? run.signals.findIndex((s) => s.name === r.signal) : r.signal ?? 0;
       return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [] });
     });
@@ -264,9 +278,11 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
 
 function loadMethod(p, name) {
   change('Load method', name, () => { S.method = merge(blank(), p.method); });
-  toast(`Method ${name} is in use`);
+  const theirs = p.axis ?? 'min';
+  if (S.runs.length && theirs !== methodIn()) toast(`Careful: method ${name} was made for runs counted in ${theirs}, and these count in ${methodIn()}. Its places and widths do not fit them`, 12000);
+  else toast(`Method ${name} is in use`);
 }
-export const saveMethod = () => saveText(`${S.name}.isomethod`, JSON.stringify({ format: 'isocratic-method', version: 1, name: S.name, method: S.method }, null, 1), 'application/json');
+export const saveMethod = () => saveText(`${S.name}.isomethod`, JSON.stringify({ format: 'isocratic-method', version: 1, name: S.name, axis: S.out?.axis ?? undefined, method: S.method }, null, 1), 'application/json');
 
 // Saving ----------------------------------------------------------------
 
@@ -291,9 +307,10 @@ export async function saveProject(elsewhere) {
     const place = (elsewhere !== true && S.place) || await choosePlace(`${S.name}.isocratic`);
     if (!place) return false;
     if (native) { S.place = place; S.name = place.name; }
-    const runs = S.runs.map((r) => ({
+    const holder = (r) => S.runs.findIndex((x) => x.bytes && x.run.sha256 === r.run.sha256);
+    const runs = S.runs.map((r, i) => ({
       file: r.run.file, sha256: r.run.sha256, sample: r.sample ?? undefined, time_unit: r.unit ?? undefined, role: r.role, amount: r.amount, amounts: r.amounts, dilution: r.dilution, prep: r.prep ?? undefined, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept,
-      vendor: r.reported ? r.run.signals.map((s) => s.vendor ?? []) : undefined, ...(r.demo != null ? { demo: r.demo } : { data: toBase64(r.bytes), also: r.run.also.map((x, i) => ({ ...x, data: toBase64(r.also[i]) })) }),
+      vendor: r.reported ? r.run.signals.map((s) => s.vendor ?? []) : undefined, ...(r.demo != null ? { demo: r.demo } : { injection: r.run.injection ?? undefined, beside: r.run.beside?.length ? r.run.beside : undefined, ...(holder(r) < i ? { data_from: holder(r) } : { data: toBase64(r.bytes) }), also: r.run.also.map((x, i) => ({ ...x, data: toBase64(r.also[i]) })) }),
     }));
     log('Save project', '', call('seal', { method: S.method, runs }));
     await writeTo(place, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
@@ -326,10 +343,12 @@ export function amountRows() {
     ...S.runs.map((r) => [nameOf(r), ROLE[r.role], ...result(r).amounts.flatMap((a, i) => [a.amount, [a.note, ...a.flags, a.manual && 'set by hand'].filter(Boolean).join('. '), ...(claim[i] ? [a.prepared?.content, a.prepared?.percent_of_label] : [])]), ...(judged ? [result(r).verdict?.state, result(r).verdict?.reasons.join('. ')] : []), r.run.file])];
 }
 export function peakRows() {
-  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', 'Start (min)', 'End (min)', 'Width at half height (min)', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'SHA-256']];
+  // Runs counted in different units say so in a column of their own.
+  const units = [...new Set(S.runs.map(countsIn))], u = units.length > 1 ? '' : ` (${units[0]})`, own = units.some((x) => x !== 'min'), areas = [...new Set(S.runs.map((r) => areaIn(r)))];
+  const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', `Retention${u}`, `Area${areas.length > 1 ? '' : areas[0]}`, 'Height', 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', `Start${u}`, `End${u}`, `Width at half height${u}`, 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'SHA-256', ...(own ? ['Injection', 'Counted in', 'Unit of area'] : [])]];
   S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => {
     const a = res.amounts[compoundAt(res, k)];
-    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, r.run.sha256]);
+    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, r.run.sha256, ...(own ? [r.run.injection, countsIn(r), areaIn(r).replace(/^ \(|\)$/g, '') || `${r.signal.units} × s`] : [])]);
   }); });
   return rows;
 }

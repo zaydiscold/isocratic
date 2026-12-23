@@ -86,11 +86,18 @@ A project that fails is still opened, with a warning, and the problem goes into 
 | AIA/ANDI `.cdf` (ASTM E1947) [6] | Trace, sample details, stored peak table | netCDF classic and 64-bit offset. Times in seconds or minutes, as the file states |
 | Agilent `.ch` | One detector signal per file, layouts 30, 81, 130, 179 and 181 | ChemStation, OpenLab and MassHunter GC. Signals of one injection join into one run |
 | Agilent ChemStation `.D` | Every `.ch` inside, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra (`.uv`) are not read |
-| Agilent OpenLab `.dx` | Every detector trace inside | Spectra are not read |
-| LabSolutions, Chromeleon and Empower text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
+| Agilent OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace inside | A note names spectra, mass spectra and instrument traces that are not read |
+| Shimadzu LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample details | Spectra are named in a note |
+| Chromeleon 7 `.cmbx` | Every signal of the injection you choose | The unit of a signal is not read |
+| UNICORN 6 and 7 result `.zip` and text | Every curve, fractions, injection, UNICORN's own peaks | Counted in ml from the injection |
+| LabSolutions, Chromeleon, Empower and EZChrom text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
 | CSV and text | Time, then one or more signals | Commas, semicolons or tabs. A file that does not say whether its times are minutes or seconds gets a note |
 
-Uneven times are drawn onto an even grid. Missing points are bridged with a straight line, and peaks above such a stretch carry a warning.
+How each one was worked out and tested: [readers.md](readers.md).
+
+A run is counted along one axis: minutes, or millilitres, microlitres or column volumes where the file says so. Everything that has a length follows that unit: retention, width, windows, noise. Areas are signal times seconds for runs in minutes, as every program gives them, and signal times ml for runs in ml. A method belongs to the axis of its first standard, or of its first run where there is no standard. A run on another axis gets peaks with automatic settings, no compounds, and a failed check that says why.
+
+Uneven times are drawn onto an even grid. Uneven volumes are too: the grid step is the one at which the first half of the volume was recorded, and each new point is the mean of the trace around it, so areas stay as they were. Missing points are bridged with a straight line, and peaks above such a stretch carry a warning.
 
 ## Sources
 

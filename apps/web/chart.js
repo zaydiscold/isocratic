@@ -1,7 +1,7 @@
 // The chromatogram: what part of it is in view, how it is painted, and what the pointer does to it.
 import { $, all, choose, toast } from './view.js';
 import { NAMES, SvgPen, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
-import { S, change, compared, compoundAt, compute, keep, nameOf, now, restore, result, saveText, snapshot } from './work.js';
+import { S, change, compared, compoundAt, compute, countsIn, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
 import { fixed } from './names.js';
 import { pick, render, sketch } from './app.js';
 
@@ -11,7 +11,7 @@ const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);
 
 function fullView() {
   if (S.mode !== 'One') {
-    const list = compared(), from = S.method.integration.from_min ?? 0; let top = 1e-9;
+    const list = compared(), from = (countsIn() === methodIn() ? S.method.integration.from_min : null) ?? -Infinity; let top = 1e-9;
     for (const r of list) { const s = r.signal; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) if (s.values[i] - r.floor > top) top = s.values[i] - r.floor; }
     return { x0: Math.min(...list.map((r) => r.signal.start_min)), x1: Math.max(...list.map((r) => endOf(r.signal))), y0: -top * 0.04, y1: top * 1.08 };
   }
@@ -20,7 +20,7 @@ function fullView() {
 }
 /** The lowest and highest level to show for a stretch of time. What is not integrated only counts when nothing else is there. */
 export function heightFor(s, x0, x1, res) {
-  const I = S.method.integration; let lo = Infinity, hi = -Infinity;
+  const I = countsIn() === methodIn() ? S.method.integration : {}; let lo = Infinity, hi = -Infinity;
   const look = (a, b) => { for (let i = Math.max(0, Math.round((a - s.start_min) / s.step_min)); i < s.values.length && s.start_min + i * s.step_min <= b; i++) { if (s.values[i] < lo) lo = s.values[i]; if (s.values[i] > hi) hi = s.values[i]; } };
   look(Math.max(x0, I.from_min ?? -Infinity), Math.min(x1, I.to_min ?? Infinity));
   if (!(hi > lo)) look(x0, x1);
@@ -29,14 +29,15 @@ export function heightFor(s, x0, x1, res) {
   const room = Math.max(hi - lo, (res?.noise ?? 0) * 60);
   return { y0: lo - room * 0.05, y1: lo + room * 1.12 };
 }
-export const home = () => { S.view = S.runs.length ? fullView() : null; };
+let viewIn = null;
+export const home = () => { S.view = S.runs.length ? fullView() : null; viewIn = countsIn(); };
 export function zoomed() { if (!S.view) return false; const a = fullView(), v = S.view, off = (p, q, w) => Math.abs(p - q) > w * 1e-6; return off(a.x0, v.x0, a.x1 - a.x0) || off(a.x1, v.x1, a.x1 - a.x0) || (S.mode === 'One' && (off(a.y0, v.y0, a.y1 - a.y0) || off(a.y1, v.y1, a.y1 - a.y0))); }
 export function zoomTo(p) {
   const w = (p.width_half_min ?? 0.1) * 9, low = Math.min(...p.baseline);
   S.view = { x0: p.retention_min - w / 2, x1: p.retention_min + w / 2, y0: low - p.height * 0.08, y1: low + p.height * 1.16 };
 }
 /** Another run in the same stretch of time, at its own height. */
-export const refit = () => { if (S.mode === 'One' && S.view) S.view = { ...S.view, ...heightFor(now().signal, S.view.x0, S.view.x1, result()) }; };
+export const refit = () => { if (viewIn !== countsIn()) home(); else if (S.mode === 'One' && S.view) S.view = { ...S.view, ...heightFor(now().signal, S.view.x0, S.view.x1, result()) }; };
 
 // Painting --------------------------------------------------------------
 
@@ -46,14 +47,14 @@ export function paint() {
   if (!S.runs.length) { const art = $('#art'); if (art) sketch(art); return; }
   const chart = $('#chart'), map = $('#map'), mini = $('#mini');
   if (chart) { const { ctx, w, h } = fitCanvas(chart); geometry = S.mode === 'One' ? drawRun(ctx, w, h, single()) : drawMany(ctx, w, h, many()); }
-  if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? NAMES : undefined, current: now().id, marks: S.method.compounds.map((c, i) => ({ t: c.retention_min, colour: colourAt(i) })) }).row;
+  if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, other: countsIn(r) !== countsIn() ? countsIn(r) : null, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? NAMES : undefined, current: now().id, marks: (countsIn() === methodIn() ? S.method.compounds : []).map((c, i) => ({ t: c.retention_min, colour: colourAt(i) })) }).row;
   const c = mini ? compoundAt(result(), S.peak) : -1;
   if (c >= 0) { const { ctx, w, h } = fitCanvas(mini); drawCurve(ctx, w, h / 0.72, { curve: S.out.curves[c], colour: colourAt(c), unit: S.method.calibration.unit, unknowns: unknownsFor(c, now().id).filter((u) => u.on) }); }
   for (const box of all('canvas[data-curve]')) { const i = +box.dataset.curve, { ctx, w, h } = fitCanvas(box); box.spots = drawCurve(ctx, w, h, { curve: S.out.curves[i], colour: colourAt(i), unit: S.method.calibration.unit, unknowns: unknownsFor(i) }); }
 }
 export const single = (forPaper = false, r = now(), view = S.view) => {
-  const res = result(r), I = S.method.integration, live = !forPaper && r === now();
-  return { signal: r.signal, view, peaks: res.peaks, selected: live ? S.peak : null, hover: live ? S.hover : null, draft: live ? S.draft : null, from: I.from_min, to: I.to_min, forPaper, theirs: S.theirs ? r.signal.vendor : null,
+  const res = result(r), I = countsIn(r) === methodIn() ? S.method.integration : {}, live = !forPaper && r === now();
+  return { signal: r.signal, view, peaks: res.peaks, selected: live ? S.peak : null, hover: live ? S.hover : null, draft: live ? S.draft : null, from: I.from_min, to: I.to_min, marks: r.run.marks, forPaper, theirs: S.theirs ? r.signal.vendor : null,
     colour: (k) => { const c = compoundAt(res, k); return c < 0 ? null : colourAt(c, forPaper); }, names: (k) => res.amounts[compoundAt(res, k)]?.compound };
 };
 const many = (forPaper = false) => ({ list: compared().map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: nameOf(r) })), view: S.view, stacked: S.mode === 'Stacked', current: now().id, units: now().signal.units, forPaper, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });
@@ -82,7 +83,7 @@ export function bindChart(canvas) {
     if (!geometry || e.button) return;
     const at = spot(e), t = geometry.t(at.px), edge = !S.tool && handle(at);
     canvas.setPointerCapture(e.pointerId); canvas.focus({ preventScroll: true });
-    if (S.tool === 'Split') { S.tool = null; change('Split peak', `${now().run.file} at ${t.toFixed(3)} min`, () => now().edits.push({ kind: 'split', at_min: t })); return; }
+    if (S.tool === 'Split') { S.tool = null; change('Split peak', `${now().run.file} at ${t.toFixed(3)} ${countsIn()}`, () => now().edits.push({ kind: 'split', at_min: t })); return; }
     if (S.tool === 'Draw') { drag = { kind: 'draw', a: inRun(t) }; S.draft = { a: drag.a, b: drag.a, line: true }; return; }
     if (edge) { const p = result().peaks[S.peak]; drag = { kind: 'edge', edge, span: { start_min: p.start_min, end_min: p.end_min }, before: snapshot(), apex: p.retention_min }; return; }
     drag = { kind: e.shiftKey ? 'pan' : 'zoom', ...at, t, v: geometry.v(at.py), view: { ...S.view } };
@@ -103,7 +104,7 @@ export function bindChart(canvas) {
     } else if (drag.kind === 'draw') S.draft = { a: drag.a, b: inRun(t), line: true };
     else if (Math.abs(at.px - drag.px) > 3) S.draft = { a: drag.t, b: t, ...(S.mode === 'One' && Math.abs(at.py - drag.py) > 40 ? { v0: drag.v, v1: geometry.v(at.py) } : {}) };
     const s = now().signal, out = $('#read');
-    if (out) out.textContent = t < s.start_min || t > endOf(s) ? '' : `${t.toFixed(3)} min   ${fixed(valueAt(s, t), 3)} ${s.units}`;
+    if (out) out.textContent = t < s.start_min || t > endOf(s) ? '' : `${t.toFixed(3)} ${countsIn()}   ${fixed(valueAt(s, t), 3)} ${s.units}`;
     repaint();
   });
   canvas.addEventListener('pointerup', (e) => {
@@ -111,12 +112,12 @@ export function bindChart(canvas) {
     if (!d || !geometry) return;
     if (d.kind === 'edge') {
       if (!d.moved) return;
-      keep(d.before, 'Move baseline', `${now().run.file}, ${d.span.start_min.toFixed(3)} to ${d.span.end_min.toFixed(3)} min`); render(); return;
+      keep(d.before, 'Move baseline', `${now().run.file}, ${d.span.start_min.toFixed(3)} to ${d.span.end_min.toFixed(3)} ${countsIn()}`); render(); return;
     }
     if (d.kind === 'draw') {
       const [a, b] = [Math.min(d.a, inRun(t)), Math.max(d.a, inRun(t))]; S.tool = null;
       if (b - a < now().signal.step_min * 5) { render(); toast('Drag from the start of a peak to its end'); return; }
-      change('Draw baseline', `${now().run.file}, ${a.toFixed(3)} to ${b.toFixed(3)} min`, () => now().edits.push({ kind: 'set', start_min: a, end_min: b }));
+      change('Draw baseline', `${now().run.file}, ${a.toFixed(3)} to ${b.toFixed(3)} ${countsIn()}`, () => now().edits.push({ kind: 'set', start_min: a, end_min: b }));
       S.peak = inside((a + b) / 2, { start_min: a, end_min: b }); render(); return;
     }
     if (d.kind === 'zoom' && Math.abs(at.px - d.px) > 6) {

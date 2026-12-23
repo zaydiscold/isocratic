@@ -73,6 +73,12 @@ Each block is the arguments of one call.
 
 4. `save_project`, with the same `project` and `folder` and `"save_as": "/data/coffee.isocratic"`, `"for_person": "R. Chen"`. The audit trail then says `agent: <your name>` and who it was for. An agent cannot sign as a person.
 
+Some files hold a whole sequence: Chromeleon `.cmbx`, OpenLab `.rslt` and `.sirslt`. `read_run` lists what is inside. Then give each run its `injection`, by number or by name:
+
+```json
+{ "file": "week.cmbx", "injection": 8, "role": "standard", "amount": 200 }
+```
+
 Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sample. Leave the integration settings out: the engine measures them from the standards. `isocratic help project` explains every field.
 
 ## How long an answer is
@@ -138,7 +144,8 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 - Pass on `failed_checks`, `remarks`, `problems` and `not_tested`. They say why a number may be wrong or was never tested.
 - An empty cell was not measured. It has not passed anything.
 - A run whose notes say the time windows moved along came early or late. `"fixed_windows": true` forbids it.
-- `problems` names runs measured on another signal than the standards. Their amounts mean nothing.
+- `problems` names runs measured on another signal than the standards, or counted in another unit. Their amounts mean nothing.
+- Look at `measured_in`. Protein purification runs count in ml, and so do their fields: `retention_ml`, `width_half_ml`, `area_unit` "mAU x ml". Give such a method its retentions, windows and widths in ml too. The names in a project stay `retention_min` and so on.
 - With an internal standard, give its amount in **every** run, samples too.
 - Read `verdict` on each sample: `usable`, `look` or `not usable`, with the reasons. `usable` only means that nothing spoke against it ([how it is decided](sums.md)).
 - A text file may not say whether its times are minutes or seconds. `read_run` then has a note. Settle it with `time_unit`.

@@ -269,17 +269,35 @@ fn quoted(v: &Value) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
 }
 
+/// Every unit the runs are measured in, once.
+fn counted(engine: &Engine, results: &[Value], asked: &[Value]) -> Result<Vec<String>, String> {
+    let mut all = vec![];
+    for (r, a) in results.iter().zip(asked) {
+        let run = engine.run(&r["id"])?;
+        let u = run.signals[engine.which(run.id, &a["signal"])?].along().to_string();
+        if !all.contains(&u) { all.push(u) }
+    }
+    Ok(all)
+}
+
 /// One row per run and compound, one column per fact. Without compounds, one row per peak.
 fn tidy(engine: &Engine, m: &Method, results: &[Value], asked: &[Value]) -> Result<String, String> {
     let names = ["run", "file", "sample", "role", "signal", "sha256", "acquired", "compound", "retention_min", "area", "height", "signal_unit", "area_percent", "amount", "amount_unit", "error_percent", "content", "percent_of_label", "note", "warnings", "by_hand", "verdict", "reasons"];
-    let mut out = names.join(",") + "\r\n";
+    let own = counted(engine, results, asked)?.iter().any(|u| u != "min");
+    let mut out = names.join(",");
+    if own {
+        // The unit then stands beside every number, as runs may differ.
+        out = out.replace("retention_min", "retention") + ",measured_in";
+    }
+    out += "\r\n";
     for (i, (r, a)) in results.iter().zip(asked).enumerate() {
         let run = engine.run(&r["id"])?;
         let s = &run.signals[engine.which(run.id, &a["signal"])?];
         let mut add = |compound: &Value, p: &Value, a: &Value| {
             let has = !a["amount"].is_null();
-            let row = [json!(i + 1), r["file"].clone(), r["sample"].clone(), r["role"].clone(), json!(s.name), r["sha256"].clone(), json!(run.acquired), compound.clone(), p["retention_min"].clone(), p["area"].clone(), p["height"].clone(), json!(s.units), p["area_percent"].clone(),
+            let mut row = vec![json!(i + 1), r["file"].clone(), r["sample"].clone(), r["role"].clone(), json!(s.name), r["sha256"].clone(), json!(run.acquired), compound.clone(), p["retention_min"].clone(), p["area"].clone(), p["height"].clone(), json!(s.units), p["area_percent"].clone(),
                 a["amount"].clone(), if has { json!(m.calibration.unit) } else { Value::Null }, a["error_percent"].clone(), a["prepared"]["content"].clone(), a["prepared"]["percent_of_label"].clone(), a["note"].clone(), if a["flags"].is_array() { a["flags"].clone() } else { p["warnings"].clone() }, p["manual"].clone(), r["verdict"]["state"].clone(), r["verdict"]["reasons"].clone()];
+            if own { row.push(json!(s.along())) }
             out += &(row.iter().map(quoted).collect::<Vec<_>>().join(",") + "\r\n");
         };
         if m.compounds.is_empty() {
@@ -459,7 +477,11 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
     }
 
     // ---- Results: one line per run and compound ----
-    let mut names = vec!["Run", "File", "Sample", "Role", "Compound", "Retention (min)"];
+    let units = counted(engine, results, asked)?;
+    // Runs that differ are told apart on the last sheet, where their problem names both units.
+    let along = if units.len() == 1 { format!(" ({})", units[0]) } else { " (in the unit of the run)".into() };
+    let when = format!("Retention{along}");
+    let mut names = vec!["Run", "File", "Sample", "Role", "Compound", &when];
     let measure = if m.calibration.height { "Height" } else { "Area" };
     names.push(measure);
     if internal.is_some() {
@@ -520,7 +542,7 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
     }
 
     // ---- Every peak ----
-    let mut peaks = vec![head(&["Run", "File", "Sample", "Peak", "Compound", "Retention (min)", "Start (min)", "End (min)", "Area", "Area %", "Height", "Width at half height (min)", "Plates", "Tailing", "Resolution", "Signal to noise", "Signal unit", "Baseline", "By hand", "Warnings"])];
+    let mut peaks = vec![head(&["Run", "File", "Sample", "Peak", "Compound", &when, &format!("Start{along}"), &format!("End{along}"), "Area", "Area %", "Height", &format!("Width at half height{along}"), "Plates", "Tailing", "Resolution", "Signal to noise", "Signal unit", "Baseline", "By hand", "Warnings"])];
     for (n, (r, a)) in results.iter().zip(asked).enumerate() {
         let run = engine.run(&r["id"])?;
         let units = &run.signals[engine.which(run.id, &a["signal"])?].units;
@@ -578,7 +600,7 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
             }
             rows.push(vec!["Compared with".into(), full(&t["compared_with"]), "which stands for %".into(), full(&t["stands_for_percent"])]);
             let top = rows.len();
-            rows.push(head(&["Compound", "Retention (min)", "Relative retention", measure, "Relative response", "%", "Rounded", "Reported", "Limit", "Note"]));
+            rows.push(head(&["Compound", &when, "Relative retention", measure, "Relative response", "%", "Rounded", "Reported", "Limit", "Note"]));
             let first = rows.len() + 1;
             for p in list(&t["peaks"]) {
                 let line = rows.len() + 1;

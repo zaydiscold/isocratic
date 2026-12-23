@@ -18,6 +18,13 @@ pub(crate) struct Row<'a> {
     pub done: Vec<Done>,
 }
 
+/// What the sequence is about: minutes when nothing is said, or millilitres. The first standard says
+/// it, or else the first run. The method counts the same way.
+pub(crate) fn axis<'a>(rows: &[Row<'a>]) -> Option<&'a String> {
+    let lead = rows.iter().find(|r| r.role == "standard").or(rows.first())?;
+    lead.run.signals[lead.signal].axis.as_ref()
+}
+
 impl Row<'_> {
     pub fn name(&self) -> &str {
         self.item.sample.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&self.run.sample)
@@ -167,6 +174,8 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         _ => plain(r, c),
     };
 
+    let ours = axis(rows);
+    let along = ours.map_or("min", String::as_str);
     let mut tally = Tally::default();
     let mut problems: Vec<Value> = vec![];
     // Why a run cannot be used, or should be looked at, gathered on the way.
@@ -363,7 +372,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             let error = value.zip(holds.filter(|a| *a > 0.0)).filter(|_| internal != Some(c)).map(|(v, n)| (v / n - 1.0) * 100.0);
             let mut flags = p.warnings.clone();
             if let Some(o) = rival(c, &m.compounds, peaks, &r.matches) {
-                flags.push(format!("A peak {:.0} times as large lies in the same time window, at {:.3} min. Check that this is the right one", o.area / p.area, o.retention_min));
+                flags.push(format!("A peak {:.0} times as large lies in the same time window, at {:.3} {along}. Check that this is the right one", o.area / p.area, o.retention_min));
             }
             if let Some((w, u)) = p.width_half_min.zip(usual[c]).filter(|(w, u)| !r.is("standard") && *w > 1.3 * u) {
                 flags.push(format!("{:.0}% wider than in the standards. Another peak may be hidden under it", (w / u - 1.0) * 100.0));
@@ -422,14 +431,14 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                 // One of them without the peak spoils the solution, not only its own injection.
                 let reference = (!v.is_empty() && v.len() == used.len()).then(|| (mean(&v), used.iter().filter_map(|r| r.peaks[r.matches.peaks[main]?].signal_to_noise).reduce(f64::min)));
                 let blanks: Vec<(&str, &[Peak])> = rows.iter().filter(|r| r.is("blank")).map(|r| (r.name(), &r.peaks[..])).collect();
-                let table = related::table(q, &m.compounds, &related::Sample { peaks, found: &r.matches.peaks, blanks: &blanks, reference, height });
+                let table = related::table(q, &m.compounds, &related::Sample { peaks, found: &r.matches.peaks, blanks: &blanks, reference, height, along });
                 if let Some(p) = table["problem"].as_str() {
                     problems.push(json!({ "run": item.id, "problem": format!("Related substances: {p}") }));
                     bad[n].push(format!("Related substances: {p}"));
                     tally.add(false);
                 }
                 for p in table["peaks"].as_array().into_iter().flatten().filter(|p| p["pass"].is_boolean()) {
-                    let name = p["compound"].as_str().map_or_else(|| format!("Peak at {:.3} min", p["retention_min"].as_f64().unwrap_or(0.0)), String::from);
+                    let name = p["compound"].as_str().map_or_else(|| format!("Peak at {:.3} {along}", p["retention_min"].as_f64().unwrap_or(0.0)), String::from);
                     tally.add(p["pass"] == true);
                     checks.push(json!({ "compound": name, "check": "Impurity %", "value": p["rounded"], "limit": p["limit"], "at_least": false, "pass": p["pass"] }));
                 }
@@ -525,10 +534,19 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         }
     }
 
+    // Places and widths in minutes say nothing about a run in millilitres.
+    let fits = |r: &Row| r.run.signals[r.signal].axis.as_ref() == ours;
+    for (n, r) in rows.iter().enumerate().filter(|(_, r)| !fits(r)) {
+        tally.add(false);
+        let theirs = r.run.signals[r.signal].along();
+        let text = format!("measured in {theirs}, while the method counts in {along}. Its peaks were found with automatic settings, and no compounds were looked for");
+        problems.push(json!({ "run": r.item.id, "problem": text }));
+        bad[n].push(format!("It was {text}"));
+    }
     // Responses at two wavelengths cannot share a calibration curve.
     let trace = |r: &Row| r.run.signals[r.signal].name.clone();
     if let Some(first) = rows.iter().find(|r| r.is("standard") && r.matches.peaks.iter().any(Option::is_some)).map(trace) {
-        for (n, r) in rows.iter().enumerate().filter(|(_, r)| !r.is("blank") && trace(r) != first) {
+        for (n, r) in rows.iter().enumerate().filter(|(_, r)| !r.is("blank") && fits(r) && trace(r) != first) {
             tally.add(false);
             let text = format!("measured on {}, while the first standard was measured on {first}", trace(r));
             problems.push(json!({ "run": r.item.id, "problem": text }));

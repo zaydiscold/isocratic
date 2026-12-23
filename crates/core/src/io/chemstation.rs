@@ -64,6 +64,23 @@ fn text(b: &[u8], at: usize, wide: bool) -> Result<String, ReadError> {
     Ok(s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
 }
 
+/// Finds what else lies in a run's .D folder and is not read. `names` are the other files in it.
+/// Gives the files that count, and the note about them. A reader for one of these takes its line away.
+pub fn unread(names: &[String]) -> (Vec<String>, Option<String>) {
+    let spectra = |n: &str| n.ends_with(".uv") || n == "dad1.sp";
+    let masses = |n: &str| n.ends_with(".ms") || n == "msscan.bin" || n == "msprofile.bin";
+    let (mut files, mut what) = (vec![], vec![]);
+    for (test, kind) in [(&spectra as &dyn Fn(&str) -> bool, "diode-array spectra"), (&masses, "mass spectra")] {
+        let before = files.len();
+        files.extend(names.iter().filter(|n| test(&n.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase())).take(20).cloned());
+        if files.len() > before {
+            what.push(kind);
+        }
+    }
+    let note = (!what.is_empty()).then(|| format!("The folder also holds {}, which are not shown.", what.join(" and ")));
+    (files, note)
+}
+
 pub fn read_ch(b: &[u8]) -> Result<ChFile, ReadError> {
     let kind = version(b).ok_or_else(|| ReadError::NotThisFormat("expected an Agilent .ch trace, version 30, 81, 130, 179 or 181".into()))?;
     let h = if kind < 100 { OLD } else { NEW };

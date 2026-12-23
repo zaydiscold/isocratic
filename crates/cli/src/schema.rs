@@ -29,6 +29,9 @@ pub fn file() -> Value {
 pub fn signal() -> Value {
     json!({ "type": ["integer", "string"], "minimum": 0, "description": "Detector signal: its number from 0, or its name. Default 0" })
 }
+pub fn injection() -> Value {
+    json!({ "type": ["integer", "string"], "minimum": 1, "description": "Which run, by number from 1 or by name, in a file that holds several" })
+}
 pub fn time_unit() -> Value {
     one_of(&["minutes", "seconds"], "Only for a text file that does not say what its times are")
 }
@@ -95,12 +98,12 @@ pub fn project() -> Value {
             "file": { "type": "string", "minLength": 1 }, "sample": text("In place of the name in the file"), "role": one_of(&["standard", "check", "unknown", "sample", "blank"], "Default unknown"),
             "amount": { "type": "number", "minimum": 0, "description": "What a standard or check holds of every compound" },
             "amounts": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 }, "description": "The same per compound, by name" },
-            "dilution": above_zero("Times the sample was diluted"), "signal": { "type": ["integer", "string"], "minimum": 0 }, "time_unit": { "type": "string", "enum": ["minutes", "seconds"] },
+            "dilution": above_zero("Times the sample was diluted"), "signal": { "type": ["integer", "string"], "minimum": 0 }, "time_unit": { "type": "string", "enum": ["minutes", "seconds"] }, "injection": injection(),
             "prep": object(json!({ "weight": above_zero("Weighed amount"), "purity_percent": above_zero("Default 100"), "volumes": { "type": "array", "description": "Flask, then [taken, made up to] for each dilution" }, "unit_weight": above_zero("Average weight of a tablet"), "label_claim": above_zero("Stated content"), "label_claims": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } }, "recovery_percent": above_zero("Default 100") }), &[]),
             "edits": { "type": "array", "items": edit() }, "skip": { "type": "array", "items": { "type": "string" }, "description": "Compounds to leave out of the curve" },
         }), &["file"]) },
     }), &["runs"]);
-    p["description"] = json!("A sequence");
+    p["description"] = json!("A sequence. For runs measured in ml, every value that ends in _min is in ml");
     p
 }
 

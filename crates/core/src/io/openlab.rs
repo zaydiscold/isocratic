@@ -1,53 +1,54 @@
 //! Agilent OpenLab `.dx` files: a zip archive with one `.CH` trace per detector signal inside.
-use super::{chemstation::{read_ch, ChFile}, ReadError};
+use super::{chemstation::read_ch, listed, xml, zip::{Part, Zip}, Read, ReadError};
 
-/// The most one part may unpack to. Real traces are far smaller, a zip bomb is not.
-const LIMIT: usize = 256 << 20;
+/// The most that all members of one file may unpack to.
+const ROOM: usize = 512 << 20;
 
-struct Part<'a> {
-    name: String,
-    packed: &'a [u8],
-    deflated: bool,
+/// The runs in an OpenLab result (.sirslt, .rslt) that was packed as one archive.
+pub fn runs<'z, 'a>(z: &'z Zip<'a>) -> Vec<&'z Part<'a>> {
+    // A Mac adds a shadow of every file when it packs a folder.
+    let mut list: Vec<_> = z.parts.iter().filter(|p| p.ends(".dx") && !p.base().starts_with("._")).collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
 }
 
-fn number(b: &[u8], at: usize, len: usize) -> Option<usize> {
-    b.get(at..at.checked_add(len)?).map(|s| s.iter().rev().fold(0, |n, v| n << 8 | *v as usize))
-}
-
-/// The files in a zip archive, from the list at its end.
-fn parts(b: &[u8]) -> Option<Vec<Part<'_>>> {
-    let end = (b.len().saturating_sub(65_557)..b.len().saturating_sub(21)).rev().find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
-    let (count, mut at) = (number(b, end + 10, 2)?, number(b, end + 16, 4)?);
-    let mut out = vec![];
-    for _ in 0..count {
-        if !b.get(at..)?.starts_with(b"PK\x01\x02") {
-            return None;
-        }
-        let (method, size, name, extra, note, head) = (number(b, at + 10, 2)?, number(b, at + 20, 4)?, number(b, at + 28, 2)?, number(b, at + 30, 2)?, number(b, at + 32, 2)?, number(b, at + 42, 4)?);
-        let from = head + 30 + number(b, head + 26, 2)? + number(b, head + 28, 2)?;
-        out.push(Part { name: String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned(), packed: b.get(from..from.checked_add(size)?)?, deflated: method == 8 });
-        at += 46 + name + extra + note;
-    }
-    Some(out)
-}
-
-pub fn read_dx(b: &[u8]) -> Result<Vec<ChFile>, ReadError> {
-    let list = parts(b).ok_or_else(|| ReadError::Damaged("the archive is incomplete".into()))?;
-    let has = |end: &str| list.iter().any(|p| p.name.to_lowercase().ends_with(end));
-    if has("xl/workbook.xml") {
+pub fn read_dx(z: &Zip) -> Result<Read, ReadError> {
+    if z.has("xl/workbook.xml") {
         return Err(ReadError::NotThisFormat("this is an Excel workbook. Save the sheet as CSV and open that".into()));
     }
-    let mut found = list.iter().filter(|p| p.name.to_lowercase().ends_with(".ch")).map(|p| {
-        let raw = if p.deflated {
-            miniz_oxide::inflate::decompress_to_vec_with_limit(p.packed, LIMIT).map_err(|_| ReadError::Damaged(format!("{} does not unpack", p.name)))?
-        } else {
-            p.packed.to_vec()
-        };
-        read_ch(&raw)
-    }).collect::<Result<Vec<_>, _>>()?;
+    let mut room = ROOM;
+    let mut found = z.parts.iter().filter(|p| p.ends(".ch")).map(|p| read_ch(&p.unpack(&mut room)?)).collect::<Result<Vec<_>, _>>()?;
     if found.is_empty() {
-        return Err(ReadError::NotThisFormat(if has(".uv") || has(".bin") { "this OpenLab file holds only spectra, and no single-wavelength trace".into() } else { "no detector trace inside this archive".into() }));
+        return Err(ReadError::NotThisFormat(if z.has(".uv") || z.has(".bin") { "this OpenLab file holds only spectra, and no single-wavelength trace".into() } else { "no detector trace inside this archive".into() }));
     }
     found.sort_by(|p, q| p.signal.name.cmp(&q.signal.name));
-    Ok(found)
+    let f = &found[0];
+    let (sample, acquired, operator, method) = (f.sample.clone(), f.acquired.clone(), f.operator.clone(), f.method.clone());
+    Ok(Read { format: "Agilent OpenLab", sample, acquired, operator, method, signals: found.into_iter().map(|f| f.signal).collect(), notes: unread(z, &mut room), ..Read::default() })
+}
+
+/// Says what else is in the file. A reader for one of these takes its line away.
+fn unread(z: &Zip, room: &mut usize) -> Vec<String> {
+    let mut out = vec![];
+    if z.has(".uv") {
+        out.push("The file also holds diode-array spectra, which are not shown.".to_string());
+    }
+    if z.parts.iter().any(|p| [".ms", ".bin", ".tic"].iter().any(|e| p.ends(e))) {
+        out.push("The file also holds mass spectra, which are not shown.".into());
+    }
+    let status = z.parts.iter().filter(|p| p.ends(".it")).count();
+    if status > 0 {
+        out.push(format!("The file also holds {status} {}, such as pressure and temperature, which {} not shown.", if status == 1 { "trace of the instrument itself" } else { "traces of the instrument itself" }, if status == 1 { "is" } else { "are" }));
+    }
+    // The list of signals can name some whose points were never stored.
+    let list = z.parts.iter().find(|p| p.ends("injection.acmd")).and_then(|p| p.unpack(room).ok()).map(|b| xml::decode(&b)).unwrap_or_default();
+    let gone: Vec<String> = xml::each(&list, "Signal").filter_map(|s| {
+        let id = xml::text(s, "TraceId")?.to_lowercase();
+        let there = z.parts.iter().any(|p| p.base().to_lowercase().strip_prefix(&id).is_some_and(|r| r.starts_with('.')));
+        (!there).then(|| xml::text(s, "Description").unwrap_or(id))
+    }).collect();
+    if !gone.is_empty() {
+        out.push(format!("Named in the file, but without any points: {}.", listed(&gone)));
+    }
+    out
 }

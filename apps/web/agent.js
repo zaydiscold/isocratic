@@ -6,7 +6,7 @@ import { fixed, short, signed } from './names.js';
 import { $, button, choose, el, heads, say, toast } from './view.js';
 import { colourAt, drawCurve, drawRun, fitCanvas, ink, under } from './plot.js';
 import { heightFor, home, png, single, zoomTo } from './chart.js';
-import { S, change, compoundAt, compute, log, nameOf, native, now, restore, result, snapshot, toBase64, unit } from './work.js';
+import { S, change, compoundAt, compute, countsIn, log, methodIn, nameOf, native, now, restore, result, snapshot, toBase64, unit } from './work.js';
 import { go, pick, render, shownPages } from './app.js';
 
 const agentHere = !!native && !/Windows/.test(navigator.userAgent);
@@ -96,7 +96,7 @@ function agentShow(args, who) {
   const k = peak != null ? peak - 1 : c >= 0 ? res.amounts[c].peak : null;
   if (peak != null && !res.peaks[k]) throw new Error(`there is no peak ${peak}. Run ${S.runs.indexOf(r) + 1} has ${res.peaks.length}`);
   const s = r.signal, end = s.start_min + s.step_min * (s.values.length - 1), x0 = Math.max(s.start_min, from ?? s.start_min), x1 = Math.min(end, to ?? end);
-  if (!(x1 - x0 > s.step_min * 12)) throw new Error(`that stretch is too short to show. The run goes from ${fixed(s.start_min, 2)} to ${fixed(end, 2)} min`);
+  if (!(x1 - x0 > s.step_min * 12)) throw new Error(`that stretch is too short to show. The run goes from ${fixed(s.start_min, 2)} to ${fixed(end, 2)} ${countsIn(r)}`);
   const act = () => {
     A.back ??= { tab: S.tab, mode: S.mode, at: S.at, peak: S.peak, last: S.last, view: S.view && { ...S.view } };
     A.moves.set(who.name, (A.moves.get(who.name) ?? 0) + 1);
@@ -110,7 +110,7 @@ function agentShow(args, who) {
     if (tab) go(tab.name); else render();
     agentBar();
   };
-  const text = [run != null && `run ${run}`, compound ?? (peak != null && `peak ${peak}`), (from != null || to != null) && `${fixed(x0, 2)} to ${fixed(x1, 2)} min`, tab && !zoom && `the page ${tab.name}`].filter(Boolean).join(', ') || 'this run';
+  const text = [run != null && `run ${run}`, compound ?? (peak != null && `peak ${peak}`), (from != null || to != null) && `${fixed(x0, 2)} to ${fixed(x1, 2)} ${countsIn()}`, tab && !zoom && `the page ${tab.name}`].filter(Boolean).join(', ') || 'this run';
   // A person at work is never pulled away.
   if ($('.veil') || S.draft || S.tool || performance.now() - A.touched < 3000) { A.offer = { text, act }; agentBar(); return { shown: false, why: 'The person is working. A button to look was left at the top of the window' }; }
   act();
@@ -152,7 +152,7 @@ function agentApply(changes) {
     const [act] = acts, known = (name) => { const k = S.method.compounds.find((x) => x.name === name); if (!k) throw new Error(`${at} names ${name}, which is not in the method`); return k; };
     if (act === 'compound') {
       const k = known(c.compound), said = [];
-      for (const [f, word] of [['retention_min', 'looked for at'], ['window_min', 'window']]) if (c[f] != null) { said.push(`${word} ${fixed(k[f], 3)} to ${fixed(agentNumber(c[f], `${at}.${f}`), 3)} min`); k[f] = c[f]; }
+      for (const [f, word] of [['retention_min', 'looked for at'], ['window_min', 'window']]) if (c[f] != null) { said.push(`${word} ${fixed(k[f], 3)} to ${fixed(agentNumber(c[f], `${at}.${f}`), 3)} ${methodIn()}`); k[f] = c[f]; }
       if (!said.length) throw new Error(`${at} needs retention_min or window_min`);
       return `${c.compound}: ${said.join(', ')}`;
     }
@@ -167,10 +167,10 @@ function agentApply(changes) {
     if (act === 'edit') {
       const e = c.edit, want = Object.hasOwn(EDITS, e.kind) && EDITS[e.kind]; if (!want) throw new Error(`${at}.edit.kind can be set, split or remove`);
       r.edits.push({ kind: e.kind, ...Object.fromEntries(want.map((k) => [k, agentNumber(e[k], `${at}.edit.${k}`)])) });
-      const span = `${fixed(e.start_min, 3)} to ${fixed(e.end_min, 3)} min`;
-      return `${nameOf(r)}: ${{ set: `draw the baseline from ${span}`, remove: `take out peaks from ${span}`, split: `split the peak at ${fixed(e.at_min, 3)} min` }[e.kind]}`;
+      const span = `${fixed(e.start_min, 3)} to ${fixed(e.end_min, 3)} ${countsIn(r)}`;
+      return `${nameOf(r)}: ${{ set: `draw the baseline from ${span}`, remove: `take out peaks from ${span}`, split: `split the peak at ${fixed(e.at_min, 3)} ${countsIn(r)}` }[e.kind]}`;
     }
-    if (act === 'clear_edit') { const [e] = r.edits.splice(c.clear_edit - 1, 1); if (!e) throw new Error(`${at}: run ${c.run} has no hand edit ${c.clear_edit}`); return `${nameOf(r)}: take back the hand edit ${e.kind === 'split' ? `at ${fixed(e.at_min, 3)}` : `from ${fixed(e.start_min, 3)} to ${fixed(e.end_min, 3)}`} min`; }
+    if (act === 'clear_edit') { const [e] = r.edits.splice(c.clear_edit - 1, 1); if (!e) throw new Error(`${at}: run ${c.run} has no hand edit ${c.clear_edit}`); return `${nameOf(r)}: take back the hand edit ${e.kind === 'split' ? `at ${fixed(e.at_min, 3)}` : `from ${fixed(e.start_min, 3)} to ${fixed(e.end_min, 3)}`} ${countsIn(r)}`; }
     const { name } = known(c[act]), out = act === 'leave_out'; if (r.skip.includes(name) === out) throw new Error(`${at}: ${name} is ${out ? 'left out of' : 'on'} its curve in run ${c.run} already`);
     r.skip = out ? [...r.skip, name] : r.skip.filter((n) => n !== name);
     return `${nameOf(r)}: ${out ? 'leave it out of' : 'put it back on'} the curve of ${name}`;

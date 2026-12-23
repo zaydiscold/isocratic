@@ -31,6 +31,9 @@ pub fn file(s: &mut Session, from: &str, to: &str, o: &Value) -> Result<Value, S
     if !s.time_unit.is_null() {
         run["time_unit"] = s.time_unit.clone();
     }
+    if !s.injection.is_null() {
+        run["injection"] = s.injection.clone();
+    }
     let p = json!({ "method": { "integration": settings(o), "void_min": o["void"] }, "runs": [run] });
     project(s, &p, Path::new(from).parent().unwrap_or(Path::new(".")), to)
 }

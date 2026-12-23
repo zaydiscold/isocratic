@@ -404,6 +404,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     if values.len() < 2 || !step.is_finite() || step <= 0.0 {
         return Err("this signal holds too few points to draw".into());
     }
+    let unit = sig_["axis"].as_str().unwrap_or("min");
     let end = start + step * (values.len() - 1) as f64;
     let compounds: Vec<&Value> = p["method"]["compounds"].as_array().into_iter().flatten().collect();
     let amounts: Vec<&Value> = r["amounts"].as_array().into_iter().flatten().collect();
@@ -430,7 +431,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
             Some(k) => around(&peaks[k as usize], half(k as usize)),
             None => {
                 let (mid, w) = (t(c, "retention_min"), c["window_min"].as_f64().unwrap_or(0.15));
-                missing = Some(format!("{name} was not found in this run. This is where it was looked for: {} min, give or take {}", sig(&json!(mid)), sig(&json!(w))));
+                missing = Some(format!("{name} was not found in this run. This is where it was looked for: {} {}, give or take {}", sig(&json!(mid)), unit, sig(&json!(w))));
                 (mid - 4.0 * w, mid + 4.0 * w)
             }
         }
@@ -442,14 +443,14 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     };
     let view = (view.0.max(start), view.1.min(end));
     if view.1 - view.0 < step {
-        return Err(format!("that stretch holds no points. The run goes from {} to {} min", sig(&json!(start)), sig(&json!(end))));
+        return Err(format!("that stretch holds no points. The run goes from {} to {} {unit}", sig(&json!(start)), sig(&json!(end))));
     }
     let set = &p["method"]["integration"];
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let sample = r["sample"].as_str().filter(|x| !x.is_empty()).or(r["file"].as_str()).unwrap_or("Run").to_string();
     let title = match (a["compound"].as_str(), a["peak"].as_u64()) { (Some(c), _) => format!("{sample}: {c}"), (_, Some(k)) => format!("{sample}: peak {k}"), _ => sample };
     let mut about = vec![if ids.len() > 1 { format!("Run {n}") } else { String::new() }, text(&r["file"]), text(&sig_["name"])];
-    about.push(format!("{} to {} min", sig(&json!((view.0 * 1000.0).round() / 1000.0)), sig(&json!((view.1 * 1000.0).round() / 1000.0))));
+    about.push(format!("{} to {} {unit}", sig(&json!((view.0 * 1000.0).round() / 1000.0)), sig(&json!((view.1 * 1000.0).round() / 1000.0))));
     about.retain(|x| !x.is_empty());
     about.dedup();
     let scene = Scene {
@@ -483,7 +484,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
         json!([q.n, q.name, sig(&full["retention_min"]), sig(&full["area"]), sig(&full["height"]), x.map(amount_of)])
     }).collect();
     let mut o = json!({
-        "run": n, "sample": r["sample"], "file": r["file"], "signal": sig_["name"], "units": sig_["units"], "from": sig(&json!(view.0)), "to": sig(&json!(view.1)), "heights": heights, "not_found": missing,
+        "run": n, "sample": r["sample"], "file": r["file"], "signal": sig_["name"], "units": sig_["units"], "measured_in": r["measured_in"], "area_unit": r["area_unit"], "from": sig(&json!(view.0)), "to": sig(&json!(view.1)), "heights": heights, "not_found": missing,
         "columns": ["peak", "compound", "retention_min", "area", "height", "amount"], "rows": rows,
         "peaks_not_listed": (seen.len() > LISTED).then(|| format!("{} more in this stretch. Look at a shorter one", seen.len() - LISTED)),
         "remarks": remarks.into_iter().map(|(t, at)| json!({ "text": t, "peaks": at.join(", ") })).collect::<Vec<_>>(),

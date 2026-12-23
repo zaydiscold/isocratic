@@ -156,12 +156,12 @@ pub fn analyse(sig: &Signal, set: &Settings, edits: &[Edit], void_min: Option<f6
 fn window(sig: &Signal, set: &Settings) -> Option<Signal> {
     let (a, b) = (set.from_min.map_or(0, |t| index(sig, t)), set.to_min.map_or(sig.values.len().saturating_sub(1), |t| index(sig, t)));
     let part = sig.values.get(a..=b).filter(|_| b > a)?;
-    Some(Signal { start_min: sig.time(a), values: part.to_vec(), name: String::new(), units: sig.units.clone(), step_min: sig.step_min, ..Signal::default() })
+    Some(Signal { start_min: sig.time(a), values: part.to_vec(), name: String::new(), units: sig.units.clone(), step_min: sig.step_min, axis: sig.axis.clone(), ..Signal::default() })
 }
 
 /// The peak widths these settings lead to in this trace.
 pub fn widths_for(sig: &Signal, set: &Settings) -> Widths {
-    let set_by_hand = Widths { narrowest: set.peak_width_min.unwrap_or(0.08), widening: set.widening.unwrap_or(0.0) };
+    let set_by_hand = Widths { narrowest: set.peak_width_min.unwrap_or(plain_width(sig)), widening: set.widening.unwrap_or(0.0) };
     if set.peak_width_min.is_some() && set.widening.is_some() {
         return set_by_hand;
     }
@@ -219,7 +219,7 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
     if set.from_min.is_none_or(|t| t <= sig.start_min) {
         let whole = |p: &Peak| p.start_min > sig.time(2) || p.width_half_min.is_some_and(|w| p.retention_min - p.start_min > 2.0 * w);
         for p in found.peaks.iter().filter(|p| !whole(p)) {
-            found.notes.push(format!("A peak at {:.3} min was left out, because the run starts on its side", p.retention_min));
+            found.notes.push(format!("A peak at {:.3} {} was left out, because the run starts on its side", p.retention_min, sig.along()));
         }
         found.peaks.retain(whole);
     }
@@ -403,7 +403,7 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
     let grain = noise / (every as f64).sqrt();
     let seen: Vec<Curve> = group.iter().map(|p| {
         let sigma = p.width_half_min.map_or((p.end_min - p.start_min) / 5.0, |w| w / 2.6);
-        Curve { area: p.area.max(1e-9) / 60.0, centre: p.retention_min - 0.2 * sigma, sigma, tau: 0.4 * sigma }
+        Curve { area: p.area.max(1e-9) / sig.area_factor(), centre: p.retention_min - 0.2 * sigma, sigma, tau: 0.4 * sigma }
     }).collect();
     let smallest = group.iter().map(|p| p.height).fold(f64::MAX, f64::min);
     let good = |f: &Fit, smallest: f64| f.left_over <= (1.3 * grain).max(0.03 * smallest) && sound(f);
@@ -412,7 +412,7 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
         match &plain {
             // One curve on one peak says nothing the trace does not.
             Some(_) if group.len() == 1 => {}
-            Some(f) => group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, &base)).collect(),
+            Some(f) => group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, sig.area_factor(), &base)).collect(),
             None => misfit(&mut group, "Fitted curves did not match these merged peaks"),
         }
         group
@@ -444,7 +444,7 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
         return without_them(group);
     };
     let mut whole: Vec<Peak> = f.curves.iter().zip(&all).map(|(c, &(.., k, extra))| {
-        let mut p = fitted(&group[k], c, &base);
+        let mut p = fitted(&group[k], c, sig.area_factor(), &base);
         p.shoulders.clear();
         if extra {
             p.warnings.push("Shows only as a shoulder on its neighbour. Its size comes from the fitted curves".into());
@@ -475,16 +475,16 @@ fn sound(f: &Fit) -> bool {
 }
 
 /// The peak with the measures of its fitted curve.
-fn fitted(p: &Peak, c: &Curve, base: &dyn Fn(f64) -> f64) -> Peak {
+fn fitted(p: &Peak, c: &Curve, factor: f64, base: &dyn Fn(f64) -> f64) -> Peak {
     let (top, height) = c.top();
     let sides = |part| c.sides(part);
     let ((l, r), (l5, r5), (l10, r10), (l0, r0)) = (sides(0.5), sides(0.05), sides(0.1), sides(0.002));
     Peak {
         retention_min: top,
         height,
-        area: c.area * 60.0,
+        area: c.area * factor,
         width_half_min: Some(l + r),
-        plates: Some(5.54 * (top / (l + r)).powi(2)),
+        plates: plates(top, l + r),
         tailing: Some((l5 + r5) / (2.0 * l5)),
         asymmetry: Some(r10 / l10),
         kind: "Fit".into(),
@@ -556,7 +556,7 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
             }
         }
         if let Some(at) = p.shoulders.first() {
-            p.warnings.push(format!("There is a shoulder at {at:.3} min. A second peak is probably hidden in this one"));
+            p.warnings.push(format!("There is a shoulder at {at:.3} {}. A second peak is probably hidden in this one", sig.along()));
         }
     }
 }
@@ -1365,11 +1365,11 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     let cut_start = s[half] - s[0] > slide || spans.first().is_some_and(|p| p.start <= 2 && falls(p, 0));
     let cut_end = s[n - 1 - half] - s[n - 1] > slide || spans.last().is_some_and(|p| p.end + 3 >= n && falls(p, n - 1));
     if s[n - 1] - s[n - 1 - half] > slide && spans.last().is_some_and(|p| p.apex + 3 >= n && s[p.apex] - s[p.start] >= min_height) {
-        notes.push(format!("The trace is still rising where it ends, at {:.3} min. The peak there is cut off and was left out", sig.time(n - 1)));
+        notes.push(format!("The trace is still rising where it ends, at {:.3} {}. The peak there is cut off and was left out", sig.time(n - 1), sig.along()));
         spans.pop();
     }
     if s[0] - s[half] > slide && s[0] - s[..n.min(20 * half)].iter().cloned().fold(f64::MAX, f64::min) >= min_height && set.from_min.is_some() {
-        notes.push(format!("The trace is already falling where it starts, at {:.3} min. The peak there is cut off and was left out", sig.time(0)));
+        notes.push(format!("The trace is already falling where it starts, at {:.3} {}. The peak there is cut off and was left out", sig.time(0), sig.along()));
     }
 
     let bend = 6.0 * sigma / squares(half).sqrt();
@@ -1450,7 +1450,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
 
     // Too little of a last peak can be there to call it one, and still too much to say nothing.
     if notes.iter().all(|m| !m.starts_with("The trace is still")) && z[n - 1 - half / 2] >= min_height && spans.last().is_none_or(|p| p.end + 3 < n) {
-        notes.push(format!("The trace is still high above its baseline where it ends, at {:.3} min. Anything coming out there is cut off and was left out", sig.time(n - 1)));
+        notes.push(format!("The trace is still high above its baseline where it ends, at {:.3} {}. Anything coming out there is cut off and was left out", sig.time(n - 1), sig.along()));
     }
 
     // From here on it is about levels and areas, not about finding peaks.
@@ -1579,7 +1579,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
             }
             // The straight line and the learned course are both fair baselines. Where the area hangs on
             // which of them is drawn, that has to be said.
-            let differ = (spans[k].start..=spans[k].end).map(bow).sum::<f64>().abs() * sig.step_min * 60.0 / p.area.abs();
+            let differ = (spans[k].start..=spans[k].end).map(bow).sum::<f64>().abs() * sig.step_min * sig.area_factor() / p.area.abs();
             if differ > 0.05 {
                 p.warnings.push(format!("The baseline bends under this peak. Drawn straight or curved, the area differs by {:.0}%", 100.0 * differ));
             }
@@ -1629,13 +1629,24 @@ fn step(v: f64) -> f64 {
     (v * digits).round() / digits
 }
 
-/// The peak widths of a run, measured. 0.08 when there is nothing to measure.
+/// The width to start from: 0.08 minutes. Volumes come in every size, from a fraction of a
+/// millilitre to litres, so there it is a fixed part of the run.
+fn plain_width(sig: &Signal) -> f64 {
+    if sig.axis.is_none() { 0.08 } else { step((sig.step_min * sig.values.len() as f64 / 200.0).max(1e-9)) }
+}
+
+/// The plate count. It says something only for a peak that comes out after the injection.
+fn plates(retention: f64, width: f64) -> Option<f64> {
+    (retention > 0.0).then(|| 5.54 * (retention / width).powi(2))
+}
+
+/// The peak widths of a run, measured. The plain one when there is nothing to measure.
 fn widths(sig: &Signal) -> Widths {
     // A peak too merged to have a width still has a distance to its valley.
     let width_of = |p: &Peak| p.width_half_min.unwrap_or(1.2 * (p.retention_min - p.start_min).min(p.end_min - p.retention_min));
     let set = Settings { overlap: Overlap::Drop, ..Settings::default() };
     let sigma = noise(&sig.values);
-    let mut width = 0.08f64;
+    let mut width = plain_width(sig);
     let mut seen = vec![];
     for _ in 0..5 {
         let found = integrate(sig, &set, width, 0.0);
@@ -1680,7 +1691,7 @@ fn widening(w: &[(f64, f64)]) -> Option<Widths> {
 fn measure(sig: &Signal, s: &[f64], p: Span, line: &dyn Fn(usize) -> f64, kind: String) -> Peak {
     let y = &sig.values;
     let net = |i: usize| y[i] - line(i);
-    let area: f64 = (p.start..p.end).map(|i| (net(i) + net(i + 1)) / 2.0).sum::<f64>() * sig.step_min * 60.0;
+    let area: f64 = (p.start..p.end).map(|i| (net(i) + net(i + 1)) / 2.0).sum::<f64>() * sig.step_min * sig.area_factor();
     let top = (p.start..=p.end).max_by(|&a, &b| (s[a] - line(a)).total_cmp(&(s[b] - line(b)))).unwrap_or(p.apex);
     // A parabola through the top three points places the apex between samples.
     let (mut shift, mut height) = (0.0, net(top));
@@ -1727,7 +1738,7 @@ fn measure(sig: &Signal, s: &[f64], p: Span, line: &dyn Fn(usize) -> f64, kind: 
         baseline: [line(p.start), line(p.end)],
         baseline_curve: None,
         manual: false,
-        plates: width.map(|w| 5.54 * (retention / w).powi(2)),
+        plates: width.and_then(|w| plates(retention, w)),
         tailing: sides(0.05).filter(|s| s.0 > 0.0).map(|(f, b)| (f + b) / (2.0 * f)),
         asymmetry: sides(0.1).filter(|s| s.0 > 0.0).map(|(f, b)| b / f),
         resolution: None,

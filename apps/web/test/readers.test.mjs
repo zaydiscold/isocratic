@@ -1,0 +1,152 @@
+// Files as they come off instruments: opened by picker and by drop, and named in their own units.
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { at, big, check, cli, download, open, out, pick, press, rows, save, tab, toast, trace } from './page.mjs';
+
+const file = (name) => at(`crates/core/tests/fixtures/${name}`);
+/** A saved table, with cells that hold commas in quotes. */
+const table = (path) => { const [head, ...body] = readFileSync(path, 'utf8').replace(/^\ufeff/, '').trim().split('\r\n').map((l) => [...l.matchAll(/(?:^|,)(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((m) => m[1] ?? m[2])); return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]]))); };
+const everything = (page) => page.evaluate(() => {
+  const own = [...document.querySelectorAll('#app *')].flatMap((n) => [n.title, n.placeholder, n.getAttribute('aria-label')]);
+  return [document.querySelector('#app').innerText, ...own.filter(Boolean)].join('\n');
+});
+/** Lets files and folders fall on the page the way a browser hands them over. `tree` maps paths to files on disk. */
+const drop = (page, tree) => page.evaluate((list) => {
+  const top = {};
+  for (const [path, data] of list) { const parts = path.split('/'), name = parts.pop(); let d = top; for (const p of parts) d = d[p] ??= {}; d[name] = new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name); }
+  const entry = (name, x) => (x instanceof File ? { isFile: true, name, file: (ok) => ok(x) } : { isFile: false, name, createReader: () => { let left = Object.entries(x).map(([n, y]) => entry(n, y)); return { readEntries: (ok) => { ok(left); left = []; } }; } });
+  const e = new Event('drop', { cancelable: true, bubbles: true });
+  e.dataTransfer = { items: Object.entries(top).map(([n, x]) => ({ webkitGetAsEntry: () => entry(n, x) })) };
+  document.body.dispatchEvent(e);
+}, Object.entries(tree).map(([path, from]) => [path, readFileSync(from).toString('base64')]));
+
+check('a UNICORN run is in millilitres everywhere, and in minutes nowhere', '', async (page) => {
+  await open(page, file('unicorn.zip'));
+  await page.waitForSelector('#chart');
+  // It starts on the UV at 280 nm, and the other detectors are a choice away.
+  assert.deepEqual(await page.locator('.trace option').allInnerTexts(), ['UV 1_280', 'UV 2_295', 'Conc B', 'pH']);
+  await page.locator('.table tbody tr').first().click();
+  assert.equal(await big(page), '-12.228ml');
+  const head = await page.locator('.table thead').innerText();
+  assert.match(head, /Retention \(ml\)/); assert.match(head, /Area \(mAU × ml\)/);
+  // 3.3915 mAU ml by UNICORN, which draws the baseline a little lower here.
+  const area = +(await rows(page))[0].split('\t')[3];
+  assert.ok(Math.abs(area / 3.3915 - 1) < 0.015, `${area}`);
+  const facts = await page.locator('.info').innerText();
+  assert.match(facts, /Area \(mAU × ml\)/); assert.match(facts, /Volumes count from the injection/);
+  await page.locator('.table tbody tr', { hasText: '0.86' }).first().click();
+  assert.match(await page.locator('.info').innerText(), /Fraction marks\s+Frac/);
+  await page.locator('.table tbody tr').first().click();
+  await press(page, 'Name this peak'); await page.keyboard.type('Pulse'); await page.keyboard.press('Enter');
+  await page.locator('#chart').hover(); await page.locator('#chart').press('z');
+  for (const name of ['Review', 'Sequence', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail']) {
+    await tab(page, name);
+    const words = (await everything(page)).match(/.*\b(min|minutes?)\b.*/gi) ?? [];
+    assert.deepEqual(words, [], name);
+  }
+  await tab(page, 'Method');
+  assert.match(await everything(page), /Start integrating at \(ml\)/);
+  await tab(page, 'Results'); await press(page, 'Against the instrument');
+  assert.match(await page.locator('.page').innerText(), /Retention \(ml\)/);
+  const [peak] = table(await download(page, () => pick(page, 'Export', 'Every peak as CSV'), 'ml.csv'));
+  assert.equal(peak['Counted in'], 'ml'); assert.equal(peak['Unit of area'], 'mAU × ml'); assert.ok(+peak['Retention (ml)'] < -12);
+  await tab(page, 'Review');
+  await press(page, 'Show all');
+  const svg = readFileSync(await download(page, () => pick(page, 'Figure', 'Save as SVG'), 'ml.svg'), 'utf8');
+  assert.match(svg, />ml</); assert.match(svg, />Injection</); assert.match(svg, />Frac</); assert.doesNotMatch(svg, />minutes</);
+  await page.evaluate(() => { window.print = () => {}; });
+  await press(page, 'Report'); await page.getByLabel('Every peak of every run').check(); await press(page, 'Continue');
+  const paper = await page.locator('#report').evaluate((n) => n.textContent);
+  assert.match(paper, /Retention \(ml\)/); assert.match(paper, /Narrowest peak \(ml\)/); assert.doesNotMatch(paper, /\bmin\b|\bminutes?\b/);
+  // The command line says the same about the saved project.
+  const said = JSON.parse(cli('process', await save(page, 'ml.isocratic'), '--json'));
+  assert.equal(said.axis ?? said.measured_in, 'ml');
+});
+
+check('a LabSolutions file opens with its detectors, in minutes', '', async (page) => {
+  await drop(page, { 'run.lcd': file('labsolutions.lcd') });
+  await page.waitForSelector('#chart');
+  assert.deepEqual(await page.locator('.trace option').allInnerTexts(), ['Detector A-Ch1, 260 nm', 'Detector A-Ch2, 210 nm', 'Detector B-Ch1']);
+  await page.locator('.trace').selectOption('Detector A-Ch2, 210 nm');
+  const tall = (await rows(page)).map((r) => r.split('\t')).sort((a, b) => +b[5].replace(',', '') - +a[5].replace(',', ''))[0];
+  // LabSolutions prints 187.273 mV at 15.36 min for the top of this trace.
+  assert.ok(Math.abs(+tall[1] - 15.36) < 0.01 && Math.abs(+tall[5] - 187.27) < 0.5, tall.join(' '));
+  assert.match(await page.locator('.info').innerText(), /Shimadzu LabSolutions/);
+});
+
+check('the runs of a Chromeleon archive are chosen, saved once and come back', '', async (page) => {
+  await open(page, file('chromeleon.cmbx'));
+  const box = page.locator('.choice');
+  assert.match(await box.innerText(), /holds 2 runs[\s\S]*1 more holds no signal/);
+  await box.getByLabel('All of them').uncheck();
+  await box.getByLabel(/50-fold/).check();
+  await box.getByRole('button', { name: 'Open', exact: true }).click();
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 1);
+  // The same file again brings the other one, and says the first is there already.
+  await open(page, file('chromeleon.cmbx'));
+  await box.getByRole('button', { name: 'Open', exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.run').length === 2);
+  assert.match(await toast(page), /injection 3 is already open/);
+  const saved = await save(page, 'sugars.isocratic'), text = JSON.parse(readFileSync(saved, 'utf8'));
+  assert.deepEqual(text.runs.map((r) => [r.injection, !!r.data, r.data_from ?? null]), [[3, true, null], [2, false, 0]]);
+  assert.match(cli('verify', saved), /intact|unbroken|true/i);
+  await page.reload(); await page.waitForSelector('.start');
+  await open(page, saved); await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 2);
+  assert.equal(await page.locator('.toast').count() ? /Careful/.test(await toast(page)) : false, false);
+});
+
+check('a run folder brings its traces, and what else lies in it is named', '', async (page) => {
+  const ch = file('chemstation/DAD1A.ch'), csv = file('chemstation/REPORT01.CSV');
+  await drop(page, { 'day/ba_1.D/DAD1A.ch': ch, 'day/ba_1.D/REPORT01.CSV': csv, 'day/ba_1.D/DAD1.UV': csv, 'day/ba_1.D/RUN.LOG': csv, 'day/notes.pdf': csv });
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 1);
+  assert.equal(await page.locator('.choice').count(), 0);
+  assert.match(await page.locator('.info').innerText(), /also holds diode-array spectra, which are not shown/);
+});
+
+check('a folder is opened by the picker, and a peak table on its own is refused with a way out', '', async (page) => {
+  const dir = join(out, 'week', 'ba_1.D'); mkdirSync(dir, { recursive: true });
+  for (const f of ['DAD1A.ch', 'REPORT01.CSV']) cpSync(file(`chemstation/${f}`), join(dir, f));
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), press(page, 'Open folder')]);
+  await picker.setFiles(join(out, 'week'));
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 1);
+  await open(page, file('chemstation/REPORT01.CSV'));
+  await page.waitForSelector('.toast');
+  assert.match(await toast(page), /peak table[\s\S]*\.ch/);
+  assert.equal(await page.locator('.run').count(), 1);
+});
+
+check('runs counted in minutes and in millilitres are not mixed without a word', '', async (page) => {
+  await open(page, [file('unicorn.zip'), trace('lc.csv', [[3, 100], [6, 50]])]);
+  await page.waitForSelector('#chart');
+  assert.match(await toast(page), /not measured along the same axis: 1 in min, 1 in ml/);
+  await page.locator('.run', { hasText: 'Pulse' }).click();
+  assert.match(await page.locator('.info').innerText(), /Measured in ml, while the method counts in min/);
+  await press(page, 'Overlay');
+  assert.match(await page.locator('.corner').innerText(), /1 counted in min, not drawn/);
+  await page.locator('.run', { hasText: 'lc' }).click();
+  assert.match(await page.locator('.corner').innerText(), /1 counted in ml, not drawn/);
+  const list = table(await download(page, async () => { await tab(page, 'Results'); await pick(page, 'Export', 'Every peak as CSV'); }, 'both.csv'));
+  assert.deepEqual([...new Set(list.map((r) => r['Counted in']))].sort(), ['min', 'ml']);
+});
+
+check('a broken archive says so and leaves the page as it was', '', async (page) => {
+  const b = readFileSync(file('unicorn.zip')), half = join(out, 'half.zip'); writeFileSync(half, b.subarray(0, b.length / 2));
+  await open(page, half);
+  await page.waitForSelector('.toast');
+  assert.match(await toast(page), /half\.zip: .*(damaged|missing)/);
+  assert.equal(await page.locator('.start').count(), 1);
+});
+
+check('an OpenLab result folder opens the runs inside', '', async (page) => {
+  const dx = file('openlab.dx'), other = file('README.md');
+  await drop(page, { 'day.sirslt/one.dx': dx, 'day.sirslt/day.acaml': other, 'day.sirslt/day.rx': other, 'day.sirslt/._one.dx': other });
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.choice').count(), 0);
+  const said = await page.locator('.info').innerText();
+  assert.match(said, /Agilent OpenLab/); assert.match(said, /diode-array spectra, which are not shown/);
+});

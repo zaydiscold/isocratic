@@ -38,11 +38,17 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
   isocratic help project            A project.json to start from
 
-A file is AIA/ANDI .cdf, Agilent .ch, .dx or a .D folder, or text from LabSolutions, Chromeleon,
-Empower or a spreadsheet.
+A file is AIA/ANDI .cdf, Agilent .ch, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
+Shimadzu .lcd or .gcd, Chromeleon .cmbx, a UNICORN result .zip, or text from LabSolutions,
+Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
+
+A run from UNICORN is measured in millilitres. Everything about it is then in ml, options too, and
+its areas are signal times ml.
 
 Options for peaks, compare and the export of a single run. Whatever you leave out is measured from the run itself:
   --signal <n or name>   Which detector signal, from 0
+  --injection <n or name>           Which run in a file or folder that holds several, from 1.
+                         Also works for read and trace. read without it lists them
   --from <min>  --to <min>          Ignore peaks outside this time
   --width <min>          Width at half height of the narrowest peak
   --widening <v>         How much wider peaks get with every minute. 0 for a gradient
@@ -116,9 +122,12 @@ Also possible, all optional:
                        prep: how the solution was made. weight, purity_percent, volumes: [50, [5,
                        50]] for 50 mL and then 5 to 50, unit_weight, label_claim, recovery_percent.
                        In a standard it gives the amount, in a sample the content
+                       injection: number or name of the run in a file that holds several
                        skip: compounds to leave out of the curve
                        edits: { kind: set, start_min, end_min }, { kind: split, at_min }
                        or { kind: remove, start_min, end_min }
+
+For runs measured in millilitres, such as those from UNICORN, every value that ends in _min is in ml.
 ";
 
 fn main() {
@@ -134,7 +143,7 @@ fn main() {
         let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
         let value = match (key.as_str(), number) {
             ("--overlap", _) if ["auto", "drop", "fit"].contains(&word.as_str()) => json!(word),
-            ("--signal", None) if !word.is_empty() => json!(word),
+            ("--signal" | "--injection", None) if !word.is_empty() => json!(word),
             ("--time-unit", _) if ["minutes", "seconds"].contains(&word.as_str()) => json!(word),
             ("--time-unit", _) => usage("--time-unit is minutes or seconds"),
             ("--panels", _) if ["both", "full", "baseline"].contains(&word.as_str()) => json!(word),
@@ -142,6 +151,8 @@ fn main() {
             ("--compound", _) if !word.is_empty() => json!(word),
             ("--run" | "--peak", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
             ("--run" | "--peak", _) => usage(&format!("{key} needs a whole number from 1")),
+            ("--injection", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
+            ("--injection", _) => usage("--injection is a number from 1, or a name"),
             ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", Some(v)) => json!(v),
             ("--overlap", _) => usage("--overlap is auto, drop or fit"),
             ("--signal" | "--compound" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", _) => usage(&format!("{key} needs a value")),
@@ -153,6 +164,7 @@ fn main() {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare", "export"].contains(w)) {
         s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
+        s.injection = flags.remove("injection").unwrap_or(Value::Null);
     }
     // An option that would do nothing is a slip, and says so.
     let takes: &[&str] = match words.first() {
@@ -201,6 +213,7 @@ fn main() {
     };
     match result {
         Ok(mut v) => {
+            session::in_its_unit(&mut v);
             if json {
                 say(&format!("{}\n", quiet(&v.to_string())));
             } else {

@@ -14,6 +14,57 @@ pub struct Session {
     pub agent: Option<Agent>,
     /// The detector signals of every run a project opened, by the engine's number for the run.
     pub signals: HashMap<u32, Value>,
+    /// Which injection, by number or name, in a file or folder that holds a whole sequence.
+    pub injection: Value,
+}
+
+/// The files that make up one run.
+struct Parts {
+    /// The first one, then the other wavelengths.
+    traces: Vec<PathBuf>,
+    /// What the instrument software made of it.
+    report: Option<PathBuf>,
+    /// Everything else in its folder.
+    beside: Vec<String>,
+    /// Which injection of the file itself.
+    injection: Value,
+}
+
+/// A run that is not measured in minutes must not show numbers under a name that says so. Every
+/// field and column that ends in "_min" gets the ending of the unit it is in, such as "_ml". Inside
+/// the program the names stay the same. This is done once, on the way out. `measured_in` says what
+/// holds from there on down.
+pub fn in_its_unit(v: &mut Value) {
+    in_unit(v, "")
+}
+
+fn in_unit(v: &mut Value, ending: &'static str) {
+    match v {
+        Value::Object(o) => {
+            let ending = match o.get("measured_in").and_then(Value::as_str) {
+                None => ending,
+                Some("min") => "",
+                Some("ml") => "_ml",
+                Some("CV") => "_cv",
+                Some(_) => "_ul",
+            };
+            let name = |k: &str| k.strip_suffix("_min").filter(|_| !ending.is_empty()).map(|k| format!("{k}{ending}"));
+            if let Some(columns) = o.get_mut("columns").and_then(Value::as_array_mut) {
+                columns.iter_mut().for_each(|c| if let Some(n) = c.as_str().and_then(name) { *c = json!(n) });
+            }
+            *o = std::mem::take(o).into_iter().map(|(k, mut v)| {
+                in_unit(&mut v, ending);
+                (name(&k).unwrap_or(k), v)
+            }).collect();
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| in_unit(x, ending)),
+        _ => {}
+    }
+}
+
+/// What an area is counted in: signal times seconds, or signal times volume.
+fn area_unit(signal: &Value) -> String {
+    format!("{} x {}", signal["units"].as_str().filter(|u| !u.is_empty()).unwrap_or("signal"), signal["axis"].as_str().unwrap_or("s"))
 }
 
 /// An agent says who it is. Nobody can check that, so it is written down as a claim.
@@ -142,6 +193,9 @@ fn summary(run: &Value) -> Value {
         if let Some(o) = s.as_object_mut() {
             o.remove("values");
             o.remove("vendor");
+            if let Some(a) = o.remove("axis") {
+                o.insert("measured_in".into(), a);
+            }
         }
     }
     r
@@ -149,37 +203,77 @@ fn summary(run: &Value) -> Value {
 
 impl Session {
     /// The files that make up one run, traces first. A ChemStation run is a folder with one file per
-    /// detector signal, and sometimes the report its own software made.
-    fn parts(file: &Path) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+    /// detector signal, and sometimes the report its own software made. An OpenLab result is a folder
+    /// with one .dx per injection.
+    fn parts(file: &Path, injection: &Value) -> Result<Parts, String> {
         if !file.is_dir() {
-            return Ok((vec![file.to_path_buf()], None));
+            return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
         }
         let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {e}", file.display()))?.flatten().map(|e| e.path()).collect();
         all.sort();
         let traces: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).cloned().collect();
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if traces.is_empty() {
-            let run = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("d"));
-            return Err(format!("{}: {}", file.display(), if run { "no .ch trace inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }));
+            let runs = Self::runs_in(file);
+            let k = match injection {
+                Value::Null if runs.len() == 1 => Some(0),
+                Value::String(s) => runs.iter().position(|p| name(p) == *s || p.file_stem().is_some_and(|n| n.to_string_lossy() == *s)).or_else(|| s.trim().parse::<usize>().ok()?.checked_sub(1)),
+                v => v.as_u64().and_then(|v| (v as usize).checked_sub(1)),
+            };
+            return match k.and_then(|k| runs.get(k)) {
+                Some(p) => Ok(Parts { traces: vec![p.clone()], report: None, beside: vec![], injection: Value::Null }),
+                None if runs.is_empty() => {
+                    let run = file.extension().is_some_and(|x| ["d", "rslt", "sirslt"].iter().any(|e| x.eq_ignore_ascii_case(e)));
+                    Err(format!("{}: {}", file.display(), if run { "no .ch or .dx trace inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
+                }
+                None => Err(format!("{}: this folder holds {} runs. Choose one with its number or name: {}", file.display(), runs.len(), runs.iter().enumerate().map(|(i, p)| format!("{} ({})", i + 1, name(p))).collect::<Vec<_>>().join(", "))),
+            };
         }
         let named = |n: &str| all.iter().find(|p| p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n))).cloned();
-        Ok((traces, named("Result.xml").or_else(|| named("Report.TXT"))))
+        let beside = all.iter().filter(|p| !traces.contains(p)).map(name).collect();
+        Ok(Parts { report: named("Result.xml").or_else(|| named("Report.TXT")), traces, beside, injection: injection.clone() })
+    }
+
+    /// The runs of an OpenLab result folder, in the order of their names.
+    fn runs_in(folder: &Path) -> Vec<PathBuf> {
+        let mut runs: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dx")) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._"))).collect();
+        runs.sort();
+        runs
+    }
+
+    /// Everything a file or folder with several injections holds. Nothing when it is one run.
+    fn inside(&mut self, file: &str) -> Result<Option<Value>, String> {
+        let path = Path::new(file);
+        let list: Vec<Value> = if path.is_dir() {
+            Self::runs_in(path).iter().enumerate().map(|(i, p)| json!({ "injection": i + 1, "name": p.file_name().map(|n| n.to_string_lossy()) })).collect()
+        } else {
+            let v = self.engine.call("inside", Value::Null, &load(path)?).map_err(|e| format!("{file}: {e}"))?;
+            v["injections"].as_array().into_iter().flatten().map(|i| {
+                let mut o = json!({ "injection": i["number"], "name": i["name"] });
+                if i["empty"] == true {
+                    o["note"] = json!("holds no signal");
+                }
+                o
+            }).collect()
+        };
+        Ok((list.iter().filter(|i| i["note"].is_null()).count() > 1).then(|| json!({ "file": path.file_name().map(|n| n.to_string_lossy()), "holds": format!("{} injections. Choose one by its number or name", list.len()), "injections": list })))
     }
 
     pub fn raw(&mut self, file: &str) -> Result<Value, String> {
-        let unit = self.time_unit.clone();
-        self.raw_in(file, &unit)
+        let (unit, injection) = (self.time_unit.clone(), self.injection.clone());
+        self.raw_in(file, &unit, &injection)
     }
 
-    fn raw_in(&mut self, file: &str, unit: &Value) -> Result<Value, String> {
+    fn raw_in(&mut self, file: &str, unit: &Value, injection: &Value) -> Result<Value, String> {
         if [".isocratic", ".json"].iter().any(|e| file.to_lowercase().ends_with(e)) {
             return Err(format!("{file}: this is a project, not one run. Use process_sequence, or isocratic process"));
         }
-        let (traces, report) = Self::parts(Path::new(file))?;
+        let Parts { traces, report, beside, injection } = Self::parts(Path::new(file), injection)?;
         let mut run = Value::Null;
         for path in traces {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let bytes = load(&path)?;
-            run = self.engine.call("open", json!({ "name": name, "join": run["id"], "time_unit": unit }), &bytes).map_err(|e| format!("{file}: {e}"))?;
+            run = self.engine.call("open", json!({ "name": name, "join": run["id"], "time_unit": unit, "injection": injection, "beside": if run.is_null() { json!(beside) } else { Value::Null } }), &bytes).map_err(|e| format!("{file}: {e}"))?;
             if let Some(note) = unit.as_str().and_then(|u| self.overruled(&name, &bytes, u, &run)) {
                 run["notes"].as_array_mut().into_iter().for_each(|n| n.push(json!(note)));
             }
@@ -208,6 +302,11 @@ impl Session {
     }
 
     pub fn open(&mut self, file: &str) -> Result<Value, String> {
+        if self.injection.is_null() {
+            if let Some(list) = self.inside(file)? {
+                return Ok(list);
+            }
+        }
         self.raw(file).map(|r| summary(&r))
     }
 
@@ -215,7 +314,7 @@ impl Session {
         let r = self.raw(file)?;
         let s = &r["signals"][self.engine.which(Self::id(&r), signal)?];
         let (a, d) = (s["start_min"].as_f64().unwrap_or(0.0), s["step_min"].as_f64().unwrap_or(0.0));
-        let mut t = format!("minutes,{}\n", tidy(s["units"].as_str().unwrap_or("signal")));
+        let mut t = format!("{},{}\n", s["axis"].as_str().unwrap_or("minutes"), tidy(s["units"].as_str().unwrap_or("signal")));
         for (i, v) in s["values"].as_array().into_iter().flatten().enumerate() {
             let _ = writeln!(t, "{:.6},{v}", a + d * i as f64);
         }
@@ -248,7 +347,7 @@ impl Session {
             }
         }
         let list: Vec<Value> = points.iter().map(|&k| json!([((start + k as f64 * step) * 1e5).round() / 1e5, v[k]])).collect();
-        Ok(json!({ "file": r["file"], "signal": i, "name": s["name"], "units": s["units"], "of_points": b - a + 1, "points": list }))
+        Ok(json!({ "file": r["file"], "signal": i, "name": s["name"], "units": s["units"], "measured_in": s["axis"].as_str().unwrap_or("min"), "of_points": b - a + 1, "points": list }))
     }
 
     pub fn peaks(&mut self, file: &str, o: &Value) -> Result<Value, String> {
@@ -273,6 +372,14 @@ impl Session {
             o.remove("amounts");
             o.remove("checks");
         }
+        let axis = r["signals"][i]["axis"].clone();
+        if axis.is_string() {
+            run["measured_in"] = axis.clone();
+            run["area_unit"] = json!(area_unit(&r["signals"][i]));
+            if !r["marks"].is_null() {
+                run["marks"] = r["marks"].clone();
+            }
+        }
         Ok(run)
     }
 
@@ -295,15 +402,17 @@ impl Session {
         let (mut runs, mut changed) = (vec![], vec![]);
         for r in p["runs"].as_array().ok_or("the project lists no runs")? {
             let name = r["file"].as_str().ok_or("a run has no file name")?;
-            let mut opened = if let Some(d) = r["data"].as_str() {
-                self.engine.call("open", json!({ "name": name, "time_unit": r["time_unit"] }), &from_base64(d).ok_or_else(|| format!("{name}: stored data is damaged"))?)?
+            // Injections of one archive share its bytes.
+            let bytes = r["data"].as_str().or_else(|| p["runs"][r["data_from"].as_u64()? as usize]["data"].as_str());
+            let mut opened = if let Some(d) = bytes {
+                self.engine.call("open", json!({ "name": name, "time_unit": r["time_unit"], "injection": r["injection"], "beside": r["beside"] }), &from_base64(d).ok_or_else(|| format!("{name}: stored data is damaged"))?)?
             } else if let Some(i) = r["demo"].as_u64() {
                 if demo.is_none() {
                     demo = Some(self.engine.call("demo", Value::Null, &[])?);
                 }
                 demo.as_ref().map(|d| d["runs"][i as usize]["run"].clone()).filter(|v| !v.is_null()).ok_or("no such demo run")?
             } else {
-                self.raw_in(&home.join(r["path"].as_str().unwrap_or(name)).to_string_lossy(), &r["time_unit"])?
+                self.raw_in(&home.join(r["path"].as_str().unwrap_or(name)).to_string_lossy(), &r["time_unit"], &r["injection"])?
             };
             if r["sha256"].as_str().is_some_and(|h| opened["sha256"] != h) {
                 changed.push(name.to_string());
@@ -363,10 +472,19 @@ impl Session {
         let edits = changes::what_edits_did(&mut self.engine, &ask["method"], &runs, &v)?;
         let ids: Vec<u32> = runs.iter().map(Self::id).collect();
         brief::number_runs(&mut v, &ids);
+        let axis = v.as_object_mut().and_then(|o| o.remove("axis")).unwrap_or_default();
+        if axis.is_string() {
+            v["measured_in"] = axis.clone();
+        }
         for (((run, notes), item), said) in v["runs"].as_array_mut().into_iter().flatten().zip(read).zip(&runs).zip(p["runs"].as_array().into_iter().flatten()) {
             let i = self.engine.which(Self::id(item), &item["signal"])?;
             let s = &self.signals[&Self::id(item)][i];
             (run["signal"], run["units"]) = (s["name"].clone(), s["units"].clone());
+            if s["axis"].is_string() {
+                (run["measured_in"], run["area_unit"]) = (s["axis"].clone(), json!(area_unit(s)));
+            } else if axis.is_string() {
+                run["measured_in"] = json!("min");
+            }
             if notes.as_array().is_some_and(|n| !n.is_empty()) {
                 run["file_notes"] = notes;
             }
@@ -402,9 +520,9 @@ impl Session {
         may_write(to, &["isocratic"])?;
         self.sealed(p)?;
         let mut trail: Vec<Value> = p["trail"].as_array().cloned().unwrap_or_default();
-        let (mut changed, mut said) = (p.clone(), vec![]);
+        let (mut changed, mut made) = (p.clone(), vec![]);
         if wanted.is_array() {
-            said = changes::apply(&mut changed, wanted)?;
+            made = changes::apply(&mut changed, wanted)?;
             // The old seal does not fit the changed project. It is sealed anew below.
             changed.as_object_mut().map(|o| o.remove("trail"));
         }
@@ -427,7 +545,7 @@ impl Session {
             trail.push(s.engine.call("record", json!({ "previous": last, "entry": entry }), &[])?);
             Ok(())
         };
-        let mut runs = vec![];
+        let mut runs: Vec<Value> = vec![];
         for (r, done) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()) {
             let mut r = r.clone();
             // What the file said and the sums used has to be in the project too.
@@ -435,18 +553,23 @@ impl Session {
                 r["dilution"] = done["dilution"].clone();
                 add(self, "Set dilution", format!("{}: {} times, as the file says", done["file"].as_str().unwrap_or(""), done["dilution"]), Value::Null)?;
             }
-            if r["data"].is_null() && r["demo"].is_null() {
+            if r["data"].is_null() && r["data_from"].is_null() && r["demo"].is_null() {
                 let file = home.join(r["path"].as_str().or(r["file"].as_str()).unwrap_or_default());
-                let (traces, report) = Self::parts(&file)?;
+                let Parts { traces, report, beside, injection } = Self::parts(&file, &r["injection"])?;
                 if report.is_some() {
-                    let run = self.raw(&file.to_string_lossy())?;
+                    let run = self.raw_in(&file.to_string_lossy(), &Value::Null, &Value::Null)?;
                     r["vendor"] = run["signals"].as_array().into_iter().flatten().map(|s| s.get("vendor").cloned().unwrap_or(json!([]))).collect();
                 }
                 let folder = file.is_dir().then(|| file.file_name().map(|n| format!("{}/", n.to_string_lossy()))).flatten().unwrap_or_default();
                 let mut parts = vec![];
                 for t in &traces {
                     let (name, bytes) = (format!("{folder}{}", t.file_name().unwrap_or_default().to_string_lossy()), load(t)?);
-                    let opened = self.engine.call("open", json!({ "name": name }), &bytes)?;
+                    let opened = self.engine.call("open", json!({ "name": name, "injection": injection, "beside": beside }), &bytes)?;
+                    if parts.is_empty() {
+                        for k in ["injection", "beside"] {
+                            r.as_object_mut().map(|o| if opened[k].is_null() { o.remove(k) } else { o.insert(k.into(), opened[k].clone()) });
+                        }
+                    }
                     parts.push(json!({ "file": name, "sha256": opened["sha256"], "data": to_base64(&bytes) }));
                     self.engine.call("close", json!({ "id": opened["id"] }), &[])?;
                 }
@@ -454,13 +577,19 @@ impl Session {
                 let first = parts.remove(0);
                 (r["file"], r["sha256"], r["data"], r["also"]) = (first["file"].clone(), first["sha256"].clone(), first["data"].clone(), json!(parts));
                 r.as_object_mut().map(|o| o.remove("path"));
+                // The archive itself is kept once, with the first of its injections.
+                if let Some(i) = runs.iter().position(|x| x["sha256"] == r["sha256"] && x["data"].is_string()).filter(|_| !r["injection"].is_null()) {
+                    r["data"] = Value::Null;
+                    r.as_object_mut().map(|o| o.remove("data"));
+                    r["data_from"] = json!(i);
+                }
                 add(self, "Open file", list.join(", "), Value::Null)?;
             }
             runs.push(r);
         }
         let method = p.get("method").cloned().unwrap_or(json!({}));
         let sealed = self.engine.call("seal", json!({ "method": method, "runs": runs }), &[])?;
-        for text in said {
+        for text in changes::in_words(made, &result) {
             add(self, "Change", text, Value::Null)?;
         }
         let by = format!("Prepared by {}{}", self.agent.as_ref().map_or("command line".into(), |a| format!("the agent {}", a.name)), for_person.map_or(String::new(), |f| format!(" for {}", tidy(f))));
@@ -507,7 +636,12 @@ impl Session {
 
     pub fn compare(&mut self, file: &str, o: &Value) -> Result<Value, String> {
         let r = self.raw(file)?;
-        self.engine.call("compare", json!({ "run": r["id"], "integration": settings(o) }), &[])
+        let mut v = self.engine.call("compare", json!({ "run": r["id"], "integration": settings(o) }), &[])?;
+        let axis = r["signals"][0]["axis"].clone();
+        if axis.is_string() {
+            v["measured_in"] = axis;
+        }
+        Ok(v)
     }
 }
 
@@ -528,8 +662,8 @@ pub fn settings(o: &Value) -> Value {
 }
 
 /// What a person wants to see first, in this order. Other fields follow by name.
-const ORDER: [&str; 50] = [
-    "file", "run", "action", "compound", "sample", "format", "method", "signal", "name", "peak", "retention_min", "amount", "content", "label_claim", "percent_of_label", "back", "response", "their_area", "our_area", "area_difference_percent", "on_their_baseline_percent", "height_difference_percent", "area_share_percent",
+const ORDER: [&str; 55] = [
+    "file", "injection", "holds", "measured_in", "area_unit", "at", "run", "action", "compound", "sample", "format", "method", "signal", "name", "peak", "retention_min", "amount", "content", "label_claim", "percent_of_label", "back", "response", "their_area", "our_area", "area_difference_percent", "on_their_baseline_percent", "height_difference_percent", "area_share_percent",
     "error_percent", "area", "area_percent", "height", "width_half_min", "kind", "resolution", "tailing", "asymmetry", "plates", "signal_to_noise", "retention_factor", "start_min", "end_min", "check", "value", "limit", "at_least", "pass",
     "units", "points", "lowest", "highest", "count", "mean", "rsd_percent", "peaks",
 ];
@@ -579,7 +713,9 @@ fn is_table(v: &Value) -> bool {
 
 fn sorted<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
     let mut keys: Vec<&str> = keys.map(String::as_str).filter(|k| !HIDDEN.contains(k)).collect();
-    keys.sort_by_key(|k| ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()));
+    // "retention_ml" stands where "retention_min" would.
+    let same = |o: &str, k: &str| o == k || o.strip_suffix("_min").is_some_and(|o| k.strip_prefix(o).is_some_and(|e| matches!(e, "_ml" | "_cv" | "_ul")));
+    keys.sort_by_key(|k| ORDER.iter().position(|o| same(o, k)).unwrap_or(ORDER.len()));
     keys.dedup();
     keys
 }

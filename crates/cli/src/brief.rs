@@ -33,6 +33,10 @@ fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> + 'a {
 fn texts<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a str> + 'a {
     list(v, k).filter_map(Value::as_str)
 }
+/// What a run or a sequence is measured in, as it stands behind a number.
+pub fn along(v: &Value) -> &str {
+    v["measured_in"].as_str().unwrap_or("min")
+}
 fn word(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -98,7 +102,7 @@ pub fn failed_checks(v: &Value) -> Vec<Value> {
         out.push(json!({ "compound": v["uniformity"]["compound"], "check": "Content uniformity", "value": sig(&v["uniformity"]["acceptance_value"]), "limit": "at most 15" }));
     }
     for p in list(v, "problems") {
-        out.push(json!({ "run": p["run"], "check": "Same signal as the standards", "value": p["problem"] }));
+        out.push(json!({ "run": p["run"], "check": if word(&p["problem"]).starts_with("measured in ") { "Fits the method" } else { "Same signal as the standards" }, "value": p["problem"] }));
     }
     out.iter_mut().for_each(lean);
     out
@@ -154,7 +158,7 @@ pub fn grouped(v: &Value) -> Vec<(String, Vec<String>)> {
         }
         for (k, p) in list(r, "peaks").enumerate().filter(|(k, _)| !named.contains(&(*k as u64))) {
             for t in texts(p, "warnings") {
-                add(&mut all, t, format!("run {n} at {:.3} min", p["retention_min"].as_f64().unwrap_or(0.0)));
+                add(&mut all, t, format!("run {n} at {:.3} {}", p["retention_min"].as_f64().unwrap_or(0.0), along(r)));
             }
             let _ = k;
         }
@@ -260,7 +264,7 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     }
     next.push("detail run with a run number for every peak of that run".into());
     let mut o = json!({
-        "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
+        "measured_in": v["measured_in"], "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
         "failed_checks_not_listed": (failed.len() > shown).then(|| format!("{} more. export_table with what checks writes them all", failed.len() - shown)),
         "samples": samples(v), "problems": v["problems"], "edits": v["edits"], "drift": v["drift"], "uniformity": v["uniformity"],
         "curve": if bare { Value::Null } else { json!("response = c0 + c1 * amount + c2 * amount^2") }, "curves": curves,
@@ -341,7 +345,7 @@ pub fn peaks(r: &Value) -> Value {
 
 /// The top of an answer about one run.
 fn head(r: &Value) -> Value {
-    json!({ "run": r["run"], "file": r["file"], "sample": r["sample"], "role": r["role"], "signal": r["signal"], "units": r["units"], "noise": sig(&r["noise"]), "peak_width_min": sig(&r["peak_width_min"]), "widening": sig(&r["widening"]), "notes": texts(r, "file_notes").chain(texts(r, "notes")).collect::<Vec<_>>(), "edits": r["edits"] })
+    json!({ "run": r["run"], "file": r["file"], "sample": r["sample"], "role": r["role"], "signal": r["signal"], "units": r["units"], "measured_in": r["measured_in"], "area_unit": r["area_unit"], "marks": r["marks"], "noise": sig(&r["noise"]), "peak_width_min": sig(&r["peak_width_min"]), "widening": sig(&r["widening"]), "notes": texts(r, "file_notes").chain(texts(r, "notes")).collect::<Vec<_>>(), "edits": r["edits"] })
 }
 
 fn joined(mut a: Value, b: Value) -> Value {
@@ -383,7 +387,7 @@ pub fn instrument(v: &Value) -> Value {
     let signals: Vec<Value> = list(v, "signals").map(|s| {
         let mut said = vec![];
         for r in list(s, "rows") {
-            let at = format!("{:.3} min", r["retention_min"].as_f64().unwrap_or(0.0));
+            let at = format!("{:.3} {}", r["retention_min"].as_f64().unwrap_or(0.0), along(v));
             if r["our_area"].is_null() { add(&mut said, "We found no such peak", at.clone()) }
             texts(r, "warnings").for_each(|t| add(&mut said, t, at.clone()));
         }
@@ -391,5 +395,9 @@ pub fn instrument(v: &Value) -> Value {
         lean(&mut o);
         o
     }).collect();
-    json!({ "file": v["file"], "signals": signals })
+    {
+        let mut o = json!({ "file": v["file"], "measured_in": v["measured_in"], "signals": signals });
+        lean(&mut o);
+        o
+    }
 }
