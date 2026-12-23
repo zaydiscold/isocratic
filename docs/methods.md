@@ -63,17 +63,17 @@ A warning means that the number beside it may be wrong for a reason the engine c
 | Asymmetry | back over front at 10% of height | common practice |
 | Retention factor | (t - t₀) / t₀ | [3] |
 
-Ph. Eur. asks for the noise to be measured over 20 widths at half height, and permits 5 when there is no room [4]. Isocratic takes the nearest quiet stretch of 20 widths, then 10, 5, 3 and 2, and shows which one it used. Below 5, treat the figure as a rough guide. USP takes the noise from a blank injection. Isocratic takes it from the run itself.
+Ph. Eur. asks for the noise to be measured over 20 widths at half height, and permits 5 when there is no room [4]. Isocratic takes the nearest quiet stretch of 20 widths, then 10, 5, 3 and 2, and shows which one it used. Where a detector writes whole numbers and the noise is smaller than one of them, points are first averaged by 5, 15 or 45. Below 5, treat the figure as a rough guide. USP takes the noise from a blank injection. Isocratic takes it from the run itself.
 
 ## Calibration (`calibrate.rs`)
 
-Weighted least squares with a straight line, a line through zero or a quadratic, weighted by 1, 1/x or 1/x². A curve needs at least one more level than it has terms. Amounts outside the range of the standards are marked. With an internal standard, the response is the ratio to its area, and its amount has to be given in every run.
+Weighted least squares with a straight line, a line through zero or a quadratic, weighted by 1, 1/x or 1/x². A curve needs at least one more level than it has terms, except for one point, which draws a line through zero and a single level. Preparations, bracketing, impurities and content uniformity are in [sums.md](sums.md). Amounts outside the range of the standards are marked. With an internal standard, the response is the ratio to its area. Its amount is given in every run, or in none when it is always the same. A run that lacks it while others have it gets no amount.
 
 Detection limit 3.3σ/S and quantitation limit 10σ/S, with S the slope and σ the residual standard deviation of the regression, as described in ICH Q2(R2), section 3.2.3.3 [5]. With weighting, σ is taken at the lowest standard. The guideline asks for such estimates to be confirmed with samples near the limit, and so do we.
 
 ## Records
 
-Each source file is stored with the SHA-256 of its exact bytes. Each entry in the audit trail holds the hash of the one before it, so changing or reordering entries breaks the chain. Each save adds an entry with a hash of everything that can change a result: the method, and each run's role, amount, hand edits, left-out standards and fingerprint. A project must end with a save that matches what is in it. That also catches entries cut from the end, which a chain alone cannot show.
+Each source file is stored with the SHA-256 of its exact bytes. Each entry in the audit trail holds the hash of the one before it, so changing or reordering entries breaks the chain. Each save adds an entry with a hash of everything that can change a result: the method, and each run's role, amount, preparation, hand edits, left-out standards and fingerprint. A project must end with a save that matches what is in it. That also catches entries cut from the end, which a chain alone cannot show.
 
 A project that fails is still opened, with a warning, and the problem goes into its trail, so saving it again does not make it look clean.
 

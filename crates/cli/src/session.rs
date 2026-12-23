@@ -1,11 +1,11 @@
 //! What the terminal commands and the agent tools have in common.
-use isocratic_core::engine::Engine;
+use isocratic_core::{engine::Engine, export::base64 as to_base64};
 use serde_json::{json, Value};
 use std::{fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Default)]
 pub struct Session {
-    engine: Engine,
+    pub engine: Engine,
     /// "minutes" or "seconds", for text files that do not say.
     pub time_unit: Value,
 }
@@ -14,7 +14,7 @@ fn load(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub fn from_base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);
     for c in s.bytes().filter(|c| *c != b'=') {
@@ -34,18 +34,6 @@ fn base64(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
-}
-
-fn to_base64(b: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let v = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            out.push(if i <= c.len() { LETTERS[(v >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
-        }
-    }
-    out
 }
 
 /// The time now, as in 2026-12-22T17:05:09Z.
@@ -192,13 +180,15 @@ impl Session {
     }
 
     /// Opens every file a project names and checks each against its stored fingerprint.
+    /// A project written by hand that says nothing about a dilution gets the one its file states.
     fn gather(&mut self, p: &Value, home: &Path) -> Result<(Vec<Value>, Vec<String>), String> {
+        let by_hand = !has_trail(p);
         let mut demo: Option<Value> = None;
         let (mut runs, mut changed) = (vec![], vec![]);
         for r in p["runs"].as_array().ok_or("the project lists no runs")? {
             let name = r["file"].as_str().ok_or("a run has no file name")?;
             let opened = if let Some(d) = r["data"].as_str() {
-                self.engine.call("open", json!({ "name": name, "time_unit": r["time_unit"] }), &base64(d).ok_or_else(|| format!("{name}: stored data is damaged"))?)?
+                self.engine.call("open", json!({ "name": name, "time_unit": r["time_unit"] }), &from_base64(d).ok_or_else(|| format!("{name}: stored data is damaged"))?)?
             } else if let Some(i) = r["demo"].as_u64() {
                 if demo.is_none() {
                     demo = Some(self.engine.call("demo", Value::Null, &[])?);
@@ -212,7 +202,7 @@ impl Session {
             }
             for part in r["also"].as_array().into_iter().flatten() {
                 let file = part["file"].as_str().unwrap_or("file");
-                let bytes = part["data"].as_str().and_then(base64).ok_or_else(|| format!("{file}: stored data is damaged"))?;
+                let bytes = part["data"].as_str().and_then(from_base64).ok_or_else(|| format!("{file}: stored data is damaged"))?;
                 let run = self.engine.call("open", json!({ "name": file, "join": opened["id"] }), &bytes)?;
                 if run["also"].as_array().and_then(|a| a.last()).is_none_or(|p| p["sha256"] != part["sha256"]) {
                     changed.push(file.to_string());
@@ -220,13 +210,19 @@ impl Session {
             }
             let mut item = r.clone();
             item["id"] = opened["id"].clone();
+            let sample = matches!(r["role"].as_str(), None | Some("" | "unknown" | "sample"));
+            let made = r["prep"]["volumes"].as_array().is_some_and(|v| v.iter().any(Value::is_array));
+            if let Some(d) = opened["hints"]["dilution"].as_f64().filter(|d| *d > 0.0 && *d != 1.0 && by_hand && sample && !made && r["dilution"].is_null()) {
+                item["dilution"] = json!(d);
+            }
             runs.push(item);
         }
         Ok((runs, changed))
     }
 
-    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
-        if p["trail"].as_array().is_some_and(|t| !t.is_empty()) {
+    /// What the engine needs for this project, once it is clear that nothing in it was changed.
+    pub fn ready(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+        if has_trail(p) {
             if let Some(problem) = self.engine.call("verify", p.clone(), &[])?["problem"].as_str() {
                 return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and process it as a new project"));
             }
@@ -235,7 +231,22 @@ impl Session {
         if !changed.is_empty() {
             return Err(format!("these files changed since the project was saved: {}", changed.join(", ")));
         }
-        self.engine.call("process", json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs }), &[])
+        Ok(json!({ "method": p.get("method").cloned().unwrap_or(json!({})), "runs": runs, "saved": has_trail(p) }))
+    }
+
+    pub fn process(&mut self, p: &Value, home: &Path) -> Result<Value, String> {
+        let ask = self.ready(p, home)?;
+        let runs = ask["runs"].clone();
+        let mut out = self.engine.call("process", ask, &[])?;
+        for ((run, asked), said) in out["runs"].as_array_mut().into_iter().flatten().zip(runs.as_array().into_iter().flatten()).zip(p["runs"].as_array().into_iter().flatten()) {
+            if said["dilution"].is_null() && !asked["dilution"].is_null() {
+                if let Some(n) = run["notes"].as_array_mut() {
+                    n.push(json!(format!("Diluted {} times, as the file says. Set \"dilution\" to change that", asked["dilution"])));
+                }
+                run["dilution"] = asked["dilution"].clone();
+            }
+        }
+        Ok(out)
     }
 
     /// Writes a project that opens in the app with every file inside it and its own audit trail, for
@@ -253,8 +264,13 @@ impl Session {
             Ok(())
         };
         let mut runs = vec![];
-        for r in p["runs"].as_array().into_iter().flatten() {
+        for (r, done) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()) {
             let mut r = r.clone();
+            // What the file said and the sums used has to be in the project too.
+            if !done["dilution"].is_null() {
+                r["dilution"] = done["dilution"].clone();
+                add(self, "Set dilution", format!("{}: {} times, as the file says", done["file"].as_str().unwrap_or(""), done["dilution"]), Value::Null)?;
+            }
             if r["data"].is_null() && r["demo"].is_null() {
                 let file = home.join(r["path"].as_str().or(r["file"].as_str()).unwrap_or_default());
                 let (traces, report) = Self::parts(&file)?;
@@ -320,8 +336,13 @@ impl Session {
     }
 }
 
+/// Whether a program wrote this project. One written by hand has no trail yet.
+fn has_trail(p: &Value) -> bool {
+    p["trail"].as_array().is_some_and(|t| !t.is_empty())
+}
+
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
-fn settings(o: &Value) -> Value {
+pub fn settings(o: &Value) -> Value {
     let mut set = json!({});
     for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap")] {
         if !o[word].is_null() {
@@ -332,18 +353,25 @@ fn settings(o: &Value) -> Value {
 }
 
 /// What a person wants to see first, in this order. Other fields follow by name.
-const ORDER: [&str; 47] = [
-    "file", "run", "action", "compound", "sample", "format", "method", "signal", "name", "peak", "retention_min", "amount", "back", "response", "their_area", "our_area", "area_difference_percent", "on_their_baseline_percent", "height_difference_percent", "area_share_percent",
+const ORDER: [&str; 50] = [
+    "file", "run", "action", "compound", "sample", "format", "method", "signal", "name", "peak", "retention_min", "amount", "content", "label_claim", "percent_of_label", "back", "response", "their_area", "our_area", "area_difference_percent", "on_their_baseline_percent", "height_difference_percent", "area_share_percent",
     "error_percent", "area", "area_percent", "height", "width_half_min", "kind", "resolution", "tailing", "asymmetry", "plates", "signal_to_noise", "retention_factor", "start_min", "end_min", "check", "value", "limit", "at_least", "pass",
     "units", "points", "lowest", "highest", "count", "mean", "rsd_percent", "peaks",
 ];
 /// Detail for programs. `--json` has all of it.
-const HIDDEN: [&str; 14] = ["id", "sha256", "baseline", "baseline_curve", "outline", "noise_span", "noise_widths", "peak_to_valley", "shoulders", "engine", "hints", "also", "gaps", "zero"];
+const HIDDEN: [&str; 15] = ["id", "sha256", "baseline", "baseline_curve", "outline", "noise_span", "noise_widths", "peak_to_valley", "shoulders", "engine", "hints", "also", "gaps", "zero", "bracket"];
 
 /// Readable text for the terminal: lists of alike objects become tables, with longer remarks below.
 pub fn plain(v: &Value) -> String {
     let mut out = String::new();
-    write_plain(v, 0, &mut out);
+    let mut v = v.clone();
+    for a in v["runs"].as_array_mut().into_iter().flatten().flat_map(|r| r["amounts"].as_array_mut().into_iter().flatten()).filter_map(Value::as_object_mut) {
+        // The content belongs in the same row as the amount it comes from.
+        if let Some(Value::Object(p)) = a.remove("prepared") {
+            a.extend(p.into_iter().map(|(k, x)| if k == "sum" { (k, json!([x])) } else { (k, x) }));
+        }
+    }
+    write_plain(&v, 0, &mut out);
     out
 }
 
@@ -441,7 +469,7 @@ mod tests {
     fn stored_files_come_back_byte_for_byte() {
         for n in 0..70 {
             let b: Vec<u8> = (0..n).map(|i| (i * 37 + n) as u8).collect();
-            assert_eq!(base64(&to_base64(&b)).unwrap(), b);
+            assert_eq!(from_base64(&to_base64(&b)).unwrap(), b);
         }
         assert_eq!(to_base64(b"Man"), "TWFu");
         assert_eq!(to_base64(b"M"), "TQ==");

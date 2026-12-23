@@ -72,6 +72,7 @@ isocratic compare run.D                     # our areas beside ChemStation's
 isocratic help project                      # how to describe a whole sequence
 isocratic process project.json              # peaks, calibration, amounts, checks
 isocratic save project.json new.isocratic   # the same as a sealed file for the app
+isocratic export new.isocratic results.xlsx # Excel with live formulas. Also .csv and AIA .cdf
 isocratic verify new.isocratic              # was it changed outside the app?
 ```
 
@@ -95,6 +96,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `crates/wasm`, `apps/web` | Browser version, no framework, packed into one file |
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
+| `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
 | `scripts/truth.py`, `scripts/hard.py` | The accuracy tests |
 
 ```sh
