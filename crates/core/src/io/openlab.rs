@@ -4,8 +4,8 @@ use super::{chemstation::{read_ch, ChFile}, ReadError};
 /// The most one part may unpack to. Real traces are far smaller, a zip bomb is not.
 const LIMIT: usize = 256 << 20;
 
-struct Part<'a> {
-    name: String,
+pub(super) struct Part<'a> {
+    pub name: String,
     packed: &'a [u8],
     deflated: bool,
 }
@@ -14,8 +14,17 @@ fn number(b: &[u8], at: usize, len: usize) -> Option<usize> {
     b.get(at..at.checked_add(len)?).map(|s| s.iter().rev().fold(0, |n, v| n << 8 | *v as usize))
 }
 
+impl Part<'_> {
+    pub fn unpack(&self) -> Result<Vec<u8>, ReadError> {
+        if !self.deflated {
+            return Ok(self.packed.to_vec());
+        }
+        miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, LIMIT).map_err(|_| ReadError::Damaged(format!("{} does not unpack", self.name)))
+    }
+}
+
 /// The files in a zip archive, from the list at its end.
-fn parts(b: &[u8]) -> Option<Vec<Part<'_>>> {
+pub(super) fn parts(b: &[u8]) -> Option<Vec<Part<'_>>> {
     let end = (b.len().saturating_sub(65_557)..b.len().saturating_sub(21)).rev().find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
     let (count, mut at) = (number(b, end + 10, 2)?, number(b, end + 16, 4)?);
     let mut out = vec![];
@@ -37,14 +46,7 @@ pub fn read_dx(b: &[u8]) -> Result<Vec<ChFile>, ReadError> {
     if has("xl/workbook.xml") {
         return Err(ReadError::NotThisFormat("this is an Excel workbook. Save the sheet as CSV and open that".into()));
     }
-    let mut found = list.iter().filter(|p| p.name.to_lowercase().ends_with(".ch")).map(|p| {
-        let raw = if p.deflated {
-            miniz_oxide::inflate::decompress_to_vec_with_limit(p.packed, LIMIT).map_err(|_| ReadError::Damaged(format!("{} does not unpack", p.name)))?
-        } else {
-            p.packed.to_vec()
-        };
-        read_ch(&raw)
-    }).collect::<Result<Vec<_>, _>>()?;
+    let mut found = list.iter().filter(|p| p.name.to_lowercase().ends_with(".ch")).map(|p| read_ch(&p.unpack()?)).collect::<Result<Vec<_>, _>>()?;
     if found.is_empty() {
         return Err(ReadError::NotThisFormat(if has(".uv") || has(".bin") { "this OpenLab file holds only spectra, and no single-wavelength trace".into() } else { "no detector trace inside this archive".into() }));
     }

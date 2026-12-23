@@ -22,6 +22,26 @@ pub struct Signal {
     /// by volume. Everything named `_min` then counts in this unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
+    /// Which part of the spectra this trace was taken from, when it was not recorded by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<Band>,
+}
+
+/// A stretch of wavelengths whose mean makes a trace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Band {
+    /// The middle, in nm.
+    pub nm: f64,
+    /// From one end to the other, in nm.
+    #[serde(default = "usual_width")]
+    pub width: f64,
+    /// Chosen while reading, because the file holds no trace of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+}
+fn usual_width() -> f64 {
+    4.0
 }
 
 /// A whole spectrum for every moment, as a diode-array detector records it.
@@ -39,6 +59,34 @@ pub struct Spectra {
     /// `times` rows of `wavelengths` values each. Long, so it stays inside the engine.
     #[serde(skip)]
     pub values: Vec<f32>,
+    /// The time of every row, where the detector changed its pace. Empty when `step_min` tells.
+    #[serde(skip)]
+    pub at: Vec<f64>,
+}
+
+impl Spectra {
+    pub fn time(&self, i: usize) -> f64 {
+        self.at.get(i).copied().unwrap_or(self.start_min + i as f64 * self.step_min)
+    }
+    pub fn nm(&self, j: usize) -> f64 {
+        self.start_nm + j as f64 * self.step_nm
+    }
+    /// The row nearest to a time.
+    pub fn row_at(&self, t: f64) -> usize {
+        let last = self.times.saturating_sub(1);
+        if self.at.is_empty() {
+            return (((t - self.start_min) / self.step_min).round().max(0.0) as usize).min(last);
+        }
+        let i = self.at.partition_point(|x| *x < t).min(last);
+        if i > 0 && t - self.at[i - 1] <= self.at[i] - t { i - 1 } else { i }
+    }
+    /// The wavelength nearest to one asked for.
+    pub fn column_at(&self, nm: f64) -> usize {
+        (((nm - self.start_nm) / self.step_nm).round().max(0.0) as usize).min(self.wavelengths.saturating_sub(1))
+    }
+    pub fn row(&self, i: usize) -> &[f32] {
+        &self.values[i * self.wavelengths..(i + 1) * self.wavelengths]
+    }
 }
 
 impl Signal {

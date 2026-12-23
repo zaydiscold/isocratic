@@ -1,5 +1,6 @@
 mod mcp;
 mod session;
+mod spectra;
 
 use serde_json::{json, Value};
 use session::Session;
@@ -10,6 +11,9 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic read <file>             What a file holds
   isocratic peaks <file> [options]  Find and measure peaks
   isocratic trace <file>            The trace as CSV
+  isocratic spectra <file>          Whether each peak keeps one spectrum across its width
+        [--at min] [--nm nm] [--width nm] [--blank file]
+                                    The spectrum at a time, the peaks at a wavelength
   isocratic compare <file>          Our peaks beside the instrument software's, for every signal
                                     that came with a peak table (.D folder, .cdf, LabSolutions text)
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
@@ -80,6 +84,9 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         return say(&format!("{HELP}\n"));
+    }
+    if args.first().is_some_and(|a| a == "spectra") {
+        return spectra::run(&args[1..]);
     }
     let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
     let mut flags = serde_json::Map::new();

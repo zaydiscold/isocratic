@@ -20,7 +20,7 @@ pub struct ChFile {
     pub signal: Signal,
 }
 
-fn bytes<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], ReadError> {
+pub(super) fn bytes<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], ReadError> {
     at.checked_add(N)
         .and_then(|end| b.get(at..end))
         .and_then(|s| s.try_into().ok())
@@ -51,7 +51,7 @@ const OLD: Header = Header { wide: false, sample: 0x18, operator: 0x94, acquired
 const NEW: Header = Header { wide: true, sample: 0x35A, operator: 0x758, acquired: 0x957, method: 0xA0E, software: 0xC11, units: 0x104C, name: 0x1075, shift: 0x1274, scale: 0x127C };
 
 /// A length byte followed by that many characters.
-fn text(b: &[u8], at: usize, wide: bool) -> Result<String, ReadError> {
+pub(super) fn text(b: &[u8], at: usize, wide: bool) -> Result<String, ReadError> {
     let len = bytes::<1>(b, at)?[0] as usize;
     let raw = b
         .get(at + 1..at + 1 + len * (1 + wide as usize))

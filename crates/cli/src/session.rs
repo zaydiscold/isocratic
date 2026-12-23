@@ -5,7 +5,7 @@ use std::{fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTi
 
 #[derive(Default)]
 pub struct Session {
-    engine: Engine,
+    pub(crate) engine: Engine,
     /// "minutes" or "seconds", for text files that do not say.
     pub time_unit: Value,
 }
@@ -62,7 +62,7 @@ fn now() -> String {
 }
 
 /// The run without its points, which are long.
-fn summary(run: &Value) -> Value {
+pub(crate) fn summary(run: &Value) -> Value {
     let mut r = run.clone();
     for (i, s) in r["signals"].as_array_mut().into_iter().flatten().enumerate() {
         s["signal"] = json!(i);
@@ -90,15 +90,17 @@ impl Session {
         }
         let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {e}", file.display()))?.flatten().map(|e| e.path()).collect();
         all.sort();
-        let traces: Vec<PathBuf> = all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ch"))).cloned().collect();
+        // Traces before spectra, so that a run keeps its name and fingerprint from its first trace.
+        let of = |kind: &str| all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(kind))).cloned().collect::<Vec<_>>();
+        let traces = [of("ch"), of("uv")].concat();
         if traces.is_empty() {
-            return Err(format!("{}: no .ch trace inside", file.display()));
+            return Err(format!("{}: no .ch trace and no .uv spectra inside", file.display()));
         }
         let named = |n: &str| all.iter().find(|p| p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n))).cloned();
         Ok((traces, named("Result.xml").or_else(|| named("Report.TXT"))))
     }
 
-    fn raw(&mut self, file: &str) -> Result<Value, String> {
+    pub(crate) fn raw(&mut self, file: &str) -> Result<Value, String> {
         let unit = self.time_unit.clone();
         self.raw_in(file, &unit)
     }
@@ -119,7 +121,7 @@ impl Session {
         Ok(run)
     }
 
-    fn id(run: &Value) -> u32 {
+    pub(crate) fn id(run: &Value) -> u32 {
         run["id"].as_u64().map_or(0, |i| i as u32)
     }
 
@@ -217,6 +219,9 @@ impl Session {
                 if run["also"].as_array().and_then(|a| a.last()).is_none_or(|p| p["sha256"] != part["sha256"]) {
                     changed.push(file.to_string());
                 }
+            }
+            if r["bands"].as_array().is_some_and(|b| !b.is_empty()) {
+                self.engine.call("bands", json!({ "run": opened["id"], "bands": r["bands"] }), &[])?;
             }
             let mut item = r.clone();
             item["id"] = opened["id"].clone();
@@ -321,7 +326,7 @@ impl Session {
 }
 
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
-fn settings(o: &Value) -> Value {
+pub(crate) fn settings(o: &Value) -> Value {
     let mut set = json!({});
     for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap")] {
         if !o[word].is_null() {

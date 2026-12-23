@@ -1,4 +1,5 @@
 //! File readers. Every reader checks bounds and reports what is wrong with a file.
+pub mod agilent_uv;
 pub mod chemstation;
 pub mod chemstation_report;
 pub mod netcdf;
