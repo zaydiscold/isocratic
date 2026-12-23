@@ -14,3 +14,5 @@ path = "src/main.rs"
 isocratic-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
+# Turns the drawing of `look` into a picture. Without its text part: letters come as outlines.
+resvg = { version = "0.51", default-features = false }

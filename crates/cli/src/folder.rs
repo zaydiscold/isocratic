@@ -1,0 +1,208 @@
+//! What lies in a folder of runs, and what each run probably is.
+use crate::session::{tidy, Session};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+/// Most names to look at in one folder.
+const NAMES: usize = 5000;
+const RUNS: [&str; 5] = ["cdf", "ch", "dx", "csv", "txt"];
+
+// Names -----------------------------------------------------------------
+
+/// Whole words of a name, as a person reads them: "STD1_5ugmL" is std, 1, 5, ug, ml.
+fn words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let (mut last, mut letters) = (' ', 0);
+    for c in name.chars() {
+        // A lone letter stays with its number, so "L4" and "A1" are one word.
+        let split = c.is_ascii_digit() && last.is_alphabetic() && letters > 1 || c.is_alphabetic() && (last.is_ascii_digit() || last == '.');
+        if c.is_alphanumeric() || c == '.' && last.is_ascii_digit() || c == ',' && last.is_ascii_digit() {
+            if split || out.is_empty() || !(last.is_alphanumeric() || last == '.' || last == ',') { out.push(String::new()) }
+            out.last_mut().unwrap().push(c);
+        }
+        letters = if c.is_alphabetic() { if split { 1 } else { letters + 1 } } else { 0 };
+        last = c;
+    }
+    out
+}
+
+/// "ugmL", "ug-ml" and "µg/mL" all mean µg/mL, since a file name cannot hold a slash.
+/// Gives the unit and how many words it took.
+fn unit(words: &[String]) -> Option<(String, usize)> {
+    let mut all = String::new();
+    for (n, w) in words.iter().take(3).enumerate() {
+        all.push_str(w);
+        let u = all.replace(['μ', 'µ'], "u");
+        // Whatever follows must be another word, or "5 mm column" would be 5 mM.
+        if let ["pM" | "nM" | "uM" | "mM", ..] = [u.as_str()] { return Some((u.replace('u', "µ"), n + 1)) }
+        let u = u.to_lowercase();
+        if ["ppm", "ppb", "ppt"].contains(&u.as_str()) { return Some((u, n + 1)) }
+        for (mass, parts) in [("g", 1), ("mol", 3)] {
+            let Some(at) = u.find(mass) else { continue };
+            let (front, back) = (&u[..at], &u[at + parts..]);
+            if ["", "p", "n", "u", "m"].contains(&front) && ["l", "ml", "ul"].contains(&back) {
+                return Some((format!("{}{mass}/{}L", front.replace('u', "µ"), back.trim_end_matches('l').replace('u', "µ")), n + 1));
+            }
+        }
+    }
+    let bare = words.first()?.replace(['μ', 'µ'], "u").to_lowercase();
+    ["pg", "ng", "ug", "mg"].contains(&bare.as_str()).then(|| (bare.replace('u', "µ"), 1))
+}
+
+/// "31,25" is thirty-one and a quarter, "1,000" is a thousand.
+fn amount(w: &str) -> Option<f64> {
+    let w = w.trim_end_matches(['.', ',']);
+    let parts: Vec<&str> = w.split(',').collect();
+    let thousands = parts.len() > 1 && !w.starts_with('0') && parts[0].len() <= 3 && parts[1..].iter().all(|p| p.split('.').next().is_some_and(|p| p.len() == 3));
+    w.replace(',', if thousands { "" } else { "." }).parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+pub struct Guess {
+    pub role: &'static str,
+    pub amount: Option<f64>,
+    pub unit: Option<String>,
+    pub why: String,
+}
+
+/// What a run is for, read from its name, by the same rules as the app. It says only what the name
+/// says: a standard without an amount stays without one, and "Tablet 200 mg" is a sample.
+pub fn guess(name: &str) -> Guess {
+    let stem = match name.rsplit_once('.') { Some((a, b)) if !a.is_empty() && b.len() <= 5 && !b.is_empty() && b.chars().all(|c| c.is_ascii_alphabetic()) => a, _ => name };
+    let w = words(stem);
+    let has = |list: &[&str]| w.iter().find(|x| { let bare = x.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',').to_lowercase(); list.contains(&bare.as_str()) }).cloned();
+    let spiked = has(&["spike", "spiked", "fortified", "recovery"]);
+    let blank = has(&["blank", "blk", "diluent"]).or_else(|| {
+        let only: Vec<String> = w.iter().filter(|x| !x.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')).map(|x| x.to_lowercase()).collect();
+        let only = only.join(" ");
+        ["solvent", "meoh", "methanol", "acetonitrile", "acn", "water", "h2o", "h 2 o", "mobile phase", "buffer"].contains(&only.as_str()).then_some(only)
+    });
+    if let Some(b) = blank.filter(|_| spiked.is_none()) {
+        return Guess { role: "blank", amount: None, unit: None, why: format!("name says {b}") };
+    }
+    let check = has(&["qc", "qcs", "check", "ccv", "icv", "control", "lqc", "mqc", "hqc"]);
+    let standard = has(&["std", "stds", "standard", "standards", "cal", "calib", "calibration", "calibrator", "level", "lvl"]);
+    let found: Vec<(f64, String)> = (0..w.len()).filter_map(|i| Some((amount(&w[i])?, unit(&w[i + 1..])?.0))).collect();
+    let bare = |u: &str| ["pg", "ng", "µg", "mg"].contains(&u);
+    // A bare mass is an amount only where the name also says standard or check.
+    let dose = found.iter().find(|x| !bare(&x.1)).or_else(|| found.first().filter(|_| check.is_some() || standard.is_some())).cloned();
+    let (role, why) = match (&spiked, &check, &standard, &dose) {
+        (Some(x), ..) => ("unknown", format!("name says {x}")),
+        (_, Some(x), ..) => ("check", format!("name says {x}")),
+        (_, _, Some(x), _) => ("standard", format!("name says {x}")),
+        (.., Some((a, u))) => ("standard", format!("name states {a} {u}")),
+        _ => ("unknown", "name says nothing else".into()),
+    };
+    let dose = dose.filter(|_| role != "unknown");
+    Guess { role, amount: dose.as_ref().map(|d| d.0), unit: dose.map(|d| d.1), why }
+}
+
+/// Orders names as a person would: 5 before 10.
+fn counted(name: &str) -> Vec<(u8, u64, String)> {
+    let mut out: Vec<(u8, u64, String)> = vec![];
+    for c in name.to_lowercase().chars() {
+        match (c.to_digit(10), out.last_mut()) {
+            (Some(d), Some((0, n, _))) => *n = n.saturating_mul(10).saturating_add(d as u64),
+            (Some(d), _) => out.push((0, d as u64, String::new())),
+            (None, Some((1, _, s))) => s.push(c),
+            (None, _) => out.push((1, 0, c.into())),
+        }
+    }
+    out
+}
+
+// The folder ------------------------------------------------------------
+
+pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let folder = a["folder"].as_str().unwrap_or(".");
+    let home = Path::new(folder);
+    if !home.is_dir() {
+        return Err(if home.exists() { format!("{}: this is a file. Use read_run", tidy(folder)) } else { format!("{}: there is no such folder", tidy(folder)) });
+    }
+    if home.extension().is_some_and(|x| x.eq_ignore_ascii_case("d")) {
+        return Err(format!("{}: this folder is one run. Use read_run", tidy(folder)));
+    }
+    let most = a["most"].as_f64().unwrap_or(100.0) as usize;
+    let mut names: Vec<PathBuf> = std::fs::read_dir(home).map_err(|e| format!("{folder}: {e}"))?.flatten().map(|e| e.path()).take(NAMES + 1).collect();
+    let cut = names.len() > NAMES;
+    names.truncate(NAMES);
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    names.retain(|p| !name(p).starts_with('.'));
+    names.sort_by_cached_key(|p| counted(&name(p)));
+    let end = |p: &Path| p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (mut runs, mut projects, mut folders, mut other) = (vec![], vec![], vec![], 0);
+    for p in names {
+        match (p.is_dir(), end(&p).as_str()) {
+            (true, "d") => runs.push(p),
+            (true, _) => folders.push(name(&p)),
+            (false, "isocratic") => projects.push(name(&p)),
+            (false, e) if RUNS.contains(&e) => runs.push(p),
+            _ => other += 1,
+        }
+    }
+    let (total, mut rows, mut bad, mut notes, mut seen) = (runs.len(), vec![], vec![], Vec::<(String, Vec<String>)>::new(), Vec::<(String, String)>::new());
+    for p in runs.iter().take(most) {
+        // Every run is let go again, or a large folder would fill the memory.
+        *s = Session { agent: s.agent.take(), ..Session::default() };
+        let r = match s.open(&p.to_string_lossy()) {
+            Ok(r) => r,
+            Err(e) => { bad.push(json!([name(p), e.replace(&*p.to_string_lossy(), "").trim_start_matches(": ")])); continue }
+        };
+        let (file, sample) = (name(p), r["sample"].as_str().unwrap_or("").to_string());
+        let from_sample = guess(&sample);
+        // The name of the file helps out where the sample's says nothing.
+        let from_file = guess(&file);
+        let mut g = if from_sample.role == "unknown" && from_sample.why.ends_with("else") { from_file } else { from_sample };
+        if let Some(role) = r["hints"]["role"].as_str().filter(|x| *x != "sample") {
+            if role != g.role { g = Guess { role: ["standard", "check", "blank"].into_iter().find(|x| *x == role).unwrap_or("unknown"), why: "the file says so".into(), ..g } }
+        }
+        let signals: Vec<&Value> = r["signals"].as_array().into_iter().flatten().collect();
+        let first = signals.first().copied().unwrap_or(&Value::Null);
+        let same = sample == file || file.strip_suffix(&format!(".{}", end(p))).is_some_and(|f| f == sample);
+        rows.push(json!([file, if same { Value::Null } else { json!(sample) }, g.role, g.amount, g.unit, g.why, signals.len(), crate::brief::sig(&json!((first["end_min"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0))]));
+        for n in r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            match notes.iter_mut().find(|(t, _)| t == n) { Some((_, l)) => l.push(name(p)), None => notes.push((n.into(), vec![name(p)])) }
+        }
+        let hash = r["sha256"].as_str().unwrap_or("").to_string();
+        match seen.iter().find(|(h, _)| *h == hash) {
+            Some((_, first)) => notes.push((format!("holds exactly the same data as {first}"), vec![name(p)])),
+            None => seen.push((hash, name(p))),
+        }
+    }
+    let units: Vec<&Value> = rows.iter().map(|r| &r[4]).filter(|u| !u.is_null()).collect();
+    let mixed = units.iter().any(|u| *u != units[0]);
+    let mut o = json!({
+        "folder": folder, "runs": total, "columns": ["file", "sample, if not the file name", "role", "amount", "unit", "why", "signals", "minutes"], "rows": rows,
+        "not_opened": (total > most).then(|| format!("{} more runs. Pass a larger most", total - most)),
+        "could_not_read": bad, "notes": notes.iter().map(|(t, at)| json!({ "text": t, "files": if at.len() > 20 { format!("{} and {} more", at[..20].join(", "), at.len() - 20) } else { at.join(", ") } })).collect::<Vec<_>>(),
+        "projects": projects, "folders": &folders[..folders.len().min(50)], "more_folders": (folders.len() > 50).then(|| folders.len() - 50), "other_files": other,
+        "names_not_looked_at": cut.then(|| format!("more than {NAMES} names. The rest were left out")),
+        "units_differ": mixed.then_some("The amounts are in different units. Bring them to one before calibrating"),
+        "roles_are": "guesses from the names",
+    });
+    crate::brief::lean(&mut o);
+    o["runs"] = json!(total);
+    Ok(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guess;
+
+    /// The same names and answers as in apps/web/test/names.test.mjs, so that an agent and the app
+    /// read a name alike.
+    #[test]
+    fn names_say_what_a_run_is_for() {
+        for (name, role, amount, unit) in [
+            ("Standard 25 ppm", "standard", Some(25.0), "ppm"), ("Std 1,000 ppb", "standard", Some(1000.0), "ppb"), ("Caffeine 31,25 ppm.ch", "standard", Some(31.25), "ppm"), ("caf_std_0.5mgL", "standard", Some(0.5), "mg/L"), ("std10ppm", "standard", Some(10.0), "ppm"),
+            ("QC-25_ug-mL", "check", Some(25.0), "µg/mL"), ("25uM cal", "standard", Some(25.0), "µM"), ("10 µg/mL", "standard", Some(10.0), "µg/mL"), ("Std 5 ng", "standard", Some(5.0), "ng"),
+            ("Tablet 200 mg", "unknown", None, ""), ("Standard 3", "standard", None, ""), ("STD_L4", "standard", None, ""), ("Cal 2.dx", "standard", None, ""),
+            ("Tea 5 mm column", "unknown", None, ""), ("5 mM phosphate QC", "check", Some(5.0), "mM"), ("Blank", "blank", None, ""), ("MeOH_blank_01", "blank", None, ""), ("MeOH", "blank", None, ""), ("MeOH extract of tea", "unknown", None, ""), ("spiked blank 10 ppm", "unknown", None, ""),
+            ("Calcium tablets", "unknown", None, ""), ("Checkerberry", "unknown", None, ""), ("Blankenship 4", "unknown", None, ""), ("25 min gradient", "unknown", None, ""),
+            // And the names of the forty runs in the study.
+            ("002_STD1_5ugmL_inj1.csv", "standard", Some(5.0), "µg/mL"), ("040_QC3_25ugmL.csv", "check", Some(25.0), "µg/mL"), ("001_Blank.csv", "blank", None, ""), ("013_Lot 200 tablet.csv", "unknown", None, ""), ("std_50ppm.csv", "standard", Some(50.0), "ppm"),
+        ] {
+            let g = guess(name);
+            assert_eq!((g.role, g.amount, g.unit.as_deref().unwrap_or("")), (role, amount, unit), "{name}");
+        }
+    }
+}

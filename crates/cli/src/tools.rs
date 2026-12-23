@@ -1,0 +1,220 @@
+//! Every tool an agent can call: its name, what it is for, what it takes and what runs it. One more
+//! entry in `TOOLS` adds a tool. `run` gets arguments that already fit the schema. A field called
+//! `picture` in its answer holds a PNG as base64 and is sent as an image.
+use crate::{brief, changes, folder, live, look, schema::*, session::{may_write, new_file, Session}, table};
+use serde_json::{json, Value};
+use std::{io::Write, path::{Path, PathBuf}};
+
+pub struct Tool {
+    pub name: &'static str,
+    pub about: &'static str,
+    /// The fields it takes, as JSON Schema.
+    pub takes: fn() -> Value,
+    pub needs: &'static [&'static str],
+    /// Whether it writes a file or changes what is on a screen.
+    pub acts: bool,
+    pub run: fn(&mut Session, &Value) -> Result<Value, String>,
+}
+
+pub const TOOLS: &[Tool] = &[
+    Tool { name: "read_folder", about: "List the runs in a folder, with the sample, signals and length of each, and a proposed role and amount read from its name, with the reason. Proposals are guesses: check them. Start here with a folder.", takes: || json!({ "folder": text("The folder"), "most": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Most runs to open. Default 100" } }), needs: &["folder"], acts: false, run: folder::read },
+    Tool { name: "read_run", about: "What one file holds: sample, detector signals, time range, SHA-256 and anything that had to be assumed. Start here with an unknown file.", takes: || json!({ "file": file(), "time_unit": time_unit() }), needs: &["file"], acts: false, run: |s, a| s.open(word(a, "file")) },
+    Tool { name: "find_peaks", about: "Find and measure the peaks in one run: retention, height, area, plates, tailing, resolution, signal to noise. Read the remarks before trusting an area.", takes: find_peaks_takes, needs: &["file"], acts: false, run: find_peaks },
+    Tool { name: "read_trace", about: "The trace as [minutes, signal] pairs, thinned so that no peak vanishes. To judge a baseline, look is better and shorter.", takes: || json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "from": number("Start, in minutes"), "to": number("End, in minutes"), "points": { "type": "integer", "minimum": 10, "maximum": 2000, "description": "About how many. Default 400" } }), needs: &["file"], acts: false, run: |s, a| s.sketch(word(a, "file"), a) },
+    Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project or project_file. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: false, run: process_sequence },
+    Tool { name: "try_changes", about: "Try hand edits, other settings or other time windows on a sequence or one file, and get back only what differs, before and after. Saves nothing.", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "changes": changes() }), &[]), needs: &["changes"], acts: false, run: try_changes },
+    Tool { name: "look", about: "A picture of a run, a stretch of it or one peak, with its baselines: above at full height, below only the bottom, where small peaks and wrong baselines show. Judge shapes from the picture, take numbers from the text.", takes: look_takes, needs: &[], acts: false, run: look::tool },
+    Tool { name: "export_table", about: "Write results to a new .csv or .tsv file, one row per result: amounts, peaks, checks or calibration.", takes: || with(json!({ "what": one_of(&["amounts", "peaks", "checks", "calibration"], "Which table"), "save_as": to_file("ending in .csv or .tsv"), "changes": same_changes() }), &[]), needs: &["what", "save_as"], acts: true, run: export_table },
+    Tool { name: "save_project", about: "Write a sequence to a new .isocratic file with every source file inside and a sealed audit trail, for a person to open, check and correct in the app. The trail says that an agent made it.", takes: || with(json!({ "save_as": to_file("ending in .isocratic"), "for_person": { "type": "string", "maxLength": 100, "description": "Who asked for it. Written beside your name, never in place of it" }, "changes": same_changes() }), &[]), needs: &["save_as"], acts: true, run: save_project },
+    Tool { name: "compare_with_instrument", about: "Our peaks beside the peak table the instrument software saved with the run. on_their_baseline_percent near zero means the arithmetic agrees, and any other difference is where the baseline goes.", takes: compare_takes, needs: &["file"], acts: false, run: |s, a| { let v = s.compare(word(a, "file"), a)?; Ok(brief::instrument(&v)) } },
+    Tool { name: "verify_project", about: "Was a saved project or a file in it changed outside Isocratic? Checks the audit trail, method, amounts, edits and every file's fingerprint.", takes: || json!({ "project_file": text("Path to a saved .isocratic file") }), needs: &["project_file"], acts: false, run: |s, a| s.verify_file(word(a, "project_file")) },
+    Tool { name: "run_demo", about: "Work the built-in made-up coffee and tea sequence through, to learn the shape of an answer. One check fails on purpose.", takes: || with_detail(json!({ "run": run() }), true), needs: &[], acts: false, run: |s, a| { let v = s.demo()?; answer(&v, a, "mg/L") } },
+    // The window a person has open in the Mac app. There is no tool that accepts a proposal.
+    Tool { name: "app_status", about: "What is open in the person's Isocratic window: project, run, view, selected peak, checks. Works only while the person lets agents in.", takes: || live::takes(json!({})), needs: &[], acts: false, run: |s, a| live::ask(s, "status", a) },
+    Tool { name: "app_show", about: "Turn the person's window to a page, run, peak or stretch of time. While the person is working it only leaves an offer to look.", takes: || live::takes(json!({ "page": one_of(&live::PAGES, "Page"), "run": run(), "compound": text("Compound to select"), "peak": { "type": "integer", "minimum": 1, "description": "Peak to select, counted from 1" }, "from": number("Start of the view, in minutes"), "to": number("End of the view, in minutes") })), needs: &[], acts: true, run: |s, a| live::ask(s, "show", a) },
+    Tool { name: "app_look", about: "What the person sees now, as data and as a picture drawn from the same view.", takes: || live::takes(json!({})), needs: &[], acts: false, run: |s, a| live::ask(s, "look", a) },
+    Tool { name: "app_propose", about: "Suggest changes to the open sequence. The person sees before and after on a card and accepts or refuses. Nothing changes until they do, and no tool can accept.", takes: || live::takes(json!({ "state": text("state from app_status, so that the suggestion fits what is open"), "reason": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Why, for the person" }, "changes": changes() })), needs: &["state", "reason", "changes"], acts: true, run: |s, a| live::ask(s, "propose", a) },
+    Tool { name: "app_proposal", about: "What became of a suggestion: waiting, accepted, refused, stale or withdrawn, with the person's note.", takes: || live::takes(json!({ "proposal": text("From app_propose"), "withdraw": yes("Take it back") })), needs: &["proposal"], acts: true, run: |s, a| live::ask(s, "proposal", a) },
+];
+
+/// A text argument. The schema has made sure that it is one.
+pub fn word<'a>(a: &'a Value, k: &str) -> &'a str {
+    a[k].as_str().unwrap_or_default()
+}
+
+/// Fields that go with every tool for a whole sequence, and further ones.
+fn with(own: Value, more: &[Value]) -> Value {
+    let mut all = json!({ "project_file": project_file(), "project": same_project(), "folder": text("Folder that file names in project start from. Default: where the server runs"), "allow_outside": allow_outside() });
+    for part in std::iter::once(&own).chain(more) {
+        for (k, v) in part.as_object().into_iter().flatten() {
+            all[k] = v.clone();
+        }
+    }
+    all
+}
+fn detail(run: bool) -> Value {
+    let words: &[&str] = if run { &["summary", "run", "full"] } else { &["summary", "full"] };
+    json!({ "detail": one_of(words, if run { "summary (default), run for everything about one run, or full, which needs save_as" } else { "summary (default) or full, which needs save_as" }), "save_as": to_file("ending in .json, for detail full") })
+}
+fn with_detail(mut own: Value, run: bool) -> Value {
+    for (k, v) in detail(run).as_object().into_iter().flatten() {
+        own[k] = v.clone();
+    }
+    own
+}
+
+fn measuring() -> Value {
+    json!({
+        "file": file(), "signal": signal(), "time_unit": time_unit(), "from": number("Leave out peaks before this time, such as the solvent front"), "to": number("Leave out peaks after this time"),
+        "width": above_zero("Width at half height of the narrowest peak, in minutes. Best left out"), "widening": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "How much wider peaks get per minute. Best left out" },
+        "min_height": { "type": "number", "minimum": 0, "description": "Smallest height to keep" }, "slope": above_zero("Slope that starts a peak, per minute. Best left out"),
+        "overlap": one_of(&["auto", "drop", "fit"], "Merged peaks. auto (default) fits curves where a cut would misplace area, drop always cuts at the valley, fit always fits"),
+    })
+}
+fn compare_takes() -> Value {
+    let mut p = measuring();
+    p.as_object_mut().map(|o| o.remove("signal"));
+    p
+}
+fn find_peaks_takes() -> Value {
+    let mut p = with_detail(measuring(), false);
+    p["void"] = json!({ "type": "number", "minimum": 0, "description": "Void time, for retention factors" });
+    p["edits"] = json!({ "type": "array", "maxItems": 200, "items": edit(), "description": "Hand edits, in order. The answer says what each one did" });
+    p
+}
+fn look_takes() -> Value {
+    with(json!({
+        "file": file(), "signal": signal(), "time_unit": time_unit(), "run": run(), "compound": text("Zoom to this compound"), "peak": { "type": "integer", "minimum": 1, "description": "Zoom to this peak, counted from 1" },
+        "from": number("Start, in minutes"), "to": number("End, in minutes"), "changes": same_changes(), "panels": one_of(&["both", "full", "baseline"], "Default both"),
+        "width": { "type": "integer", "minimum": 400, "maximum": 2000, "description": "Default 1200" }, "height": { "type": "integer", "minimum": 300, "maximum": 2000, "description": "Default 640" },
+        "save_as": to_file("ending in .svg or .png, to keep the picture"),
+    }), &[])
+}
+
+/// The sequence a call is about, wherever it comes from, and where its file names start.
+/// `changes` in the call are not made here.
+pub fn sequence_of(a: &Value) -> Result<(Value, PathBuf), String> {
+    let given: Vec<&str> = ["project_file", "project", "file"].into_iter().filter(|k| !a[*k].is_null()).collect();
+    match given[..] {
+        ["project_file"] => {
+            let file = word(a, "project_file");
+            let (p, home) = (Session::project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")).to_path_buf());
+            if a["allow_outside"] != true {
+                stays_inside(&p, &home)?;
+            }
+            Ok((p, home))
+        }
+        ["project"] => Ok((a["project"].clone(), PathBuf::from(a["folder"].as_str().unwrap_or(".")))),
+        ["file"] => {
+            let mut r = json!({ "file": a["file"] });
+            for k in ["signal", "time_unit"] {
+                if !a[k].is_null() { r[k] = a[k].clone() }
+            }
+            Ok((json!({ "method": {}, "runs": [r] }), PathBuf::from(".")))
+        }
+        [] => Err("give project_file or project".into()),
+        _ => Err(format!("give only one of {}", given.join(" and "))),
+    }
+}
+
+/// A project from a stranger could name any file on this computer, and saving would pack it up.
+fn stays_inside(p: &Value, home: &Path) -> Result<(), String> {
+    let root = |p: &Path| std::fs::canonicalize(if p.as_os_str().is_empty() { Path::new(".") } else { p });
+    for r in p["runs"].as_array().into_iter().flatten().filter(|r| r["data"].is_null() && r["demo"].is_null()) {
+        let name = r["path"].as_str().or(r["file"].as_str()).unwrap_or_default();
+        // Looked at as text first, since only asking about a network path can already reach out.
+        let plain = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) && !name.contains("\\\\");
+        let inside = plain && match (root(home), root(&home.join(name))) { (Ok(h), Ok(f)) => f.starts_with(h), _ => true };
+        if !inside {
+            return Err(format!("this project names a file outside its own folder: {}. If you trust it, pass allow_outside: true", crate::session::tidy(name)));
+        }
+    }
+    Ok(())
+}
+
+/// The longest answer to give in full. Programs that run agents hide longer ones.
+const LONG: usize = 40_000;
+
+/// Gives a result as short or as long as asked for.
+fn answer(v: &Value, a: &Value, unit: &str) -> Result<Value, String> {
+    if a["detail"] != "run" && !a["run"].is_null() {
+        return Err("run goes with detail run".into());
+    }
+    match word(a, "detail") {
+        "run" => no_place(a).and_then(|_| Ok(a["run"].as_f64().ok_or("detail run needs \"run\"")? as usize)).and_then(|n: usize| brief::run(v, n)),
+        "full" => full(v, a),
+        _ => no_place(a).map(|_| brief::sequence(v, unit)),
+    }
+}
+fn no_place(a: &Value) -> Result<(), String> {
+    if a["save_as"].is_null() { Ok(()) } else { Err("save_as goes with detail full. To keep a project use save_project, for a table export_table".into()) }
+}
+fn full(v: &Value, a: &Value) -> Result<Value, String> {
+    let text = v.to_string();
+    match a["save_as"].as_str() {
+        Some(to) => {
+            may_write(to, &["json"])?;
+            new_file(to, &["json"])?.write_all(text.as_bytes()).map_err(|e| format!("{to}: {e}"))?;
+            Ok(json!({ "saved": to, "characters": text.len(), "verdict": brief::verdict(v), "failed_checks": v["failed_checks"] }))
+        }
+        None if text.len() > LONG => Err(format!("in full this is {} characters, which is more than most agents are shown. Pass save_as to write it to a new .json file, or use detail summary", text.len())),
+        None => Ok(v.clone()),
+    }
+}
+
+fn unit_of(p: &Value) -> &str {
+    p["method"]["calibration"]["unit"].as_str().unwrap_or("")
+}
+
+fn find_peaks(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let v = s.peaks(word(a, "file"), a)?;
+    if a["detail"] == "full" { full(&v, a) } else { no_place(a).map(|_| brief::one_file(&v)) }
+}
+
+fn process_sequence(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let (p, home) = sequence_of(a)?;
+    let v = s.process(&p, &home)?;
+    answer(&v, a, unit_of(&p))
+}
+
+fn try_changes(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let (mut p, home) = sequence_of(a)?;
+    let before = s.process(&p, &home)?;
+    let said = changes::apply(&mut p, &a["changes"])?;
+    p.as_object_mut().map(|o| o.remove("trail"));
+    let after = s.process(&p, &home)?;
+    Ok(changes::compare(&before, &after, &said))
+}
+
+fn save_project(s: &mut Session, a: &Value) -> Result<Value, String> {
+    if !a["file"].is_null() {
+        return Err("save_project takes a project or project_file".into());
+    }
+    let (p, home) = sequence_of(a)?;
+    s.save(&p, &home, word(a, "save_as"), a["for_person"].as_str(), &a["changes"])
+}
+
+fn export_table(s: &mut Session, a: &Value) -> Result<Value, String> {
+    may_write(word(a, "save_as"), &table::ENDINGS)?;
+    let (p, v) = changed(s, a)?.0;
+    table::write(&p, &v, word(a, "what"), word(a, "save_as"))
+}
+
+/// A sequence with the changes of a call made, worked through: the project, its result, and the
+/// engine's number for every run.
+#[allow(clippy::type_complexity)]
+pub fn changed(s: &mut Session, a: &Value) -> Result<((Value, Value), Vec<u32>), String> {
+    let (mut p, home) = sequence_of(a)?;
+    if a["changes"].is_array() {
+        s.sealed(&p)?;
+        changes::apply(&mut p, &a["changes"])?;
+        p.as_object_mut().map(|o| o.remove("trail"));
+    }
+    let (v, ids) = s.sequence(&p, &home)?;
+    Ok(((p, v), ids))
+}
+
+/// The list as an agent gets it, always in the same order.
+pub fn listed() -> Vec<Value> {
+    TOOLS.iter().map(|t| json!({ "name": t.name, "description": t.about, "inputSchema": object((t.takes)(), t.needs), "annotations": { "readOnlyHint": !t.acts, "destructiveHint": false, "openWorldHint": false } })).collect()
+}
