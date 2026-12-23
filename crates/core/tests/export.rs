@@ -45,7 +45,7 @@ fn parts(b: &[u8]) -> Vec<(String, String)> {
 /// The check from the study: areas 10.2, 20.1, 50.6 and 99.7 for 1, 2, 5 and 10, no weighting.
 fn sequence(e: &mut Engine) -> Value {
     let mut runs: Vec<Value> = [(1.0, 10.2), (2.0, 20.1), (5.0, 50.6), (10.0, 99.7)].iter().map(|(x, a)| json!({ "id": open(e, &format!("s{x}.csv"), text(&[(4.0, *a)]).as_bytes())["id"], "role": "standard", "amount": x })).collect();
-    for (name, a) in [("=ba_1", 14.4772), ("+1&<\"x\">", 23.489), ("-3", 276.9294)] {
+    for (name, a) in [("=ba_1", 14.477198), ("+1&<\"x\">", 23.489283), ("-3", 276.9294)] {
         runs.push(json!({ "id": open(e, "u.csv", text(&[(4.0, a)]).as_bytes())["id"], "sample": name }));
     }
     json!({ "method": { "compounds": [{ "name": "Drug", "retention_min": 4.0, "window_min": 0.2 }], "calibration": { "weight": "none", "unit": "mg/L" } }, "runs": runs })
