@@ -24,7 +24,7 @@ fn agents_can_list_and_call_every_tool() {
     let out = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
     let r: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(r.len(), 5, "{out}");
-    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(r[1]["result"]["tools"].as_array().unwrap().len(), 8);
     assert_eq!(r[2]["result"]["structuredContent"]["failed"], 1);
     assert_eq!(r[3]["result"]["isError"], true);
     assert_eq!(r[4]["error"]["code"], -32700);
@@ -54,5 +54,146 @@ fn projects_process_and_tampering_is_refused() {
     assert_eq!(run(&["process", p.to_str().unwrap()]).0, 1);
     assert_eq!(run(&["verify", p.to_str().unwrap()]).0, 1);
     assert_eq!(run(&["peaks"]).0, 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Asks the agent server one thing and gives back its reply.
+fn ask(name: &str, arguments: Value) -> Value {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    writeln!(c.stdin.take().unwrap(), "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } })).unwrap();
+    serde_json::from_slice::<Value>(&c.wait_with_output().unwrap().stdout).unwrap()["result"].clone()
+}
+const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/agilent_hplc.cdf");
+
+#[test]
+fn slips_are_refused_and_named() {
+    let said = |name: &str, a: Value| { let r = ask(name, a); assert_eq!(r["isError"], true, "{r}"); r["content"][0]["text"].as_str().unwrap().to_string() };
+    assert!(said("find_peaks", json!({ "file": REAL, "widht": 0.1 })).contains("no option \"widht\". It takes: "));
+    assert!(said("find_peaks", json!({})).contains("needs \"file\""));
+    assert!(said("find_peaks", json!({ "file": REAL, "signal": "DAD1 B" })).contains("It has 0 (DAD1 A"));
+    assert!(said("find_peaks", json!({ "file": REAL, "signal": 3 })).contains("has no signal 3"));
+    assert!(said("find_peaks", json!({ "file": REAL, "from": 9, "to": 3 })).contains("ends before it starts"));
+    assert!(said("process_sequence", json!({ "project": { "method": { "weigth": 1 }, "runs": [{ "file": REAL }] } })).contains("weigth"));
+    assert_eq!(run(&["peaks", REAL, "--signal", "-1"]).0, 1);
+    for wrong in [&["peaks", REAL, "--widht", "1"][..], &["peaks", REAL, "--width"], &["peaks", REAL, "--overlap", "both"], &["read", REAL, "--width", "0.1"], &["trace", REAL, "--width", "0.1"]] {
+        assert_eq!(run(wrong).0, 2, "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_signal_goes_by_number_or_name() {
+    let by = |s: &str| run(&["peaks", REAL, "--signal", s, "--json"]);
+    assert_eq!(by("0"), by("DAD1 A, Sig=254,4 Ref=360,100"));
+    assert_eq!(by("0").0, 0);
+}
+
+#[test]
+fn our_arithmetic_is_the_instruments_own() {
+    let v: Value = serde_json::from_str(&run(&["compare", REAL, "--json"]).1).unwrap();
+    let rows = v["signals"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for r in rows {
+        // On the baseline that Agilent's software drew, every area comes out as it printed it.
+        assert!(r["on_their_baseline_percent"].as_f64().unwrap().abs() < 1e-4, "{r}");
+        assert!(r["our_area"].is_number(), "{r}");
+    }
+}
+
+#[test]
+fn a_thinned_trace_keeps_its_peaks() {
+    let r = ask("read_trace", json!({ "file": REAL, "points": 60 }))["structuredContent"].clone();
+    let points = r["points"].as_array().unwrap();
+    assert!((30..=62).contains(&points.len()), "{}", points.len());
+    let top = points.iter().map(|p| p[1].as_f64().unwrap()).fold(f64::MIN, f64::max);
+    let whole: Value = serde_json::from_str(&run(&["read", REAL, "--json"]).1).unwrap();
+    assert_eq!(top, whole["signals"][0]["highest"].as_f64().unwrap());
+}
+
+#[test]
+fn an_agent_can_hand_a_finished_project_to_a_person() {
+    let dir = std::env::temp_dir().join(format!("isocratic-save-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (name, top) in [("std1", 10.0), ("std2", 20.0), ("std3", 40.0), ("sample", 25.0)] {
+        let csv: String = (0..2000).map(|i| { let t = i as f64 * 0.005; format!("{t:.3},{:.6}\n", 1.0 + top * (-0.5 * ((t - 5.0) / 0.08f64).powi(2)).exp()) }).collect();
+        fs::write(dir.join(format!("{name}.csv")), format!("min,mAU\n{csv}")).unwrap();
+    }
+    let project = json!({ "method": { "compounds": [{ "name": "A", "retention_min": 5.0 }], "calibration": { "unit": "mg/L" } }, "runs": [
+        { "file": "std1.csv", "role": "standard", "amount": 1 }, { "file": "std2.csv", "role": "standard", "amounts": { "A": 2 } }, { "file": "std3.csv", "role": "standard", "amount": 4 }, { "file": "sample.csv", "role": "unknown", "dilution": 10 }] });
+    let to = dir.join("ready.isocratic");
+    let args = json!({ "project": project, "folder": dir, "save_as": to, "prepared_by": "night shift agent" });
+    let saved = ask("save_project", args.clone());
+    assert_eq!(saved["structuredContent"]["runs"], 4, "{saved}");
+    assert!(ask("save_project", args)["content"][0]["text"].as_str().unwrap().contains("already exists"), "never replaces a file");
+    // The project carries its files, so the folder may go.
+    for n in ["std1", "std2", "std3", "sample"] { fs::remove_file(dir.join(format!("{n}.csv"))).unwrap(); }
+    let to = to.to_str().unwrap();
+    assert_eq!(run(&["verify", to]).0, 0);
+    let out: Value = serde_json::from_str(&run(&["process", to, "--json"]).1).unwrap();
+    assert!((out["runs"][3]["amounts"][0]["amount"].as_f64().unwrap() - 25.0).abs() < 0.01, "{}", out["runs"][3]["amounts"][0]);
+    let mut p: Value = serde_json::from_slice(&fs::read(to).unwrap()).unwrap();
+    assert_eq!(p["trail"].as_array().unwrap().len(), 5);
+    assert_eq!(p["trail"][4]["entry"]["who"], "night shift agent");
+    // A changed amount no longer matches the trail, and is not processed as if nothing happened.
+    p["runs"][0]["amount"] = json!(100);
+    fs::write(to, p.to_string()).unwrap();
+    assert_eq!(run(&["process", to]).0, 1);
+    p.as_object_mut().unwrap().remove("trail");
+    fs::write(to, p.to_string()).unwrap();
+    assert_eq!(run(&["process", to]).0, 0, "without a trail it is simply a new project");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn seconds_stay_seconds() {
+    let dir = std::env::temp_dir().join(format!("isocratic-unit-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    // Ten minutes with a peak at five, in seconds, and nothing that says so.
+    let csv: String = (0..3000).map(|i| { let t = i as f64 * 0.2; format!("{t:.1},{:.6}\n", 1.0 + 80.0 * (-0.5 * ((t - 300.0) / 4.8f64).powi(2)).exp()) }).collect();
+    let file = dir.join("bare.csv");
+    fs::write(&file, &csv).unwrap();
+    let name = file.to_str().unwrap();
+    let top = |v: &Value| v["peaks"][0]["retention_min"].as_f64().unwrap();
+    let out: Value = serde_json::from_str(&run(&["peaks", name, "--time-unit", "seconds", "--json"]).1).unwrap();
+    assert!((top(&out) - 5.0).abs() < 0.01, "{}", top(&out));
+    assert_eq!(out["file_notes"], Value::Null, "nothing is left to assume");
+    assert_eq!(run(&["peaks", name, "--time-unit", "days"]).0, 2);
+    // A project remembers it, sealed or not.
+    let to = dir.join("p.isocratic");
+    let saved = ask("save_project", json!({ "project": { "runs": [{ "file": "bare.csv", "time_unit": "seconds" }] }, "folder": dir, "save_as": to }));
+    assert_eq!(saved["structuredContent"]["runs"], 1, "{saved}");
+    fs::remove_file(&file).unwrap();
+    let out: Value = serde_json::from_str(&run(&["process", to.to_str().unwrap(), "--json"]).1).unwrap();
+    assert!((top(&out["runs"][0]) - 5.0).abs() < 0.01, "{}", top(&out["runs"][0]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_project_in_the_help_works_as_it_stands() {
+    for asked in [&["help"][..], &["--help"], &["process", "--help"], &["peaks", "x.cdf", "-h"]] {
+        let (code, text) = run(asked);
+        assert!(code == 0 && text.contains("isocratic help project"), "{asked:?}: {text}");
+    }
+    let dir = std::env::temp_dir().join(format!("isocratic-help-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let (_, example) = run(&["help", "project", "--json"]);
+    let project: Value = serde_json::from_str(&example).unwrap();
+    for r in project["runs"].as_array().unwrap() {
+        let amount = r["amount"].as_f64().unwrap_or(if r["role"] == "blank" { 0.0 } else { 4.0 });
+        // A little regular ripple stands in for noise.
+        let csv: String = (0..2400).map(|i| { let t = i as f64 * 0.005; format!("{t:.3},{:.6}\n", 1.0 + 0.002 * ((i * i) % 7) as f64 + 20.0 * amount * (-0.5 * ((t - 8.47) / 0.08f64).powi(2)).exp()) }).collect();
+        fs::write(dir.join(r["file"].as_str().unwrap()), format!("min,mAU\n{csv}")).unwrap();
+    }
+    let p = dir.join("project.json");
+    fs::write(&p, &example).unwrap();
+    let (code, out) = run(&["process", p.to_str().unwrap(), "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert!((out["runs"][4]["amounts"][0]["amount"].as_f64().unwrap() / 40.0 - 1.0).abs() < 0.01, "ten times diluted: {}", out["runs"][4]["amounts"]);
+    assert!(out["runs"][0]["amounts"][0]["peak"].is_null(), "nothing in the blank");
+    // Every setting the text names is one the engine takes.
+    let (_, about) = run(&["help", "project"]);
+    for word in ["fixed_windows", "void_min", "max_rsd_percent", "peak_width_min", "internal", "time_unit", "skip", "edits"] {
+        assert!(about.contains(word), "{word}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }

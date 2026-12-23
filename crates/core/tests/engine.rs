@@ -11,7 +11,7 @@ fn trace(peaks: &[(f64, f64, f64)], drift: f64) -> Signal {
             5.0 + drift * t + e + peaks.iter().map(|(c, h, w)| h * (-0.5 * ((t - c) / w).powi(2)).exp()).sum::<f64>()
         })
         .collect();
-    Signal { name: "test".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values }
+    Signal { name: "test".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values, ..Signal::default() }
 }
 fn exact(h: f64, w: f64) -> f64 {
     h * w * 60.0 * (2.0 * std::f64::consts::PI).sqrt()
@@ -20,7 +20,7 @@ fn exact(h: f64, w: f64) -> f64 {
 #[test]
 fn separate_gaussians_match_their_exact_area() {
     let want = [(6.0, 100.0, 0.1), (12.0, 10.0, 0.12), (20.0, 400.0, 0.15)];
-    let got = integrate(&trace(&want, 0.02), &Settings::default());
+    let got = find(&trace(&want, 0.02), &Settings::default()).peaks;
     assert_eq!(got.len(), 3, "{got:#?}");
     for (p, (c, h, w)) in got.iter().zip(want) {
         assert!((p.retention_min - c).abs() < 0.01, "{p:?}");
@@ -32,7 +32,8 @@ fn separate_gaussians_match_their_exact_area() {
 
 #[test]
 fn touching_peaks_share_a_baseline_and_keep_the_total() {
-    let got = integrate(&trace(&[(10.0, 50.0, 0.1), (10.45, 50.0, 0.1)], 0.0), &Settings::default());
+    let set = Settings { overlap: Overlap::Drop, ..Settings::default() };
+    let got = find(&trace(&[(10.0, 50.0, 0.1), (10.45, 50.0, 0.1)], 0.0), &set).peaks;
     assert_eq!(got.iter().map(|p| p.kind.as_str()).collect::<Vec<_>>(), ["BV", "VB"]);
     let total: f64 = got.iter().map(|p| p.area).sum();
     assert!((total / (2.0 * exact(50.0, 0.1)) - 1.0).abs() < 0.01, "{total}");
@@ -40,7 +41,7 @@ fn touching_peaks_share_a_baseline_and_keep_the_total() {
 
 #[test]
 fn a_blank_has_no_peaks() {
-    assert!(integrate(&trace(&[], 0.05), &Settings::default()).is_empty());
+    assert!(find(&trace(&[], 0.05), &Settings::default()).peaks.is_empty());
 }
 
 #[test]
@@ -195,14 +196,14 @@ fn exported_files_agree_whatever_unit_and_layout_they_use() {
     for r in [&a, &b] {
         let s = signal(r);
         assert_eq!((s.values.len(), s.units.as_str()), (1200, "uV"));
-        let p = &integrate(&s, &Settings::default())[0];
+        let p = &find(&s, &Settings::default()).peaks[0];
         assert!((p.retention_min - 5.0).abs() < 1e-3, "{p:?}");
         // The exact area of the pulse the files were written with.
         assert!((p.area / (50000.0 * 6.0 * (2.0 * std::f64::consts::PI).sqrt()) - 1.0).abs() < 0.005, "{p:?}");
     }
-    assert_eq!((a["vendor"][0]["retention_min"].as_f64(), a["vendor"][0]["area"].as_f64()), (Some(5.0), Some(752000.0)));
-    assert_eq!(a["vendor"][0]["kind"], "BB");
-    assert_eq!(b["vendor"], json!([]));
+    assert_eq!((a["signals"][0]["vendor"][0]["retention_min"].as_f64(), a["signals"][0]["vendor"][0]["area"].as_f64()), (Some(5.0), Some(752000.0)));
+    assert_eq!(a["signals"][0]["vendor"][0]["kind"], "BB");
+    assert!(b["signals"][0]["vendor"].is_null());
 }
 
 #[test]
@@ -216,12 +217,12 @@ fn a_cut_off_export_is_refused_at_every_length() {
 #[test]
 fn a_trace_without_noise_keeps_its_peak_to_itself() {
     let values = (0..4000).map(|i| 3.0 + 80.0 * (-0.5 * ((i as f64 * 0.005 - 10.0) / 0.1).powi(2)).exp()).collect();
-    let got = integrate(&Signal { name: "quiet".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values }, &Settings::default());
+    let got = find(&Signal { name: "quiet".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values, ..Signal::default() }, &Settings::default()).peaks;
     assert_eq!(got.len(), 1);
     assert!(got[0].start_min > 9.2 && got[0].end_min < 10.8, "{:?}", got[0]);
     assert!((got[0].area / exact(80.0, 0.1) - 1.0).abs() < 0.001, "{:?}", got[0]);
-    let flat = Signal { name: "flat".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values: vec![2.0; 4000] };
-    assert!(integrate(&flat, &Settings::default()).is_empty());
+    let flat = Signal { name: "flat".into(), units: "mAU".into(), start_min: 0.0, step_min: 0.005, values: vec![2.0; 4000], ..Signal::default() };
+    assert!(find(&flat, &Settings::default()).peaks.is_empty());
 }
 
 #[test]
@@ -258,20 +259,46 @@ fn files_of_one_injection_join_into_one_run() {
 
 /// A real run exported by Agilent software, with the peak table that software made. The peak
 /// finder was never adjusted to this file. Source and licence: tests/fixtures/README.md.
+/// The file holds the instrument's own peak table, with the times between which it drew each baseline.
 #[test]
 fn a_real_run_agrees_with_the_instrument_software() {
     let run = open_file("agilent_hplc.cdf", include_bytes!("fixtures/agilent_hplc.cdf"));
     let sig: Signal = serde_json::from_value(run["signals"][0].clone()).unwrap();
-    let ours = analyse(&sig, &Settings::default(), &[], None);
-    let theirs = run["vendor"].as_array().unwrap();
+    // The instrument cuts merged peaks at the valley, so this does too.
+    let set = Settings { overlap: Overlap::Drop, ..Settings::default() };
+    let ours = analyse(&sig, &set, &[], None);
+    let theirs = run["signals"][0]["vendor"].as_array().unwrap();
     assert_eq!(theirs.len(), 8);
+    let number = |v: &Value, key: &str| v[key].as_f64().unwrap();
     for v in theirs {
-        let (t, area, height) = (v["retention_min"].as_f64().unwrap(), v["area"].as_f64().unwrap(), v["height"].as_f64().unwrap());
+        let (t, area, height) = (number(v, "retention_min"), number(v, "area"), number(v, "height"));
         let p = ours.iter().find(|p| (p.retention_min - t).abs() < 0.02).unwrap_or_else(|| panic!("nothing at {t}"));
-        let limit = if area > 1000.0 { 0.01 } else { 0.08 };
+        // At 13.32 min the two draw the baseline differently: theirs runs through the valley before
+        // the peak, where the trace has not come down yet.
+        let limit = if area > 1000.0 { 0.01 } else if t > 13.0 { 0.16 } else { 0.08 };
         assert!((p.area / area - 1.0).abs() < limit, "{t}: {} against {area}", p.area);
         assert!((p.height / height - 1.0).abs() < limit / 2.0, "{t}: {} against {height}", p.height);
     }
+    // With the baseline drawn between the same two times, the areas are the same.
+    for (t, start_min, end_min) in [(3.27, 3.114, 3.680), (5.54, 3.987, 7.859), (8.79, 8.374, 9.541), (13.32, 12.954, 13.854), (17.17, 16.487, 18.283), (19.63, 18.287, 22.580)] {
+        let drawn = analyse(&sig, &set, &[Edit::Set { start_min, end_min }], None);
+        let p = drawn.iter().find(|p| p.manual).unwrap();
+        let v = theirs.iter().find(|v| (number(v, "retention_min") - t).abs() < 0.02).unwrap();
+        assert!((p.area / number(v, "area") - 1.0).abs() < 0.002, "{t}: {} against {}", p.area, v["area"]);
+    }
+}
+
+/// Cutting a peak by hand must not change what lies under it, on a bent baseline either.
+#[test]
+fn a_cut_by_hand_keeps_the_area() {
+    let bend = |t: f64| 40.0 / (1.0 + (-(t - 10.0) / 1.5).exp());
+    let values = (0..6000).map(|i| i as f64 / 300.0).map(|t| bend(t) + 20.0 * (-0.5 * ((t - 9.0) / 0.1f64).powi(2)).exp()).collect();
+    let sig = Signal { name: "x".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 300.0, values, ..Signal::default() };
+    let whole = analyse(&sig, &Settings::default(), &[], None);
+    let cut = analyse(&sig, &Settings::default(), &[Edit::Split { at_min: 9.05 }], None);
+    assert!(whole[0].baseline_curve.is_some() && cut.len() == 2);
+    let total: f64 = cut.iter().map(|p| p.area).sum();
+    assert!((total / whole[0].area - 1.0).abs() < 0.002, "{total} against {}", whole[0].area);
 }
 
 /// A small peak on the tail of a big one. The cut gives it some of the big one's tail; the fit does not.
@@ -285,7 +312,7 @@ fn fitted_curves_beat_the_cut_on_merged_peaks() {
         ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.05
     };
     let values = (0..6000).map(|i| 1.0 + truth.iter().map(|c| c.at(i as f64 / 600.0)).sum::<f64>() + wobble()).collect();
-    let sig = Signal { name: "x".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 600.0, values };
+    let sig = Signal { name: "x".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 600.0, values, ..Signal::default() };
     let error = |overlap| {
         let peaks = analyse(&sig, &Settings { overlap, ..Settings::default() }, &[], None);
         assert_eq!(peaks.len(), 2);

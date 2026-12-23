@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 /// One evenly sampled detector trace.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Signal {
     pub name: String,
     pub units: String,
@@ -11,12 +11,31 @@ pub struct Signal {
     /// Spacing between points, in minutes.
     pub step_min: f64,
     pub values: Vec<f64>,
+    /// Stretches where the file holds no points, from and to in minutes. The values there are a
+    /// straight line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<[f64; 2]>,
+    /// The instrument software's own peaks on this trace, when they came with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendor: Vec<VendorPeak>,
 }
 
 impl Signal {
     pub fn time(&self, i: usize) -> f64 {
         self.start_min + i as f64 * self.step_min
     }
+}
+
+/// What the file itself says about the sample, for a method to start from.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Hints {
+    /// "standard", "check", "blank" or "sample".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dilution: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -26,7 +45,7 @@ pub struct Part {
 }
 
 /// One injection: where it came from and every trace it holds.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub id: u32,
     pub file: String,
@@ -41,13 +60,15 @@ pub struct Run {
     /// Further files of the same injection, such as other wavelengths.
     #[serde(default)]
     pub also: Vec<Part>,
-    /// The instrument software's own peaks, when the file carries them.
+    /// What had to be assumed, filled in or left out to read the file, in plain words.
     #[serde(default)]
-    pub vendor: Vec<VendorPeak>,
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub hints: Hints,
 }
 
 /// A peak as the instrument's own software reported it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct VendorPeak {
     pub number: u32,
     pub retention_min: f64,
@@ -57,6 +78,9 @@ pub struct VendorPeak {
     pub area: f64,
     pub height: f64,
     pub area_percent: f64,
+    /// Where it drew the baseline: time in minutes and level, at the start and at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<[[f64; 2]; 2]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

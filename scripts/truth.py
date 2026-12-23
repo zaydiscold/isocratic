@@ -7,9 +7,10 @@ fit gets no help from the test. Areas are exact by construction. Width, tailing 
 resolution come from solving the noise-free curve with SciPy. The engine only sees the noisy
 trace, through the ordinary command line.
 
-    python3 scripts/truth.py [runs] [--fit] [--other] [--fresh] [--check] [--json out.json]
+    python3 scripts/truth.py [runs] [--fit | --cut] [--other] [--fresh] [--check] [--json out.json]
 
-Needs numpy and scipy. The engine was tuned on runs 0 to 299. --fresh uses runs it has never
+Merged peaks are handled as the engine sees fit. --fit always fits curves, --cut always cuts at the
+valley. Needs numpy and scipy. The engine was tuned on runs 0 to 299. --fresh uses runs it has never
 seen, and those are the numbers in docs/accuracy.md. --check fails when the engine got worse.
 """
 import json, os, subprocess, sys, tempfile
@@ -20,8 +21,8 @@ import numpy as np
 from scipy.optimize import brentq, minimize_scalar
 from scipy.special import erfcx
 
-TOOL = Path(__file__).resolve().parent.parent / "target/release/isocratic"
-OPTIONS = ["--overlap", "fit"] if "--fit" in sys.argv else []
+TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "target/release/isocratic"
+OPTIONS = ["--overlap", "fit"] if "--fit" in sys.argv else ["--overlap", "drop"] if "--cut" in sys.argv else []
 OTHER = "--other" in sys.argv
 
 
@@ -127,7 +128,7 @@ def main():
         Path(sys.argv[sys.argv.index("--json") + 1]).write_text(json.dumps(dict(runs=runs, peaks=len(rows), extra=len(extra), table=table), indent=1))
     if "--check" in sys.argv:
         # About twice the measured error, so chance does not trip it and a real step back does.
-        most = {("Separate peaks, flat baseline", 30): 1.6, ("Separate peaks, flat baseline", 100): 0.4, ("Separate peaks, drifting baseline", 30): 1.7, ("Separate peaks, drifting baseline", 100): 0.4, ("Merged, resolution under 1.5", 100): 0.3 if OPTIONS else 3.0}
+        most = {("Separate peaks, flat baseline", 30): 1.6, ("Separate peaks, flat baseline", 100): 0.4, ("Separate peaks, drifting baseline", 30): 1.7, ("Separate peaks, drifting baseline", 100): 0.4, ("Merged, resolution under 1.5", 100): 0.3 if "--fit" in sys.argv else 3.0}
         worse = [f"{g}, over {lo} times the noise: {l['area_median']:.2f}%, allowed {most[g, lo]}%" for l in table for g, lo in [(l["group"], l["low"])] if l["area_median"] > most.get((g, lo), 1e9)]
         worse += [f"{l['group']}, over {l['low']} times the noise: found {l['found']} of {l['peaks']}" for l in table if l["group"].startswith("Separate") and l["low"] >= 100 and l["found"] < l["peaks"]]
         worse += [f"{len(extra)} peaks reported that are not there"] * (len(extra) > 0)

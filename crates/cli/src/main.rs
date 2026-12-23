@@ -9,60 +9,143 @@ const HELP: &str = "isocratic: review and process chromatography data
 
   isocratic read <file>             What a file holds
   isocratic peaks <file> [options]  Find and measure peaks
-      --width <min>  --from <min>  --to <min>  --min-height <v>  --signal <n>
-      --overlap <drop|fit>          Cut merged peaks at the valley, or fit a curve to each
   isocratic trace <file>            The trace as CSV
+  isocratic compare <file>          Our peaks beside the instrument software's, for every signal
+                                    that came with a peak table (.D folder, .cdf, LabSolutions text)
   isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
-  isocratic compare <run.D|run.cdf> Our peaks beside the instrument software's
-  isocratic verify <project.json>   Check the audit trail and the file fingerprints
+  isocratic save <project.json> <new.isocratic>
+                                    The same, kept as one sealed file that opens in the app
+  isocratic verify <project>        Check the audit trail and the file fingerprints
   isocratic demo                    Process the built-in demo sequence
   isocratic mcp                     Serve these tools to an agent over stdin and stdout
+  isocratic help project            A project.json to start from
+
+A file is AIA/ANDI .cdf, Agilent .ch, .dx or a .D folder, or text from LabSolutions, Chromeleon,
+Empower or a spreadsheet.
+
+Options for peaks and compare. Whatever you leave out is measured from the run itself:
+  --signal <n or name>   Which detector signal, from 0
+  --from <min>  --to <min>          Ignore peaks outside this time
+  --width <min>          Width at half height of the narrowest peak
+  --widening <v>         How much wider peaks get with every minute. 0 for a gradient
+  --min-height <v>       Smallest height to keep
+  --overlap <word>       Merged peaks: auto fits curves where a cut misplaces area,
+                         drop always cuts at the valley, fit always fits
+  --void <min>           Void time, for retention factors
+
+A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
+with --time-unit seconds, which also works for read and trace.
 
 Add --json for machine-readable output. Exit codes: 0 fine, 1 failed, 2 wrong usage.";
 
+const EXAMPLE: &str = r#"{
+  "method": {
+    "compounds": [
+      { "name": "Caffeine", "retention_min": 8.47, "window_min": 0.15 }
+    ],
+    "calibration": { "curve": "linear", "weight": "1/x", "unit": "mg/L" }
+  },
+  "runs": [
+    { "file": "blank.cdf", "role": "blank" },
+    { "file": "standard-1.cdf", "role": "standard", "amount": 1 },
+    { "file": "standard-10.cdf", "role": "standard", "amount": 10 },
+    { "file": "standard-50.cdf", "role": "standard", "amount": 50 },
+    { "file": "coffee.cdf", "sample": "Filter coffee", "dilution": 10 }
+  ]
+}
+"#;
+
+const ABOUT_PROJECT: &str = "
+File names start from the folder this file is in. A run without a role is a sample.
+
+Also possible, all optional:
+  method.calibration   curve: linear, linear_zero or quadratic. weight: none, 1/x or 1/x2.
+                       height: true for heights in place of areas. internal: the name of the
+                       compound that serves as internal standard
+  method.integration   peak_width_min, widening, slope, min_height, from_min, to_min,
+                       overlap: auto, drop or fit. Measured from the standards when left out
+  method.fixed_windows true keeps the time windows in place in a run that came early or late
+  method.void_min      Void time, for retention factors
+  method.limits        min_resolution, min_tailing, max_tailing, min_plates,
+                       min_signal_to_noise, min_r2, max_error_percent, max_rsd_percent
+  a run                amounts: { compound: amount } where a standard holds different amounts
+                       signal: number or name of the detector signal
+                       time_unit: minutes or seconds, for text that does not say
+                       skip: compounds to leave out of the curve
+                       edits: { kind: set, start_min, end_min }, { kind: split, at_min }
+                       or { kind: remove, start_min, end_min }
+";
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return say(&format!("{HELP}\n"));
+    }
     let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
     let mut flags = serde_json::Map::new();
-    while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version" && a != "--help") {
+    while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version") {
         let key = args.remove(i);
-        let known = ["--width", "--from", "--to", "--min-height", "--signal"];
         let word = (i < args.len()).then(|| args.remove(i)).unwrap_or_default();
-        if key == "--overlap" && ["drop", "fit"].contains(&word.as_str()) {
-            flags.insert("overlap".into(), json!(word));
-            continue;
-        }
-        match word.parse::<f64>().ok() {
-            Some(v) if known.contains(&key.as_str()) => flags.insert(key[2..].replace('-', "_"), json!(v)),
-            _ => usage(&format!("cannot use {key}")),
+        let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
+        let value = match (key.as_str(), number) {
+            ("--overlap", _) if ["auto", "drop", "fit"].contains(&word.as_str()) => json!(word),
+            ("--signal", None) if !word.is_empty() => json!(word),
+            ("--time-unit", _) if ["minutes", "seconds"].contains(&word.as_str()) => json!(word),
+            ("--time-unit", _) => usage("--time-unit is minutes or seconds"),
+            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", Some(v)) => json!(v),
+            ("--overlap", _) => usage("--overlap is auto, drop or fit"),
+            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--void", None) => usage(&format!("{key} needs a value")),
+            _ => usage(&format!("there is no option {key}")),
         };
+        flags.insert(key[2..].replace('-', "_"), value);
     }
     let mut s = Session::default();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare"].contains(w)) {
+        s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
+    }
+    if !flags.is_empty() && !matches!(words.first(), Some(&("peaks" | "compare"))) && !(words.first() == Some(&"trace") && flags.keys().all(|k| k == "signal")) {
+        usage(&format!("--{} does nothing here", flags.keys().next().map_or(String::new(), |k| k.replace('_', "-"))));
+    }
+    let flags = Value::Object(flags);
     let result = match words[..] {
         ["read", f] => s.open(f),
-        ["peaks", f] => s.peaks(f, &Value::Object(flags)),
-        ["trace", f] => match s.trace(f, flags.get("signal").and_then(Value::as_f64).unwrap_or(0.0) as usize) {
-            Ok(t) => return print!("{t}"),
+        ["peaks", f] => s.peaks(f, &flags),
+        ["trace", f] => match s.trace(f, &flags["signal"]) {
+            Ok(t) => return say(&t),
             Err(e) => Err(e),
         },
         ["process", f] => s.process_file(f),
-        ["compare", d] => s.compare(d),
+        ["save", f, to] => Session::project(f).and_then(|p| s.save(&p, folder_of(f), to, "command line")),
+        ["compare", f] => s.compare(f, &flags),
         ["verify", f] => s.verify_file(f),
         ["demo"] => s.demo(),
         ["mcp"] => return mcp::serve(),
         ["--version"] => return println!("isocratic {}", isocratic_core::VERSION),
-        [] | ["--help"] | ["help"] => return println!("{HELP}"),
+        [] | ["help"] => return say(&format!("{HELP}\n")),
+        ["help", "project"] if json => return say(EXAMPLE),
+        ["help", "project"] => return say(&format!("{EXAMPLE}{ABOUT_PROJECT}")),
         _ => usage("unknown command"),
     };
     match result {
-        Ok(v) if json => println!("{v}"),
-        Ok(v) => print!("{}", session::plain(&v)),
+        Ok(v) if json => say(&format!("{v}\n")),
+        Ok(v) => say(&session::plain(&v)),
         Err(e) => {
             if json { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}") }
             exit(1)
         }
     }
+}
+
+/// Prints, and stops without fuss when whatever reads the output has seen enough.
+fn say(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = std::io::Write::write_all(&mut out, text.as_bytes()).and_then(|_| std::io::Write::flush(&mut out));
+}
+
+/// Where a project's file names start from.
+fn folder_of(file: &str) -> &std::path::Path {
+    std::path::Path::new(file).parent().unwrap_or(std::path::Path::new("."))
 }
 
 fn usage(why: &str) -> ! {

@@ -4,35 +4,70 @@ What Isocratic computes and where each formula comes from. Times are in minutes,
 
 ## Finding peaks (`integrate.rs`)
 
-1. The trace is smoothed with a quadratic Savitzky-Golay filter [1] as wide as the narrowest peak you expect. The filter also gives the slope at every point. Only the search uses the smoothed trace. Areas and heights come from the raw one.
-2. Noise is estimated from second differences, which drift and peaks hardly affect.
-3. A peak starts where the slope stays above a threshold and ends where it settles. The threshold follows from the noise and from how much the baseline wanders, unless you set it.
-4. A second pass, three times wider, finds broad humps and long tails.
-5. Where the outer part of a peak is a straight line, it is drift. The line is carried inwards and the peak starts where the trace leaves it, but never within four half-widths of the top.
-6. Peaks that touch share one straight baseline and are cut at the lowest point between them. Where the trace dips below that baseline, the baseline breaks there.
+Everything below is measured from the run itself. A setting is only needed to overrule it.
+
+1. **Peak width.** The run is searched once with a guess, the widths of the clear peaks are measured, and the search repeats with a width just under the narrow ones until it stops changing. Under a constant solvent peaks widen with time. When time explains most of the difference in width, the run is searched in stretches, each with a window twice as wide as the one before.
+2. **Smoothing.** The trace is smoothed with a quadratic Savitzky-Golay filter [1] as wide as the narrowest peak. The filter also gives the slope at every point.
+3. **Noise and wander.** Noise is estimated from second differences, which drift and peaks hardly affect. Slow wander is measured over the length of a peak. Both use only the calm parts of the trace, and what is calm depends on where the peaks are. So the engine starts strict, sets the tallest peaks aside, measures again, and goes on until nothing new turns up.
+4. **Course of the baseline.** A smooth curve through the middle level of the calm stretches, as stiff as the trace allows. The first guess at it removes everything as narrow as a peak (a morphological opening). Near both ends of the run, where the opening would mistake a steady climb for a peak, it follows the usual slope there, the median of the slopes between all pairs of points [8].
+5. **Peaks.** With that course taken out, a peak starts where the slope stays above a threshold and ends where it settles. The threshold is four times the noise of the slope, or three times what the calm parts show, whichever is larger. A peak has to stand clear of the noise (ten standard deviations) and of the wander.
+6. **A peak goes up and comes down again.** Where the baseline itself moves under a candidate, its sides must be steeper than the ground at both feet, one upwards and one downwards. That is what keeps solvent steps from being reported as peaks.
+7. **Broad and narrow company.** A pass three times wider finds broad humps and long tails. Two finer passes look for narrow peaks on the side of tall ones.
 
 The peak type shows how each side ends: `B` on the baseline, `V` at a valley, `MM` set by hand, `Fit` separated by fitting.
 
-## Fitting merged peaks (`fit.rs`)
+## Drawing the baseline and measuring the area
 
-Each peak in a merged group becomes an exponentially modified Gaussian [2], a Gaussian with an exponential tail. All peaks in the group and a straight baseline are solved together by least squares (Levenberg-Marquardt). The result is used only if the root mean square of what is left is below 1.3 times the noise, or below 1% of the smallest peak's height. Otherwise the group is cut at the valleys, with a warning.
+Peaks that touch share one straight baseline and are cut at the lowest point between them. Where the trace dips below that line, the line breaks there. Under a short stretch of a bent baseline the line follows the bend, and when straight or bent would change the area by more than 5%, the peak says so.
+
+Each end of the line rests on the quiet trace outside the peak, as far out as that stays in line, because an average over many points is steadier than one.
+
+For heights, borders and areas the trace is smoothed again, point by point. A wide window averages the noise away on flat ground but rounds off a steep front. So every point takes the widest window that agrees with all the narrower ones within four standard deviations (Lepski's method [9]).
+
+## Merged peaks (`fit.rs`)
+
+Each peak in a merged group becomes an exponentially modified Gaussian [2], a Gaussian with an exponential tail. All peaks in the group and a straight baseline are solved together by least squares (Levenberg-Marquardt). Neighbours are gently pulled towards the same shape, as peaks of one run have. The function needs a scaled error function, computed with the coefficients of the Cephes library by Stephen L. Moshier.
+
+- **Automatic**, the default: a group is fitted when a valley is higher than 15% of a peak beside it, or when a side shows a shoulder. Deeper valleys are cut.
+- **Always cut** and **always fit** overrule that.
+
+A fit is used only when what it leaves unexplained is below 1.3 times the noise, or below 3% of the smallest peak's height, and when no curve is over three times as wide as another. Otherwise the group is cut, with a warning. A shoulder gets its own peak only when an extra curve there halves what is left unexplained.
+
+## Which peak is which (`identify.rs`)
+
+Each compound takes the nearest peak in its time window. The closest pair goes first and a peak is used once.
+
+When a run came out early or late, the windows move along, all by the same time (as after a change in dead volume) or all by the same proportion (as after a change in flow), by at most three windows. It takes agreement: at least two compounds have to sit better, one of them by gaining a peak three times larger, none may lose such a peak, and those that sit better must outnumber those that sit worse by more than two to one. The run then carries a note. `fixed_windows` turns this off.
+
+A peak that is much larger than the chosen one in the same window, or a chosen peak 30% wider than in the standards, gets a flag.
+
+## Warnings
+
+A warning means that the number beside it may be wrong for a reason the engine can see: a cut at a shallow valley, a fit that failed, a shoulder, a baseline that bends or starts in a dip, a flat top from a saturated detector, too few points, missing points, a peak cut off by the end of the run, or one more than twelve times as wide as its neighbours. A run gets a note when it ends on a rising trace or has no quiet stretch. No warning does not mean no error: see the weak spots in [accuracy.md](accuracy.md).
+
+## What we tried and dropped
+
+- **Skimming small peaks off a tail with a tangent.** USP prefers it for riders. On riders of known area our skim came out typically 58% too small and the plain cut 19% off, so the cut stayed, with fitting on top.
+- **Cutting a failed group at its deepest valley and fitting the parts.** The areas got no better.
+- **An error bar on every area.** Ours should have held the truth in 95% of the peaks and held it in 88%, so it is not shown.
+- **Following the slope of the whole run everywhere in the baseline**, and not only in the first guess. Better on made-up drift, worse on real files.
 
 ## Peak measurements
 
 | Measure | Formula | Source |
 |---|---|---|
 | Plates | N = 5.54 (t / W½)² | USP ⟨621⟩, Ph. Eur. 2.2.46 [3, 4] |
-| Tailing (symmetry) | W₀.₀₅ / 2f, at 5% of height | [3, 4] |
+| Tailing (symmetry) | W₀.₀₅ / 2f, at 5% of height. Accepted from 0.8 to 1.8 unless the method says otherwise | [3, 4] |
 | Resolution | 1.18 (t₂ - t₁) / (W½₁ + W½₂) | [3, 4] |
 | Signal to noise | 2H / h, h being the peak-to-peak noise | [3, 4] |
 | Asymmetry | back over front at 10% of height | common practice |
 | Retention factor | (t - t₀) / t₀ | [3] |
 
-Ph. Eur. asks for the noise to be measured over 20 widths at half height, and permits 5 when there is no room [4]. Isocratic takes the nearest quiet stretch of 20 widths, then 10, 5, 3 and 2, and shows which one it used. Below 5, treat the figure as a rough guide.
+Ph. Eur. asks for the noise to be measured over 20 widths at half height, and permits 5 when there is no room [4]. Isocratic takes the nearest quiet stretch of 20 widths, then 10, 5, 3 and 2, and shows which one it used. Below 5, treat the figure as a rough guide. USP takes the noise from a blank injection. Isocratic takes it from the run itself.
 
 ## Calibration (`calibrate.rs`)
 
-Weighted least squares with a straight line, a line through zero or a quadratic, weighted by 1, 1/x or 1/x². A curve needs at least one more level than it has terms. Amounts outside the range of the standards are marked.
+Weighted least squares with a straight line, a line through zero or a quadratic, weighted by 1, 1/x or 1/x². A curve needs at least one more level than it has terms. Amounts outside the range of the standards are marked. With an internal standard, the response is the ratio to its area, and its amount has to be given in every run.
 
 Detection limit 3.3σ/S and quantitation limit 10σ/S, with S the slope and σ the residual standard deviation of the regression, as described in ICH Q2(R2), section 3.2.3.3 [5]. With weighting, σ is taken at the lowest standard. The guideline asks for such estimates to be confirmed with samples near the limit, and so do we.
 
@@ -48,10 +83,14 @@ A project that fails is still opened, with a warning, and the problem goes into 
 
 | Format | What is read | Notes |
 |---|---|---|
-| AIA/ANDI `.cdf` (ASTM E1947) [6] | Trace, sample details, stored peak table | netCDF classic and 64-bit offset. Times in seconds or minutes, as the file states. Unevenly sampled files are refused |
-| Agilent ChemStation `.ch` | One detector signal per file, format 130 | Signals of one injection join into one run |
-| Agilent ChemStation `.D` | Every `.ch` inside, and `Report.TXT` | The report's areas appear beside ours |
-| CSV and text | Time, then one or more signals | Commas, semicolons or tabs, decimal point or comma. Uneven times are drawn onto an even grid |
+| AIA/ANDI `.cdf` (ASTM E1947) [6] | Trace, sample details, stored peak table | netCDF classic and 64-bit offset. Times in seconds or minutes, as the file states |
+| Agilent `.ch` | One detector signal per file, layouts 30, 81, 130, 179 and 181 | ChemStation, OpenLab and MassHunter GC. Signals of one injection join into one run |
+| Agilent ChemStation `.D` | Every `.ch` inside, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra (`.uv`) are not read |
+| Agilent OpenLab `.dx` | Every detector trace inside | Spectra are not read |
+| LabSolutions, Chromeleon and Empower text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
+| CSV and text | Time, then one or more signals | Commas, semicolons or tabs. A file that does not say whether its times are minutes or seconds gets a note |
+
+Uneven times are drawn onto an even grid. Missing points are bridged with a straight line, and peaks above such a stretch carry a warning.
 
 ## Sources
 
@@ -59,8 +98,11 @@ A project that fails is still opened, with a warning, and the problem goes into 
 2. E. Grushka, *Anal. Chem.* 1972, 44, 1733. [doi](https://doi.org/10.1021/ac60319a011)
 3. USP ⟨621⟩ Chromatography, [harmonised text, November 2021](https://www.usp.org/sites/default/files/usp/document/harmonization/gen-chapter/harmonization-november-2021-m99380.pdf)
 4. EDQM, [Ph. Eur. 2.2.46 Chromatographic separation techniques, 11th edition](https://www.edqm.eu/en/-/general-chapter-2.2.46.-chromatographic-separation-techniques-now-published-in-ph.-eur.-11th-edition)
-5. ICH, [Q2(R2) Validation of analytical procedures](https://database.ich.org/sites/default/files/ICH_Q2(R2)_Guideline_2023_1130.pdf), 2023
+5. ICH, [Q2(R2) Validation of analytical procedures](https://database.ich.org/sites/default/files/ICH_Q2(R2)_Guideline_2023_1130_ErrorCorrection_2025.pdf), 2023, with the corrections of 2025
 6. ASTM, [E1947 Analytical Data Interchange Protocol for Chromatographic Data](https://store.astm.org/e1947-98r22.html)
 7. The other peak shape in the accuracy test: R. D. B. Fraser, E. Suzuki, *Anal. Chem.* 1969, 41, 37. [doi](https://doi.org/10.1021/ac60270a007)
+
+8. P. K. Sen, *J. Am. Stat. Assoc.* 1968, 63, 1379. [doi](https://doi.org/10.1080/01621459.1968.10480934)
+9. O. V. Lepskii, *Theory Probab. Appl.* 1991, 35, 454. [doi](https://doi.org/10.1137/1135065)
 
 Pages 3 to 6 were read on 22 December 2026.

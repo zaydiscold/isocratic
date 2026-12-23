@@ -95,6 +95,9 @@ pub fn fit(points: &[(f64, f64)], curve: Curve, weight: Weight) -> Result<Fit, S
     let low = levels[0];
     let spread = (p.len() > k).then(|| (left / (p.len() - k) as f64 / w(low)).sqrt());
     let limit = |m: f64| spread.filter(|_| c[1] > 0.0).map(|s| m * s / c[1]);
+    if at(&c, top) <= at(&c, low) {
+        return Err("The response does not rise with the amount".into());
+    }
     Ok(Fit { coefficients: c, r2: if all > 0.0 { 1.0 - left / all } else { 1.0 }, lod: limit(3.3), loq: limit(10.0), low, high: top })
 }
 
@@ -107,13 +110,20 @@ impl Fit {
         at(&self.coefficients, x)
     }
 
-    /// The amount that gives this response, on the rising part of the curve.
+    /// The amount that gives this response, on the rising part of the curve. None above its top.
     pub fn amount(&self, y: f64) -> Option<f64> {
         let [a, b, c] = self.coefficients;
         if c == 0.0 {
             return (b != 0.0).then(|| (y - a) / b);
         }
         let d = b * b - 4.0 * c * (a - y);
-        (d >= 0.0 && b != 0.0).then(|| 2.0 * (y - a) / (b + b.signum() * d.sqrt()))
+        // Both forms are the same root. Each is exact where the other subtracts two near equal numbers.
+        (d >= 0.0).then(|| if b > 0.0 { 2.0 * (y - a) / (b + d.sqrt()) } else { (d.sqrt() - b) / (2.0 * c) })
+    }
+
+    /// Whether the curve has its top below the highest standard. A response then stands for two amounts.
+    pub fn turns(&self) -> bool {
+        let [_, b, c] = self.coefficients;
+        c < 0.0 && -b / (2.0 * c) < self.high
     }
 }

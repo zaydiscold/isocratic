@@ -1,8 +1,8 @@
 // Puts the styles, code and engine inside a single HTML file.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const read = (f) => readFileSync(new URL(`../apps/web/${f}`, import.meta.url), 'utf8');
-const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export (async function|function|const|class)/gm, '$1');
-const code = [read('engine.js'), read('plot.js'), read('app.js')].map(strip).join('\n').replaceAll('</script', '<\\/script');
+const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export (async function|function|const|let|class)/gm, '$1');
+const code = ['engine', 'names', 'view', 'plot', 'work', 'chart', 'report', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
 const engine = readFileSync(new URL('../apps/web/isocratic.wasm', import.meta.url)).toString('base64');
 const page = read('index.html')
   .replace('<link rel="stylesheet" href="./style.css">', () => `<style>\n${read('style.css')}</style>`)

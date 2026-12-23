@@ -3,6 +3,7 @@ pub mod calibrate;
 pub mod demo;
 pub mod engine;
 pub mod fit;
+pub mod identify;
 pub mod integrate;
 pub mod io;
 pub mod model;

@@ -1,600 +1,361 @@
 import { call, start } from './engine.js';
-import { NAMES, PALETTE, SvgPen, drawCurve, drawMany, drawMap, drawRun, fitCanvas, frame, ink, label } from './plot.js';
+import { clock, fixed, plain, readNumber, readRole, short, signed, size, when } from './names.js';
+import { $, all, ask, button, el, heads, menu, morph, overlay, say, segments, select, toast } from './view.js';
+import { colourAt, fitCanvas, ink } from './plot.js';
+import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveSvg, zoomTo, zoomed } from './chart.js';
+import { ROLE, S, addCompound, amountRows, change, compoundAt, copyTable, log, loose, nameOf, native, now, openDemo, openFiles, openProject, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
+import { report } from './report.js';
 
-const $ = (q) => document.querySelector(q);
-const app = $('#app');
+// Every page: its name, what it shows, and what stands beside it. A new page is one more line.
+const PAGES = [
+  { name: 'Review', body: review, runs: true, side: inspector },
+  { name: 'Sequence', body: sequence },
+  { name: 'Calibration', body: calibration, runs: true },
+  { name: 'Results', body: results, runs: true },
+  { name: 'Checks', body: checks, runs: true, count: () => S.out?.failed ?? 0 },
+  { name: 'Method', body: method },
+  { name: 'Audit trail', body: audit },
+];
+export function go(tab) { S.tab = tab; S.tool = null; render(); $('.page')?.scrollTo(0, 0); }
 
-// Builds elements. Text from files only ever lands in text nodes.
-function el(tag, props = {}, ...kids) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
-    else if (k === 'style') node.style.cssText = v;
-    else if (k in node && k !== 'list' && !k.startsWith('aria')) node[k] = v;
-    else node.setAttribute(k, v);
-  }
-  node.append(...kids.flat(9).filter((x) => x != null && x !== false));
-  return node;
+/** Turns to a run and stays with the compound that was being looked at. */
+export function pick(id) {
+  S.at = id;
+  S.peak = result()?.amounts[S.last]?.peak ?? null;
+  refit(); render();
 }
+const stepRun = (d) => { const i = S.runs.indexOf(now()) + d; if (S.runs[i]) pick(S.runs[i].id); };
+function pickPeak(k) { S.peak = k; const c = compoundAt(result(), k); if (c >= 0) S.last = c; render(); }
+const use = (tool) => { S.tab = 'Review'; if (S.mode !== 'One') { S.mode = 'One'; home(); } S.tool = S.tool === tool ? null : tool; render(); };
 
-const num = (v, places = 2) => (v == null || !Number.isFinite(v) ? '' : v.toLocaleString('en-US', { minimumFractionDigits: places, maximumFractionDigits: places }));
-const amountText = (v) => (v == null ? '' : num(v, Math.abs(v) >= 100 ? 1 : Math.abs(v) >= 10 ? 2 : 3));
+// Frame -----------------------------------------------------------------
 
-const BLANK_METHOD = () => ({
-  integration: { peak_width_min: 0.08, slope: null, min_height: null, from_min: null, to_min: null, overlap: 'drop' },
-  compounds: [],
-  calibration: { curve: 'linear', weight: '1/x', height: false, unit: '' },
-  void_min: null,
-  limits: { min_resolution: 1.5, max_tailing: 2, min_plates: 2000, min_signal_to_noise: 10, min_r2: 0.995, max_error_percent: 15 },
-});
-
-const S = {
-  name: 'Untitled', runs: [], method: BLANK_METHOD(), trail: [], out: null, tab: 'Review', mode: 'One', tool: null,
-  run: 0, peak: null, view: null, hover: null, draft: null, past: [], next: [], who: localStorage.getItem('isocratic-who') || 'Analyst', dirty: false, place: null,
-};
-// Present only inside the desktop app.
-const native = window.__TAURI__;
-const now = () => S.runs[S.run];
-const result = (r = now()) => S.out?.runs.find((x) => x.id === r?.id);
-const colourOf = (c) => PALETTE[c % PALETTE.length];
-const compoundAt = (res, k) => res?.amounts.findIndex((a) => a.peak === k && k != null) ?? -1;
-const median = (v) => { const a = Float64Array.from(v).sort(); return a[a.length >> 1]; };
-
-// Work ------------------------------------------------------------------
-
-function compute() {
-  S.out = S.runs.length ? call('process', { method: S.method, runs: S.runs.map(({ id, trace, role, amount, edits, skip }) => ({ id, signal: trace, role, amount, edits, skip })) }) : null;
-  const n = result()?.peaks.length ?? 0;
-  if (S.peak != null && S.peak >= n) S.peak = null;
-}
-
-const snapshot = () => JSON.stringify({ method: S.method, runs: S.runs.map(({ id, trace, kept, role, amount, edits, skip }) => ({ id, trace, kept, role, amount, edits, skip })) });
-function restore(text) {
-  const p = JSON.parse(text);
-  S.method = p.method;
-  for (const q of p.runs) { const r = S.runs.find((x) => x.id === q.id); if (r) { Object.assign(r, q); show(r); } }
-}
-
-// A run can hold several detector signals. One is worked on at a time, each with its own hand edits.
-function show(r) { r.signal = r.run.signals[r.trace]; r.floor = median(r.signal.values); }
-const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.map((s) => s.name)))];
-function useTrace(name) {
-  change('Change detector signal', name, () => {
-    for (const r of S.runs) {
-      const i = r.run.signals.findIndex((s) => s.name === name);
-      if (i < 0 || i === r.trace) continue;
-      r.kept[r.trace] = r.edits; r.edits = r.kept[i] ?? []; r.trace = i; show(r);
-    }
-  });
-  home(); render();
-  const missing = S.runs.filter((r) => r.signal.name !== name).length;
-  if (missing) toast(`${missing} of ${S.runs.length} runs do not have ${name} and stay on their own signal`);
-}
-
-function log(action, detail = '', more = {}) {
-  S.trail.push(call('record', { previous: S.trail.at(-1)?.hash ?? '', entry: { action, detail, ...more, who: S.who, when: new Date().toISOString(), engine: version } }));
-  S.dirty = true;
-}
-
-function change(action, detail, work) {
-  const before = snapshot();
-  work();
-  try { compute(); } catch (e) { restore(before); compute(); toast(e.message); render(); return; }
-  S.past.push(before); S.next = [];
-  log(action, detail);
-  render();
-}
-function step(from, to, word) {
-  if (!from.length) return;
-  to.push(snapshot()); restore(from.pop()); compute(); log(word); render();
-}
-const undo = () => step(S.past, S.next, 'Undo');
-const redo = () => step(S.next, S.past, 'Redo');
-
-function addRun(run, extra = {}) {
-  const r = { id: run.id, run, trace: 0, kept: {}, role: 'unknown', amount: null, edits: [], skip: [], ...extra };
-  if (!run.signals[r.trace]) r.trace = 0;
-  show(r); S.runs.push(r);
-}
-
-// A name such as "Standard 25 ppm" says what the run is for.
-function guess(name) {
-  const t = name.toLowerCase().replace(/(\d),(\d)/g, '$1.$2');
-  if (/\b(blank|meoh|solvent)\b/.test(t)) return { role: 'blank' };
-  const a = t.match(/(\d+(?:\.\d+)?)\s*[-_ ]?(ppm|ppb|mg|ug|µg|ng|um|µm|mm)\b/);
-  const role = /\b(qc|check|ccv)\b/.test(t) ? 'check' : a || /\b(std|standard|cal)\b/.test(t) ? 'standard' : 'unknown';
-  return { role: role === 'standard' && !a ? 'unknown' : role, amount: a && role !== 'unknown' ? +a[1] : null, unit: a?.[2] };
-}
-
-const toBase64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
-const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-
-async function openFiles(files) {
-  files.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'en'));
-  const bad = [], fresh = [], empty = new Set(), reports = new Map(), dirOf = (path) => path.match(/(.*\.d)\//i)?.[1];
-  for (const f of files) {
-    const path = f.webkitRelativePath || f.name;
-    try {
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      if (/\.(isocratic|json)$/i.test(f.name)) { const p = JSON.parse(new TextDecoder().decode(bytes)); if (await settled()) openProject(p, f.name.replace(/\.[^.]+$/, '')); return; }
-      if (/report\.txt$/i.test(f.name) && files.length > 1) { if (dirOf(path)) reports.set(dirOf(path), call('report', {}, bytes)[0]?.peaks ?? []); continue; }
-      if (/\.(pdf|xml|m|reg|ini)$/i.test(f.name) && files.length > 1) continue;
-      const dir = dirOf(path), twin = dir && fresh.find((x) => x.dir === dir);
-      if (dir && !/\.(ch|cdf|csv|txt)$/i.test(f.name)) { empty.add(dir); continue; }
-      const name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
-      const run = call('open', { name, join: twin?.run.id }, bytes);
-      if (twin) { twin.run = run; twin.also.push(toBase64(bytes)); continue; }
-      const g = guess(run.sample || run.file);
-      fresh.push({ run, g, dir, also: [], data: toBase64(bytes) });
-    } catch (e) { bad.push(`${f.name}: ${e.message}`); }
-  }
-  for (const d of empty) if (!fresh.some((f) => f.dir === d)) bad.push(`${d.split('/').pop()} holds no detector signal this version can read`);
-  for (const f of fresh) if (reports.get(f.dir)?.length) f.run.vendor = reports.get(f.dir);
-  if (fresh.length) {
-    const first = !S.runs.length;
-    const place = (x) => x.run.sample.replace(/(\d),(\d)/g, '$1.$2').split(/(\d+(?:\.\d+)?)/).map((v, i) => (i % 2 ? +v : v.toLowerCase()));
-    fresh.sort((x, y) => { const p = place(x), q = place(y); for (let i = 0; i < Math.min(p.length, q.length); i++) if (p[i] !== q[i]) return p[i] < q[i] ? -1 : 1; return p.length - q.length; });
-    for (const { run, g, data, also } of fresh) {
-      if (S.runs.some((r) => r.run.sha256 === run.sha256)) { bad.push(`${run.file} is already open`); call('close', { id: run.id }); continue; }
-      addRun(run, { data, also, role: g.role, amount: g.amount });
-      if (g.unit && !S.method.calibration.unit) S.method.calibration.unit = g.unit;
-      log('Open file', `${[run, ...run.also].map((x) => `${x.file} (${x.sha256.slice(0, 12)})`).join(', ')}`);
-    }
-    if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; home(); }
-    S.past = []; S.next = [];
-    compute();
-  }
-  render();
-  if (bad.length) toast(bad.slice(0, 3).join('. ') + (bad.length > 3 ? `. ${bad.length - 3} more` : ''));
-}
-
-function reset() {
-  for (const r of S.runs) call('close', { id: r.id });
-  Object.assign(S, { runs: [], method: BLANK_METHOD(), trail: [], out: null, run: 0, peak: null, past: [], next: [], view: null, tab: 'Review', mode: 'One', tool: null, place: null });
-}
-const merge = (base, over) => { for (const [k, v] of Object.entries(over ?? {})) base[k] = v && typeof v === 'object' && !Array.isArray(v) && base[k] ? merge(base[k], v) : v; return base; };
-
-async function openDemo() {
-  if (!(await settled())) return;
-  reset();
-  const d = call('demo');
-  d.runs.forEach((r, i) => addRun(r.run, { role: r.role, amount: r.amount, demo: i }));
-  S.method = merge(BLANK_METHOD(), d.method);
-  S.name = 'Coffee and tea (demo)';
-  log('Open demo', 'Synthetic data');
-  S.run = 8; compute(); home();
-  S.peak = result().amounts.findLast((a) => a.peak != null)?.peak ?? null;
-  S.dirty = false; render();
-}
-
-// True when it is fine to leave the open sequence: nothing to save, saved now, or let go on purpose.
-async function settled() {
-  if (!S.dirty) return true;
-  const title = `Save “${S.name}”?`, text = 'Your latest changes are not in a file yet.', yes = 'Save', no = 'Don’t save', cancel = 'Keep working';
-  const answer = native ? await native.dialog.message(text, { title, kind: 'warning', buttons: { yes, no, cancel } }) : await choose(title, text, [yes, no, cancel]);
-  if (answer === 'Yes' || answer === yes) return saveProject();
-  return answer === 'No' || answer === no;
-}
-
-// Saving again goes to the same file without asking, unless a new place is wanted.
-async function saveProject(elsewhere) {
-  if (S.saving) return false;
-  S.saving = true;
-  try {
-    const place = (elsewhere !== true && S.place) || await choosePlace(`${S.name}.isocratic`);
-    if (!place) return false;
-    if (native) { S.place = place; S.name = place.name; }
-    const runs = S.runs.map((r) => ({ file: r.run.file, sha256: r.run.sha256, role: r.role, amount: r.amount, edits: r.edits, skip: r.skip, signal: r.trace, kept: r.kept, vendor: r.run.vendor, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: r.run.also.map((x, i) => ({ ...x, data: r.also[i] })) }) }));
-    log('Save project', '', call('seal', { method: S.method, runs }));
-    await writeTo(place, JSON.stringify({ format: 'isocratic-project', version: 1, name: S.name, method: S.method, runs, trail: S.trail }), 'application/json');
-    S.dirty = false; render(); toast(`Saved ${S.name}`); return true;
-  } finally { S.saving = false; }
-}
-
-const PROBLEM = 'Opened with a problem';
-
-function openProject(p, name = p.name ?? 'Project') {
-  if (p.format !== 'isocratic-project' || !Array.isArray(p.runs)) throw new Error('This is not an Isocratic project');
-  const sound = call('verify', p);
-  reset();
-  let demo; const changed = [];
-  for (const r of p.runs) {
-    let run = r.demo != null ? (demo ??= call('demo')).runs[r.demo].run : call('open', { name: r.file }, fromBase64(r.data));
-    if (r.sha256 && run.sha256 !== r.sha256) changed.push(r.file);
-    for (const x of r.also ?? []) { run = call('open', { name: x.file, join: run.id }, fromBase64(x.data)); if (run.also.at(-1).sha256 !== x.sha256) changed.push(x.file); }
-    if (Array.isArray(r.vendor)) run.vendor = r.vendor;
-    addRun(run, { role: r.role, amount: r.amount ?? null, edits: r.edits ?? [], skip: r.skip ?? [], trace: r.signal ?? 0, kept: r.kept ?? {}, ...(r.demo != null ? { demo: r.demo } : { data: r.data, also: (r.also ?? []).map((x) => x.data) }) });
-  }
-  S.method = merge(BLANK_METHOD(), p.method); S.trail = p.trail ?? []; S.name = name;
-  const problems = [sound.problem, changed.length && `these files changed: ${changed.join(', ')}`].filter(Boolean).join('. Also, ');
-  // Written into the trail, so saving again cannot hide it.
-  if (problems) log(PROBLEM, problems);
-  compute(); home(); S.dirty = false; render();
-  if (problems) toast(`Careful with this project: ${problems}`);
-}
-
-// A place is somewhere the person chose to save: a file in the desktop app, Downloads in a browser.
-async function choosePlace(wanted) {
-  const name = wanted.replace(/[/\\:]/g, '-');
-  return native ? native.core.invoke('choose_place', { name }) : { name };
-}
-const writeTo = async (place, body, type) => (native ? native.core.invoke('save_text', { id: place.id, body }) : download(place.name, body, type));
-async function saveText(name, body, type) { const place = await choosePlace(name); if (place) await writeTo(place, body, type); }
-
-function download(name, body, type) {
-  const a = el('a', { href: URL.createObjectURL(new Blob([body], { type })), download: name });
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-}
-
-function exportResults() {
-  const quote = (v) => { let s = v == null ? '' : String(v); if (/^[=+@\t]|^-(?![\d.])/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s; };
-  const rows = [['Run', 'File', 'Role', 'Compound', 'Retention (min)', 'Area', 'Height', 'Area %', `Amount${S.method.calibration.unit ? ` (${S.method.calibration.unit})` : ''}`, 'Note', 'Tailing', 'Plates', 'Resolution', 'S/N', 'Set by hand', 'Warnings', 'SHA-256']];
-  S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => { const a = res.amounts[compoundAt(res, k)]; rows.push([i + 1, r.run.file, r.role, a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a?.note, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.manual ? 'yes' : 'no', p.warnings.join('; '), r.run.sha256]); }); });
-  saveText(`${S.name}.csv`, rows.map((r) => r.map(quote).join(',')).join('\n'), 'text/csv');
-}
-
-// Chart -----------------------------------------------------------------
-
-function fullView() {
-  if (S.mode !== 'One') {
-    const list = S.runs.map((r) => r.signal), x1 = Math.max(...list.map((s) => s.start_min + s.step_min * (s.values.length - 1)));
-    const from = S.method.integration.from_min ?? 0; let top = 1;
-    for (const r of S.runs) { const s = r.signal; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) top = Math.max(top, s.values[i] - r.floor); }
-    return { x0: Math.min(...list.map((s) => s.start_min)), x1, y0: -top * 0.04, y1: top * 1.08 };
-  }
-  const s = now().signal, res = result(), x0 = s.start_min, x1 = s.start_min + s.step_min * (s.values.length - 1);
-  return { x0, x1, ...heightFor(s, x0, x1, res) };
-}
-function heightFor(s, x0, x1, res) {
-  const from = Math.max(x0, S.method.integration.from_min ?? -Infinity), to = Math.min(x1, S.method.integration.to_min ?? Infinity);
-  let lo = Infinity, hi = -Infinity;
-  for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length && s.start_min + i * s.step_min <= to; i++) { lo = Math.min(lo, s.values[i]); hi = Math.max(hi, s.values[i]); }
-  if (!(hi > lo)) { lo = 0; hi = 1; }
-  // A flat trace should look flat, not like magnified noise.
-  const room = Math.max(hi - lo, (res?.noise ?? 0) * 60);
-  return { y0: lo - room * 0.05, y1: lo + room * 1.12 };
-}
-const home = () => { S.view = S.runs.length ? fullView() : null; };
-function zoomTo(p) {
-  const w = (p.width_half_min ?? 0.1) * 9, x0 = p.retention_min - w / 2, x1 = p.retention_min + w / 2, low = Math.min(...p.baseline);
-  S.view = { x0, x1, y0: low - p.height * 0.08, y1: low + p.height * 1.16 };
-}
-
-let geometry = null, mapRow = null;
-function paint() {
-  if (!S.runs.length) return;
-  if (S.tab === 'Review') {
-    const chart = $('#chart'), map = $('#map');
-    if (!chart) return;
-    const { ctx, w, h } = fitCanvas(chart);
-    geometry = S.mode === 'One' ? drawRun(ctx, w, h, single()) : drawMany(ctx, w, h, many());
-    if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? NAMES : undefined, current: now().id, marks: S.method.compounds.map((c, i) => ({ t: c.retention_min, colour: colourOf(i) })) }).row;
-    const mini = $('#mini'); if (mini) paintMini(mini);
-  }
-  if (S.tab === 'Calibration') document.querySelectorAll('canvas[data-curve]').forEach((c) => {
-    const i = +c.dataset.curve, { ctx, w, h } = fitCanvas(c);
-    c.spots = drawCurve(ctx, w, h, { curve: S.out.curves[i], colour: colourOf(i), unit: S.method.calibration.unit, unknowns: unknownsFor(i) });
-  });
-}
-const single = (forPaper = false, r = now(), view = S.view) => {
-  const res = result(r), i = S.method.integration;
-  return { signal: r.signal, view, peaks: res.peaks, selected: r === now() && !forPaper ? S.peak : null, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft, from: i.from_min, to: i.to_min, forPaper,
-    colour: (k) => { const c = compoundAt(res, k); return c < 0 ? null : colourOf(c); }, names: (k) => res.amounts[compoundAt(res, k)]?.compound };
-};
-const many = (forPaper = false) => ({ list: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: r.run.sample })), view: S.view, stacked: S.mode === 'Stacked', current: now().id, units: now().signal.units, forPaper });
-const unknownsFor = (c, id) => S.runs.filter((r) => r.role === 'unknown' || r.role === 'check').map((r) => ({ x: result(r).amounts[c]?.amount, on: r.id === id })).filter((u) => u.x > 0);
-function paintMini(canvas) {
-  const c = compoundAt(result(), S.peak); if (c < 0) return;
-  const { ctx, w, h } = fitCanvas(canvas);
-  drawCurve(ctx, w, h / 0.72, { curve: S.out.curves[c], colour: colourOf(c), unit: S.method.calibration.unit, unknowns: unknownsFor(c, now().id).filter((u) => u.on) });
-}
-let queued = false;
-const repaint = () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; paint(); }); };
-
-function bindChart(canvas) {
-  let drag = null;
-  const spot = (e) => { const b = canvas.getBoundingClientRect(); return { px: e.clientX - b.left, py: e.clientY - b.top }; };
-  const clampT = (t) => Math.max(now().signal.start_min, Math.min(now().signal.start_min + now().signal.step_min * (now().signal.values.length - 1), t));
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!geometry || e.button) return;
-    const { px, py } = spot(e), t = geometry.t(px), p = result()?.peaks[S.peak];
-    canvas.setPointerCapture(e.pointerId);
-    if (S.tool === 'Split') { S.tool = null; change('Split peak', `${now().run.file} at ${t.toFixed(3)} min`, () => now().edits.push({ kind: 'split', at_min: t })); return; }
-    if (S.tool === 'Integrate') { drag = { kind: 'draw', a: clampT(t) }; S.draft = [drag.a, drag.a]; return; }
-    if (S.mode === 'One' && p) for (const [end, time, v] of [['start_min', p.start_min, p.baseline[0]], ['end_min', p.end_min, p.baseline[1]]]) {
-      if (Math.hypot(geometry.x(time) - px, geometry.y(v) - py) < 13) { drag = { kind: 'edge', end, p: { start_min: p.start_min, end_min: p.end_min }, before: snapshot(), apex: p.retention_min }; return; }
-    }
-    drag = { kind: e.shiftKey ? 'pan' : 'zoom', px, py, t, view: { ...S.view }, a: t };
-  });
-  canvas.addEventListener('pointermove', (e) => {
-    if (!geometry) return;
-    const { px, py } = spot(e), t = geometry.t(px);
-    S.hover = t;
-    if (!drag) {
-      const p = result()?.peaks[S.peak], near = S.mode === 'One' && p && [[p.start_min, p.baseline[0]], [p.end_min, p.baseline[1]]].some(([a, v]) => Math.hypot(geometry.x(a) - px, geometry.y(v) - py) < 13);
-      canvas.style.cursor = near ? 'ew-resize' : 'crosshair';
-    } else if (drag.kind === 'pan') {
-      const d = ((drag.px - px) / geometry.iw) * (drag.view.x1 - drag.view.x0), u = ((py - drag.py) / geometry.ih) * (drag.view.y1 - drag.view.y0);
-      S.view = { x0: drag.view.x0 + d, x1: drag.view.x1 + d, y0: drag.view.y0 + u, y1: drag.view.y1 + u };
-    } else if (drag.kind === 'edge') {
-      const other = drag.end === 'start_min' ? drag.p.end_min : drag.p.start_min, gap = now().signal.step_min * 5;
-      drag.p[drag.end] = drag.end === 'start_min' ? Math.min(clampT(t), other - gap) : Math.max(clampT(t), other + gap);
-      restore(drag.before); now().edits.push({ kind: 'set', ...drag.p }); drag.moved = true;
-      compute(); S.peak = nearest(drag.apex, drag.p); renderSide();
-    } else S.draft = [drag.a, S.tool === 'Integrate' ? clampT(t) : t];
-    const s = now().signal, v = s.values[Math.round((t - s.start_min) / s.step_min)], out = $('#read');
-    if (out) out.textContent = v == null ? '' : `${t.toFixed(3)} min   ${v.toFixed(2)} ${s.units}`;
-    repaint();
-  });
-  const nearest = (t, span) => { const list = result().peaks; let best = null; list.forEach((p, k) => { const inside = p.retention_min >= span.start_min && p.retention_min <= span.end_min; if (inside && (best == null || Math.abs(p.retention_min - t) < Math.abs(list[best].retention_min - t))) best = k; }); return best; };
-  canvas.addEventListener('pointerup', (e) => {
-    const d = drag; drag = null; S.draft = null;
-    if (!d || !geometry) return;
-    const { px } = spot(e), t = geometry.t(px);
-    if (d.kind === 'edge') { if (d.moved) { S.past.push(d.before); S.next = []; log('Move baseline', `${now().run.file}, ${d.p.start_min.toFixed(3)} to ${d.p.end_min.toFixed(3)} min`); render(); } return; }
-    if (d.kind === 'draw') {
-      S.tool = null; const a = Math.min(d.a, clampT(t)), b = Math.max(d.a, clampT(t));
-      if (b - a < now().signal.step_min * 5) { render(); return; }
-      change('Integrate by hand', `${now().run.file}, ${a.toFixed(3)} to ${b.toFixed(3)} min`, () => now().edits.push({ kind: 'set', start_min: a, end_min: b }));
-      S.peak = nearest((a + b) / 2, { start_min: a, end_min: b }); render(); return;
-    }
-    if (d.kind === 'zoom' && Math.abs(px - d.px) > 6) {
-      const x0 = Math.min(d.t, t), x1 = Math.max(d.t, t);
-      S.view = S.mode === 'One' ? { x0, x1, ...heightFor(now().signal, x0, x1, result()) } : { ...S.view, x0, x1 };
-    } else if (d.kind === 'zoom' && S.mode === 'One') { const k = result().peaks.findIndex((p) => t >= p.start_min && t <= p.end_min); S.peak = k < 0 ? null : k; }
-    render();
-  });
-  canvas.addEventListener('pointerleave', () => { S.hover = null; repaint(); });
-  canvas.addEventListener('dblclick', () => { home(); render(); });
-  canvas.addEventListener('wheel', (e) => {
-    if (!geometry) return; e.preventDefault();
-    const { px, py } = spot(e), k = Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * 0.006), v = S.view;
-    if (e.altKey) { const u = geometry.v(py); S.view = { ...v, y0: u - (u - v.y0) * k, y1: u + (v.y1 - u) * k }; } else { const t = geometry.t(px), x0 = t - (t - v.x0) * k, x1 = t + (v.x1 - t) * k; if (x1 - x0 > now().signal.step_min * 12) S.view = { ...v, x0, x1 }; }
-    repaint();
-  }, { passive: false });
-}
-
-function saveFigure() {
-  const pen = new SvgPen(960, 460);
-  if (S.tab === 'Review' && S.mode === 'One') drawRun(pen, 960, 460, single(true)); else drawMany(pen, 960, 460, many(true));
-  saveText(`${now().run.sample}.svg`, pen.toString(), 'image/svg+xml');
-}
-
-// Interface -------------------------------------------------------------
-
-const button = (text, onclick, more = {}) => el('button', { className: 'btn', type: 'button', onclick, ...more }, text);
-const pick = (i) => { S.run = Math.max(0, Math.min(S.runs.length - 1, i)); const was = result()?.amounts[S.last ?? 0]; S.peak = was?.peak ?? null; if (S.mode === 'One' && S.view) S.view = { ...S.view, ...heightFor(now().signal, S.view.x0, S.view.x1, result()) }; render(); };
-const status = (r) => { const c = result(r)?.checks ?? []; if (S.out.problems.some((x) => x.run === r.id)) return 'bad'; return !c.length ? '' : c.every((x) => x.pass) ? 'good' : 'bad'; };
-const ROLE = { standard: 'Standard', unknown: 'Unknown', check: 'Check', blank: 'Blank' };
-const unit = () => (S.method.calibration.unit ? ` ${S.method.calibration.unit}` : '');
-
+const icon = (path) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 26 20'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = path; return s; };
+const logo = () => icon('<path d="M1 17h5c3 0 3-15 5.500-15S14 17 17 17h8" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>');
 function top() {
-  const bad = S.out?.failed ?? 0;
-  return el('header', { className: 'top' },
-    el('div', { className: 'brand' }, logo(), 'Isocratic'),
-    S.runs.length > 0 && el('nav', { className: 'tabs', role: 'tablist' }, ['Review', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail'].map((t) => el('button', { role: 'tab', 'aria-selected': String(S.tab === t), onclick: () => { S.tab = t; render(); } }, t, t === 'Checks' && bad > 0 && el('span', { className: 'count' }, String(bad))))),
+  const some = S.runs.length > 0;
+  return el('header', { className: 'top' }, el('div', { className: 'brand' }, logo(), 'Isocratic'),
+    some && el('nav', { className: 'tabs', 'aria-label': 'Pages' }, PAGES.map((p) => { const n = p.count?.() ?? 0; return el('button', { type: 'button', 'aria-current': S.tab === p.name ? 'page' : null, onclick: () => go(p.name) }, p.name, n > 0 && el('span', { className: 'count', title: `${n} failed` }, String(n))); })),
     el('div', { className: 'grow' }),
-    S.runs.length > 0 && button(['Find a command ', el('kbd', {}, '⌘K')], palette, { className: 'btn quiet' }),
-    button('Open', chooseFiles),
-    S.runs.length > 0 && button('Save', saveProject),
-    S.runs.length > 0 && button('Report', report, { className: 'btn solid' }));
+    some && button([el('span', { className: 'wordy' }, 'Find a command '), el('kbd', {}, '⌘K')], palette, { className: 'btn quiet find', title: 'Find a command or a run' }),
+    button('Open', chooseFiles), some && button('Save', () => saveProject()), some && button('Report', () => report(), { className: 'btn solid' }));
 }
-function logo() {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 26 20'); s.setAttribute('aria-hidden', 'true');
-  s.innerHTML = '<path d="M1 17h5c3 0 3-15 5.500-15S14 17 17 17h8" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>'; return s;
+function footer() {
+  const o = S.out;
+  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), el('span', {}, 'Files stay on this computer'), el('span', {}, `Isocratic ${S.version}`));
 }
 
+const status = (r) => { const c = result(r)?.checks ?? []; if (S.out.problems.some((x) => x.run === r.id)) return 'bad'; return !c.length ? '' : c.every((x) => x.pass) ? 'good' : 'bad'; };
+/** What a run holds, in a few words. */
+const holds = (r) => { const own = Object.values(r.amounts); return r.role === 'blank' || r.role === 'unknown' ? (r.dilution && r.dilution !== 1 ? `, diluted ${plain(r.dilution)}×` : '') : r.amount != null ? `, ${plain(r.amount)}${unit()}` : own.length ? `, ${own.length} amounts` : ', no amount yet'; };
 function sideList() {
-  return el('aside', { className: 'side' },
-    el('div', { className: 'head' }, el('span', { title: S.name }, 'Runs '), el('small', {}, String(S.runs.length))),
-    el('div', { className: 'runs' }, S.runs.map((r, i) => el('button', { className: 'run', 'aria-current': String(i === S.run), onclick: () => pick(i) },
-      el('span', { className: 'n' }, String(i + 1)), el('span', { className: 'name', title: r.run.file }, r.run.sample), el('span', { className: `dot ${status(r)}`, title: { good: 'All checks pass', bad: 'A check failed' }[status(r)] ?? 'No checks' }),
-      el('span', { className: 'meta' }, ROLE[r.role] + (r.amount != null ? `, ${label(r.amount, 0.01)}${unit()}` : ''), r.edits.length ? `, ${r.edits.length} edit${r.edits.length > 1 ? 's' : ''}` : '')))));
+  const together = S.mode !== 'One' && S.tab === 'Review', few = S.chosen.size > 0 && S.chosen.size <= 8; let k = -1;
+  return el('aside', { className: 'side', 'aria-label': 'Runs' }, el('div', { className: 'head' }, el('span', {}, 'Runs'), S.chosen.size ? el('button', { type: 'button', className: 'link', title: 'Show every run again', onclick: () => { S.chosen.clear(); home(); render(); } }, `${S.chosen.size} chosen, clear`) : el('small', {}, String(S.runs.length))),
+    el('div', { className: 'runs' }, S.runs.map((r, i) => {
+      const picked = S.chosen.has(r.id); if (picked) k++;
+      return el('button', { type: 'button', className: `run${picked ? ' picked' : ''}`, 'aria-current': String(r === now()), title: `${r.run.file}\n⌘ click or Ctrl click to compare`, onclick: (e) => compare(e, r) },
+        el('span', { className: 'n' }, picked && few && together ? el('span', { className: 'chip', style: `background:${colourAt(k)}` }) : String(i + 1)), el('span', { className: 'name' }, nameOf(r)), el('span', { className: `dot ${status(r)}`, role: 'img', 'aria-label': { good: 'All checks pass', bad: 'A check failed' }[status(r)] ?? 'Not tested', title: { good: 'All checks pass', bad: 'A check failed' }[status(r)] ?? 'Not tested' }),
+        el('span', { className: 'meta' }, ROLE[r.role] + holds(r), r.edits.length ? `, ${r.edits.length} hand edit${r.edits.length > 1 ? 's' : ''}` : ''));
+    })));
 }
+/** A plain click opens a run. With ⌘, Ctrl or Shift it joins the ones being compared. */
+function compare(e, r) {
+  if (!(e.metaKey || e.ctrlKey || e.shiftKey)) { pick(r.id); return; }
+  if (!S.chosen.size) S.chosen.add(now().id);
+  if (e.shiftKey) { const [a, b] = [S.runs.indexOf(now()), S.runs.indexOf(r)].sort((x, y) => x - y); S.runs.slice(a, b + 1).forEach((x) => S.chosen.add(x.id)); } else if (S.chosen.has(r.id) && r !== now()) S.chosen.delete(r.id); else S.chosen.add(r.id);
+  S.tab = 'Review'; if (S.mode === 'One') S.mode = 'Overlay';
+  home(); render();
+}
+
+// Review ----------------------------------------------------------------
 
 function review() {
-  const res = result(), tools = S.mode === 'One';
-  const rowHeight = Math.max(5, Math.min(13, 170 / S.runs.length));
-  const map = S.runs.length > 1 && el('div', { className: 'map' }, el('canvas', { id: 'map', style: `height:${Math.round(14 + rowHeight * S.runs.length + 4)}px`, title: 'Every run, darker where more was detected. Click a row to open it.', onclick: (e) => mapRow && pick(mapRow(e.offsetY)) }));
-  const chart = el('canvas', { id: 'chart', tabIndex: 0, 'aria-label': `Chromatogram of ${now().run.sample}` });
-  const names = traceNames();
-  bindChart(chart);
+  const res = result(), one = S.mode === 'One', names = traceNames(), n = S.runs.length, near = zoomed();
+  const height = Math.round(14 + Math.max(5, Math.min(13, 170 / n)) * n + 4), hasTheirs = one && now().signal.vendor?.some((p) => p.baseline);
   return [
-    el('div', { className: 'bar' }, el('h1', {}, S.mode === 'One' ? now().run.sample : 'All runs'),
-      el('div', { className: 'seg' }, ['One', 'Overlay', 'Stacked'].map((m) => el('button', { 'aria-pressed': String(S.mode === m), onclick: () => { S.mode = m; S.tool = null; home(); render(); } }, m))),
-      names.length > 1 && el('select', { className: 'trace', 'aria-label': 'Detector signal', title: 'Detector signal, for every run that has it', onchange: (e) => useTrace(e.target.value) }, names.map((n) => el('option', { value: n, selected: n === now().signal.name }, n))),
+    el('div', { className: 'bar' }, el('h1', { title: now().run.file }, one ? nameOf(now()) : S.chosen.size ? `${S.chosen.size} runs` : 'All runs'),
+      segments('How to show runs', [['One', 'One'], ['Overlay', 'Overlay'], ['Stacked', 'Stacked']], S.mode, (m) => { S.mode = m; S.tool = null; home(); render(); }),
+      names.length > 1 && select('Detector signal', names.map((x) => [x, x]), now().signal.name, useTrace, { className: 'trace', title: 'Detector signal, for every run that has it' }),
       el('span', { className: 'sep' }),
-      button('Integrate', () => { S.tool = S.tool === 'Integrate' ? null : 'Integrate'; render(); }, { 'aria-pressed': String(S.tool === 'Integrate'), disabled: !tools, title: 'Draw a baseline (I)' }),
-      button('Split', () => { S.tool = S.tool === 'Split' ? null : 'Split'; render(); }, { 'aria-pressed': String(S.tool === 'Split'), disabled: !tools, title: 'Cut a peak in two (S)' }),
-      button('Remove', removePeak, { disabled: !tools || S.peak == null, title: 'Remove the selected peak (Delete)' }),
+      button('Draw baseline', () => use('Draw'), { 'aria-pressed': String(S.tool === 'Draw'), disabled: !one, title: 'Measure a peak between two points you choose (I)' }),
+      button('Split', () => use('Split'), { 'aria-pressed': String(S.tool === 'Split'), disabled: !one, title: 'Cut a peak in two (S)' }),
+      button('Remove', removePeak, { disabled: !one || S.peak == null, title: 'Remove the selected peak (Delete)' }),
       el('span', { className: 'sep' }),
-      button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length })),
-    map,
-    el('div', { className: 'chart' }, chart, el('div', { className: 'read', id: 'read' }), el('div', { className: 'corner' }, button('Show all', () => { home(); render(); }, { className: 'btn quiet', title: 'Show everything (F)' }), button('Save figure', saveFigure, { className: 'btn quiet' })), S.tool && el('div', { className: 'hint' }, S.tool === 'Split' ? 'Click where the peak should be cut' : 'Drag from the start of the peak to its end')),
+      button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length, title: 'Undo (⌘Z)' }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length, title: 'Redo (⇧⌘Z)' })),
+    n > 1 && el('div', { className: 'map' }, el('canvas', { id: 'map', style: `height:${height}px`, title: 'Every run, darker where more was detected. Click a row to open it', onclick: (e) => mapRow && pick(S.runs[mapRow(e.offsetY)].id) })),
+    el('div', { className: 'chart' }, el('canvas', { id: 'chart', tabIndex: 0, role: 'img', 'aria-label': `Chromatogram of ${nameOf(now())}, ${res.peaks.length} peaks. The table below holds the same numbers` }),
+      el('div', { className: 'read', id: 'read' }),
+      el('div', { className: 'corner' },
+        hasTheirs && button('Instrument’s baseline', () => { S.theirs = !S.theirs; render(); }, { className: 'btn quiet', 'aria-pressed': String(S.theirs), title: 'Dashed: where the instrument software drew its baselines' }),
+        near && el('span', { className: 'zoom' }, `${fixed(S.view.x0, 2)} to ${fixed(S.view.x1, 2)} min`),
+        button('Show all', () => { home(); render(); }, { className: near ? 'btn on' : 'btn quiet', disabled: !near, title: 'Show the whole run (F)' }),
+        button('Figure', (e) => menu(e.currentTarget, [['Copy picture', copyPng], ['Save as PNG', savePng, 'for slides'], ['Save as SVG', saveSvg, 'for papers']]), { className: 'btn quiet', 'aria-haspopup': 'menu' })),
+      S.tool && el('div', { className: 'hint' }, S.tool === 'Split' ? 'Click where the peak should be cut. Esc to stop' : 'Drag from the start of the peak to its end. Esc to stop')),
     el('div', { className: 'table' }, peakTable(res)),
   ];
 }
+const SIDES = { B: 'the baseline', V: 'a valley' };
+const kindText = (p) => (p.kind === 'Fit' ? 'Separated from its neighbour with fitted curves' : p.kind === 'MM' ? 'Baseline drawn by hand' : `Starts at ${SIDES[p.kind[0]] ?? p.kind[0]}, ends at ${SIDES[p.kind[1]] ?? p.kind[1]}`);
+const flag = (list) => list.length > 0 && el('span', { className: 'care', title: list.join('\n'), role: 'img', 'aria-label': `Warning: ${list.join('. ')}` }, ' ⚠');
 function peakTable(res) {
-  if (!res.peaks.length) return el('p', { className: 'lead', style: 'padding:16px' }, 'No peaks found in this run. Lower the smallest height in Method, or draw one with Integrate.');
-  const L = S.method.limits;
-  return el('table', {}, el('thead', {}, el('tr', {}, [['Peak', 1], ['Retention', 0], [`Amount${unit() && ` (${unit().trim()})`}`, 0], ['Area', 0], ['Area %', 0], ['Height', 0], ['Resolution', 0], ['Tailing', 0], ['Plates', 0], ['S/N', 0], ['Type', 1]].map(([t, l]) => el('th', { className: l ? 'l' : '' }, t)))),
+  if (!res.peaks.length) return el('p', { className: 'lead', style: 'padding:16px' }, S.method.integration.min_height != null ? 'No peak in this run is taller than the smallest height in Method.' : 'No peak stands clear of the noise in this run. Draw baseline measures one anyway.');
+  const L = S.method.limits, miss = (bad) => (bad ? 'no' : '');
+  return el('table', {}, heads([['Peak', 'l'], 'Retention', `Amount${unit() && ` (${unit().trim()})`}`, 'Area', ['Area %', 'opt'], ['Height', 'opt'], 'Resolution', 'Tailing', 'Plates', ['S/N', '', 'Signal to noise'], ['Type', 'l', 'How the peak meets its neighbours. B: baseline, V: valley, Fit: fitted curve, MM: by hand']]),
     el('tbody', {}, res.peaks.map((p, k) => {
-      const c = compoundAt(res, k), a = res.amounts[c];
-      return el('tr', { className: 'pick', 'aria-selected': String(k === S.peak), onclick: () => { S.peak = k; if (c >= 0) S.last = c; render(); }, ondblclick: () => { zoomTo(p); render(); } },
-        el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${c < 0 ? 'var(--line)' : colourOf(c)}` }), a?.compound ?? el('span', { className: 'dim' }, `Unknown ${k + 1}`), p.warnings.length > 0 && el('span', { className: 'care', title: p.warnings.join('\n') }, '  ⚠')),
-        el('td', {}, num(p.retention_min, 3)), el('td', { title: a?.note ?? '' }, amountText(a?.amount), a?.note && el('span', { className: 'care' }, ' *')), el('td', {}, num(p.area)), el('td', { className: 'soft' }, num(p.area_percent)), el('td', {}, num(p.height)),
-        el('td', { className: c >= 0 && p.resolution < L.min_resolution ? 'no' : '' }, num(p.resolution)), el('td', { className: c >= 0 && p.tailing > L.max_tailing ? 'no' : '' }, num(p.tailing)), el('td', { className: c >= 0 && p.plates < L.min_plates ? 'no' : '' }, num(p.plates, 0)), el('td', {}, num(p.signal_to_noise, 0)), el('td', { className: 'l soft' }, p.manual ? `${p.kind}, by hand` : p.kind));
+      const c = compoundAt(res, k), a = res.amounts[c], on = k === S.peak;
+      return el('tr', { className: 'pick', 'aria-selected': String(on), tabIndex: on || (S.peak == null && !k) ? 0 : -1, onclick: () => pickPeak(k), ondblclick: () => { zoomTo(p); render(); } },
+        el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${c < 0 ? 'var(--plain)' : colourAt(c)}` }), a?.compound ?? el('span', { className: 'dim' }, `Peak ${k + 1}`), flag(a?.flags ?? p.warnings)),
+        el('td', {}, fixed(p.retention_min, 3)), el('td', { title: a?.note ?? '' }, short(a?.amount), a?.note && a.amount != null && el('span', { className: 'care' }, ' *')), el('td', {}, size(p.area)), el('td', { className: 'soft opt' }, fixed(p.area_percent)), el('td', { className: 'opt' }, size(p.height)),
+        el('td', { className: miss(c >= 0 && p.resolution != null && p.resolution < L.min_resolution) }, fixed(p.resolution)), el('td', { className: miss(c >= 0 && p.tailing != null && ((L.max_tailing != null && p.tailing > L.max_tailing) || p.tailing < L.min_tailing)) }, fixed(p.tailing)), el('td', { className: miss(c >= 0 && p.plates != null && p.plates < L.min_plates) }, fixed(p.plates, 0)), el('td', {}, fixed(p.signal_to_noise, 0)),
+        el('td', { className: 'l soft', title: kindText(p) }, p.manual ? (p.kind === 'MM' ? 'By hand' : `${p.kind}, by hand`) : p.kind));
     })));
 }
-const removePeak = () => { const p = result()?.peaks[S.peak]; if (p) { change('Remove peak', `${now().run.file} at ${p.retention_min.toFixed(3)} min`, () => now().edits.push({ kind: 'remove', start_min: p.retention_min - 1e-6, end_min: p.retention_min + 1e-6 })); S.peak = null; render(); } };
 
+const facts = (rows) => el('dl', { className: 'facts' }, rows.filter((x) => x && x[1]).map(([k, v, title]) => [el('dt', {}, k), el('dd', { title }, v)]));
+const sentence = (t) => t[0].toUpperCase() + t.slice(1);
 // What the instrument's own software said about the same peak.
 function beside(r, p) {
-  const v = (r.run.vendor ?? []).reduce((a, b) => (!a || Math.abs(b.retention_min - p.retention_min) < Math.abs(a.retention_min - p.retention_min) ? b : a), null);
-  if (!r.run.vendor?.length) return null;
-  const off = (a, b) => `${num(b)}  (${a >= b ? '+' : ''}${((a / b - 1) * 100).toFixed(1)}% here)`;
-  return el('section', {}, el('h2', {}, 'Instrument software'), !v || Math.abs(v.retention_min - p.retention_min) > 0.05 ? el('p', { className: 'soft' }, 'It did not report this peak.')
-    : el('dl', { className: 'facts' }, [['Area', off(p.area, v.area)], ['Height', off(p.height, v.height)], v.kind && ['Baseline type', v.kind]].filter(Boolean).map(([k, t]) => [el('dt', {}, k), el('dd', {}, t)])));
+  const list = r.signal.vendor; if (!list?.length) return null;
+  const far = (v) => Math.abs(v.retention_min - p.retention_min), v = list.reduce((a, b) => (far(b) < far(a) ? b : a)), off = (a, b) => [size(b), el('small', {}, ` ${signed((a / b - 1) * 100)}% here`)];
+  return el('section', {}, el('h2', {}, 'Instrument software'), far(v) > Math.max(0.03, p.width_half_min ?? 0) ? el('p', { className: 'soft' }, 'It did not report this peak.')
+    : facts([['Retention', `${fixed(v.retention_min, 3)} min`], ['Area', off(p.area, v.area)], ['Height', off(p.height, v.height)], v.kind && ['Type', v.kind]]),
+    el('button', { type: 'button', className: 'link', style: 'margin-top:8px', onclick: () => { S.part = 'Instrument'; go('Results'); } }, 'Compare every peak'));
 }
-
+const setRole = (r, role) => change('Change sample type', `${r.run.file}: ${ROLE[role]}`, () => { r.role = role; });
+const setAmount = (r, v) => change('Change amount', `${r.run.file}: ${plain(v) || 'none'}`, () => { r.amount = v; });
 function inspector() {
-  const r = now(), res = result(), p = res.peaks[S.peak], c = compoundAt(res, S.peak), a = res.amounts[c], curve = S.out.curves[c];
-  const role = el('select', { onchange: (e) => change('Change role', `${r.run.file}: ${ROLE[e.target.value]}`, () => { r.role = e.target.value; }) }, Object.entries(ROLE).map(([v, t]) => el('option', { value: v, selected: v === r.role }, t)));
-  const facts = (rows) => el('dl', { className: 'facts' }, rows.filter((x) => x && x[1]).map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
-  return el('aside', { className: 'info' },
-    p ? el('section', {}, el('h2', {}, c >= 0 && el('span', { className: 'chip', style: `background:${colourOf(c)}` }), a?.compound ?? 'Unidentified peak'),
-      a?.amount != null ? el('div', { className: 'big' }, amountText(a.amount), el('small', {}, S.method.calibration.unit)) : el('div', { className: 'big' }, num(p.retention_min, 3), el('small', {}, 'min')),
-      a?.note && el('p', { className: 'note' }, a.note[0].toUpperCase() + a.note.slice(1)), a?.error_percent != null && el('p', { className: 'soft', style: 'margin-top:4px' }, `${a.error_percent >= 0 ? '+' : ''}${a.error_percent.toFixed(1)}% from the stated ${label(r.amount, 0.01)}${unit()}`),
-      p.warnings.map((w) => el('p', { className: 'note' }, w)),
-      curve?.fit && el('canvas', { id: 'mini', className: 'mini', title: 'Where this result sits on the calibration curve' }),
-      c < 0 && el('div', { style: 'margin-top:10px' }, button('Name this peak', () => nameCompound(p)))) : el('section', {}, el('p', { className: 'soft' }, 'Select a peak to see its amount, shape and calibration. Drag its round handles to move the baseline.')),
-    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${num(p.retention_min, 3)} min`], ['Area', num(p.area)], ['Height', `${num(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${num(p.width_half_min, 4)} min`], ['Plates', num(p.plates, 0)], ['Tailing', num(p.tailing)], ['Asymmetry', num(p.asymmetry)], ['Resolution', num(p.resolution)], ['Retention factor', num(p.retention_factor)], ['Signal to noise', num(p.signal_to_noise, 0)], ['Noise measured over', p.noise_widths && `${p.noise_widths} peak widths`], ['Baseline', `${num(p.start_min, 3)} to ${num(p.end_min, 3)}`]])),
+  const r = now(), res = result(), p = res.peaks[S.peak], c = compoundAt(res, S.peak), a = res.amounts[c], curve = S.out.curves[c], notes = [...r.run.notes, ...res.notes];
+  return el('aside', { className: 'info', 'aria-label': 'Selected peak and run' },
+    p ? el('section', {}, el('h2', {}, c >= 0 && el('span', { className: 'chip', style: `background:${colourAt(c)}` }), a?.compound ?? `Peak ${S.peak + 1}`, el('button', { type: 'button', className: 'link right', onclick: async () => addCompound(await ask(a ? 'New name' : 'Name this peak', a?.compound ?? ''), p) }, a ? 'Rename' : 'Name this peak')),
+      a?.amount != null ? el('div', { className: 'big' }, short(a.amount), el('small', {}, S.method.calibration.unit)) : el('div', { className: 'big' }, fixed(p.retention_min, 3), el('small', {}, 'min')),
+      a?.error_percent != null && el('p', { className: 'soft', style: 'margin-top:4px' }, `${signed(a.error_percent)}% from the stated ${plain(r.amounts[a.compound] ?? r.amount)}${unit()}`),
+      a?.note && el('p', { className: a.note === 'internal standard' ? 'soft' : 'note' }, sentence(a.note)),
+      (a?.flags ?? p.warnings).map((w) => el('p', { className: 'note' }, w)),
+      curve?.fit && el('canvas', { id: 'mini', className: 'mini', title: 'Where this result sits on the calibration curve' }))
+      : el('section', {}, el('p', { className: 'soft' }, res.peaks.length ? 'Select a peak to see its amount, its shape and its place on the calibration curve. Its round handles move the baseline.' : 'Nothing to select in this run.')),
+    p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${fixed(p.retention_min, 3)} min`], ['Area', size(p.area)], ['Height', `${size(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${fixed(p.width_half_min, 4)} min`], ['Plates', fixed(p.plates, 0)], ['Tailing', fixed(p.tailing)], ['Asymmetry', fixed(p.asymmetry)], ['Resolution', fixed(p.resolution)], ['Retention factor', fixed(p.retention_factor)], ['Signal to noise', fixed(p.signal_to_noise, 0), p.noise_widths && `Noise measured over ${p.noise_widths} peak widths${p.noise_span ? `, from ${fixed(p.noise_span[0])} to ${fixed(p.noise_span[1])} min` : ''}`], ['Baseline', `${fixed(p.start_min, 3)} to ${fixed(p.end_min, 3)}`], ['Type', p.manual && p.kind !== 'MM' ? `${p.kind}, by hand` : p.kind === 'MM' ? 'By hand' : p.kind, kindText(p)]])),
     p && beside(r, p),
-    el('section', {}, el('h2', {}, 'Run'), el('div', { className: 'field' }, el('label', {}, 'Role'), role),
-      (r.role === 'standard' || r.role === 'check') && field('Stated amount', r.amount, (v) => change('Change amount', `${r.run.file}: ${v}`, () => { r.amount = v; })),
-      el('div', { style: 'height:8px' }), facts([['File', r.run.file.length > 24 ? `…${r.run.file.slice(-23)}` : r.run.file], ['Format', r.run.format], ['Detector', r.signal.name], ['Acquired', r.run.acquired], ['Operator', r.run.operator], ['Points', num(r.signal.values.length, 0)], ['Noise', `${num(res.noise, 4)} ${r.signal.units}`], ['SHA-256', el('code', { title: r.run.sha256 }, r.run.sha256.slice(0, 12))]]),
-      r.edits.length > 0 && el('div', { style: 'margin-top:10px' }, button('Clear hand edits', () => change('Clear hand edits', r.run.file, () => { r.edits = []; })))));
+    el('section', {}, el('h2', {}, 'Run'), notes.map((n) => el('p', { className: 'note' }, n)),
+      loose(r) && el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Times are in'), segments('Times are in', [['minutes', 'Minutes'], ['seconds', 'Seconds']], timesIn(r), readTimes)),
+      el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Sample type'), select('Sample type', Object.entries(ROLE), r.role, (v) => setRole(r, v))),
+      (r.role === 'standard' || r.role === 'check') && field(`Stated amount${unit() && ` (${unit().trim()})`}`, r.amount, (v) => setAmount(r, v), { placeholder: Object.keys(r.amounts).length ? 'see Sequence' : '' }),
+      el('div', { style: 'height:8px' }), facts([['File', r.run.file.length > 26 ? `…${r.run.file.slice(-25)}` : r.run.file, r.run.file], ['Format', r.run.format], ['Detector', r.signal.name], ['Acquired', when(r.run.acquired)], ['Operator', r.run.operator], ['Method', r.run.method], ['Points', fixed(r.signal.values.length, 0)], ['Noise', `${short(res.noise, 3)} ${r.signal.units}`], ['SHA-256', el('code', { title: r.run.sha256 }, r.run.sha256.slice(0, 12))]]),
+      r.edits.length > 0 && el('div', { style: 'margin-top:10px' }, button(`Clear ${r.edits.length} hand edit${r.edits.length > 1 ? 's' : ''}`, () => change('Clear hand edits', r.run.file, () => { r.edits = []; })))));
 }
+let fields = 0;
+/** A label with its box. What cannot be read as a number is refused and the old value comes back. */
 function field(text, value, set, more = {}) {
-  const id = `f${Math.random().toString(36).slice(2)}`;
-  return el('div', { className: 'field' }, el('label', { htmlFor: id }, text), el('input', { id, value: value ?? '', inputMode: more.text ? 'text' : 'decimal', placeholder: more.placeholder ?? '', onchange: (e) => { const t = e.target.value.trim(); if (more.text) return set(t); const v = t === '' ? null : Number(t); if (v !== null && !Number.isFinite(v)) { toast(`${text} needs a number`); return render(); } set(v); } }));
-}
-function nameCompound(p) {
-  ask('Name this compound', (name) => { if (!name) return; change('Add compound', `${name} at ${p.retention_min.toFixed(3)} min`, () => S.method.compounds.push({ name, retention_min: +p.retention_min.toFixed(4), window_min: +Math.max(0.05, (p.width_half_min ?? 0.1) * 1.5).toFixed(3) })); });
+  const id = `field-${++fields}`;
+  return el('div', { className: 'field' }, el('label', { htmlFor: id, title: more.title }, text), el('input', { id, value: more.text ? value ?? '' : plain(value), inputMode: more.text ? 'text' : 'decimal', placeholder: more.placeholder ?? '', autocomplete: 'off', onchange: (e) => { const t = e.target.value.trim(); if (more.text) { set(t); return; } const v = t === '' ? null : readNumber(t); if (t !== '' && v == null) { toast(`${text} needs a number`); render(); return; } set(v); } }));
 }
 
-function calibration() {
-  const C = S.method.calibration;
-  const choose = (text, key, options) => el('div', { className: 'seg', title: text }, options.map(([v, t]) => el('button', { 'aria-pressed': String(C[key] === v), onclick: () => change('Change calibration', `${text}: ${t}`, () => { C[key] = v; }) }, t)));
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Calibration'), choose('Curve', 'curve', [['linear', 'Line'], ['linear_zero', 'Through zero'], ['quadratic', 'Quadratic']]), choose('Weighting', 'weight', [['none', 'No weighting'], ['1/x', '1/x'], ['1/x2', '1/x²']]), choose('Response', 'height', [[false, 'Area'], [true, 'Height']])),
-    el('div', { className: 'page' }, S.out.curves.length === 0 && el('p', { className: 'lead' }, 'No compounds yet. Select a peak in Review and choose Name this peak. Give each standard its stated amount, and curves appear here.'),
-      el('div', { className: 'cards' }, S.out.curves.map((c, i) => {
-        const f = c.fit, [b0, b1, b2] = f?.coefficients ?? [];
-        return el('article', { className: 'card' }, el('header', {}, el('h2', {}, el('span', { className: 'chip', style: `background:${colourOf(i)}` }), c.compound), f ? el('span', { className: c.pass === false ? 'no' : 'soft' }, `R² ${f.r2.toFixed(5)}`) : el('span', { className: 'care' }, c.problem)),
-          el('canvas', { 'data-curve': i, title: 'Click a standard to leave it out or bring it back', onclick: (e) => { const hit = e.currentTarget.spots?.find((s) => Math.hypot(s.x - e.offsetX, s.y - e.offsetY) < 11); if (!hit) return; const r = S.runs.find((q) => q.id === hit.p.run), on = r.skip.includes(c.compound); change(on ? 'Include standard' : 'Leave out standard', `${c.compound}, ${r.run.file}`, () => { r.skip = on ? r.skip.filter((n) => n !== c.compound) : [...r.skip, c.compound]; }); } }),
-          f && el('p', { className: 'soft', style: 'font-size:12px' }, `y = ${b1.toPrecision(5)}x ${b0 < 0 ? '−' : '+'} ${Math.abs(b0).toPrecision(3)}${b2 ? ` ${b2 < 0 ? '−' : '+'} ${Math.abs(b2).toPrecision(3)}x²` : ''}`), f && el('p', { className: 'soft', style: 'font-size:12px' }, `Detection limit ${amountText(f.lod)}${unit()}, quantitation limit ${amountText(f.loq)}${unit()}`));
-      })))];
+// Sequence --------------------------------------------------------------
+
+const number = (what, put, above) => (r, t) => { const v = t === '' ? null : readNumber(t); if ((t !== '' && v == null) || v < 0 || (above && v === 0)) return `${what} needs a number${above ? ' above 0' : ''}, not “${t}”`; put(r, v); return null; };
+/** The cells of a row, in order. Pasting walks along them. */
+function columns() {
+  const names = traceNames(), u = unit() && ` (${unit().trim()})`;
+  return [
+    { head: 'Sample', get: nameOf, set: (r, t) => { r.sample = t && t !== r.run.sample ? t : null; }, wide: true },
+    { head: 'Type', get: (r) => r.role, set: (r, t) => { const v = ROLE[t] ? t : readRole(t); if (!v) return `“${t}” is no sample type`; r.role = v; return null; }, options: () => Object.entries(ROLE) },
+    { head: `Amount${u}`, get: (r) => plain(r.amount), set: number('Amount', (r, v) => { r.amount = v; }), title: 'What a standard or check holds of every compound' },
+    ...(S.each ? S.method.compounds.map((c) => ({ head: c.name, get: (r) => plain(r.amounts[c.name]), hint: (r) => plain(r.amount), set: number(c.name, (r, v) => { if (v == null) delete r.amounts[c.name]; else r.amounts[c.name] = v; }), title: `What a standard or check holds of ${c.name}, where that is not the amount on the left` })) : []),
+    { head: 'Dilution', get: (r) => plain(r.dilution), hint: () => '1', set: number('Dilution', (r, v) => { r.dilution = v; }, true), title: 'Times the sample was diluted. Its amounts are multiplied by it' },
+    ...(names.length > 1 ? [{ head: 'Signal', get: (r) => String(r.trace), set: (r, t) => { const i = r.run.signals[+t] ? +t : r.run.signals.findIndex((s) => s.name === t); if (i < 0) return `${nameOf(r)} has no signal “${t}”`; setTrace(r, i); return null; }, options: (r) => r.run.signals.map((s, i) => [String(i), s.name]) }] : []),
+  ];
 }
+function sequence() {
+  const cols = columns(), marked = S.runs.filter((r) => S.marked.has(r.id)), own = S.runs.some((r) => Object.keys(r.amounts).length), dated = S.runs.some((r) => r.run.acquired);
+  if (own) S.each = true;
+  const put = (r, c, t) => { let why; const ok = change(`Change ${c.head.replace(/ \(.*/, '').toLowerCase()}`, `${r.run.file}: ${c.options ? c.options(r).find(([v]) => v === t)?.[1] ?? t : t || 'none'}`, () => { why = c.set(r, t); if (why) throw new Error(why); }); return ok; };
+  const cell = (r, i, c, j) => el('td', { className: c.wide ? 'l' : '' }, c.options ? select(`${c.head}, row ${i + 1}`, c.options(r), c.get(r), (v) => put(r, c, v), { 'data-cell': `${i}:${j}` })
+    : el('input', { 'data-cell': `${i}:${j}`, 'aria-label': `${c.head}, row ${i + 1}`, value: c.get(r), placeholder: c.hint?.(r) ?? '', autocomplete: 'off', inputMode: c.wide ? 'text' : 'decimal', onchange: (e) => put(r, c, e.target.value.trim()),
+      onpaste: (e) => { const t = e.clipboardData.getData('text/plain'); if (!/[\t\n]/.test(t.trimEnd())) return; e.preventDefault(); pasteCells(t, i, j, cols); },
+      onkeydown: (e) => { const d = { ArrowDown: 1, Enter: 1, ArrowUp: -1 }[e.key]; if (!d) return; e.preventDefault(); const next = $(`[data-cell="${i + d}:${j}"]`); if (next) { next.focus(); next.select?.(); } else e.target.blur(); } }));
+  const bulk = (word, act) => { const list = S.runs.filter((r) => S.marked.has(r.id)); change(word, list.map((r) => r.run.file).join(', '), () => list.forEach(act)); };
+  return [
+    el('div', { className: 'bar' }, el('h1', {}, 'Sequence'),
+      ...(marked.length ? [el('span', { className: 'soft' }, `${marked.length} selected`), select('Set type of selected runs', [['', 'Set type'], ...Object.entries(ROLE)], '', (v) => v && bulk(`Change sample type to ${ROLE[v]}`, (r) => { r.role = v; }), { className: 'auto' }),
+        button('Set amount', async () => { const t = await ask('Amount for every selected run'); if (t == null) return; const v = t === '' ? null : readNumber(t); if (t && !(v >= 0)) { toast('Amount needs a number'); return; } bulk(`Change amount to ${t || 'none'}`, (r) => { r.amount = v; }); }),
+        marked.length > 1 && button('Compare', () => { S.chosen = new Set(S.marked); S.mode = 'Overlay'; S.at = marked[0].id; home(); go('Review'); }), button('Remove', () => removeRuns(marked)), button('Clear selection', () => { S.marked.clear(); render(); }, { className: 'btn quiet' })]
+        : [button('Add files', chooseFiles), select('Sort runs', [['', 'Sort by'], ['name', 'Name'], ['time', 'Time acquired'], ['type', 'Type']], '', (v) => ({ name: () => sortRuns(nameOf, 'by name'), time: () => sortRuns((r) => clock(r.run.acquired) ?? Infinity, 'by time acquired'), type: () => sortRuns((r) => ['blank', 'standard', 'check', 'unknown'].indexOf(r.role), 'by type') })[v]?.(), { className: 'auto' }),
+          S.method.compounds.length > 1 && button('Amount per compound', () => { if (S.each && own) { toast('Some runs have amounts of their own. Empty those cells first'); return; } S.each = !S.each; render(); }, { 'aria-pressed': String(S.each) })]),
+      el('div', { className: 'grow' }), button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length })),
+    el('div', { className: 'page' }, el('p', { className: 'lead' }, 'What each run is, and what the standards hold. Copy cells in a spreadsheet and paste them into any cell here: they fill to the right and down.'),
+      el('table', { className: 'grid snug' }, heads([el('input', { type: 'checkbox', 'aria-label': 'Select every run', checked: marked.length === S.runs.length, indeterminate: marked.length > 0 && marked.length < S.runs.length, onchange: () => { if (marked.length) S.marked.clear(); else S.runs.forEach((r) => S.marked.add(r.id)); render(); } }), '', ...cols.map((c) => [c.head, c.wide || c.options ? 'l' : '', c.title]), ['File', 'l'], ...(dated ? [['Acquired', 'l']] : []), '']),
+        el('tbody', {}, S.runs.map((r, i) => el('tr', { 'aria-selected': String(S.marked.has(r.id)) },
+          el('td', {}, el('input', { type: 'checkbox', 'aria-label': `Select row ${i + 1}`, checked: S.marked.has(r.id), onclick: (e) => mark(e, i) })), el('td', {}, el('button', { type: 'button', className: 'link', title: 'Open in Review', onclick: () => { S.tab = 'Review'; pick(r.id); } }, String(i + 1))),
+          cols.map((c, j) => cell(r, i, c, j)), el('td', { className: 'l soft file', title: r.run.file }, r.run.file), dated && el('td', { className: 'l soft' }, when(r.run.acquired)), el('td', {}, button('Remove', () => removeRuns([r]), { className: 'btn quiet', 'aria-label': `Remove row ${i + 1}` }))))))),
+  ];
+}
+let lastMark = 0;
+function mark(e, i) {
+  const on = !S.marked.has(S.runs[i].id), [a, b] = e.shiftKey ? [lastMark, i].sort((x, y) => x - y) : [i, i];
+  for (const r of S.runs.slice(a, b + 1)) if (on) S.marked.add(r.id); else S.marked.delete(r.id);
+  lastMark = i; render();
+}
+
+// Calibration -----------------------------------------------------------
+
+export const equation = (f) => { const [b0, b1, b2] = f.coefficients, part = (v, d, x) => (v ? ` ${v < 0 ? '−' : '+'} ${short(Math.abs(v), d)}${x}` : ''); return `y = ${short(b1, 5)}x${part(b2, 4, 'x²')}${part(b0, 4, '')}`; };
+function toggleStandard(name, r) { const on = r.skip.includes(name); change(on ? 'Include standard' : 'Leave out standard', `${name}, ${r.run.file}`, () => { r.skip = on ? r.skip.filter((n) => n !== name) : [...r.skip, name]; }); }
+function calibration() {
+  const C = S.method.calibration, comps = S.method.compounds;
+  const choose = (text, key, options) => segments(text, options, C[key], (v, t) => change('Change calibration', `${text}: ${t}`, () => { C[key] = v; }));
+  const runOf = (id) => S.runs.find((r) => r.id === id), base = C.height ? 'height' : 'area';
+  const card = (c, i) => {
+    const f = c.fit, head = (right) => el('header', {}, el('h2', {}, el('span', { className: 'chip', style: `background:${colourAt(i)}` }), c.compound), right);
+    if (c.internal) {
+      const got = S.runs.map((r) => { const a = result(r).amounts[i]; return [r, a.peak == null ? null : result(r).peaks[a.peak][base]]; }).filter(([r]) => r.role !== 'blank'), have = got.map((x) => x[1]).filter((v) => v != null), mean = have.reduce((x, y) => x + y, 0) / have.length;
+      return el('article', { className: 'card' }, head(el('span', { className: 'soft' }, 'Internal standard')), el('p', { className: 'soft' }, `Every other ${base} is divided by its ${base} in the same run. A run where it is far from the others deserves a look.`),
+        el('table', {}, heads([['Run', 'l'], sentence(base), 'Of the mean']), el('tbody', {}, got.map(([r, v]) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; S.last = i; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', {}, v == null ? el('span', { className: 'no' }, 'not found') : size(v)), el('td', { className: v != null && Math.abs(v / mean - 1) > 0.2 ? 'care' : '' }, v == null ? '' : `${fixed((v / mean) * 100, 0)}%`))))));
+    }
+    return el('article', { className: 'card' }, head(f ? el('span', { className: c.pass === false ? 'no' : 'soft' }, `R² ${f.r2.toFixed(5)}`) : null),
+      c.problem && el('p', { className: 'note' }, c.points.length ? c.problem : 'No standard with a stated amount holds this compound yet. Set types and amounts under Sequence.'),
+      c.points.length > 0 && el('canvas', { 'data-curve': i, role: 'img', 'aria-label': `Calibration curve of ${c.compound}. The table below holds the same numbers`, title: 'Click a standard to leave it out or bring it back', onclick: (e) => { const hit = e.currentTarget.spots?.find((s) => Math.hypot(s.x - e.offsetX, s.y - e.offsetY) < 11); if (hit) toggleStandard(c.compound, runOf(hit.p.run)); } }),
+      f && el('p', { className: 'soft small' }, equation(f), el('br'), `Detection limit ${short(f.lod, 3)}${unit()}, quantitation limit ${short(f.loq, 3)}${unit()}`), c.notes.map((n) => el('p', { className: 'note' }, n)),
+      c.points.length > 0 && el('table', {}, heads([['Standard', 'l'], 'Stated', 'Found', 'Error', 'Used']), el('tbody', {}, c.points.map((p) => { const r = runOf(p.run), out = p.skipped || p.zero; return el('tr', { className: out ? 'out' : '' }, el('td', { className: 'l' }, nameOf(r)), el('td', {}, plain(p.amount)), el('td', {}, short(p.back)), el('td', { className: !out && Math.abs(p.error_percent) > S.method.limits.max_error_percent ? 'no' : '' }, p.error_percent == null ? '' : `${signed(p.error_percent)}%`), el('td', {}, el('input', { type: 'checkbox', 'aria-label': `Use ${nameOf(r)} for ${c.compound}`, checked: !out, disabled: p.zero, title: p.zero ? 'Weighting divides by the amount, so 0 cannot take part' : '', onchange: () => toggleStandard(c.compound, r) }))); }))));
+  };
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Calibration'), choose('Curve', 'curve', [['linear', 'Line'], ['linear_zero', 'Through zero'], ['quadratic', 'Quadratic']]), choose('Weighting', 'weight', [['none', 'No weighting'], ['1/x', '1/x'], ['1/x2', '1/x²']]), choose('Response', 'height', [[false, 'Area'], [true, 'Height']]),
+    comps.length > 1 && select('Internal standard', [['', 'No internal standard'], ...comps.map((c) => [c.name, `Internal standard: ${c.name}`])], C.internal ?? '', (v) => change('Change internal standard', v || 'none', () => { C.internal = v || null; }), { className: 'auto', title: 'A compound added to every run in a known amount' })),
+  el('div', { className: 'page' }, !comps.length && noCompounds('Curves'), el('div', { className: 'cards' }, S.out.curves.map(card)))];
+}
+const noCompounds = (what) => el('div', { className: 'empty' }, el('p', { className: 'lead' }, `${what} appear here once a compound has a name. Open a run, select its peak and choose Name this peak. Every other run then finds the same compound at that time.`), button('Go to Review', () => go('Review'), { className: 'btn solid' }));
+
+// Results ---------------------------------------------------------------
 
 function results() {
-  const C = S.method.compounds, best = C.map((_, c) => Math.max(1e-9, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Results'), el('div', { className: 'grow' }), button('Export CSV', exportResults)),
-    el('div', { className: 'page' }, C.length === 0 ? el('p', { className: 'lead' }, 'Name at least one compound to see amounts here.') : el('table', { className: 'wide' }, el('thead', {}, el('tr', {}, el('th', { className: 'l' }, 'Run'), el('th', { className: 'l' }, 'Role'), C.map((c) => el('th', {}, `${c.name}${unit() && ` (${unit().trim()})`}`)))),
-      el('tbody', {}, S.runs.map((r, i) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(i); } }, el('td', { className: 'l' }, r.run.sample), el('td', { className: 'l soft' }, ROLE[r.role]), result(r).amounts.map((a, c) => el('td', { className: 'cell', title: a.note ?? '' }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [amountText(a.amount), a.note && el('div', { className: 'care', style: 'font-size:11px' }, a.note)], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourOf(c)}` }))))))))];
+  const C = S.method.compounds, theirs = S.runs.filter((r) => r.run.signals.some((s) => s.vendor?.length)), parts = [['Amounts', 'Amounts'], S.out.repeats.length && ['Repeats', 'Repeats'], theirs.length && ['Instrument', 'Against the instrument']].filter(Boolean);
+  const part = parts.some(([v]) => v === S.part) ? S.part : 'Amounts', body = { Amounts: amounts, Repeats: repeats, Instrument: () => instrument(theirs) }[part]();
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Results'), parts.length > 1 && segments('Part', parts, part, (v) => { S.part = v; render(); }), el('div', { className: 'grow' }),
+    C.length > 0 && button('Copy table', () => copyTable(amountRows())), button('Export', (e) => menu(e.currentTarget, [C.length > 0 && ['Amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Copy every peak', () => copyTable(peakRows())]].filter(Boolean)), { 'aria-haspopup': 'menu' })),
+  el('div', { className: 'page' }, body)];
 }
+function amounts() {
+  const C = S.method.compounds; if (!C.length) return noCompounds('Amounts');
+  const best = C.map((_, c) => Math.max(1e-300, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
+  return el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
+    el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role]), result(r).amounts.map((a, c) => {
+      const notes = [a.note !== 'not found' && a.note !== 'internal standard' && a.note, a.manual && 'set by hand'].filter(Boolean);
+      return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : short(a.amount), flag(a.flags), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));
+    })))));
+}
+function repeats() {
+  const of = (g) => S.runs.filter((r) => g.runs.includes(r.id)), max = S.method.limits.max_rsd_percent;
+  return [el('p', { className: 'lead' }, 'Runs of the same sample, and standards or checks with the same amount. Give two runs one name under Sequence and they are repeats.'),
+    el('table', { className: 'fit' }, heads([['Repeats of', 'l'], ['Compound', 'l'], 'Runs', 'Mean', ['Spread (RSD)', '', max == null ? 'Set a limit under Method' : `Limit: ${max}%`]]), el('tbody', {}, S.out.repeats.map((g) => { const list = of(g), c = S.method.compounds.findIndex((x) => x.name === g.compound); return el('tr', {}, el('td', { className: 'l', title: list.map(nameOf).join(', ') }, list[0].role === 'unknown' ? nameOf(list[0]) : `${ROLE[list[0].role]}${holds(list[0])}`), el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${colourAt(c)}` }), g.compound), el('td', {}, String(g.count)), el('td', {}, g.of === 'amount' ? `${short(g.mean)}${unit()}` : `${size(g.mean)} ${S.method.calibration.height ? 'height' : 'area'}`), el('td', { className: g.pass === false ? 'fail' : '' }, `${fixed(g.rsd_percent, 2)}%`)); })))];
+}
+const middle = (v) => { const a = [...v].sort((x, y) => x - y); return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null; };
+function instrument(list) {
+  const r = list.includes(now()) ? now() : list[0], said = call('compare', { run: r.id, integration: { ...S.method.integration, peak_width_min: S.out.peak_width_min, widening: S.out.widening } });
+  const off = (v, places = 2) => (v == null ? '' : Math.abs(v) < 0.0005 ? '0.000%' : `${signed(v, Math.abs(v) < 0.1 ? 3 : places)}%`), main = said.signals.flatMap((s) => s.rows).filter((x) => x.area_share_percent >= 1);
+  const ours = middle(main.map((x) => x.area_difference_percent).filter((v) => v != null)), same = middle(main.map((x) => x.on_their_baseline_percent).filter((v) => v != null).map(Math.abs));
+  return [list.length > 1 && el('div', { style: 'margin-bottom:12px;max-width:340px' }, select('Run to compare', list.map((x) => [x.id, nameOf(x)]), r.id, (id) => { S.at = id; S.peak = null; refit(); render(); })),
+    el('p', { className: 'lead' }, 'The peaks the instrument software reported, beside the ones found here without your hand edits. ', same != null && 'Measured on their own baseline, areas should agree to the last digits. Whatever is left between the two columns is where each program puts the baseline.'),
+    el('div', { className: 'tiles' }, tile('Typical difference in area', ours == null ? 'none matched' : off(ours), 'peaks above 1% of the total'), same != null && tile('On their baseline', same < 0.0005 ? 'under 0.001%' : `${fixed(same, 3)}%`, 'the same line, measured by both')),
+    said.signals.map((s) => el('div', { style: 'margin-bottom:26px' }, el('h2', { className: 'part' }, s.signal), el('table', { className: 'fit' }, heads(['Retention', 'Share', 'Their area', 'Our area', 'Difference', ['On their baseline', '', 'Our measurement along the baseline their software drew'], 'Height', ['Why', 'l']]),
+      el('tbody', {}, s.rows.map((x) => el('tr', {}, el('td', {}, fixed(x.retention_min, 3)), el('td', { className: 'soft' }, `${fixed(x.area_share_percent, 1)}%`), el('td', {}, size(x.their_area)), el('td', {}, x.our_area == null ? el('span', { className: 'care' }, 'not found') : size(x.our_area)), el('td', { className: Math.abs(x.area_difference_percent) > 5 ? 'care' : '' }, off(x.area_difference_percent)), el('td', {}, off(x.on_their_baseline_percent)), el('td', {}, off(x.height_difference_percent)), el('td', { className: 'l soft why', title: (x.warnings ?? []).join('\n') }, x.warnings?.[0] ?? (Math.abs(x.on_their_baseline_percent) > 1 ? 'Their software divided this peak from its neighbour another way' : ''))))))))];
+}
+const tile = (what, value, note) => el('div', { className: 'tile' }, el('span', { className: 'soft' }, what), el('b', {}, value), el('small', { className: 'soft' }, note));
+
+// Checks ----------------------------------------------------------------
 
 const CHECKS = ['Resolution', 'Tailing', 'Plates', 'Signal to noise', 'Error %'];
+export const checkText = (c) => (c.value == null ? 'not measurable' : (c.check === 'Error %' ? signed(c.value) : fixed(c.value, c.check === 'Plates' || c.check === 'Signal to noise' ? 0 : 2)));
 function checks() {
   const rows = S.runs.flatMap((r) => { const list = result(r).checks; return [...new Set(list.map((c) => c.compound))].map((name, k) => ({ r, name, first: !k, of: Object.fromEntries(list.filter((c) => c.compound === name).map((c) => [c.check, c])) })); });
-  const curves = S.out.curves.filter((c) => c.pass === false), wrong = rows.filter((x) => Object.values(x.of).some((c) => !c.pass));
-  const table = (list, grouped) => el('table', { className: 'wide' }, el('thead', {}, el('tr', {}, el('th', { className: 'l' }, 'Run'), el('th', { className: 'l' }, 'Compound'), CHECKS.map((c) => el('th', {}, c)))),
-    el('tbody', {}, list.map((x) => el('tr', { className: `pick ${grouped && x.first ? 'first' : ''}`, onclick: () => { S.tab = 'Review'; S.last = S.method.compounds.findIndex((c) => c.name === x.name); pick(S.runs.indexOf(x.r)); } },
-      el('td', { className: 'l' }, !grouped || x.first ? x.r.run.sample : ''), el('td', { className: 'l' }, x.name),
-      x.of.Found ? el('td', { className: 'fail', colSpan: CHECKS.length }, 'Not found in this run') : CHECKS.map((k) => { const c = x.of[k]; return el('td', { className: c && !c.pass ? 'fail' : '', title: c ? `Limit: ${c.at_least ? 'at least' : 'at most'} ${c.limit}` : 'Not applicable' }, c ? (k === 'Error %' && c.value > 0 ? '+' : '') + num(c.value, k === 'Plates' || k === 'Signal to noise' ? 0 : k === 'Error %' ? 1 : 2) : el('span', { className: 'dim' }, 'n/a')); })))));
-  return [el('div', { className: 'bar' }, el('h1', {}, 'System suitability'), el('span', { className: S.out.failed ? 'no' : 'yes' }, S.out.failed ? `${S.out.failed} failed` : 'Everything passes'), el('span', { className: 'soft' }, `${S.out.passed} passed`)),
-    el('div', { className: 'page' }, S.out.problems.map((x) => el('p', { className: 'note bad wide' }, `${S.runs.find((r) => r.id === x.run).run.sample}: ${x.problem}`)), curves.map((c) => el('p', { className: 'note bad wide' }, `${c.compound}: R² is ${c.fit.r2.toFixed(5)}, below the limit of ${S.method.limits.min_r2}`)),
-      wrong.length > 0 && el('div', { style: 'margin-bottom:26px' }, el('h2', { style: 'font-size:14px' }, 'Needs a look'), table(wrong, false)),
-      rows.length ? el('div', {}, el('h2', { style: 'font-size:14px' }, 'All standards and check samples'), table(rows, true)) : el('p', { className: 'lead' }, 'Mark runs as Standard or Check in Review, and they are tested here against the limits in Method.'))];
+  const curves = S.out.curves.filter((c) => c.pass === false), spread = S.out.repeats.filter((g) => g.pass === false), wrong = rows.filter((x) => Object.values(x.of).some((c) => !c.pass)), tested = S.out.passed + S.out.failed;
+  const table = (list, grouped) => el('table', { className: 'wide tests' }, heads([['Run', 'l'], ['Compound', 'l'], ...CHECKS]),
+    el('tbody', {}, list.map((x) => el('tr', { className: `pick${grouped && x.first ? ' first' : ''}`, onclick: () => { S.tab = 'Review'; S.last = S.method.compounds.findIndex((c) => c.name === x.name); pick(x.r.id); } }, el('td', { className: 'l' }, !grouped || x.first ? nameOf(x.r) : ''), el('td', { className: 'l' }, x.name),
+      x.of.Found ? el('td', { className: 'fail', colSpan: CHECKS.length }, 'Not found in this run') : CHECKS.map((k) => { const c = x.of[k]; return el('td', { className: c && !c.pass ? 'fail' : '', title: !c ? 'Not tested' : c.value == null ? 'This could not be measured, so it has not passed' : `Limit: ${c.at_least ? 'at least' : 'at most'} ${plain(c.limit)}` }, c ? checkText(c) : el('span', { className: 'dim' }, '–')); })))));
+  return [el('div', { className: 'bar' }, el('h1', {}, 'System suitability'), !tested ? el('span', { className: 'soft' }, 'Nothing tested yet') : el('span', { className: S.out.failed ? 'no' : 'yes' }, S.out.failed ? `${S.out.failed} failed` : 'Everything passes'), tested > 0 && el('span', { className: 'soft' }, `${S.out.passed} passed`)),
+    el('div', { className: 'page' }, S.out.problems.map((x) => el('p', { className: 'note bad wide' }, `${nameOf(S.runs.find((r) => r.id === x.run))}: ${x.problem}`)), curves.map((c) => el('p', { className: 'note bad wide' }, `${c.compound}: R² is ${c.fit.r2.toFixed(5)}, below the limit of ${plain(S.method.limits.min_r2)}`)),
+      spread.map((g) => el('p', { className: 'note bad wide' }, `${g.compound} in ${[...new Set(g.runs.map((id) => nameOf(S.runs.find((r) => r.id === id))))].join(', ')}: repeats spread by ${fixed(g.rsd_percent)}%, above the limit of ${plain(S.method.limits.max_rsd_percent)}%`)),
+      wrong.length > 0 && el('div', { style: 'margin:12px 0 26px' }, el('h2', { className: 'part' }, 'Needs a look'), table(wrong, false)),
+      rows.length ? el('div', {}, el('h2', { className: 'part' }, 'All standards and check samples'), table(rows, true)) : el('p', { className: 'lead' }, 'Standards and check samples are tested here against the limits in Method, once a compound has a name. Set the types under Sequence.'))];
 }
+
+// Method ----------------------------------------------------------------
 
 function method() {
-  const M = S.method, I = M.integration, L = M.limits;
-  const f = (o, key, text, more) => field(text, o[key], (v) => change('Change method', `${text}: ${v ?? 'automatic'}`, () => { o[key] = v; }), more);
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Method')), el('div', { className: 'page' }, el('div', { className: 'cards' },
-    el('article', { className: 'card' }, el('h2', {}, 'Finding peaks'), f(I, 'peak_width_min', 'Narrowest peak width (min)'), f(I, 'slope', 'Slope threshold', { placeholder: 'automatic' }), f(I, 'min_height', 'Smallest height', { placeholder: 'automatic' }), f(I, 'from_min', 'Start integrating at (min)', { placeholder: 'start' }), f(I, 'to_min', 'Stop integrating at (min)', { placeholder: 'end' }),
-      el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Merged peaks'), el('div', { className: 'seg' }, [['drop', 'Cut'], ['fit', 'Fit']].map(([v, t]) => el('button', { 'aria-pressed': String((I.overlap ?? 'drop') === v), title: v === 'drop' ? 'Cut at the lowest point between them, as most software does' : 'Solve a curve for each peak, so each keeps its own tail. Cuts instead where the curves do not match the trace', onclick: () => change('Change method', `Merged peaks: ${t}`, () => { I.overlap = v; }) }, t)))), f(M, 'void_min', 'Void time (min)', { placeholder: 'not set' })),
-    el('article', { className: 'card' }, el('h2', {}, 'Limits for standards and checks'), f(L, 'min_resolution', 'Resolution at least'), f(L, 'max_tailing', 'Tailing at most'), f(L, 'min_plates', 'Plates at least'), f(L, 'min_signal_to_noise', 'Signal to noise at least'), f(L, 'min_r2', 'R² at least'), f(L, 'max_error_percent', 'Error at most (%)')),
-    el('article', { className: 'card' }, el('h2', {}, 'Compounds'), field('Unit of amount', M.calibration.unit, (v) => change('Change unit', v, () => { M.calibration.unit = v; }), { text: true }),
-      el('table', { className: 'compounds', style: 'margin-top:8px' }, el('thead', {}, el('tr', {}, el('th', { className: 'l' }, 'Name'), el('th', {}, 'Retention'), el('th', {}, 'Window ±'), el('th', {}))), el('tbody', {}, M.compounds.map((c, i) => el('tr', {}, ['name', 'retention_min', 'window_min'].map((k) => el('td', {}, el('input', { value: c[k], 'aria-label': k, onchange: (e) => { const v = k === 'name' ? e.target.value.trim() : +e.target.value; if (!v) return render(); change('Change compound', `${c.name} ${k}: ${v}`, () => { c[k] = v; }); } }))), el('td', {}, button('Remove', () => change('Remove compound', c.name, () => M.compounds.splice(i, 1)), { className: 'btn quiet' })))))),
-      el('p', { className: 'soft', style: 'margin:8px 0' }, 'To add one, select its peak in Review and choose Name this peak.'))))];
+  const M = S.method, I = M.integration, L = M.limits, auto = (v) => (v ? `automatic, ${short(v, 3)}` : 'automatic');
+  const f = (o, key, text, more) => field(text, o[key], (v) => change('Change method', `${text}: ${plain(v) || 'automatic'}`, () => { o[key] = v; }), more), off = { placeholder: 'not tested' };
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Method'), el('div', { className: 'grow' }), button('Load method', chooseFiles), button('Save method', saveMethod)), el('div', { className: 'page' }, el('div', { className: 'cards' },
+    el('article', { className: 'card' }, el('h2', {}, 'Finding peaks'), el('p', { className: 'soft small' }, 'Whatever is empty is measured from the runs. Leave it so unless a result looks wrong.'),
+      f(I, 'peak_width_min', 'Narrowest peak, width at half height (min)', { placeholder: auto(S.out.peak_width_min) }), f(I, 'widening', 'Widening per minute', { placeholder: S.out.widening === 0 ? 'automatic, none' : auto(S.out.widening), title: 'How much wider peaks get with time. 0 under a solvent gradient' }), f(I, 'slope', 'Slope that starts a peak', { placeholder: 'automatic' }), f(I, 'min_height', 'Smallest height', { placeholder: 'automatic' }), f(I, 'from_min', 'Start integrating at (min)', { placeholder: 'start of run' }), f(I, 'to_min', 'Stop integrating at (min)', { placeholder: 'end of run' }), f(M, 'void_min', 'Void time (min)', { placeholder: 'not set', title: 'For retention factors' }),
+      el('div', { className: 'stack' }, el('span', { className: 'soft' }, 'Merged peaks'), segments('Merged peaks', [['auto', 'Automatic', 'Fits a curve to each peak where a cut would misplace area, and cuts elsewhere'], ['drop', 'Drop line', 'Always cuts at the lowest point between them, as most software does'], ['fit', 'Curve fit', 'Fits wherever the curves describe the trace']], I.overlap, (v, t) => change('Change method', `Merged peaks: ${t}`, () => { I.overlap = v; })))),
+    el('article', { className: 'card' }, el('h2', {}, 'Limits for standards and checks'), el('p', { className: 'soft small' }, 'Empty means not tested.'), f(L, 'min_resolution', 'Resolution at least', off), f(L, 'min_tailing', 'Tailing at least', off), f(L, 'max_tailing', 'Tailing at most', off), f(L, 'min_plates', 'Plates at least', off), f(L, 'min_signal_to_noise', 'Signal to noise at least', off), f(L, 'min_r2', 'R² at least', off), f(L, 'max_error_percent', 'Error at most (%)', off), f(L, 'max_rsd_percent', 'Spread of repeats at most (%)', off)),
+    el('article', { className: 'card' }, el('h2', {}, 'Compounds'), field('Unit of amount', M.calibration.unit, (v) => change('Change unit', v || 'none', () => { M.calibration.unit = v; }), { text: true, placeholder: 'mg/L' }),
+      M.compounds.length > 0 && el('table', { className: 'grid', style: 'margin-top:8px' }, heads([['Name', 'l'], 'Retention', 'Window ±', '']), el('tbody', {}, M.compounds.map((c, i) => el('tr', {}, ['name', 'retention_min', 'window_min'].map((k) => el('td', { className: k === 'name' ? 'l' : '' }, el('input', { value: k === 'name' ? c[k] : plain(c[k]), 'aria-label': `${{ name: 'Name', retention_min: 'Retention', window_min: 'Window' }[k]} of ${c.name}`, autocomplete: 'off', onchange: (e) => { const t = e.target.value.trim(); if (k === 'name') { if (t) renameCompound(i, t); else render(); return; } const v = readNumber(t); if (!(v > 0)) { toast('That needs a number above 0'); render(); return; } change('Change compound', `${c.name}, ${k === 'window_min' ? 'window' : 'retention'}: ${v} min`, () => { S.method.compounds[i][k] = v; }); } }))), el('td', {}, button('Remove', () => removeCompound(i), { className: 'btn quiet', 'aria-label': `Remove ${c.name}` })))))),
+      el('p', { className: 'soft small', style: 'margin:8px 0' }, 'To add one, select its peak in Review and choose Name this peak.'),
+      M.compounds.length > 1 && el('div', { className: 'stack' }, el('span', { className: 'soft' }, 'When a run comes early or late'), segments('When a run comes early or late', [[false, 'Windows follow', 'When several compounds agree that a run moved, their time windows move along, and the run says so'], [true, 'Windows stay', 'Always looks where the method says']], M.fixed_windows, (v, t) => change('Change method', `When a run comes early or late: ${t}`, () => { M.fixed_windows = v; }))))))];
 }
+
+// Audit trail -----------------------------------------------------------
 
 function audit() {
-  const v = call('verify', { trail: S.trail }), earlier = S.trail.some((t) => t.entry.action === PROBLEM);
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Audit trail'), el('span', { className: v.intact && !earlier ? 'yes' : 'no' }, !v.intact ? `Altered at entry ${v.first_problem + 1}` : earlier ? 'Opened with a problem' : 'Unbroken'), el('div', { className: 'grow' }), el('label', { className: 'soft' }, 'Your name '), el('input', { value: S.who, style: 'width:150px', 'aria-label': 'Your name', onchange: (e) => { S.who = e.target.value.trim() || 'Analyst'; localStorage.setItem('isocratic-who', S.who); log('Change name', S.who); render(); } })),
+  const v = call('verify', { trail: S.trail }), earlier = troubles().length > 0;
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Audit trail'), el('span', { className: v.intact && !earlier ? 'yes' : 'no' }, !v.intact ? `Altered at entry ${v.first_problem + 1}` : earlier ? 'Opened with a problem' : 'Unbroken'), el('div', { className: 'grow' }), el('label', { className: 'soft', htmlFor: 'who' }, 'Your name'), el('input', { id: 'who', value: S.who, style: 'width:150px', onchange: (e) => { S.who = e.target.value.trim() || 'Analyst'; localStorage.setItem('isocratic-who', S.who); log('Change name', S.who); render(); } })),
     el('div', { className: 'page' }, el('p', { className: 'lead' }, 'Each entry is sealed together with the one before it, and each save also seals the method, amounts and hand edits. Change any of them outside Isocratic and it shows. This is a check on the file. It is not an electronic signature, and Isocratic is not validated for regulated work.'),
-      el('table', { className: 'wide' }, el('thead', {}, el('tr', {}, ['', 'When', 'Who', 'Action', 'Detail', 'Seal'].map((t) => el('th', { className: 'l' }, t)))), el('tbody', {}, S.trail.map((t, i) => el('tr', {}, [String(i + 1), new Date(t.entry.when).toLocaleString(), t.entry.who, t.entry.action, t.entry.detail, el('code', {}, t.hash.slice(0, 12))].map((x) => el('td', { className: 'l' }, x)))).reverse())))];
+      el('table', { className: 'wide' }, heads(['', 'When', 'Who', 'Action', 'Detail', 'Seal'].map((t) => [t, 'l'])), el('tbody', {}, S.trail.map((t, i) => el('tr', {}, [String(i + 1), new Date(t.entry.when).toLocaleString(), t.entry.who, t.entry.action, t.entry.detail, el('code', {}, t.hash.slice(0, 12))].map((x, k) => el('td', { className: k === 4 ? 'l long' : 'l' }, x)))).reverse())))];
 }
 
+// Start page ------------------------------------------------------------
+
+export function sketch(art) {
+  const { ctx, w, h } = fitCanvas(art), g = (t, c, s, a) => a * Math.exp(-0.5 * ((t - c) / s) ** 2);
+  const peaks = [[0.2, 0.012, 0.46], [0.36, 0.015, 0.8], [0.43, 0.016, 0.34], [0.68, 0.021, 0.94], [0.84, 0.023, 0.24]], y = (v) => h - 6 - v * (h - 16);
+  peaks.forEach(([c, s, a], i) => { ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, y(g(x / w, c, s, a))); ctx.lineTo(w, h - 6); ctx.fillStyle = colourAt(i); ctx.globalAlpha = 0.32; ctx.fill(); });
+  ctx.globalAlpha = 1; ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, y(peaks.reduce((v, [c, s, a]) => v + g(x / w, c, s, a), 0))); ctx.strokeStyle = ink('ink'); ctx.lineWidth = 1.8; ctx.stroke();
+}
 function welcome() {
-  const art = el('canvas', { 'aria-hidden': 'true' });
-  queueMicrotask(() => {
-    const { ctx, w, h } = fitCanvas(art); const g = (t, c, s, a) => a * Math.exp(-0.5 * ((t - c) / s) ** 2);
-    const peaks = [[0.2, 0.012, 0.46], [0.36, 0.015, 0.8], [0.43, 0.016, 0.34], [0.68, 0.021, 0.94], [0.84, 0.023, 0.24]];
-    peaks.forEach(([c, s, a], i) => { ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, h - 6 - g(x / w, c, s, a) * (h - 16)); ctx.lineTo(w, h - 6); ctx.fillStyle = PALETTE[i]; ctx.globalAlpha = 0.32; ctx.fill(); });
-    ctx.globalAlpha = 1; ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, h - 6 - peaks.reduce((v, [c, s, a]) => v + g(x / w, c, s, a), 0) * (h - 16)); ctx.strokeStyle = ink('ink'); ctx.lineWidth = 1.8; ctx.stroke();
-  });
-  return el('main', { className: 'start' }, el('div', {}, art, el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(true)), button('Try the demo', openDemo)),
-    el('p', { className: 'tiny' }, 'Reads AIA/ANDI (.cdf), Agilent ChemStation (.ch) and CSV or text. Nothing you open leaves this computer.')));
+  return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo)),
+    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders and .ch) and OpenLab (.dx), AIA/ANDI (.cdf) from any vendor, and text exports from LabSolutions, Chromeleon, Empower or a spreadsheet. Nothing you open leaves this computer.')));
 }
 
-function footer() {
-  return el('footer', { className: 'foot' }, el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), S.out && el('span', { className: S.out.failed ? 'no' : '' }, `${S.out.passed} checks passed${S.out.failed ? `, ${S.out.failed} failed` : ''}`), el('span', { className: 'grow' }), el('span', {}, 'Files stay on this computer'), el('span', {}, `Engine ${version}`));
-}
+// Everything on the screen ----------------------------------------------
 
-function renderSide() { $('.info')?.replaceWith(inspector()); $('.table')?.replaceChildren(peakTable(result())); }
-function render() {
-  const scroll = $('.runs')?.scrollTop, page = $('.page')?.scrollTop;
-  if (!S.runs.length) { app.replaceChildren(top(), welcome(), footer()); return; }
-  const body = { Review: review, Calibration: calibration, Results: results, Checks: checks, Method: method, 'Audit trail': audit }[S.tab]();
-  app.replaceChildren(top(), sideList(), el('main', { className: 'main', style: S.tab === 'Review' ? '' : 'grid-column:main/-1' }, body.filter(Boolean)), ...(S.tab === 'Review' ? [inspector()] : []), footer());
-  const box = $('.table'), row = box?.querySelector('tr[aria-selected="true"]');
-  if (row && row.offsetTop + row.offsetHeight > box.clientHeight) box.scrollTop = row.offsetTop + row.offsetHeight - box.clientHeight;
-  if (scroll) $('.runs').scrollTop = scroll; if (page && $('.page')) $('.page').scrollTop = page;
+let shown = null;
+export function render() {
+  const page = PAGES.find((p) => p.name === S.tab), some = S.runs.length > 0;
+  fields = 0;
+  morph($('#app'), el('div', { id: 'app', className: some ? `${page.runs ? '' : 'no-runs'}${page.side ? '' : ' no-side'}`.trim() : 'empty' }, top(), ...(some ? [page.runs && sideList(), el('main', { className: 'main', 'data-page': S.tab }, page.body()), page.side?.()] : [welcome()]), footer()));
+  bindChart($('#chart'));
+  const row = $('.table tr[aria-selected="true"]'), box = $('.table');
+  if (row && (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + 30)) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2);
+  if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} minutes${(a?.flags ?? p.warnings).length ? ', with a warning' : ''}` : ''); }
+  if (S.at !== shown) { shown = S.at; $('.run[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
   paint();
 }
 
-let toastTimer;
-function toast(text) { $('.toast')?.remove(); document.body.append(el('div', { className: 'toast', role: 'status' }, text)); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('.toast')?.remove(), 6000); }
-function chooseFiles(folder) { const i = el('input', { type: 'file', multiple: true, onchange: () => openFiles([...i.files]) }); if (folder === true) i.webkitdirectory = true; i.click(); }
-
-function overlay(box, gone) { const back = document.activeElement, veil = el('div', { className: 'veil', onclick: (e) => e.target === veil && close() }, box); const close = () => { veil.remove(); back?.focus?.(); gone?.(); }; veil.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }); document.body.append(veil); box.querySelector('input,button').focus(); return close; }
-// Offers a few answers. The first is the default, and leaving without one gives nothing back.
-function choose(title, text, answers) {
-  return new Promise((done) => {
-    const close = overlay(el('div', { className: 'box choice', role: 'alertdialog', 'aria-label': title }, el('h2', {}, title), el('p', {}, text), el('div', { className: 'row' }, answers.map((a, i) => button(a, () => { done(a); close(); }, { className: i ? 'btn' : 'btn solid' })))), done);
-  });
-}
-function ask(title, done) { const input = el('input', { placeholder: title, 'aria-label': title, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); close(); done(input.value.trim()); } } }); const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': title }, input)); }
+function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple: true, onchange: () => openFiles([...i.files]) }); if (folder) i.webkitdirectory = true; i.click(); }
+function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const go = (t) => () => { S.tab = t; render(); };
-  const all = [['Open files', () => chooseFiles()], ['Open the demo', openDemo], ['Save project', saveProject, '⌘S'], ...(native ? [['Save project as', () => saveProject(true), '⇧⌘S']] : []), ['Print report', report, '⌘P'], ['Export results as CSV', exportResults], ['Save figure as SVG', saveFigure], ['Draw a baseline', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Integrate'; render(); }, 'I'], ['Split a peak', () => { S.tab = 'Review'; S.mode = 'One'; S.tool = 'Split'; render(); }, 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'], ['Switch light or dark', theme], ...['Review', 'Calibration', 'Results', 'Checks', 'Method', 'Audit trail'].map((t) => [`Go to ${t}`, go(t)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${r.run.sample}`, () => { S.tab = 'Review'; pick(i); }])];
-  let on = 0, shown = all; const list = el('ul', { role: 'listbox' });
-  const draw = () => { list.replaceChildren(...shown.map(([t, f, k], i) => el('li', { role: 'option', 'aria-selected': String(i === on), onclick: () => { close(); f(); } }, t, k && el('kbd', {}, k)))); list.children[on]?.scrollIntoView({ block: 'nearest' }); };
-  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = all.filter(([t]) => q.every((w) => t.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { if (e.key === 'ArrowDown') on = Math.min(shown.length - 1, on + 1); else if (e.key === 'ArrowUp') on = Math.max(0, on - 1); else if (e.key === 'Enter') { const f = shown[on]?.[1]; e.preventDefault(); close(); f?.(); return; } else return; e.preventDefault(); draw(); } });
-  const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': 'Commands' }, input, list)); draw();
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
+    ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
+    ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
+    ...PAGES.map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);
+  let on = 0, shown = list; const box = el('ul', { role: 'listbox', id: 'commands' });
+  const run = (f) => { close(); f(); };
+  const draw = () => { box.replaceChildren(...shown.map(([t, f, k], i) => el('li', { role: 'option', id: `command-${i}`, 'aria-selected': String(i === on), onclick: () => run(f) }, t, k && el('kbd', {}, k)))); input.setAttribute('aria-activedescendant', `command-${on}`); box.children[on]?.scrollIntoView({ block: 'nearest' }); };
+  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'commands', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = list.filter(([t]) => q.every((w) => t.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) on = Math.max(0, Math.min(shown.length - 1, on + d)); else if (e.key === 'Enter') { e.preventDefault(); if (shown[on]) run(shown[on][1]); return; } else return; e.preventDefault(); draw(); } });
+  const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': 'Commands' }, input, box)); draw();
 }
-function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
-
-function report() {
-  log('Print report');
-  const box = $('#report'), svg = (r) => { const pen = new SvgPen(960, 360), s = r.signal, x1 = s.start_min + s.step_min * (s.values.length - 1); drawRun(pen, 960, 360, single(true, r, { x0: s.start_min, x1, ...heightFor(s, s.start_min, x1, result(r)) })); const d = el('div'); d.innerHTML = pen.toString().replaceAll('id="c', `id="r${r.id}c`).replaceAll('url(#c', `url(#r${r.id}c`); return d; };
-  const table = (head, rows) => el('table', {}, el('thead', {}, el('tr', {}, head.map((h, i) => el('th', { className: i ? '' : 'l' }, h)))), el('tbody', {}, rows.map((r) => el('tr', {}, r.map((c, i) => el('td', { className: i ? '' : 'l' }, c ?? ''))))));
-  const wrong = [...S.out.problems.map((x) => [S.runs.find((r) => r.id === x.run).run.sample, '', x.problem, '', '']), ...S.out.curves.filter((c) => c.pass === false).map((c) => ['Calibration', c.compound, 'R²', c.fit.r2.toFixed(5), `at least ${S.method.limits.min_r2}`]), ...S.runs.flatMap((r) => result(r).checks.filter((c) => !c.pass).map((c) => [r.run.sample, c.compound, c.check, c.check === 'Found' ? 'missing' : num(c.value), c.check === 'Found' ? '' : `${c.at_least ? 'at least' : 'at most'} ${c.limit}`]))];
-  const curve = (c, i) => { const pen = new SvgPen(420, 250), f = c.fit; drawCurve(pen, 420, 250, { curve: c, colour: colourOf(i), unit: S.method.calibration.unit, unknowns: [], forPaper: true }); const d = el('div', { className: 'curve' }); d.innerHTML = pen.toString(); d.prepend(el('h2', {}, c.compound)); d.append(el('p', {}, f ? `R² ${f.r2.toFixed(5)}. Detection limit ${amountText(f.lod)}${unit()}, quantitation limit ${amountText(f.loq)}${unit()}` : c.problem)); return d; };
-  box.replaceChildren(el('h1', {}, S.name), el('p', {}, `Printed ${new Date().toLocaleString()} by ${S.who}. Isocratic ${version}. Not validated for regulated use.`), el('p', { style: 'margin-bottom:12px' }, `${S.out.passed} checks passed, ${S.out.failed} failed. Audit trail: ${S.trail.length} entries, last seal ${S.trail.at(-1).hash.slice(0, 16)}.`),
-    ...S.trail.filter((t) => t.entry.action === PROBLEM).map((t) => el('p', { className: 'no', style: 'margin-bottom:12px' }, `Opened with a problem on ${new Date(t.entry.when).toLocaleString()}: ${t.entry.detail}.`)),
-    S.method.compounds.length ? table(['Run', 'Role', ...S.method.compounds.map((c) => `${c.name}${unit()}`)], S.runs.map((r) => [r.run.sample, ROLE[r.role], ...result(r).amounts.map((a) => (a.peak == null ? 'none' : amountText(a.amount) + (a.note ? ' *' : '')))])) : table(['Run', 'Role', 'Peaks', 'Detector', 'Acquired', 'File'], S.runs.map((r) => [r.run.sample, ROLE[r.role], result(r).peaks.length, r.signal.name, r.run.acquired, r.run.file])),
-    wrong.length ? el('div', { style: 'margin-top:18px' }, el('h2', {}, 'Checks that failed'), table(['Run', 'Compound', 'Check', 'Value', 'Limit'], wrong)) : '',
-    S.out.curves.length ? el('div', { className: 'leaf' }, el('h1', {}, 'Calibration'), el('p', { style: 'margin-bottom:12px' }, `${{ linear: 'Straight line', linear_zero: 'Straight line through zero', quadratic: 'Quadratic' }[S.method.calibration.curve]}, ${S.method.calibration.weight === 'none' ? 'not weighted' : `weighted ${S.method.calibration.weight}`}, by peak ${S.method.calibration.height ? 'height' : 'area'}. Lower bars show each standard’s error.`), el('div', { className: 'curves' }, S.out.curves.map(curve))) : '',
-    ...S.runs.map((r) => el('div', { className: 'leaf' }, el('h2', {}, r.run.sample), el('p', {}, `${r.run.file}. SHA-256 ${r.run.sha256}`), svg(r), table(['Peak', 'Retention', 'Area', 'Height', 'Amount', 'Resolution', 'Tailing', 'Plates', 'By hand'], result(r).peaks.map((p, k) => { const a = result(r).amounts[compoundAt(result(r), k)]; return [a?.compound ?? `Unknown ${k + 1}`, num(p.retention_min, 3), num(p.area), num(p.height), amountText(a?.amount), num(p.resolution), num(p.tailing), num(p.plates, 0), p.manual ? 'yes' : '']; })), !result(r).peaks.length && el('p', { style: 'margin-top:6px' }, 'No peaks.'))));
-  render(); if (native) native.core.invoke('print_page'); else window.print();
-}
+function zoomPeak() { const p = result()?.peaks[S.peak]; if (p && S.mode === 'One') { zoomTo(p); render(); } }
 
 addEventListener('keydown', (e) => {
-  const mod = e.metaKey || e.ctrlKey, typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName);
-  if (mod && e.key.toLowerCase() === 'k' && S.runs.length) { e.preventDefault(); palette(); return; }
-  if (!S.runs.length || $('.veil')) return;
-  if (mod && 'sp'.includes(e.key.toLowerCase())) { e.preventDefault(); if (e.key.toLowerCase() === 'p') report(); else saveProject(e.shiftKey); return; }
-  if (typing) return;
-  if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.shiftKey ? redo : undo)(); return; }
-  if (mod || e.altKey) return;
-  const n = result()?.peaks.length ?? 0;
-  const act = { ArrowUp: () => pick(S.run - 1), ArrowDown: () => pick(S.run + 1), ArrowLeft: () => { S.peak = n ? ((S.peak ?? n) - 1 + n) % n : null; render(); }, ArrowRight: () => { S.peak = n ? ((S.peak ?? -1) + 1) % n : null; render(); }, i: () => { S.tool = 'Integrate'; render(); }, s: () => { S.tool = 'Split'; render(); }, f: () => { home(); render(); }, z: () => { const p = result().peaks[S.peak]; if (p) { zoomTo(p); render(); } }, Delete: removePeak, Backspace: removePeak, Escape: () => { S.tool = null; S.draft = null; S.peak = null; render(); } }[e.key];
-  if (act && S.tab === 'Review') { e.preventDefault(); act(); }
+  const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase(), here = document.activeElement, typing = /INPUT|SELECT|TEXTAREA/.test(here?.tagName) && here.type !== 'checkbox';
+  if ($('.veil')) return;
+  if (mod && key === 'o') { e.preventDefault(); chooseFiles(); return; }
+  if (mod && key === 'z' && !typing && (S.runs.length || S.past.length)) { e.preventDefault(); (e.shiftKey ? redo : undo)(); return; }
+  if (!S.runs.length) return;
+  if (mod && 'kps'.includes(key)) { e.preventDefault(); here?.blur?.(); if (key === 'k') palette(); else if (key === 'p') report(); else saveProject(e.shiftKey); return; }
+  if (typing || mod || e.altKey || S.tab !== 'Review') return;
+  const n = result()?.peaks.length ?? 0, row = here?.closest?.('.table'), along = (d) => () => { if (n) pickPeak(((S.peak ?? (d > 0 ? -1 : n)) + d + n) % n); if (row) $('.table tr[aria-selected="true"]')?.focus(); };
+  const act = { ArrowUp: row ? along(-1) : () => stepRun(-1), ArrowDown: row ? along(1) : () => stepRun(1), ArrowLeft: along(-1), ArrowRight: along(1), i: () => use('Draw'), s: () => use('Split'), f: () => { home(); render(); }, z: zoomPeak, Delete: removePeak, Backspace: removePeak, Escape: () => { if (S.tool || S.draft) { S.tool = null; S.draft = null; } else S.peak = null; render(); } }[e.key];
+  if (act) { e.preventDefault(); act(); }
 });
 addEventListener('resize', repaint);
 addEventListener('beforeunload', (e) => { if (S.dirty && !native) e.preventDefault(); });
@@ -603,21 +364,25 @@ addEventListener('dragover', (e) => { e.preventDefault(); document.body.classLis
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
 addEventListener('drop', async (e) => {
   e.preventDefault(); document.body.classList.remove('drop');
-  const found = [], walk = async (entry, path) => { if (entry.isFile) { const f = await new Promise((ok, no) => entry.file(ok, no)); Object.defineProperty(f, 'webkitRelativePath', { value: path + f.name }); found.push(f); } else { const reader = entry.createReader(); for (;;) { const part = await new Promise((ok, no) => reader.readEntries(ok, no)); if (!part.length) break; for (const x of part) await walk(x, `${path}${entry.name}/`); } } };
+  const found = [];
+  const walk = async (entry, path) => {
+    if (entry.isFile) { const f = await new Promise((ok, no) => entry.file(ok, no)); Object.defineProperty(f, 'webkitRelativePath', { value: path + f.name }); found.push(f); return; }
+    const reader = entry.createReader();
+    for (;;) { const part = await new Promise((ok, no) => reader.readEntries(ok, no)); if (!part.length) break; for (const x of part) await walk(x, `${path}${entry.name}/`); }
+  };
   for (const entry of [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)) await walk(entry, '');
-  openFiles(found);
+  if (found.length) openFiles(found);
 });
 
-let version = '';
-document.documentElement.dataset.theme = localStorage.getItem('isocratic-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 // Inside the desktop app: open projects handed over by the system, and ask before losing work.
 async function joinDesktop() {
-  const take = async () => { for (const [place, text] of await native.core.invoke('waiting_projects')) if (await settled()) { openProject(JSON.parse(text), place.name); S.place = place; } };
+  const take = async () => { for (const [place, text] of await native.core.invoke('waiting_projects')) if (await settled()) openProject(JSON.parse(text), place.name, place); };
   const win = native.window.getCurrentWindow();
   await win.onCloseRequested(async (e) => { if (!(await settled())) e.preventDefault(); });
   await native.event.listen('projects-waiting', take);
-  await native.event.listen('menu', ({ payload }) => { if (payload === 'open') chooseFiles(); else if (S.runs.length && !$('.veil')) ({ save: saveProject, 'save-as': () => saveProject(true), report })[payload](); });
+  await native.event.listen('menu', ({ payload }) => { if ($('.veil')) return; if (payload === 'open') chooseFiles(); else if (S.runs.length) ({ save: () => saveProject(), 'save-as': () => saveProject(true), report: () => report() })[payload]?.(); });
   await take();
 }
 
-start().then(() => { version = call('version').version; render(); if (location.hash === '#demo') openDemo(); if (native) return joinDesktop(); }).catch((e) => app.replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));
+document.documentElement.dataset.theme = localStorage.getItem('isocratic-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+start().then(() => { S.version = call('version').version; render(); if (location.hash === '#demo') openDemo(); return native && joinDesktop(); }).catch((e) => $('#app').replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));

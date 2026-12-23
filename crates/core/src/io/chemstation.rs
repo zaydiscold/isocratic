@@ -1,7 +1,11 @@
-//! Agilent ChemStation `.ch` detector traces, format 130.
+//! Agilent `.ch` detector traces from ChemStation, OpenLab and MassHunter GC: one detector signal
+//! per file. The number at the start of the file says how it is laid out.
 //!
-//! Points are stored as 16-bit differences in short segments. A difference of
-//! -32768 marks an absolute 32-bit value that follows it.
+//! | Number | Made by | Points |
+//! |---|---|---|
+//! | 30, 130 | LC | 16-bit differences in short segments |
+//! | 81, 181 | GC | differences of differences |
+//! | 179 | GC and OpenLab | plain 64-bit numbers |
 use super::ReadError;
 use crate::model::Signal;
 use serde::Serialize;
@@ -23,38 +27,105 @@ fn bytes<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], ReadError> {
         .ok_or_else(|| ReadError::Damaged(format!("file ends before byte {at}")))
 }
 
-/// A length byte followed by that many UTF-16LE characters.
-fn text(b: &[u8], at: usize) -> Result<String, ReadError> {
+/// The layout number, when this is an Agilent trace we can read.
+pub fn version(b: &[u8]) -> Option<u32> {
+    let len = *b.first()? as usize;
+    let v = std::str::from_utf8(b.get(1..1 + len)?).ok()?.parse().ok()?;
+    [30, 81, 130, 179, 181].contains(&v).then_some(v)
+}
+
+/// Where the header keeps each thing. Newer files store text as UTF-16.
+struct Header {
+    wide: bool,
+    sample: usize,
+    operator: usize,
+    acquired: usize,
+    method: usize,
+    software: usize,
+    units: usize,
+    name: usize,
+    shift: usize,
+    scale: usize,
+}
+const OLD: Header = Header { wide: false, sample: 0x18, operator: 0x94, acquired: 0xB2, method: 0xE4, software: 0x142, units: 0x244, name: 0x254, shift: 0x27C, scale: 0x284 };
+const NEW: Header = Header { wide: true, sample: 0x35A, operator: 0x758, acquired: 0x957, method: 0xA0E, software: 0xC11, units: 0x104C, name: 0x1075, shift: 0x1274, scale: 0x127C };
+
+/// A length byte followed by that many characters.
+fn text(b: &[u8], at: usize, wide: bool) -> Result<String, ReadError> {
     let len = bytes::<1>(b, at)?[0] as usize;
     let raw = b
-        .get(at + 1..at + 1 + len * 2)
+        .get(at + 1..at + 1 + len * (1 + wide as usize))
         .ok_or_else(|| ReadError::Damaged(format!("text at byte {at} runs past the end")))?;
-    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    Ok(String::from_utf16_lossy(&units).trim().to_string())
+    let s = if wide {
+        String::from_utf16_lossy(&raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<u16>>())
+    } else {
+        raw.iter().map(|c| *c as char).collect()
+    };
+    Ok(s.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
 }
 
 pub fn read_ch(b: &[u8]) -> Result<ChFile, ReadError> {
-    if b.get(..4) != Some(&b"\x03130"[..]) {
-        return Err(ReadError::NotThisFormat("expected ChemStation format 130".into()));
-    }
+    let kind = version(b).ok_or_else(|| ReadError::NotThisFormat("expected an Agilent .ch trace, version 30, 81, 130, 179 or 181".into()))?;
+    let h = if kind < 100 { OLD } else { NEW };
     let block = i32::from_be_bytes(bytes(b, 0x108)?);
     let start = usize::try_from(block - 1)
         .ok()
         .and_then(|n| n.checked_mul(512))
         .ok_or_else(|| ReadError::Damaged(format!("impossible data block {block}")))?;
-    let t0 = i32::from_be_bytes(bytes(b, 0x11A)?) as f64 / 60_000.0;
-    let t1 = i32::from_be_bytes(bytes(b, 0x11E)?) as f64 / 60_000.0;
-    let scale = f64::from_be_bytes(bytes(b, 0x127C)?);
+    // The header counts the blocks of 512 bytes in the whole file, give or take one. MassHunter
+    // counts points in the same place.
+    let blocks = u32::from_be_bytes(bytes(b, 0x116)?) as usize;
+    let short = b.len() < blocks.saturating_sub(3).saturating_mul(512);
+    let raw = match kind {
+        30 | 130 => segments(b, start)?,
+        // MassHunter writes a block number here that does not match, while the points never move.
+        179 => b.get(0x1800..).unwrap_or(&[]).chunks_exact(8).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect(),
+        _ => double_differences(b, start)?,
+    };
+    // The run time comes from the header, so missing points would stretch every peak.
+    if short && raw.len() != blocks {
+        return Err(ReadError::Damaged("the end of the file is missing".into()));
+    }
+    let time = |at: usize| -> Result<f64, ReadError> {
+        let v: [u8; 4] = bytes(b, at)?;
+        Ok(if [30, 130].contains(&kind) { i32::from_be_bytes(v) as f64 } else { f32::from_be_bytes(v) as f64 } / 60_000.0)
+    };
+    let (t0, t1) = (time(0x11A)?, time(0x11E)?);
+    let (shift, scale) = (f64::from_be_bytes(bytes(b, h.shift)?), f64::from_be_bytes(bytes(b, h.scale)?));
     if !scale.is_finite() || scale == 0.0 {
         return Err(ReadError::Damaged(format!("unusable scale factor {scale}")));
     }
+    let shift = if shift.is_finite() { shift } else { 0.0 };
+    let values: Vec<f64> = raw.iter().map(|v| v * scale + shift).collect();
+    if values.len() < 2 || !(t1 > t0) || values.iter().any(|v| !v.is_finite()) {
+        return Err(ReadError::Damaged("no usable trace".into()));
+    }
+    let word = |at| text(b, at, h.wide);
+    let name = Some(word(h.name)?).filter(|n| !n.is_empty()).unwrap_or_else(|| "Detector".into());
+    let step_min = (t1 - t0) / (values.len() - 1) as f64;
+    Ok(ChFile {
+        sample: word(h.sample)?,
+        operator: word(h.operator)?,
+        acquired: word(h.acquired)?,
+        method: word(h.method)?,
+        software: word(h.software)?,
+        signal: Signal { name, units: word(h.units)?, start_min: t0, step_min, values, ..Signal::default() },
+    })
+}
 
+/// Differences in segments of up to 4095 points. A difference of -32768 marks an absolute 32-bit
+/// value that follows it. A zero closes the list.
+fn segments(b: &[u8], start: usize) -> Result<Vec<f64>, ReadError> {
     let mut values = Vec::new();
     let mut level: i64 = 0;
     let mut at = start;
-    while at + 2 <= b.len() {
-        let head = u16::from_be_bytes(bytes(b, at)?);
-        if head >> 12 == 0 {
+    loop {
+        let head = u16::from_be_bytes(bytes(b, at).map_err(|_| ReadError::Damaged("the end of the file is missing".into()))?);
+        if head == 0 {
+            // A copy that failed part way can leave the rest of the file filled with zeros.
+            if b.len() - at > 512 && b[at..].iter().all(|c| *c == 0) {
+                return Err(ReadError::Damaged("the end of the file is blank".into()));
+            }
             break;
         }
         if head >> 12 != 1 {
@@ -70,19 +141,30 @@ pub fn read_ch(b: &[u8]) -> Result<ChFile, ReadError> {
             } else {
                 level += step as i64;
             }
-            values.push(level as f64 * scale);
+            values.push(level as f64);
         }
     }
-    if values.len() < 2 || t1 <= t0 {
-        return Err(ReadError::Damaged("no usable trace".into()));
+    Ok(values)
+}
+
+/// Changes of the slope. A change of 32767 marks an absolute 48-bit value that follows it, and the
+/// slope starts again from zero.
+fn double_differences(b: &[u8], start: usize) -> Result<Vec<f64>, ReadError> {
+    let mut values = Vec::new();
+    let (mut level, mut slope) = (0i64, 0i64);
+    let mut at = start;
+    while at + 2 <= b.len() {
+        let step = i16::from_be_bytes(bytes(b, at)?);
+        at += 2;
+        if step == i16::MAX {
+            level = (i16::from_be_bytes(bytes(b, at)?) as i64) << 32 | u32::from_be_bytes(bytes(b, at + 2)?) as i64;
+            slope = 0;
+            at += 6;
+        } else {
+            slope += step as i64;
+            level += slope;
+        }
+        values.push(level as f64);
     }
-    let step_min = (t1 - t0) / (values.len() - 1) as f64;
-    Ok(ChFile {
-        sample: text(b, 0x35A)?,
-        operator: text(b, 0x758)?,
-        acquired: text(b, 0x957)?,
-        method: text(b, 0xA0E)?,
-        software: text(b, 0xC11)?,
-        signal: Signal { name: text(b, 0x1075)?, units: text(b, 0x104C)?, start_min: t0, step_min, values },
-    })
+    Ok(values)
 }

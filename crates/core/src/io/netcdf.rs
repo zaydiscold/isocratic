@@ -7,8 +7,6 @@ use std::collections::HashMap;
 pub struct Andi {
     pub text: HashMap<String, String>,
     pub signal: Signal,
-    /// Peaks the exporting software had already found.
-    pub vendor: Vec<VendorPeak>,
 }
 
 struct Cursor<'a> {
@@ -138,23 +136,34 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         }
     }
     let (values, attrs) = vars.remove("ordinate_values").ok_or_else(|| ReadError::NotThisFormat("no chromatogram inside".into()))?;
-    if attrs.get("uniform_sampling_flag").is_some_and(|f| f.to_uppercase().starts_with('N')) {
-        return Err(ReadError::NotThisFormat("the points are not evenly spaced in time, which is not supported yet".into()));
-    }
     // The standard says seconds. Some exporters write minutes and say so, for the file or for one value.
     let per = |n: &str| {
         let unit = vars.get(n).and_then(|v| v.1.get("units")).or_else(|| text.get("retention_unit"));
         if unit.is_some_and(|u| u.to_lowercase().starts_with("min")) { 1.0 } else { 60.0 }
     };
     let one = |n: &str| vars.get(n).and_then(|v| v.0.first()).copied().filter(|v| v.is_finite());
-    let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::Damaged("no sampling interval".into()))?;
+    let scale = attrs.get("scale_factor").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let offset = attrs.get("add_offset").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let values: Vec<f64> = values.iter().map(|v| v * scale + offset).collect();
+    // Chromeleon marks every export as unevenly sampled and lists the times, even when they are
+    // even. Others list uneven times and forget the mark, so listed times always win.
+    let uneven = attrs.get("uniform_sampling_flag").is_some_and(|f| f.to_uppercase().starts_with('N'));
+    let listed = vars.get("raw_data_retention").map(|v| &v.0).filter(|t| t.len() == values.len() && t.windows(2).all(|w| w[1] >= w[0]) && t.first() < t.last());
+    let (start_min, step_min, values, gaps) = if let Some(t) = listed {
+        let s = super::trace(t, &values.iter().map(|v| Some(*v)).collect::<Vec<_>>(), per("raw_data_retention"))?;
+        (s.start_min, s.step_min, s.values, s.gaps)
+    } else if uneven {
+        return Err(ReadError::Damaged("the points are marked as unevenly spaced, but their times are missing".into()));
+    } else {
+        let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::Damaged("no sampling interval".into()))?;
+        (one("actual_delay_time").unwrap_or(0.0) / per("actual_delay_time"), step / per("actual_sampling_interval"), values, vec![])
+    };
     if values.len() < 2 || values.iter().any(|v| !v.is_finite()) {
         return Err(ReadError::Damaged("the trace is empty or holds values that are not numbers".into()));
     }
-    let scale = attrs.get("scale_factor").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-    let offset = attrs.get("add_offset").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let pick = |n: &str| text.get(n).filter(|s| !s.is_empty()).cloned();
-    let at = |n: &str, i: usize| vars.get(n).and_then(|v| v.0.get(i)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+    let some = |n: &str, i: usize| vars.get(n).and_then(|v| v.0.get(i)).copied().filter(|v| v.is_finite());
+    let at = |n: &str, i: usize| some(n, i).unwrap_or(0.0);
     let vendor = (0..vars.get("peak_retention_time").map_or(0, |v| v.0.len()))
         .map(|i| VendorPeak {
             number: i as u32 + 1,
@@ -164,6 +173,8 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
             area: at("peak_area", i),
             height: at("peak_height", i),
             area_percent: at("peak_area_percent", i),
+            baseline: some("baseline_start_time", i).zip(some("baseline_stop_time", i)).zip(some("baseline_start_value", i).zip(some("baseline_stop_value", i))).filter(|((a, b), _)| b > a)
+                .map(|((a, b), (u, v))| [[a / per("baseline_start_time"), u], [b / per("baseline_stop_time"), v]]),
         })
         .filter(|p| p.retention_min > 0.0)
         .collect();
@@ -171,11 +182,8 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         signal: Signal {
             name: pick("detector_name").or_else(|| pick("detection_method_name")).unwrap_or_else(|| "Detector".into()),
             units: attrs.get("units").cloned().or_else(|| pick("detector_unit")).unwrap_or_else(|| "units".into()),
-            start_min: one("actual_delay_time").unwrap_or(0.0) / per("actual_delay_time"),
-            step_min: step / per("actual_sampling_interval"),
-            values: values.iter().map(|v| v * scale + offset).collect(),
+            start_min, step_min, values, gaps, vendor,
         },
-        vendor,
         text,
     })
 }

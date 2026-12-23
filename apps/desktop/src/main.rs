@@ -1,6 +1,7 @@
 //! The desktop shell: the same page as the browser version, with native save dialogs, printing
 //! and files opened from Finder or Explorer.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, path::PathBuf, sync::Mutex};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -30,6 +31,16 @@ impl Files {
         places.push(path);
         Ok(Place { id: places.len() - 1, name })
     }
+
+    /// Writes beside the file first, so a full disk cannot destroy the previous version.
+    fn write(&self, id: usize, body: &[u8]) -> Result<(), String> {
+        let path = self.places.lock().map_err(|e| e.to_string())?.get(id).cloned().ok_or("no place to save was chosen")?;
+        let part = path.with_file_name(format!("{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
+        fs::write(&part, body).and_then(|_| fs::rename(&part, &path)).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            format!("{}: {e}", path.display())
+        })
+    }
 }
 
 /// Asks where to save. Nothing comes back when the person cancels.
@@ -41,13 +52,13 @@ async fn choose_place(app: AppHandle, files: State<'_, Files>, name: String) -> 
 
 #[tauri::command]
 fn save_text(files: State<Files>, id: usize, body: String) -> Result<(), String> {
-    let path = files.places.lock().map_err(|e| e.to_string())?.get(id).cloned().ok_or("no place to save was chosen")?;
-    // Write beside the file first, so a full disk cannot destroy the previous version.
-    let part = path.with_file_name(format!("{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
-    fs::write(&part, body).and_then(|_| fs::rename(&part, &path)).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("{}: {e}", path.display())
-    })
+    files.write(id, body.as_bytes())
+}
+
+/// Pictures come over as base64, because messages from the page are text.
+#[tauri::command]
+fn save_bytes(files: State<Files>, id: usize, data: String) -> Result<(), String> {
+    files.write(id, &STANDARD.decode(data).map_err(|e| e.to_string())?)
 }
 
 #[tauri::command]
@@ -118,7 +129,7 @@ fn main() {
             let _ = app.emit("menu", event.id().as_ref());
         })
         .manage(Files { waiting: Mutex::new(first), ..Files::default() })
-        .invoke_handler(tauri::generate_handler![choose_place, save_text, print_page, waiting_projects])
+        .invoke_handler(tauri::generate_handler![choose_place, save_text, save_bytes, print_page, waiting_projects])
         .build(tauri::generate_context!())
         .expect("Isocratic could not start")
         .run(|_app, _event| {

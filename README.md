@@ -11,7 +11,7 @@
     <a href="docs/accuracy.md"><strong>How accurate is it?</strong></a>
   </p>
 
-  <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, the caffeine peak filled in on the chart, its calibration curve and amount on the right." width="100%" />
+  <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
   <sub>The built-in demo: caffeine and friends in coffee, tea and cocoa.</sub>
 </div>
 
@@ -19,9 +19,11 @@
 
 A chromatograph draws a line. Turning that line into "41 mg of caffeine per litre" usually takes software that is sold with the instrument, licensed per seat, and gone when you leave the lab. Isocratic does that part for free, shows its working, and never sends your files anywhere.
 
-- **Reads what you already have.** AIA/ANDI `.cdf`, the exchange format Chromeleon, Empower, OpenLab and most others can export. Agilent ChemStation `.D` folders and `.ch` files. CSV and text.
+- **Nothing to set up.** Drop a folder in. Noise, peak width and baseline are measured from each run, and you only touch a setting to overrule it.
+- **Reads what you already have.** Agilent ChemStation `.D` folders and `.ch` files, OpenLab `.dx`, text exports from LabSolutions, Chromeleon and Empower, CSV, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write.
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
-- **Merged peaks, done two ways.** Cut at the valley like everyone else, or fit a curve to each peak so it keeps its own tail. When the curves do not match your data, Isocratic says so and cuts instead.
+- **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
+- **It says when not to trust it.** A bent baseline, a saturated detector, a hidden shoulder, a run that came out late: each gets a sentence in plain words, beside the number it affects.
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change any of them outside the app and Isocratic says so, on screen and in the report, for good.
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
 
@@ -31,25 +33,27 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
     <td width="50%"><img src="docs/images/stacked-dark.png" alt="Fourteen runs stacked, in dark mode" /><br/><sub><strong>A whole sequence at a glance.</strong> One row per run, brighter where more was detected.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/calibration.png" alt="Four calibration curves with error bars per standard" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
+    <td><img src="docs/images/calibration.png" alt="Two calibration curves, with the error of every standard below" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
     <td><img src="docs/images/checks.png" alt="System suitability table with one failed check" /><br/><sub><strong>System suitability.</strong> What failed comes first.</sub></td>
   </tr>
 </table>
 
 ## How accurate is it?
 
-We made 1,000 runs with 16,322 peaks whose true area is known, added noise and drift, and let the engine have a go. It had never seen them.
+We made 1,000 runs with 16,322 peaks whose true area is known, added noise and drift, and let the engine have a go without telling it anything. They were not used to develop it.
 
 | | Typical area error |
 |---|---:|
-| Separate peaks, over 1,000 times the noise | 0.02% |
-| Separate peaks, 100 to 1,000 times the noise | 0.19% |
-| Merged peaks, 100 to 1,000 times the noise, cut at the valley | 1.48% |
-| The same peaks with curves fitted | 0.11% |
-| The same test with a peak shape the fit was not built for | 0.91% |
+| Separate peaks, over 1,000 times the noise | 0.01% or less |
+| Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.09% |
+| Merged peaks, 100 to 1,000 times the noise | 0.14% |
+| The same with a peak shape the engine was not built for | 0.59% |
+| The same if every pair were cut at the valley | 1.15% |
 | Peaks reported that are not there | **0** |
 
-On a real Agilent run that anyone can download, the two largest peaks come out within 0.5% of the instrument's own numbers, and all eight within 7%. The full tables, the weak spots and the script are in [docs/accuracy.md](docs/accuracy.md).
+On a real Agilent run that anyone can download, the two largest peaks come out within 0.03% of the instrument's own numbers. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
+
+Against other free software on 360 runs with known areas, Isocratic without any settings is level with a SciPy script tuned for the job and ahead of pyOpenMS. The full tables, the weak spots and the scripts are in [docs/accuracy.md](docs/accuracy.md).
 
 ## Start
 
@@ -64,19 +68,21 @@ cargo install --git https://github.com/zaydiscold/isocratic isocratic
 
 isocratic demo                              # process the built-in sequence
 isocratic peaks run.cdf                     # find and measure peaks
-isocratic peaks run.cdf --overlap fit       # fit curves to merged peaks
 isocratic compare run.D                     # our areas beside ChemStation's
-isocratic verify project.isocratic          # was it changed outside the app?
+isocratic help project                      # how to describe a whole sequence
+isocratic process project.json              # peaks, calibration, amounts, checks
+isocratic save project.json new.isocratic   # the same as a sealed file for the app
+isocratic verify new.isocratic              # was it changed outside the app?
 ```
 
-Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools: see [docs/agents.md](docs/agents.md).
+Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline: see [docs/agents.md](docs/agents.md).
 
 ## What it does not do
 
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows tampering, but it is not an electronic signature.
-- It does not read Chromeleon, Empower or OpenLab CDS native files. Export AIA/ANDI `.cdf` from those. Agilent `.ch` files are read in format 130, which ChemStation writes for UV signals. Others get a clear refusal, never a guess.
-- It has no mass spectra or library search.
+- It does not read the native files of Chromeleon (`.cmbx`), Empower or LabSolutions (`.lcd`). Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
+- It has no spectra: no diode array peak purity, no mass spectra, no library search.
 
 Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/issues) and attach it if you are free to share it. Real files are the most useful thing you can give this project.
 
@@ -88,7 +94,8 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `crates/cli` | Command line and agent server |
 | `crates/wasm`, `apps/web` | Browser version, no framework, packed into one file |
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
-| `docs/methods.md` | Every formula, with its source |
+| `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
+| `scripts/truth.py`, `scripts/hard.py` | The accuracy tests |
 
 ```sh
 npm install && npx playwright install chromium-headless-shell

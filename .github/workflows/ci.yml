@@ -24,6 +24,8 @@ jobs:
           python3 -m pip install --quiet numpy scipy
           python3 scripts/truth.py 300 --check
           python3 scripts/truth.py 300 --fit --check
+          python3 scripts/truth.py 300 --other --check
+          python3 scripts/hard.py --check
   engine:
     strategy:
       matrix:

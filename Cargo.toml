@@ -20,5 +20,12 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
+# The engine for browsers travels inside the page, so it is packed tighter.
+[profile.web]
+inherits = "release"
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+
 [profile.dev]
 debug = 0

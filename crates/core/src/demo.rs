@@ -94,6 +94,6 @@ impl DemoRun {
             drift = 0.995 * drift + 0.0009 * r.normal();
             *a += 1.8 + slope * i as f64 * step + drift + 0.012 * r.normal();
         }
-        Signal { name: "DAD 273 nm".into(), units: "mAU".into(), start_min: 0.0, step_min: step, values: v }
+        Signal { name: "DAD 273 nm".into(), units: "mAU".into(), start_min: 0.0, step_min: step, values: v, ..Signal::default() }
     }
 }

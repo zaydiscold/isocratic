@@ -1,6 +1,27 @@
-//! The peak tables in a ChemStation `Report.TXT`, used to check our results
-//! against the instrument software.
+//! The peak tables ChemStation leaves beside a run, in `Report.TXT` or `Result.xml`, used to check
+//! our results against the instrument software.
 use crate::model::{VendorPeak, VendorSignal};
+
+pub fn read(b: &[u8]) -> Vec<VendorSignal> {
+    let text = decode(b);
+    if text.contains("<ChemStationResult") { read_xml(&text) } else { read_text(&text) }
+}
+
+/// Whether two names mean the same detector signal. The same trace is "DAD A, Sig=254,8" in its own
+/// file and "DAD1 A, Sig=254,8" in the report.
+pub fn same_signal(a: &str, b: &str) -> bool {
+    let key = |s: &str| {
+        let s: String = s.split(',').next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let kind = s.trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim_end_matches(|c: char| c.is_ascii_digit());
+        if kind.is_empty() && s.len() > 1 && s.is_char_boundary(s.len() - 1) {
+            // No number: the last letter is the channel.
+            let (k, c) = s.split_at(s.len() - 1);
+            return format!("{k}1{c}");
+        }
+        s
+    };
+    key(a) == key(b)
+}
 
 pub fn decode(b: &[u8]) -> String {
     match b {
@@ -8,13 +29,44 @@ pub fn decode(b: &[u8]) -> String {
             let u: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             String::from_utf16_lossy(&u)
         }
-        _ => String::from_utf8_lossy(b).into_owned(),
+        [0xFE, 0xFF, rest @ ..] => {
+            let u: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&u)
+        }
+        // Older instrument computers write one byte per letter, so "µ" and "°" are not UTF-8.
+        _ => std::str::from_utf8(b).map_or_else(|_| b.iter().map(|c| *c as char).collect(), String::from),
     }
 }
 
-pub fn read_report(b: &[u8]) -> Vec<VendorSignal> {
+/// The text of the first element with this name.
+fn inside<'a>(x: &'a str, tag: &str) -> Option<&'a str> {
+    let from = x.find(&format!("<{tag}>"))? + tag.len() + 2;
+    Some(x[from..from + x[from..].find(&format!("</{tag}>"))?].trim())
+}
+
+fn read_xml(text: &str) -> Vec<VendorSignal> {
+    text.split("<Signal>").skip(1).filter_map(|s| s.split_once("</Signal>")).map(|(s, _)| VendorSignal {
+        description: ["Description", "Title", "Detector"].iter().find_map(|t| inside(s, t).filter(|t| !t.is_empty())).unwrap_or("").to_string(),
+        peaks: s.split("<IntegrationResults>").skip(1).enumerate().filter_map(|(i, p)| {
+            let num = |t: &str| inside(p, t).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+            let baseline = num("TimeStart").zip(num("BaselineStart")).zip(num("TimeEnd").zip(num("BaselineEnd"))).filter(|(a, b)| b.0 > a.0);
+            Some(VendorPeak {
+                number: i as u32 + 1,
+                retention_min: num("RetTime")?,
+                kind: inside(p, "PeakType").unwrap_or("").to_string(),
+                width_min: num("Width").unwrap_or(0.0),
+                area: num("Area")?,
+                height: num("Height").unwrap_or(0.0),
+                area_percent: num("AreaPercent").unwrap_or(0.0),
+                baseline: baseline.map(|(a, b)| [[a.0, a.1], [b.0, b.1]]),
+            })
+        }).collect(),
+    }).collect()
+}
+
+fn read_text(text: &str) -> Vec<VendorSignal> {
     let mut out: Vec<VendorSignal> = Vec::new();
-    for line in decode(b).lines() {
+    for line in text.lines() {
         let line = line.trim();
         if let Some((_, what)) = line.strip_prefix("Signal ").and_then(|r| r.split_once(": ")) {
             // A long table repeats its heading on the next page.
@@ -46,5 +98,18 @@ fn peak(line: &str) -> Option<VendorPeak> {
         area: num(n - 3)?,
         height: num(n - 2)?,
         area_percent: num(n - 1)?,
+        baseline: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_signal_is_known_by_all_its_names() {
+        for (a, b, same) in [("DAD A, Sig=254,8 Ref=off", "DAD1 A, Sig=254,8 Ref=off", true), ("DAD1 A, Sig=254,8", "DAD1 B, Sig=230,8", false), ("FID1A, Front Signal", "FID1 A, Front Signal", true), ("TCD2B, Back", "TCD3 C, Aux", false), ("Detector", "FID1 A, ", false), ("", "", true)] {
+            assert_eq!(same_signal(a, b), same, "{a} and {b}");
+        }
+    }
 }

@@ -1,0 +1,258 @@
+//! Runs with known answers for the cases that peak finders usually get wrong.
+use isocratic_core::{fit::Curve, integrate::*, model::Signal};
+
+/// A run of `minutes` at 5 points a second with noise of `sigma`, plus whatever `f` adds.
+fn run(minutes: f64, sigma: f64, f: impl Fn(f64) -> f64) -> Signal {
+    let mut r = 11u64;
+    let mut wobble = || {
+        // Twelve even numbers add up to something close to a bell curve.
+        (0..12).map(|_| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (r >> 33) as f64 / (1u64 << 31) as f64 }).sum::<f64>() - 6.0
+    };
+    let values = (0..(minutes * 300.0) as usize).map(|i| f(i as f64 / 300.0) + sigma * wobble()).collect();
+    Signal { name: "run".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 300.0, values, ..Signal::default() }
+}
+
+/// Height `h` at time `c`, with a standard deviation of `s` minutes.
+fn bell(t: f64, c: f64, h: f64, s: f64) -> f64 {
+    h * (-0.5 * ((t - c) / s).powi(2)).exp()
+}
+
+fn area(h: f64, s: f64) -> f64 {
+    h * s * 60.0 * (2.0 * std::f64::consts::PI).sqrt()
+}
+
+fn auto(sig: &Signal) -> Found {
+    let set = Settings::default();
+    complete(sig, &set, find(sig, &set), &[], None)
+}
+
+fn near(p: &Peak, want: f64, part: f64) {
+    assert!((p.area / want - 1.0).abs() < part, "area {} at {:.3}, should be {want}: {p:?}", p.area, p.retention_min);
+}
+
+/// The peak at this time, or a panic that lists what there is.
+fn at(f: &Found, t: f64) -> &Peak {
+    f.peaks.iter().find(|p| (p.retention_min - t).abs() < 0.05).unwrap_or_else(|| panic!("nothing at {t}, only {:?}", f.peaks.iter().map(|p| p.retention_min).collect::<Vec<_>>()))
+}
+
+fn says(p: &Peak, what: &str) {
+    assert!(p.warnings.iter().any(|w| w.contains(what)), "no word about \"{what}\": {p:?}");
+}
+
+#[test]
+fn a_crowded_run_keeps_all_its_peaks() {
+    for n in [3, 10, 20, 30] {
+        let sig = run(20.0, 0.05, |t| (0..n).map(|k| bell(t, 1.0 + k as f64 * 18.0 / n as f64, 100.0, 0.05)).sum());
+        let f = auto(&sig);
+        assert_eq!(f.peaks.len(), n);
+        f.peaks.iter().for_each(|p| near(p, area(100.0, 0.05), 0.02));
+    }
+}
+
+#[test]
+fn the_length_of_the_run_and_the_window_do_not_matter() {
+    let peak = |t: f64| bell(t, 3.0, 50.0, 0.05) + bell(t, 4.0, 5.0, 0.05);
+    for minutes in [6.0, 20.0, 60.0] {
+        let f = auto(&run(minutes, 0.05, peak));
+        assert_eq!(f.peaks.len(), 2, "{minutes} minutes");
+        near(at(&f, 4.0), area(5.0, 0.05), 0.04);
+    }
+    let sig = run(60.0, 0.05, peak);
+    let set = Settings { from_min: Some(2.0), to_min: Some(5.0), ..Settings::default() };
+    let p = &find(&sig, &set).peaks;
+    assert_eq!(p.len(), 2);
+    near(&p[0], area(50.0, 0.05), 0.01);
+}
+
+/// Under a constant solvent the plate count is the same for all peaks, so late ones are broad.
+#[test]
+fn late_broad_peaks_are_found_beside_early_narrow_ones() {
+    let times = [1.0, 1.4, 2.1, 3.2, 5.0, 8.0, 12.0, 18.0];
+    let sigma = |t: f64| t / 100.0;
+    let sig = run(22.0, 0.05, |t| times.iter().map(|c| bell(t, *c, 40.0 / c, sigma(*c))).sum());
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), times.len(), "{:?}", f.peaks.iter().map(|p| p.retention_min).collect::<Vec<_>>());
+    assert!(f.widening > 0.01 && f.peak_width_min < 0.04, "{} {}", f.widening, f.peak_width_min);
+    for (p, c) in f.peaks.iter().zip(times) {
+        near(p, area(40.0 / c, sigma(c)), 0.04);
+    }
+}
+
+#[test]
+fn a_solvent_gradient_does_not_count_as_a_peak() {
+    let sig = run(30.0, 0.03, |t| 40.0 / (1.0 + (-(t - 18.0) / 3.0).exp()) + 6.0 * (-0.5 * ((t - 9.0) / 3.0f64).powi(2)).exp() + (1..14).map(|k| bell(t, 2.0 * k as f64, 8.0, 0.06)).sum::<f64>());
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 13);
+    f.peaks.iter().for_each(|p| near(p, area(8.0, 0.06), 0.05));
+}
+
+#[test]
+fn a_small_peak_on_a_long_tail_is_seen() {
+    let big = Curve { area: 25.0, centre: 5.0, sigma: 0.05, tau: 0.2 };
+    let small = Curve { area: 0.25, centre: 5.8, sigma: 0.04, tau: 0.01 };
+    let f = auto(&run(12.0, 0.02, |t| big.at(t) + small.at(t)));
+    let p = at(&f, 5.8);
+    assert!(p.kind == "Fit" || !p.warnings.is_empty(), "{p:?}");
+    near(p, small.area * 60.0, 0.1);
+}
+
+#[test]
+fn a_peak_on_a_hump_does_not_take_the_hump() {
+    let f = auto(&run(6.0, 0.02, |t| bell(t, 3.0, 20.0, 0.6) + bell(t, 3.2, 50.0, 0.04)));
+    near(at(&f, 3.2), area(50.0, 0.04), 0.05);
+}
+
+#[test]
+fn a_dip_does_not_drag_the_baseline_down() {
+    let f = auto(&run(12.0, 0.03, |t| bell(t, 5.0, 30.0, 0.05) - bell(t, 4.8, 20.0, 0.03)));
+    let p = at(&f, 5.0);
+    assert!(p.baseline[0].abs() < 1.0 && p.baseline[1].abs() < 1.0, "{p:?}");
+}
+
+#[test]
+fn a_shoulder_is_brought_out_or_named() {
+    let (a, b) = (Curve { area: 5.0, centre: 5.0, sigma: 0.05, tau: 0.005 }, Curve { area: 1.5, centre: 5.13, sigma: 0.05, tau: 0.005 });
+    let sig = run(12.0, 0.03, |t| a.at(t) + b.at(t));
+    let f = auto(&sig);
+    near(at(&f, 5.13), b.area * 60.0, 0.1);
+    let set = Settings { overlap: Overlap::Drop, ..Settings::default() };
+    let cut = complete(&sig, &set, find(&sig, &set), &[], None);
+    assert_eq!(cut.peaks.len(), 1);
+    says(&cut.peaks[0], "shoulder");
+}
+
+#[test]
+fn what_cannot_be_measured_is_said() {
+    // The detector stops at 60.
+    let f = auto(&run(12.0, 0.03, |t| bell(t, 5.0, 100.0, 0.08).min(60.0)));
+    says(at(&f, 5.0), "Flat top");
+    // The run ends on a peak, and another starts on one.
+    let f = auto(&run(6.0, 0.03, |t| bell(t, 5.96, 50.0, 0.05)));
+    says(at(&f, 5.96), "Cut off");
+    let f = auto(&run(6.0, 0.03, |t| bell(t, 0.0, 50.0, 0.05) + bell(t, 3.0, 50.0, 0.05)));
+    assert_eq!(f.peaks.len(), 1);
+    // A window that cuts through a peak.
+    let sig = run(12.0, 0.03, |t| bell(t, 5.0, 50.0, 0.08));
+    let set = Settings { to_min: Some(5.05), ..Settings::default() };
+    says(&complete(&sig, &set, find(&sig, &set), &[], None).peaks[0], "Cut off");
+}
+
+#[test]
+fn a_large_peak_after_a_drifting_start_is_kept() {
+    let f = auto(&run(20.0, 0.02, |t| 0.6 * t + bell(t, 1.5, 33.0, 0.035)));
+    near(at(&f, 1.5), area(33.0, 0.035), 0.02);
+}
+
+/// Real noise is not independent from point to point. Its slow part must not become peaks.
+#[test]
+fn slow_noise_makes_no_peaks() {
+    for seed in 1..=8u64 {
+        let mut r = seed;
+        let mut v = 0.0;
+        let values = (0..9000).map(|_| {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            v = 0.97 * v + (r >> 33) as f64 / (1u64 << 31) as f64 - 0.5;
+            v
+        }).collect();
+        let f = auto(&Signal { name: "blank".into(), units: "mAU".into(), start_min: 0.0, step_min: 1.0 / 300.0, values, ..Signal::default() });
+        assert!(f.peaks.is_empty(), "seed {seed}: {:?}", f.peaks);
+    }
+}
+
+#[test]
+fn adding_a_constant_or_scaling_changes_nothing_else() {
+    let sig = run(12.0, 0.03, |t| 0.1 * t + bell(t, 3.0, 40.0, 0.05) + bell(t, 3.2, 20.0, 0.05) + bell(t, 8.0, 9.0, 0.07));
+    let plain = auto(&sig);
+    for (plus, times) in [(1000.0, 1.0), (0.0, 1000.0), (-50.0, 0.001)] {
+        let other = auto(&Signal { values: sig.values.iter().map(|v| (v + plus) * times).collect(), ..sig.clone() });
+        assert_eq!(plain.peaks.len(), other.peaks.len());
+        for (a, b) in plain.peaks.iter().zip(&other.peaks) {
+            assert!((b.area / times / a.area - 1.0).abs() < 1e-3, "{a:?} {b:?}");
+        }
+    }
+}
+
+/// A solvent step climbs far more than the peaks on it, and never comes down.
+#[test]
+fn a_steep_rise_is_not_a_peak() {
+    for (rise, wide) in [(40.0, 1.5), (100.0, 0.8), (40.0, 0.4), (-30.0, 0.8)] {
+        let climb = |t: f64| rise / (1.0 + (-(t - 10.0) / wide).exp());
+        let f = auto(&run(20.0, 0.02, |t| climb(t) + bell(t, 4.0, 20.0, 0.1) + bell(t, 16.5, 20.0, 0.1)));
+        assert_eq!(f.peaks.len(), 2, "rise {rise} over {wide}: {:?}", f.peaks.iter().map(|p| (p.retention_min, p.height)).collect::<Vec<_>>());
+        f.peaks.iter().for_each(|p| near(p, area(20.0, 0.1), 0.05));
+    }
+    // On the rise itself.
+    let f = auto(&run(20.0, 0.02, |t| 40.0 / (1.0 + (-(t - 10.0) / 1.5).exp()) + bell(t, 9.0, 20.0, 0.1)));
+    assert_eq!(f.peaks.len(), 1);
+    assert!((f.peaks[0].area / area(20.0, 0.1) - 1.0).abs() < 0.05 || !f.peaks[0].warnings.is_empty(), "{:?}", f.peaks[0]);
+}
+
+/// Gas chromatography: the front climbs from the ground to the top within a few points, while other
+/// peaks in the same run are many times wider. Smoothing meant for those must not round the front off.
+#[test]
+fn a_front_of_a_few_points_keeps_its_foot_and_its_top() {
+    let c = Curve { area: 1.0, centre: 2.5, sigma: 0.0035, tau: 0.012 };
+    let top = (0..4000).map(|i| c.at(2.4 + i as f64 * 1e-4)).fold(0.0, f64::max);
+    let sharp = |t: f64| 47_000.0 * c.at(t) / top;
+    let true_area = (0..400_000).map(|i| sharp(2.4 + i as f64 * 1e-5)).sum::<f64>() * 1e-5 * 60.0;
+    let sig = run(14.0, 0.05, |t| 4.0 + sharp(t) + (0..6).map(|k| bell(t, 5.0 + 1.4 * k as f64, 900.0, 0.05)).sum::<f64>());
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 7);
+    let p = at(&f, 2.5);
+    near(p, true_area, 0.01);
+    assert!(p.baseline[0].abs() < 8.0, "the baseline starts partway up the front: {p:?}");
+    let highest = sig.values.iter().cloned().fold(0.0, f64::max);
+    assert!((p.height / (highest - 4.0) - 1.0).abs() < 0.03, "{} and {highest}", p.height);
+}
+
+/// Two peaks that hardly part share the ground on both sides, however narrow the search was.
+#[test]
+fn no_baseline_climbs_the_side_of_a_peak() {
+    let sig = run(12.0, 0.05, |t| bell(t, 5.0, 3000.0, 0.04) + bell(t, 5.13, 1400.0, 0.02) + bell(t, 5.3, 2000.0, 0.04) + bell(t, 9.0, 500.0, 0.05));
+    for width in [0.02, 0.03, 0.05, 0.08] {
+        let set = Settings { peak_width_min: Some(width), widening: Some(0.0), overlap: Overlap::Drop, ..Settings::default() };
+        let f = complete(&sig, &set, find(&sig, &set), &[], None);
+        for p in f.peaks.iter().filter(|p| p.height > 100.0) {
+            assert!(p.baseline.iter().all(|b| b.abs() < 0.02 * 3000.0), "width {width}: {:.3} {:?}", p.retention_min, p.baseline);
+        }
+    }
+}
+
+#[test]
+fn a_run_with_nothing_in_it_has_no_peaks() {
+    // Steady climbs and falls, a bend, column bleed. The width is given or measured.
+    let shapes: [fn(f64) -> f64; 5] = [|_| 0.0, |t| 0.06 * t, |t| -0.2 * t, |t| 3.0 / (1.0 + (-(t - 9.0)).exp()), |t| 0.8 * (0.3 * (t - 20.0)).exp()];
+    for (k, f) in shapes.into_iter().enumerate() {
+        for width in [None, Some(0.06), Some(0.126), Some(0.4)] {
+            let (sig, set) = (run(20.0, 0.012, f), Settings { peak_width_min: width, ..Settings::default() });
+            let found = complete(&sig, &set, find(&sig, &set), &[], None);
+            assert!(found.peaks.is_empty(), "shape {k}, width {width:?}: {:?}", found.peaks);
+        }
+    }
+}
+
+#[test]
+fn a_peak_cut_off_by_the_end_of_the_run_is_marked_or_left_out_aloud() {
+    // The end comes this many standard deviations after the top.
+    for (after, height) in [(-0.5, 2.0), (0.0, 2.0), (0.3, 2.0), (0.3, 20.0), (0.6, 20.0), (1.0, 2.0), (1.0, 20.0), (2.0, 2.0)] {
+        let f = auto(&run(10.0 + after * 0.05, 0.02, |t| 0.1 * t + bell(t, 4.0, 5.0, 0.05) + bell(t, 10.0, height, 0.05)));
+        match f.peaks.iter().find(|p| p.retention_min > 9.0) {
+            Some(p) => says(p, "Cut off"),
+            None => assert!(f.notes.iter().any(|n| n.contains("cut off and was left out")), "{after} {height}: not a word, {:?}", f.notes),
+        }
+        assert_eq!(f.peaks.iter().filter(|p| p.retention_min < 9.0).count(), 1);
+    }
+}
+
+#[test]
+fn a_hump_as_long_as_the_gradient_is_doubted() {
+    // The solvent climbs for ten minutes and comes back within one. The peak on it is seconds wide.
+    let ramp = |t: f64| { let u = ((t - 6.0) / 11.0).clamp(0.0, 1.0); let q = ((t - 17.5) / 0.8).clamp(0.0, 1.0); 40.0 * u * u * (3.0 - 2.0 * u) * (1.0 - q * q * (3.0 - 2.0 * q)) };
+    let f = auto(&run(20.0, 0.02, |t| ramp(t) + bell(t, 3.0, 20.0, 0.05)));
+    near(at(&f, 3.0), area(20.0, 0.05), 0.02);
+    assert!(at(&f, 3.0).warnings.is_empty());
+    f.peaks.iter().filter(|p| p.retention_min > 5.0).for_each(|p| says(p, "Far wider than the other peaks"));
+    // A broad main peak among specks is a main peak.
+    let f = auto(&run(20.0, 0.02, |t| bell(t, 10.0, 200.0, 0.6) + (1..8).map(|k| bell(t, k as f64 * 0.9, 1.0, 0.02)).sum::<f64>()));
+    assert!(at(&f, 10.0).warnings.is_empty(), "{:?}", at(&f, 10.0));
+}
