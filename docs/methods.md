@@ -6,6 +6,8 @@ What Isocratic computes and where each formula comes from. Times are in minutes,
 
 Everything below is measured from the run itself. A setting is only needed to overrule it.
 
+**Stray readings.** A single reading more than 12 times further from its neighbours than they are from each other is no peak, since even a very sharp peak lifts the readings beside it. The line between its neighbours is used instead, and a note gives its time and value. The trace itself is not changed. More than three of these in a run are taken as the nature of the data and left alone.
+
 1. **Peak width.** The run is searched once with a guess, the widths of the clear peaks are measured, and the search repeats with a width just under the narrow ones until it stops changing. Under a constant solvent peaks widen with time. When time explains most of the difference in width, the run is searched in stretches, each with a window twice as wide as the one before.
 2. **Smoothing.** The trace is smoothed with a quadratic Savitzky-Golay filter [1] as wide as the narrowest peak. The filter also gives the slope at every point.
 3. **Noise and wander.** Noise is estimated from second differences, which drift and peaks hardly affect. Slow wander is measured over the length of a peak. Both use only the calm parts of the trace, and what is calm depends on where the peaks are. So the engine starts strict, sets the tallest peaks aside, measures again, and goes on until nothing new turns up. It stops earlier when what is left are many small bumps, a tiny share of the tall peaks, that cover a quarter of the run: looking closer would only turn the baseline into peaks. A trace in whole numbers is taken to be at least as noisy as its rounding.
@@ -34,6 +36,8 @@ Each peak in a merged group becomes an exponentially modified Gaussian [2], a Ga
 A fit is used only when what it leaves unexplained is below 1.3 times the noise, or below 3% of the smallest peak's height, and when no curve is over three times as wide as another. Otherwise the group is cut, with a warning. When the curves miss the trace by more than 1% of the smallest peak, the peaks say so.
 
 **Hidden peaks.** The logarithm of a single peak, tailing or not, only ever bends downwards. Between two peaks it bends upwards. So a side that bends upwards by more than the noise and the baseline can explain is marked as a shoulder. It gets a peak of its own when an extra curve there halves what is left unexplained and is about as wide as the main peak (at most 1.4 times wider or narrower). A much wider curve describes a slow tail. Then the shoulder is only named in a warning, with its height.
+
+**Riders on a bad tail.** A small peak can be much narrower than the tall one whose tail it sits on. It gets its own curve when the curves then explain the trace down to its noise and a single curve misses it by more than ten times that. A second curve much *wider* than the first is still refused, because that is how a slow tail looks. In 600 made-up runs this raised the riders measured from 283 to 415. 600 lone peaks with tails of three kinds stayed whole.
 
 ## Which peak is which (`identify.rs`)
 

@@ -216,9 +216,24 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
 pub fn find(sig: &Signal, set: &Settings) -> Found {
     let along = sig.along();
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
+    let astray = astray(&sig.values);
+    let mended = (!astray.is_empty()).then(|| {
+        let mut whole = sig.clone();
+        astray.iter().for_each(|&i| whole.values[i] = beside(&sig.values, i));
+        whole
+    });
+    let read = sig;
+    let sig = mended.as_ref().unwrap_or(sig);
     let Some(part) = window(sig, set) else { return Found::default() };
     let w = widths_for(sig, set);
     let mut found = Found { peak_width_min: w.narrowest, widening: w.widening, ..Found::default() };
+    for i in astray {
+        // No noise is measured across it either.
+        found.unquiet.push((sig.time(i.saturating_sub(1)), sig.time(i + 1)));
+        if part.time(0) <= sig.time(i) && sig.time(i) <= part.time(part.values.len() - 1) {
+            found.notes.push(format!("One reading at {:.3} {along} is {}, far from the ones on either side. No peak is that narrow, so the line between its neighbours was used instead", sig.time(i), if read.values[i].abs() < 1e7 { short(read.values[i]) } else { format!("{:.1e}", read.values[i]) }));
+        }
+    }
     for mut layer in layers(&part, set, w) {
         if set.overlap != Overlap::Drop {
             unmerge(sig, set, &mut layer);
@@ -252,6 +267,32 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
         found.peaks.retain(whole);
     }
     found
+}
+
+/// The value halfway between the neighbours of a reading.
+fn beside(y: &[f64], i: usize) -> f64 {
+    y[i - 1] / 2.0 + y[i + 1] / 2.0
+}
+
+/// Single readings that no detector saw: one point far away from two calm ones on either side. A
+/// peak has flanks, and even the sharpest one that can be measured at all lifts its neighbours.
+/// Several of them are the nature of the data and stay.
+fn astray(y: &[f64]) -> Vec<usize> {
+    const MOST: usize = 3;
+    let floor = noise(y).max(least_noise(y));
+    let mut out = vec![];
+    for i in 2..y.len().saturating_sub(2) {
+        let near = [y[i - 2], y[i - 1], y[i + 1], y[i + 2]];
+        let (low, high) = near.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+        let off = (y[i] - high).max(low - y[i]);
+        if off > 12.0 * (high - low).max(floor) && off > 0.0 {
+            out.push(i);
+            if out.len() > MOST {
+                return vec![];
+            }
+        }
+    }
+    out
 }
 
 /// The quick part: hand edits, then everything that depends on neighbours.
@@ -411,7 +452,7 @@ fn unmerge(sig: &Signal, set: &Settings, found: &mut Found) {
 fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64, sway: f64, around: &dyn Fn(f64, f64) -> f64) -> Vec<Peak> {
     let misfit = |group: &mut Vec<Peak>, why: &str| {
         for p in group.iter_mut().filter(|p| p.peak_to_valley.is_some_and(|r| r < 1.0 / DEEP_VALLEY)) {
-            p.warnings.push(format!("{why}, so they were cut at the valley instead"));
+            p.warnings.push(format!("{why}. They were cut at the valley instead"));
         }
     };
     if group.len() + hidden.len() > 10 {
@@ -448,7 +489,7 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
                 group = group.iter().zip(&f.curves).map(|(p, c)| fitted(p, c, sig.area_factor(), &base)).collect();
                 group.iter_mut().for_each(|p| p.warnings.extend(doubt(f, smallest)));
             }
-            None => misfit(&mut group, "Fitted curves did not match these merged peaks"),
+            None => misfit(&mut group, "Fitted curves did not match these merged peaks and their areas may be well off"),
         }
         group
     };
@@ -476,11 +517,13 @@ fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64
         (c.top().0 - g.0).abs() < 0.6 * (l + r) && f.curves.iter().all(|o| o.centre == c.centre || (o.top().0 - c.top().0).abs() > 0.4 * (l + r))
     });
     // Two peaks side by side went through the same column and are about as wide. A second curve that
-    // is much wider describes a slow tail, not a second peak.
+    // is much wider describes a slow tail, not a second peak. A tail never makes a narrower one, so
+    // that may ride on a peak that tails badly, where the curves then explain all there is.
+    let rides = |f: &Fit| f.left_over <= 1.3 * grain && plain.as_ref().is_none_or(|p| p.left_over > 10.0 * grain);
     let alike = |f: &Fit| f.curves.iter().zip(&all).filter(|(_, g)| g.3).all(|(c, g)| {
         let wide = |c: &Curve| { let (l, r) = c.sides(0.5); l + r };
         let own = f.curves.iter().zip(&all).find(|(_, o)| o.2 == g.2 && !o.3).map_or(0.0, |(o, _)| wide(o));
-        wide(c) < 1.4 * own && own < 1.4 * wide(c)
+        wide(c) < 1.4 * own && (own < 1.4 * wide(c) || rides(f))
     });
     let Some(f) = separate(&t, &y, &guess, grain, sway).filter(|f| good(f, smallest.min(least(f))) && least(f) > 5.0 * noise && stays(f) && alike(f) && plain.as_ref().is_none_or(|p| f.left_over < 0.5 * p.left_over)) else {
         return without_them(group);
