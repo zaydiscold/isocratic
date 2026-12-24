@@ -7,7 +7,7 @@ A diode array detector takes a whole spectrum several times a second. Isocratic 
 - **The map.** Time runs to the right, wavelength upwards. The colour says which wavelength, and how dark it is says how much light was taken up. The trace at one wavelength stands above it and the spectrum at one moment beside it. Point at the map and both follow.
 - **Any wavelength.** Drag the line, type a number or use the arrow keys. *Measure at* turns that trace into an ordinary signal in every run that has spectra. It is integrated, calibrated and reported like any other, can be undone, is written into the audit trail, and is saved with the project.
 - **Evenness.** Each peak gets one of four words, with the reason: Even, Uneven, Mixed, or Too small to say.
-- **Figures** as PNG and SVG, and the same answers from `isocratic spectra` and the agent tool `read_spectra`.
+- **Figures** as PNG and SVG, and the same answers from `isocratic spectra` and the agent tool `read_spectra`. On the command line, `--at <min>` prints the spectrum at one time with the background taken away, `--nm <nm>` measures the peaks at that wavelength, `--width <nm>` sets how many nm around it to average (4 if left out), `--blank <file>` takes away a solvent run first, and `--from`, `--to` and `--injection` limit the run. In a project file, `bands: [{ nm, width }]` on a run adds traces out of its spectra as extra signals (up to 20, default width 4 nm).
 
 Keys on the map: arrows move the crosshair (with Shift, further), Enter selects the peak under it, Z zooms to the selected peak, F or Escape shows the whole run.
 

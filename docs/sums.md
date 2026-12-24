@@ -13,6 +13,8 @@ The whole sum is written out beside the result, in the report and in the workboo
 
 One point takes the mean response per amount over all injections, which is a line through zero. It has no R² and no detection limit, because one level proves neither. A sample below 80% or above 120% of the standard is marked. Those borders are ours.
 
+In a project file the preparation is `prep` on a run: `weight`, `purity_percent` (default 100), `volumes` such as `[50, [5, 50]]` for a 50 mL flask and then a 5 to 50 dilution, `unit_weight`, `label_claim`, `label_claims` for different label strengths by compound, and `recovery_percent` (default 100). The app has cells for weight, purity, volume, dilutions, unit weight and label claim, but no cell for `label_claims` or `recovery_percent`; it keeps and uses them when a project file or agent supplies them. The full field list is in [agents.md](agents.md#every-field-of-a-project).
+
 ## Drift and bracketing
 
 Standards that stand together in the running order form a set. Blanks between them do not part them. **Drift** is the mean response of the last set against the first, each measured against the curve through all of them.
@@ -46,9 +48,11 @@ Name the main compound under Method. Each other peak becomes a percentage of all
 - A peak that also stands in a blank with at least half its area does not count, and the table says which blank. A smaller blank peak gives a note.
 - Where a peak at the threshold would stand less than 10 times above the noise, the table says that small impurities may be missing.
 
+In a project file, `method.related` holds `main` (the main compound), `against` (`total`, `main` or `reference`), `reference` (`{ sample, percent }` for a diluted solution), `threshold_percent`, `limit_percent` (each impurity), `limit_total_percent`, `ignore_before_min` and `round_first`. A compound in `method.compounds` may carry its own `relative_response` (default 1) and its own `limit_percent`, which overrides the shared limit for that compound. The app's cards on the Method and Results pages set the same fields.
+
 ## Content uniformity
 
-For 10 or 30 single units, each with a volume and a label claim and without a weight of its own. AV = |M − mean| + k·s, with k = 2.4 for 10 units and 2.0 for 30. M is the mean, held between 98.5 and 101.5 (or the target, when that is higher). The limit is 15. After 30 units, none may lie outside 75 to 125% of M [4].
+For 10 or 30 single units, each with a volume and a label claim and without a weight of its own. AV = |M − mean| + k·s, with k = 2.4 for 10 units and 2.0 for 30. M is the mean, held between 98.5 and 101.5 (or the target, when that is higher). The limit is 15. After 30 units, none may lie outside 75 to 125% of M [4]. In a project file this is `method.uniformity`: `{ compound }` names the compound to judge, and optional `target_percent` (default 100, shown as **Aimed at (% of label)** in the app) sets the labelled strength it is compared with.
 
 ## How it was tested
 

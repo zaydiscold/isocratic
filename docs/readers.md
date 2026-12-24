@@ -58,6 +58,8 @@ The numbers on the right come from the instrument's own software or from a separ
 | `.lcd` from an older LabSolutions and `.lcd` from a Greek computer, 424 and 7,502 spectra | The highest value of each spectrum, which LabSolutions stores in the same file | none |
 | Excel, seven sheets of a published workbook | The same cells read with openpyxl | none in the signal, 0.0017 min in the times, from moving points to even steps |
 
+**Not checked yet.** The Empower text reader has not been checked against a real export yet.
+
 On its own baselines, UNICORN's largest peak in that result comes out the same to 0.01%. With ours it is 3.360 instead of 3.392 mAU × ml, because we start the baseline a little higher.
 
 The `.cmbx` with 97 injections has one that never ran and one damaged pressure trace. All other signals open. The damaged one is left out and named.
