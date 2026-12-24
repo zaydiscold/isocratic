@@ -16,6 +16,8 @@ pub enum Takes {
     /// A whole number from 0, or a name.
     PlaceOrName,
     Text,
+    /// Text when one is given, otherwise a plain flag.
+    MaybeText,
     /// May be given again for more.
     Texts,
     Words(&'static [&'static str]),
@@ -93,7 +95,7 @@ pub const COMMANDS: &[Command] = &[
         options: &[opt("reference", Takes::Texts, "<text>", "Runs that show what is usual: text in their name"), FROM, TO, SIGNAL, TIME_UNIT, opt("no-stretch", Takes::Nothing, "", "Only move runs, never stretch them evenly"), opt("table", Takes::Nothing, "", "Every peak in every run as CSV"), opt("demo", Takes::Nothing, "", "Use the built-in thirty made-up injections")],
         more: "Lines the runs up in time, in the order of their names. --reference can be given again for more.\nWithout it all samples and checks are the reference. Nothing is judged by fewer than five. Use\n--from to skip the solvent front. In the table an empty cell means not found, not zero.", examples: &["isocratic together data/ --from 1.5", "isocratic together --demo"] },
     Command { name: "diff", usage: "<reference> <run>", about: "One run against another, peak by peak: new, gone, more, less", part: RUNS, words: (0, 2), needs: "two runs",
-        options: &[opt("over", Takes::Number, "<percent>", "Smallest change to remark on, 5 if left out"), FROM, TO, SIGNAL, opt("injections", Takes::Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), TIME_UNIT, opt("no-line-up", Takes::Nothing, "", "Compare at the times as recorded"), opt("keep-size", Takes::Nothing, "", "Do not take out a larger or smaller injection"), CSV, opt("demo", Takes::Text, "<name>", "A made-up pair, such as \"Peptide, heat stress\"")],
+        options: &[opt("over", Takes::Number, "<percent>", "Smallest change to remark on, 5 if left out"), FROM, TO, SIGNAL, opt("injections", Takes::Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), TIME_UNIT, opt("no-line-up", Takes::Nothing, "", "Compare at the times as recorded"), opt("keep-size", Takes::Nothing, "", "Do not take out a larger or smaller injection"), CSV, opt("demo", Takes::MaybeText, "<name>", "A made-up pair, such as \"Peptide, heat stress\"")],
         more: "The second run is moved, and stretched evenly, until its peaks lie on those of the first.\nA peak that noise or a larger neighbour could hide is called \"not sure\", never \"gone\".\nWithout files it shows a made-up peptide.", examples: &["isocratic diff fresh.cdf stressed.cdf", "isocratic diff week.cmbx --injections 3,8 --from 1.5", "isocratic diff --demo \"Seized methamphetamine, two bags\""] },
     Command { name: "process", usage: "<project>", about: "A whole sequence: peaks, calibration, amounts, checks", part: RUNS, words: (1, 1), needs: "a project", options: &[RUN],
         more: "The exit code is 3 when it ran and some checks failed. How to write a project:\nisocratic help project", examples: &["isocratic help project > project.json", "isocratic process project.json", "isocratic process project.json --run 5"] },
@@ -142,7 +144,7 @@ pub struct Asked {
 
 pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
     let (mut words, mut flags, mut json) = (vec![], Map::new(), false);
-    let mut args = args.iter();
+    let mut args = args.iter().peekable();
     let mut plain = false;
     while let Some(a) = args.next() {
         // One dash alone is standard input.
@@ -181,6 +183,19 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
             flags.insert(name.replace('-', "_"), json!(true));
             continue;
         }
+        if o.takes == Takes::MaybeText {
+            if given.is_none() {
+                if let Some(next) = args.peek() {
+                    if !next.is_empty() && !next.starts_with("--") && next.as_str() != "-" {
+                        given = Some(args.next().cloned().unwrap_or_default());
+                    }
+                }
+            }
+            if given.as_deref().is_none_or(str::is_empty) {
+                flags.insert(name.replace('-', "_"), json!(true));
+                continue;
+            }
+        }
         if given.is_none() { given = args.next().cloned() }
         let value = given.filter(|v| !v.is_empty() && !v.starts_with("--")).ok_or(format!("{key} needs a value: {key} {}", o.value))?;
         let number = value.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -194,6 +209,7 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
             // Below zero goes on to the engine, which says what signals there are.
             (Takes::PlaceOrName, Some(n)) => whole.map_or(json!(n), |w| json!(w as i64)),
             (Takes::Words(list), _) if !list.contains(&value.as_str()) => return Err(format!("{key} is {}, not \"{}\"", spoken(list), tidy(&value))),
+            (Takes::MaybeText, _) => json!(value),
             (Takes::Texts, _) => {
                 let mut all = flags.remove(&name.replace('-', "_")).unwrap_or(json!([]));
                 all.as_array_mut().into_iter().for_each(|l| l.push(json!(value)));

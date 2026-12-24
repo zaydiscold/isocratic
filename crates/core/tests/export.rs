@@ -131,6 +131,89 @@ fn the_workbook_holds_formulas_and_their_results() {
     assert_eq!(made, files(&mut e, "xlsx", &p), "the same project gives the same bytes");
 }
 
+fn related_sequence(e: &mut Engine, against: &str) -> (Value, Value) {
+    let mut runs: Vec<Value> = [(10.0, 100.0), (20.0, 200.0), (30.0, 300.0)].iter().map(|(x, a)| {
+        let id = open(e, &format!("s{x}.csv"), text(&[(3.0, *a)]).as_bytes())["id"].clone();
+        json!({ "id": id, "role": "standard", "amount": x })
+    }).collect();
+    if against == "reference" {
+        let id = open(e, "ref.csv", text(&[(3.0, 100.0)]).as_bytes())["id"].clone();
+        runs.push(json!({ "id": id, "sample": "ref" }));
+    }
+    let id = open(e, "sample.csv", text(&[(3.0, 100.0), (5.0, 20.0)]).as_bytes())["id"].clone();
+    runs.push(json!({ "id": id, "sample": "sample" }));
+    let mut related = json!({ "main": "A", "against": against, "limit_percent": 1.0, "limit_total_percent": 2.0, "threshold_percent": 0.1 });
+    if against == "reference" {
+        related["reference"] = json!({ "sample": "ref", "percent": 0.1 });
+    }
+    let p = json!({
+        "method": { "compounds": [{ "name": "A", "retention_min": 3.0, "window_min": 0.2 }], "calibration": { "weight": "none", "unit": "mg/L" }, "related": related },
+        "runs": runs
+    });
+    let out = e.call("process", p.clone(), &[]).unwrap();
+    (p, out)
+}
+
+fn sheet_cell(sheet: &str, r: &str) -> String {
+    let start = sheet.find(&format!("<c r=\"{r}\"")).unwrap_or_else(|| panic!("cell {r} in {sheet}"));
+    let rest = &sheet[start..];
+    rest[..rest.find("</c>").unwrap()].to_string()
+}
+
+fn formula_and_value(cell: &str) -> (Option<String>, f64) {
+    let f = cell.find("<f>").and_then(|a| cell[a + 3..].split_once("</f>")).map(|(f, _)| f.to_string());
+    let v = cell.find("<v>").and_then(|a| cell[a + 3..].split_once("</v>")).map(|(v, _)| v.parse::<f64>().unwrap()).unwrap_or_else(|| panic!("no cached value in {cell}"));
+    (f, v)
+}
+
+fn cell_value(sheet: &str, r: &str) -> f64 { formula_and_value(&sheet_cell(sheet, r)).1 }
+
+fn eval_formula(sheet: &str, f: &str) -> f64 {
+    f.split('+').map(|term| {
+        let parts: Vec<&str> = term.split('/').collect();
+        let vals: Vec<f64> = parts.iter().map(|c| cell_value(sheet, c)).collect();
+        vals.iter().product::<f64>() / vals[1..].iter().product::<f64>()
+    }).sum()
+}
+
+#[test]
+fn related_substances_denominator_follows_its_area_cells() {
+    let mut e = Engine::default();
+    for against in ["main", "total", "reference"] {
+        let (p, out) = related_sequence(&mut e, against);
+        let rel = out["runs"].as_array().unwrap().iter().find(|r| r["related"].is_object()).unwrap_or_else(|| panic!("no related result for {against}: {out}"))["related"].clone();
+        let entries = parts(&files(&mut e, "xlsx", &p)[0].1);
+        let sheet = entries.iter().find(|p| p.1.contains("Compared with")).unwrap_or_else(|| panic!("no related sheet for {against}")).1.clone();
+        let (formula, cached) = formula_and_value(&sheet_cell(&sheet, "B2"));
+        let want = rel["compared_with"].as_f64().unwrap();
+        assert!((cached - want).abs() <= 1e-9 * want.abs().max(1.0), "{against}: cached {cached} vs engine {want}");
+        match against {
+            "main" => {
+                assert_eq!(formula.as_deref(), Some("D4"), "{against}");
+                assert!((eval_formula(&sheet, formula.as_deref().unwrap()) - want).abs() < 1e-9 * want.abs(), "{against}");
+                // Editing the main peak area moves the denominator with it: the main peak stays 100%.
+                let (f4, _) = formula_and_value(&sheet_cell(&sheet, "F4"));
+                let (f5, _) = formula_and_value(&sheet_cell(&sheet, "F5"));
+                assert_eq!(f4.as_deref(), Some("$D$2*D4/E4/$B$2"));
+                assert_eq!(f5.as_deref(), Some("$D$2*D5/E5/$B$2"));
+                let (b_top, d4) = (cell_value(&sheet, "D4"), cell_value(&sheet, "D4"));
+                let top = rel["stands_for_percent"].as_f64().unwrap();
+                let main = top * (2.0 * d4) / 1.0 / (2.0 * b_top);
+                let imp = top * cell_value(&sheet, "D5") / 1.0 / (2.0 * b_top);
+                assert!((main - 100.0).abs() < 1e-6 && (imp - 0.5 * rel["peaks"][1]["percent"].as_f64().unwrap()).abs() < 1e-6, "{main} {imp}");
+            }
+            "total" => {
+                assert_eq!(formula.as_deref(), Some("D4/E4+D5/E5"), "{against}");
+                assert!((eval_formula(&sheet, formula.as_deref().unwrap()) - want).abs() < 1e-9 * want.abs(), "{against}");
+            }
+            "reference" => {
+                assert!(formula.is_none(), "a reference solution keeps its number: {formula:?}");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
 #[test]
 fn the_plain_table_has_one_row_per_run_and_compound() {
     let mut e = Engine::default();

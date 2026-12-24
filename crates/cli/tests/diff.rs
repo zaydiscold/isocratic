@@ -42,6 +42,10 @@ fn two_runs_from_files_say_what_is_new_and_what_is_gone() {
     assert!(run(&[fa, "/nowhere.csv"]).0 == 1 && run(&[fa, fb, "--over", "much"]).0 == 2);
     assert!(run(&["--demo", "Peptide, heat stress"]).1.contains("Fragment 1-13"));
     assert!(run(&["--demo", "None such"]).1.contains("Antibody, freeze and thaw"));
+    // With no name, --demo still shows the default made-up example.
+    let (code, out) = run(&["--demo"]);
+    assert!(code == 0 && out.replace('\n', " ").contains("Reference") && out.contains("Run "), "{code}: {out}");
+    assert!(run(&["--demo", "--json"]).1.contains("\"peaks\""));
 
     let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut i = c.stdin.take().unwrap();

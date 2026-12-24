@@ -243,8 +243,16 @@ pub fn sequence(v: &Value, unit: &str, name: &str) -> String {
         if std::mem::take(&mut first) { out += "\nNot tested\n" }
         wrap("  - ", &text(t), &mut out);
     }
-    if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["compound"].is_string()) {
-        let _ = writeln!(out, "\nTo see why:    isocratic explain {name} --run {} --compound {}\nTo see it:     isocratic look {name} --run {} --compound {}", f["run"], crate::quoted(&text(&f["compound"])), f["run"], crate::quoted(&text(&f["compound"])));
+    let target = failed.iter().filter(|f| f["run"].is_number() && f["compound"].is_string()).find(|f| brief::peak_of_check(v, f).is_some() || brief::compound_of_check(v, f));
+    if let Some(f) = target {
+        let run = &f["run"];
+        if let Some((peak, at)) = brief::peak_of_check(v, f) {
+            let at = at * 1000.0;
+            let at = at.round() / 1000.0;
+            let _ = writeln!(out, "\nTo see why:    isocratic explain {name} --run {run} --at {at}\nTo see it:     isocratic look {name} --run {run} --peak {peak}");
+        } else {
+            let _ = writeln!(out, "\nTo see why:    isocratic explain {name} --run {run} --compound {}\nTo see it:     isocratic look {name} --run {run} --compound {}", crate::quoted(&text(&f["compound"])), crate::quoted(&text(&f["compound"])));
+        }
     }
     let _ = writeln!(out, "{}One run:       isocratic process {name} --run 1\nAs a table:    isocratic table {name} amounts", if failed.is_empty() { "\n" } else { "" });
     out
@@ -256,6 +264,11 @@ pub fn one_run(v: &Value, unit: &str, n: usize) -> Result<String, String> {
     let r = &v["runs"][n - 1];
     let mut out = String::new();
     let _ = writeln!(out, "{}", line_of(&[format!("Run {n}"), text(&r["sample"]), text(&r["file"]), text(&r["signal"]), text(&r["role"]).replace("unknown", "sample")]));
+    if r["verdict"].is_object() {
+        let state = text(&r["verdict"]["state"]);
+        let _ = writeln!(out, "Verdict: {state}");
+        for reason in list(&r["verdict"], "reasons") { wrap("  - ", &text(reason), &mut out) }
+    }
     let amounts = if unit.is_empty() || list(r, "amounts").next().is_none() { String::new() } else { format!(", amounts in {unit}") };
     let _ = writeln!(out, "{}{amounts}\n", units(r));
     peak_table(r, &mut out);
@@ -272,9 +285,14 @@ pub fn one_run(v: &Value, unit: &str, n: usize) -> Result<String, String> {
         table(&["compound", "check", "value", "limit", ""], 2, &checks, &mut out);
     }
     for p in list(&short, "problems") { wrap("\n", &format!("{}.", text(&p["problem"])), &mut out) }
-    if r["related"].is_object() || r["related"].is_array() {
+    let failed: Vec<&Value> = list(v, "failed_checks").collect();
+    if !failed.is_empty() {
+        out += "\nFailed checks\n";
+        for f in &failed { wrap("  - ", &failure(f), &mut out) }
+    }
+    if short["related"].is_object() || short["related"].is_array() {
         out += "\nImpurities\n";
-        out += &crate::session::plain(&r["related"]).lines().map(|l| format!("  {l}\n")).collect::<String>();
+        out += &crate::session::plain(&short["related"]).lines().map(|l| format!("  {l}\n")).collect::<String>();
     }
     remarks("Before you trust these", list(&short, "remarks"), "peaks", &mut out);
     notes(&short, &mut out);

@@ -62,9 +62,12 @@ pub fn number_runs(v: &mut Value, ids: &[u32]) {
     if v["uniformity"].is_object() {
         v["uniformity"]["runs"].as_array_mut().into_iter().flatten().for_each(|u| u["run"] = place(&u["run"]));
     }
-    // The runs a bracket stands on.
-    let sides = |b: &mut Value| for k in ["before", "after"] {
-        b[k].as_array_mut().into_iter().flatten().for_each(|r| *r = place(r));
+    // The runs a bracket stands on, and the runs it serves.
+    let sides = |b: &mut Value| {
+        for k in ["before", "after"] {
+            b[k].as_array_mut().into_iter().flatten().for_each(|r| *r = place(r));
+        }
+        b["runs"].as_array_mut().into_iter().flatten().for_each(|r| *r = place(r));
     };
     for c in v["curves"].as_array_mut().into_iter().flatten() {
         c["brackets"].as_array_mut().into_iter().flatten().for_each(sides);
@@ -260,6 +263,29 @@ fn other_peaks(v: &Value) -> Value {
         "rows": all.iter().map(|o| json!([sig(&json!((o.at * 1e3).round() / 1e3)), ranges(&o.runs.iter().map(u64::to_string).collect::<Vec<_>>()), (o.percent * 100.0).round() / 100.0, o.top, o.blank])).collect::<Vec<_>>() })
 }
 
+/// The peak a check names only by its time, counted from 1, with its retention.
+pub fn peak_of_check(v: &Value, f: &Value) -> Option<(u64, f64)> {
+    let n = f["run"].as_u64()? as usize;
+    let r = v["runs"].get(n.checked_sub(1)?)?;
+    let at: f64 = f["compound"].as_str()?.strip_prefix("Peak at ")?.split_whitespace().next()?.parse().ok()?;
+    let peaks = r["related"]["peaks"].as_array()?;
+    let (k, p) = peaks.iter().enumerate().min_by(|a, b| {
+        let da = (a.1["retention_min"].as_f64().unwrap_or(f64::MAX) - at).abs();
+        let db = (b.1["retention_min"].as_f64().unwrap_or(f64::MAX) - at).abs();
+        da.total_cmp(&db)
+    })?;
+    let retention = p["retention_min"].as_f64()?;
+    ((retention - at).abs() <= 0.005).then_some((k as u64 + 1, retention))
+}
+
+/// Whether the compound a check names is a real compound of the method, not a peak label.
+pub fn compound_of_check(v: &Value, f: &Value) -> bool {
+    let Some(n) = f["run"].as_u64().and_then(|n| n.checked_sub(1)) else { return false };
+    let Some(r) = v["runs"].get(n as usize) else { return false };
+    let name = f["compound"].as_str().unwrap_or("");
+    !name.is_empty() && (list(r, "amounts").any(|a| a["compound"] == name) || list(v, "curves").any(|c| c["compound"] == name))
+}
+
 /// A sequence in few words.
 pub fn sequence(v: &Value, unit: &str) -> Value {
     let names: Vec<&str> = list(v, "curves").map(|c| word(&c["compound"])).collect();
@@ -303,7 +329,12 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
         next.push(format!("explain_result with run {} and compound {} to see why, and whether a standard seems to be labelled wrongly", f["run"], word(&f["compound"])));
     }
     if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["compound"].is_string()) {
-        next.push(format!("look with run {} and compound {} to see the peak", f["run"], word(&f["compound"])));
+        if let Some((peak, at)) = peak_of_check(v, f) {
+            let at = (at * 1000.0).round() / 1000.0;
+            next.push(format!("look with run {} and peak {} to see the peak at {} {}", f["run"], peak, sig(&json!(at)), along(v)));
+        } else if compound_of_check(v, f) {
+            next.push(format!("look with run {} and compound {} to see the peak", f["run"], word(&f["compound"])));
+        }
     }
     next.push("detail run with a run number for every peak of that run".into());
     let areas: Vec<&Value> = list(v, "runs").map(|r| &r["area_unit"]).collect();
@@ -447,5 +478,21 @@ pub fn instrument(v: &Value) -> Value {
         let mut o = json!({ "file": v["file"], "measured_in": v["measured_in"], "signals": signals });
         lean(&mut o);
         o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bracket_runs_are_numbered_like_every_other_run() {
+        let mut v = json!({
+            "runs": [{ "id": 11 }, { "id": 22 }, { "id": 33 }],
+            "curves": [{ "compound": "A", "brackets": [{ "before": [11, 22], "after": [33], "runs": [33] }] }]
+        });
+        number_runs(&mut v, &[11, 22, 33]);
+        let b = &v["curves"][0]["brackets"][0];
+        assert_eq!((&b["before"], &b["after"], &b["runs"]), (&json!([1, 2]), &json!([3]), &json!([3])));
     }
 }

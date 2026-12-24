@@ -11,7 +11,7 @@ many runs agree and which do not. It opens as soon as three runs are open.
 - **Reference runs** are the ones that show what is usual. Until you choose, all samples and checks count,
   and the page says so. Your choice is kept in the project, can be undone and stands in the audit trail.
 - **Peak table** lists every peak by run, without names, and saves it as CSV.
-- **Compare thirty runs** on the start screen opens made-up injections with four planted faults.
+- **See thirty runs together** on the start screen opens made-up injections with four planted faults.
 
 The same from a terminal is `isocratic together <files or folder>`, and for agents the tool `compare_runs`.
 `--reference <text>` can be repeated, `--no-stretch` only moves runs and never stretches them evenly, `--table` prints every peak in every run as CSV, and `--demo` uses the built-in thirty made-up injections. `--from`, `--to`, `--signal` and `--time-unit` limit what is compared. In a project file, a run marked `"reference": true` is a reference run when it opens in the app.

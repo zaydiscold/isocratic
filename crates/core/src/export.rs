@@ -1,6 +1,6 @@
 //! Files for other programs: AIA/ANDI for chromatography software, a workbook with live formulas,
 //! and one plain table.
-use crate::{assay::exact, calibrate::{Curve, Weight}, engine::*, model::Run, xlsx::{column, head, workbook, Cell, Sheet, Style}};
+use crate::{assay::exact, calibrate::{Curve, Weight}, engine::*, model::Run, related::Against, xlsx::{column, head, workbook, Cell, Sheet, Style}};
 use serde_json::{json, Value};
 
 /// Answers the operations of this part, or nothing when `op` is not one of them.
@@ -612,13 +612,30 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
             let top = rows.len();
             rows.push(head(&["Compound", &when, "Relative retention", measure, "Relative response", "%", "Rounded", "Reported", "Limit", "Note"]));
             let first = rows.len() + 1;
+            let mut counted: Vec<String> = vec![];
+            let mut main_line = None;
             for p in list(&t["peaks"]) {
                 let line = rows.len() + 1;
+                if p["ignored"].is_null() { counted.push(format!("D{line}/E{line}")); }
+                if p["main"] == true { main_line = Some(line); }
                 rows.push(vec![
                     words(&p["compound"]), three(&p["retention_min"]), three(&p["relative_retention"]), full(&p["area"]), full(&p["relative_response"]),
                     p["percent"].as_f64().map_or(Cell::Empty, |v| Cell::Formula(format!("$D${top}*D{line}/E{line}/$B${top}"), Some(v), Style::Three)),
                     if p["reported"] == true { full(&p["rounded"]) } else { Cell::Empty }, if p["main"] == true { "main peak" } else if p["reported"] == true { "yes" } else { "no" }.into(), full(&p["limit"]), words(&p["ignored"]),
                 ]);
+            }
+            // With the same run in view the denominator is the live area of what counts, so editing a
+            // peak in the sheet moves every percentage together. A reference solution keeps its number.
+            if let Some(v) = t["compared_with"].as_f64() {
+                let cell = match q.against {
+                    Against::Reference => None,
+                    Against::Main => main_line.map(|line| Cell::Formula(format!("D{line}"), Some(v), Style::Plain)),
+                    Against::Total if !counted.is_empty() => Some(Cell::Formula(counted.join("+"), Some(v), Style::Plain)),
+                    Against::Total => None,
+                };
+                if let Some(cell) = cell {
+                    rows[top - 1][1] = cell;
+                }
             }
             let last = rows.len();
             rows.push(vec!["Total, of what is reported".into(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, t["total"].as_f64().map_or(Cell::Empty, |v| Cell::Formula(format!("SUMIF(H{first}:H{last},\"yes\",F{first}:F{last})"), Some(v), Style::Three)), full(&t["total_rounded"]), Cell::Empty, full(&t["total_limit"])]);

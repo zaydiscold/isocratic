@@ -207,14 +207,79 @@ pub fn tidy_all(v: &mut Value) {
 }
 
 /// Writes a new file with one of these endings. Never replaces one, and never makes a hidden one.
-/// A file that could not be written whole goes away again: half a result looks like a result.
+/// The bytes go to a temporary file beside it first, so a stop in the middle leaves no half file
+/// under the final name. A file that could not be written whole goes away again.
 pub fn write_new(to: &str, endings: &[&str], bytes: &[u8]) -> Result<(), String> {
     may_write(to, endings)?;
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| if e.kind() == ErrorKind::AlreadyExists { taken(to) } else { format!("{to}: {}", trouble(&e)) })?;
-    file.write_all(bytes).and_then(|_| file.sync_data()).map_err(|e| {
-        let _ = fs::remove_file(to);
-        format!("{to}: {}. Nothing was written", trouble(&e))
-    })
+    let path = Path::new(to);
+    let (mut file, tmp) = match temp_beside(path) {
+        Ok(x) => x,
+        Err(e) => return Err(format!("{to}: {}", trouble(&e))),
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_data()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("{to}: {}. Nothing was written", trouble(&e)));
+    }
+    drop(file);
+    publish(&tmp, path, bytes, to)
+}
+
+/// A free temporary name beside the final file, in the same folder so that publishing it is one step.
+fn temp_beside(path: &Path) -> std::io::Result<(fs::File, PathBuf)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    for _ in 0..100 {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return Ok((file, tmp)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(ErrorKind::AlreadyExists, "could not make a temporary file"))
+}
+
+/// Makes the completed temporary file appear under its final name without replacing anything.
+fn publish(tmp: &Path, to_path: &Path, bytes: &[u8], to: &str) -> Result<(), String> {
+    publish_with_link(|a, b| fs::hard_link(a, b), tmp, to_path, bytes, to)
+}
+
+fn publish_with_link(
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    tmp: &Path,
+    to_path: &Path,
+    bytes: &[u8],
+    to: &str,
+) -> Result<(), String> {
+    let cleanup = |e: String| { let _ = fs::remove_file(tmp); e };
+    match link(tmp, to_path) {
+        Ok(()) => { let _ = fs::remove_file(tmp); Ok(()) }
+        Err(e) => {
+            if e.kind() == ErrorKind::AlreadyExists || fs::symlink_metadata(to_path).is_ok() {
+                return Err(cleanup(taken(to)));
+            }
+            // FAT and some network drives have no hard links. Make the final file with create_new,
+            // which still refuses to replace one that is already there.
+            match fs::OpenOptions::new().write(true).create_new(true).open(to_path) {
+                Ok(mut file) => {
+                    if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_data()) {
+                        drop(file);
+                        let _ = fs::remove_file(to_path);
+                        return Err(cleanup(format!("{to}: {}. Nothing was written", trouble(&e))));
+                    }
+                    drop(file);
+                    let _ = fs::remove_file(tmp);
+                    Ok(())
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(cleanup(taken(to))),
+                Err(e) => Err(cleanup(format!("{to}: {}", trouble(&e)))),
+            }
+        }
+    }
 }
 fn taken(to: &str) -> String {
     format!("{to} already exists. Choose another name")
@@ -957,5 +1022,51 @@ mod tests {
         for (v, want) in [(0.0, "0"), (12.3456, "12.346"), (0.012345, "0.0123"), (0.00012345, "0.000123"), (12345.6, "12346"), (1e-9, "1.00e-9")] {
             assert_eq!(cell(&json!(v)), want);
         }
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut all: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn a_new_file_is_written_beside_then_published() {
+        let dir = std::env::temp_dir().join(format!("isocratic-write-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("out.csv");
+        write_new(to.to_str().unwrap(), &["csv"], b"a,b\n1,2\n").unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"a,b\n1,2\n");
+        assert_eq!(names_in(&dir), ["out.csv"], "no temporary file stays behind");
+        // An existing file is never replaced, and a failed write leaves no temporary file.
+        let before = fs::read(&to).unwrap();
+        let said = write_new(to.to_str().unwrap(), &["csv"], b"other").unwrap_err();
+        assert!(said.contains("already exists"), "{said}");
+        assert_eq!(fs::read(&to).unwrap(), before);
+        assert_eq!(names_in(&dir), ["out.csv"]);
+        // A hard link that is not possible falls back to a new file made with create_new.
+        let tmp = dir.join(".tmp-test");
+        fs::write(&tmp, b"from fallback").unwrap();
+        let fallback = dir.join("fallback.csv");
+        let nope = |_: &Path, _: &Path| Err(std::io::Error::new(ErrorKind::Unsupported, "no hard links here"));
+        publish_with_link(nope, &tmp, &fallback, b"from fallback", fallback.to_str().unwrap()).unwrap();
+        assert_eq!(fs::read(&fallback).unwrap(), b"from fallback");
+        assert!(!tmp.exists(), "the temporary file is cleaned up");
+        // The fallback also refuses to replace a file that is already there.
+        let tmp = dir.join(".tmp-test");
+        fs::write(&tmp, b"new").unwrap();
+        let said = publish_with_link(|_: &Path, _: &Path| Err(std::io::Error::new(ErrorKind::Unsupported, "no hard links here")), &tmp, &fallback, b"new", fallback.to_str().unwrap()).unwrap_err();
+        assert!(said.contains("already exists"), "{said}");
+        assert_eq!(fs::read(&fallback).unwrap(), b"from fallback");
+        assert!(!tmp.exists());
+        // A link that finds the final name taken takes nothing away.
+        let tmp = dir.join(".tmp-test");
+        fs::write(&tmp, b"new").unwrap();
+        let said = publish(&tmp, &fallback, b"new", fallback.to_str().unwrap()).unwrap_err();
+        assert!(said.contains("already exists"), "{said}");
+        assert_eq!(fs::read(&fallback).unwrap(), b"from fallback");
+        assert!(!tmp.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
