@@ -325,14 +325,15 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     let shown = failed.len().min(100);
     let mut next = vec![];
     // A standard far from its own curve may be labelled wrongly, and only that tool looks for it.
-    if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["check"] == "Error %") {
+    if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["check"] == "Error %" && compound_of_check(v, f)) {
         next.push(format!("explain_result with run {} and compound {} to see why, and whether a standard seems to be labelled wrongly", f["run"], word(&f["compound"])));
     }
-    if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["compound"].is_string()) {
+    let target = failed.iter().filter(|f| f["run"].is_number() && f["compound"].is_string()).find(|f| peak_of_check(v, f).is_some() || compound_of_check(v, f));
+    if let Some(f) = target {
         if let Some((peak, at)) = peak_of_check(v, f) {
             let at = (at * 1000.0).round() / 1000.0;
             next.push(format!("look with run {} and peak {} to see the peak at {} {}", f["run"], peak, sig(&json!(at)), along(v)));
-        } else if compound_of_check(v, f) {
+        } else {
             next.push(format!("look with run {} and compound {} to see the peak", f["run"], word(&f["compound"])));
         }
     }

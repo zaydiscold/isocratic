@@ -125,13 +125,13 @@ const START = { open: '', compare: '', seized: '', antibody: '', plan: '', toget
 const wanted = process.argv.slice(2), names = Object.keys(SCENES).filter((n) => !wanted.length || wanted.includes(n)), browser = await chromium.launch();
 const takes = await Promise.all(names.map(async (name) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 }), hash = START[name] ?? '#demo', t = new Take(name, page);
-  page.setDefaultTimeout(6000); page.on('pageerror', (e) => { throw e; });
+  page.setDefaultTimeout(20000); page.on('pageerror', (e) => { throw e; });
   if (START[name] !== null) {
     await page.addInitScript(() => localStorage.setItem('isocratic-theme', 'light')); await page.addInitScript(dress, STRIP);
     await page.goto(`file://${at('dist/isocratic.html')}${hash}`); await page.waitForSelector(hash ? '#chart' : '.start');
     if (name === 'plan') { await button(page, 'Plan a gradient').click(); await page.waitForSelector('#plan-map'); }
     if (PAIR[name]) { await button(page, 'Compare two runs').click(); await page.getByRole('menuitem', { name: PAIR[name] }).click(); await page.waitForSelector('#two'); await page.evaluate(() => document.querySelector('.toast')?.remove()); }
-    if (name === 'together') { await button(page, 'Compare thirty runs').click(); await page.getByText('17 Tablet lot 717').first().waitFor(); }
+    if (name === 'together') { await button(page, 'See thirty runs together').click(); await page.getByText('17 Tablet lot 717').first().waitFor(); }
     await page.waitForTimeout(250);
   }
   await SCENES[name](t, page); await page.close(); return t;

@@ -21,9 +21,9 @@
 
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
-    <img src="docs/images/film.webp" alt="A tour in 48 seconds: files from three makers open in one window. A baseline is dragged and the amount follows. The sums behind the amount. Thirty runs side by side with the odd ones named. Spectra as a map of time and wavelength. A gradient dragged over a map while the predicted peaks move." width="100%" />
+    <img src="docs/images/film.webp" alt="A tour in 62 seconds: files from three makers open in one window. A baseline is dragged and the amount follows. The sums behind the amount. Thirty runs side by side with the odd ones named. Spectra as a map of time and wavelength. A gradient dragged over a map while the predicted peaks move." width="100%" />
   </picture>
-  <sub>48 seconds, filmed from the app itself. The files at the start are real, the rest are its made-up demos.</sub>
+  <sub>62 seconds, filmed from the app itself. The files at the start are real, the rest are its made-up demos.</sub>
 </div>
 
 ---

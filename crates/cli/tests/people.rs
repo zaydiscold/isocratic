@@ -231,7 +231,7 @@ fn a_thousand_files_make_one_table() {
     // One line of JSON for each run, the broken one included.
     let lines: Vec<Value> = p.run(&["peaks", "data", "--json"]).1.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines.len(), 30);
-    assert!(lines[6]["error"].is_string() && lines[29]["path"] == "data/run 30.csv");
+    assert!(lines[6]["error"].is_string() && lines[29]["path"].as_str().unwrap().replace('\\', "/") == "data/run 30.csv");
 }
 
 #[test]
