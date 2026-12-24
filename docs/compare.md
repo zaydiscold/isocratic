@@ -6,7 +6,7 @@ Isocratic is not the first free program for chromatograms, and for some jobs it 
 
 | | Runs on | Reads | Good to know |
 |---|---|---|---|
-| **Isocratic** | Browser, Mac, Windows, Linux | Files of Agilent, Shimadzu, Waters MassLynx, Chromeleon 7, UNICORN and Clarity, text, Excel, AIA | Amounts, checks, spectra, gradient planning. New: few people have used it yet |
+| **Isocratic** | Browser, Mac, Windows, Linux | [Files](readers.md) from Agilent, Shimadzu, Waters MassLynx, Chromeleon 7, UNICORN and Clarity, Empower text exports, CSV, Excel, AIA | Fits overlapping peaks, checks [batch drift](together.md), plans multi-step gradients and writes [Excel files with live formulas](export.md) |
 | [OpenChrom](https://github.com/OpenChrom/openchrom) | Windows, Mac, Linux | Many formats, through converters that come with the download but are not open source | The grown-up of the field. GC-MS, peak identification, many detectors. EPL-2.0 |
 | [Peakly](https://github.com/jschmitt1531/peakly) | Browser | Text of most programs, Agilent `.ch`, Excel, AIA, mzML | Turns a photo of a printed chromatogram into a trace, which we cannot. Free to use, not open source. Its readers have so far been tested on simulated files, as its own page says |
 | [ChromaTix](https://github.com/epb5030/chromatix) | Linux | AIA | A lab system with a shared database, versions and a reason for every change. Early. AGPL-3.0 |
@@ -20,17 +20,21 @@ Isocratic is not the first free program for chromatograms, and for some jobs it 
 | [hplc-py](https://github.com/cremerlab/hplc-py) | Python | Fits overlapping peaks. Good teaching notes, and a [paper](https://doi.org/10.21105/joss.06270). GPL-3.0 |
 | [rainbow](https://github.com/evanyeyeye/rainbow) | Python | A reader, not an analyser. Opens mass spectra, which we do not. Its published test files helped us check our own Waters reader. LGPL-3.0 |
 
+Isocratic fits overlapping peaks to the trace at one wavelength. If the fit is poor, it warns you and cuts at the valley instead. With [diode array data](spectra.md) you can check whether the spectrum changes across the peak and measure again at another wavelength. A steady spectrum cannot prove purity.
+
 How Isocratic, chromatographR, pyOpenMS and a script written with SciPy do on the same 360 runs with known areas, and how we set that up: [docs/accuracy.md](accuracy.md#against-other-free-software).
 
 ## Planning a gradient
 
-[DryLab](https://molnar-institute.com/drylab/), ACD/Labs AutoChrom and ChromSword are the commercial names. Between them they cover temperature, pH, solvent mixtures and moving to another column. Isocratic plans one thing: another linear gradient of the same solvents on the same column, from two or three runs. It has been tried on simulated mixtures only. [What that means](plan.md).
+[Isocratic](plan.md) uses two or more runs on the same column with the same two solvents. The map compares single ramps by starting composition and duration. You can also try several ramps and holds and see which pair of peaks is hardest to separate. So far the planner has been tested only on simulated mixtures.
+
+[DryLab](https://molnar-institute.com/drylab/) goes further. It can vary temperature, pH and the blend of organic solvents, and compare columns. ACD/Labs AutoChrom and ChromSword also plan separations.
 
 [HPLC Simulator](https://github.com/pgboswell/hplc-simulator) is free, runs in a browser and is lovely for learning what each knob does.
 
 ## The program that came with the instrument
 
-Empower, Chromeleon, OpenLab, LabSolutions and UNICORN control the instrument and hold the record that an inspector asks for. Isocratic does neither. It is for the hours after the run: reading the data at your own desk, checking a result a second way, making the figure, or getting back into runs whose licence is gone.
+Empower, Chromeleon, OpenLab, LabSolutions and UNICORN control the instrument and hold the record that an inspector asks for. Isocratic does neither. At your own desk you can [compare two runs](two.md), see [how much a result depends on your choices](steady.md) and undo a baseline edit without changing the trace. For [assays](sums.md), you can bracket samples with standards, set response factors and reporting thresholds for impurities, and check content uniformity. Isocratic has no GMP validation.
 
 ## Which one, then?
 

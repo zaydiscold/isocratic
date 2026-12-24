@@ -1,19 +1,31 @@
 # Planning the next gradient
 
-The page **Plan** takes two or more runs of one mixture with different gradients and says how every other
-gradient would part it, before anything is injected. It is for reversed phase, or any separation in which
-more of one solvent makes everything leave sooner. It opens as soon as two runs are open.
+Use **Plan** to see which peaks might change places or run together if you change the gradient.
+Start with two or more runs of the same mixture at different gradients. Keep the column and the two
+solvents the same. The stronger solvent must make the compounds come out sooner.
+
+So far we have tested the predictions only on simulated mixtures. Confirm the gradient on the instrument.
 
 1. **Choose the runs** and fill in the gradient of each, as set at the pump. Best are two of which one is
    about three times as long as the other (5 and 15 minutes), and a third that starts higher.
 2. Fill in the **dead time** and the **dwell time**, which is the dwell volume of the instrument divided by the flow.
 3. Check **which peak is which**. It is proposed from the share of the area and the order. Peaks can change
    places when the gradient changes, which is the whole point, so look at it.
-4. Read the map. Green is safe, sand is unsure, grey has a pair that is not parted, white is too far from
-   the runs. Click a place, or drag the points of the gradient in the chromatogram.
+4. Read the map. Each spot is one ramp with a different start or duration. Green meets the checks below,
+   sand is unsure, grey has a pair that is not parted and white is too far from the runs. Click a spot to see the peaks.
 5. **Run it, then add that run.** The table then says how far off the prediction was.
 
 *Plan a gradient* on the start screen opens three example runs in which two peaks change places.
+
+## Try a hold and two ramps
+
+In **Gradient**, enter `0 5, 2 5, 8 40, 12 95`. Each pair gives the minute and the percentage of strong solvent.
+Hold at 5% for two minutes, reach 40% at minute 8, then 95% at minute 12. Drag a point on the chart
+and watch the predicted peaks move. Check which pair has the lowest resolution and when the last peak leaves.
+
+If a run you already made has several steps, choose **Steps** beside that run and enter its pump settings the same way.
+
+## From a file
 
 From a terminal: `isocratic plan plan.json` (`isocratic help plan` shows one, `isocratic plan demo` works at once).
 For agents: `plan_gradient`. Without compounds in it, both propose the matches from the files and hand them back.
@@ -31,7 +43,7 @@ remaining misfit is shown, and the times on the page come from the model that fi
 equation above that sum has an exact solution on every straight stretch of a gradient, so holds and several
 ramps work as well as one. The dwell time comes before the first stretch.
 
-**Width.** The plate number comes from the measured widths. A rising solvent pushes the tail of a band
+**Width.** The plate number comes from the measured widths. A compound with no usable width borrows the middle plate number from the others. If none have widths, the planner warns you that it has assumed a plate number. A rising solvent pushes the tail of a band
 forward and makes it narrower [3].
 
 **Safe** means all of this: every pair reaches the wanted resolution in both models, the gradients right beside

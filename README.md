@@ -2,7 +2,7 @@
   <img src="docs/images/icon.svg" alt="" width="88" height="88" />
   <h1>Isocratic</h1>
   <p><strong>Open your chromatograms without the vendor's software.</strong><br/>
-  Isocratic reads chromatography files and measures peaks, calibration curves, amounts and system suitability checks.<br/>
+  Measure peaks, build calibration curves, check amounts and compare whole batches.<br/>
   It runs as one web page, as a Mac, Windows or Linux app, and on the command line. Free, open source, and your files stay on your computer.</p>
 
   <p>
@@ -14,7 +14,7 @@
     <a href="docs/compare.md"><strong>What else is there?</strong></a>
   </p>
 
-  <p><strong>What it does.</strong> Isocratic reads a chromatogram saved by instrument software and turns the trace into peaks with areas, heights and system suitability measures. It builds calibration curves, reports amounts in the unit you ran in, checks standards and samples, and shows diode array spectra.</p>
+  <p><strong>What it does.</strong> Open a run, check the baseline under each peak and follow the sums from peak area to amount. Compare runs, measure again at another wavelength or plan the next gradient.</p>
   <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">23 tools, set up with one line</a>.</p>
   <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
   <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
@@ -38,7 +38,8 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
 - **It says when not to trust it.** A bent baseline, a saturated detector, a hidden shoulder, a run that came out late: each gets a sentence in plain words, beside the number it affects.
 - **It says how steady a number is.** Every amount is worked out again in the other ways a careful person might have chosen. If they agree, it says so. If the number hangs on a choice, it says which one, and shows every step of the sum. [How](docs/steady.md).
-- **It judges each compound on its own.** When the caffeine check fails, caffeine is marked as not usable and theobromine is not. [How](docs/sums.md).
+- **It judges each compound on its own.** A failed caffeine check leaves the theobromine result alone. You can use the standards on either side of each sample to allow for drift. [How](docs/sums.md).
+- **Take the sums with you.** Change a peak area in the [Excel workbook](docs/export.md) and the formulas recalculate the calibration, amounts, impurities and content uniformity.
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change one of them outside the app and Isocratic says so, on screen and in the report. That catches slips and casual edits, not a determined forger. [What it can and cannot do](docs/methods.md#records).
 - **Ask, if you want to.** A panel where a language model of your choice answers questions about your results from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, it is never sent your files, and it can suggest but not change anything. [What it sees and sends](docs/assistant.md).
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
@@ -57,18 +58,18 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
     <td width="50%"><img src="docs/images/stacked-dark.png" alt="Fourteen runs stacked, in dark mode" /><br/><sub><strong>A whole sequence at a glance.</strong> One row per run, brighter where more was detected.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/compare.png" alt="A fresh peptide above the line and a stressed one below it, with the new and larger impurities in orange" /><br/><sub><strong>One run against another, peak by peak.</strong> What is new, what is gone, what grew, and the purity in both. <a href="docs/two.md">How</a>.</sub></td>
+    <td colspan="2"><img src="docs/images/compare.png" alt="A fresh peptide above the line and a stressed one below it, with the new and larger impurities in orange" /><br/><sub><strong>One run against another, peak by peak.</strong> See what grew and what disappeared. If noise could hide a missing peak, Isocratic says so. <a href="docs/two.md">How</a>.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Measure at any wavelength, and see whether a peak is one substance from front to tail.</sub></td>
-    <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Lined up, with a word on which differ and where.</sub></td>
+    <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Pick a wavelength and calibrate at it across runs. A <a href="docs/spectra.md">change in spectrum</a> can flag a mixture. A steady spectrum cannot prove purity.</sub></td>
+    <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Choose <a href="docs/together.md">reference runs</a> and see where a batch differs. Check for drift in peak times, size and noise.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/images/calibration.png" alt="Two calibration curves, with the error of every standard below" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
     <td><img src="docs/images/checks.png" alt="System suitability table with one failed check" /><br/><sub><strong>System suitability.</strong> What failed comes first.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/plan.png" alt="A map of gradients by length and start with the safe ones in green, beside the predicted chromatogram and its gradient" /><br/><sub><strong>The next gradient, before you inject it.</strong> Two or three runs say how every other gradient would do. <a href="docs/plan.md">How often that is right</a>.</sub></td>
+    <td colspan="2"><img src="docs/images/plan.png" alt="A map of gradients by length and start with the safe ones in green, beside the predicted chromatogram and its gradient" /><br/><sub><strong>The next gradient, before you inject it.</strong> Start with two or more runs on the same column with the same two solvents. Drag the ramps and holds to see where the peaks might move. <a href="docs/plan.md">Tested on simulated mixtures only</a>.</sub></td>
   </tr>
 </table>
 
@@ -175,7 +176,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `docs/steady.md` | How far to trust one number, and how often that word is wrong |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
-| `docs/plan.md` | Planning the next gradient from two or three runs, and how often that is right |
+| `docs/plan.md` | Planning gradients with ramps and holds, and how often the predictions are right |
 | `docs/assistant.md` | Ask: what the model can do, what is sent and to whom |
 | `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
 | `scripts/truth.py`, `scripts/hard.py`, `scripts/broad.py`, `scripts/plan.py` | The accuracy tests |
