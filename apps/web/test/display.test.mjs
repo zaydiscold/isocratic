@@ -159,3 +159,13 @@ check('the mean of repeats says what it counts, on the page and on paper', '', a
   assert.match(mean, /^73\d\.\d+ mAU × s$/); assert.ok(Math.abs(parseFloat(mean) / 733.9 - 1) < 0.005, mean);
   await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue'); assert.ok((await page.locator('#report').textContent()).includes(mean));
 });
+
+check('a spike does not push the table apart, and an empty tailing gives its true reason', '', async (page) => {
+  // The third one is 0.004 min wide at 9 min: 5.545 (9 / 0.00942)^2 is about 5 million plates.
+  await open(page, bells('Lot 12', [[3, 100], [3.35, 80], [9, 60, 0.004]])); await page.waitForSelector('#chart');
+  await tab(page, 'Method'); await press(page, 'Drop line'); await tab(page, 'Review');
+  const rows = await page.locator('.table tbody tr').evaluateAll((l) => l.map((t) => ({ text: [...t.cells].map((c) => c.textContent), why: [...t.cells].map((c) => c.querySelector('[title]')?.title ?? '') })));
+  const spike = rows.at(-1); assert.equal(spike.text[8], 'over 2 million'); assert.match(spike.why[8], /^\d,\d{3},\d{3}\. /);
+  assert.equal(await page.locator('.table').evaluate((t) => t.scrollWidth - t.clientWidth), 0);
+  for (const r of rows.slice(0, 2)) if (/^[a-z]/.test(r.text[7])) { assert.equal(r.text[7], 'cut off'); assert.match(r.why[7], /a neighbour/); }
+});

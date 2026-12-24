@@ -83,6 +83,7 @@ kbd { font: 10.5px var(--mono); color: var(--faint); border: 1px solid var(--lin
 .hint { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--ink); color: var(--card); padding: 6px 12px; border-radius: 6px; font-weight: 500; pointer-events: none; }
 .table { flex: 1 1 42%; min-height: 120px; overflow: auto; border-top: 1px solid var(--line); container-type: inline-size; }
 /* A narrow window drops what the panel on the right repeats, so every other column stays in view. */
+@container (max-width: 960px) { .table th, .table td { padding-left: 7px; padding-right: 7px; } .table th:first-child, .table td:first-child { padding-left: 10px; } }
 @container (max-width: 860px) { .table th, .table td { padding-left: 6px; padding-right: 6px; } }
 @container (max-width: 800px) { .table .opt { display: none; } }
 @container (max-width: 560px) { .table th, .table td { padding-left: 5px; padding-right: 5px; font-size: 12px; } }
@@ -93,7 +94,7 @@ th.l, td.l { text-align: left; }
 /* The first column says which row it is, so it stays when the rest is moved sideways. */
 .found :is(td, th):first-child { position: sticky; left: 0; } .found th:first-child { z-index: 2; } :where(.found td:first-child) { background: var(--card); z-index: 1; }
 .found th { white-space: normal; vertical-align: bottom; line-height: 1.25; } .whole { white-space: nowrap; }
-.none { font-size: 11.5px; } .found .none { white-space: nowrap; }
+.none { font-size: 11.5px; } .found .none { white-space: normal; display: inline-block; line-height: 1.2; }
 tbody tr.pick { cursor: pointer; }
 tbody tr.pick:hover td { background: var(--wash); }
 tbody tr[aria-selected="true"] td { background: var(--focus-wash); }
@@ -114,6 +115,7 @@ tr.out td { color: var(--faint); } tr.out td:nth-child(2), tr.out td:nth-child(3
 .note { padding: 8px 10px; border-radius: 6px; background: var(--warn-wash); color: var(--warn); margin-top: 8px; }
 .judge { margin-top: 10px; padding: 0 0 0 10px; border-left: 3px solid var(--line); } .judge b { font-weight: 600; } .judge p { color: var(--ink); } .judge.no { border-color: var(--bad); } .judge.care { border-color: var(--warn); } .judge.yes { color: var(--soft); } .judge.yes p { display: inline; margin-left: .3em; color: var(--soft); }
 .note + .field, .note + label, .note + .lead { margin-top: 12px; }
+.info .aside { margin-top: 8px; }
 .note.bad { background: var(--bad-wash); color: var(--bad); }
 .row { display: flex; flex-wrap: wrap; gap: 6px; }
 .mini { width: 100%; height: 150px; display: block; margin-top: 4px; }
