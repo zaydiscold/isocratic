@@ -397,7 +397,7 @@ fn line_up(lanes: &mut [Lane], list: &[Pair], low: f64, high: f64, tolerance: f6
         let met = match_peaks(&two(&x), &two(&y), tolerance).len();
         met >= if slide.abs() <= tolerance { 2 } else { 3 } && met == x.len() && 2 * met >= y.len()
     };
-    let mut edges: Vec<&Pair> = list.iter().filter(|p| p.alike >= ALIKE && fit[p.a] && fit[p.b] || short(p)).collect();
+    let mut edges: Vec<&Pair> = list.iter().filter(|p| p.alike >= ALIKE && fit[p.a] && fit[p.b]).collect();
     edges.sort_by(|a, b| b.alike.total_cmp(&a.alike).then(a.a.cmp(&b.a)).then(a.b.cmp(&b.b)));
     // The tree of the most alike pairs.
     let mut group: Vec<usize> = (0..n).collect();
@@ -427,8 +427,21 @@ fn line_up(lanes: &mut [Lane], list: &[Pair], low: f64, high: f64, tolerance: f6
         s.1 += 1;
     }
     let Some(main) = size.iter().filter(|(_, s)| s.1 > 1).max_by_key(|(h, s)| (**s, std::cmp::Reverse(**h))).map(|(h, _)| *h) else { return };
+    // The odd one out only joins what most of the reference runs already agree on.
+    let mut inside: Vec<bool> = heads.iter().map(|h| *h == main).collect();
+    if 2 * size[&main].0 > lanes.iter().filter(|l| l.reference).count() {
+        let mut late: Vec<&Pair> = list.iter().filter(|p| inside[p.a] != inside[p.b] && short(p)).collect();
+        late.sort_by(|a, b| b.alike.total_cmp(&a.alike).then(a.a.cmp(&b.a)).then(a.b.cmp(&b.b)));
+        for p in late {
+            if inside[p.a] != inside[p.b] {
+                (inside[p.a], inside[p.b]) = (true, true);
+                links[p.a].push((p.b, p.slide));
+                links[p.b].push((p.a, -p.slide));
+            }
+        }
+    }
     let mut means = vec![(0.0, 0usize); n];
-    for p in list.iter().filter(|p| heads[p.a] == main && heads[p.b] == main) {
+    for p in list.iter().filter(|p| inside[p.a] && inside[p.b]) {
         for i in [p.a, p.b] {
             means[i].0 += p.alike;
             means[i].1 += 1;

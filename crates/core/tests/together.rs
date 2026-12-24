@@ -271,7 +271,6 @@ fn the_built_in_demo_gets_no_false_verdict() {
     let d = e.call("demo", json!({}), &[]).unwrap();
     let runs: Vec<Value> = d["runs"].as_array().unwrap().iter().map(|r| json!({ "id": r["run"]["id"], "role": r["role"] })).collect();
     let v = e.call("together", json!({ "runs": runs }), &[]).unwrap();
-    for r in v["runs"].as_array().unwrap() { eprintln!("{} {} {} {} {}", r["file"], r["role"], r["lined_up"], r["alike"], r["notes"]); }
     // Four drinks and two checks: too different to say what is usual, and that is what it says.
     assert_eq!(v["judged"], false);
     assert_eq!((v["of"].as_u64(), v["blanks"].as_u64(), v["standards"].as_u64()), (Some(7), Some(1), Some(6)));
