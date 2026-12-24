@@ -21,9 +21,9 @@
 
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
-    <img src="docs/images/film.webp" alt="A tour in 62 seconds: files from three makers open in one window. A baseline is dragged and the amount follows. The sums behind the amount. Thirty runs side by side with the odd ones named. Spectra as a map of time and wavelength. A gradient dragged over a map while the predicted peaks move." width="100%" />
+    <img src="docs/images/promo.gif" alt="A coloured band parts into five and each becomes a peak. The pointer moves over a coffee run and a card names each peak and its amount. A fresh and a heated peptide are compared and four peaks differ. Thirty runs side by side, four of them odd. A map of spectra. A gradient dragged over a map while the predicted peaks move." width="100%" />
   </picture>
-  <sub>62 seconds, filmed from the app itself. The files at the start are real, the rest are its made-up demos.</sub>
+  <sub>Filmed from the app itself, with its made-up demos.</sub>
 </div>
 
 ---
@@ -41,6 +41,12 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change one of them outside the app and Isocratic says so, on screen and in the report. That catches slips and casual edits, not a determined forger. [What it can and cannot do](docs/methods.md#records).
 - **Ask, if you want to.** A panel where a language model of your choice answers questions about your results from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, it is never sent your files, and it can suggest but not change anything. [What it sees and sends](docs/assistant.md).
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
+
+<details><summary><strong>The full minute</strong>: real files opened, a baseline dragged, the sums behind a number</summary>
+
+<img src="docs/images/film.webp" alt="A tour in 62 seconds: files from three makers open in one window. A baseline is dragged and the amount follows. The sums behind the amount. Thirty runs side by side with the odd ones named. Spectra as a map of time and wavelength. A gradient dragged over a map while the predicted peaks move." width="100%" />
+
+</details>
 
 <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
 
