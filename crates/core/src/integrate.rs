@@ -471,8 +471,13 @@ fn find_in(sig: &Signal, set: &Settings) -> Found {
         found.dips.append(&mut layer.dips);
     }
     if set.slope.is_none() {
-        let waves = set.min_height.is_none() && swell(&part, w, &mut found);
-        snug(&part, &mut found, waves);
+        let wave = slow(&part, w);
+        let swings = swell(&part, &wave).filter(|_| set.min_height.is_none());
+        if let Some((every, high)) = swings {
+            still(&part, set, w, &wave, &mut found);
+            found.notes.push(format!("The baseline swings in a slow wave, a crest every {} {along} and {} {} high. Its crests are not counted, and each peak is measured from the wave beside it. A room that warms and cools does this", short(every), short(high), sig.units));
+        }
+        snug(&part, &mut found, swings.is_some());
     }
     missed(&part, &mut found);
     if set.peak_width_min.is_some() {
@@ -526,27 +531,86 @@ fn listed(all: &[String]) -> String {
     }
 }
 
-/// A room that warms and cools, or a pump that cannot settle, makes the baseline swing slowly. Each
-/// crest is many times wider than a peak of this run, and they follow each other in even steps.
-fn swell(sig: &Signal, w: Widths, found: &mut Found) -> bool {
-    let broad = |p: &Peak| p.width_half_min.is_some_and(|v| v > 5.0 * w.at(p.retention_min));
-    let mut crests: Vec<f64> = found.peaks.iter().filter(|p| broad(p)).map(|p| p.retention_min).chain(found.bare.iter().filter(|b| b[2] - b[0] > 5.0 * w.at(b[1])).map(|b| b[1])).collect();
-    crests.sort_by(f64::total_cmp);
-    if crests.len() < 4 || crests[crests.len() - 1] - crests[0] < 0.5 * sig.step_min * sig.values.len() as f64 {
-        return false;
+/// The part of a trace that is wider than a few peaks.
+fn slow(sig: &Signal, w: Widths) -> Vec<f64> {
+    let n = sig.values.len();
+    let wide = w.at(sig.time(n - 1)) / sig.step_min;
+    let mut knots = knots(&sig.values, &vec![true; n], ((wide / 2.0) as usize).max(1), 1);
+    let held = opened(&knots, 2.5 * wide, 0.0);
+    knots.iter_mut().zip(held).for_each(|(k, h)| k.1 = h);
+    curve(&knots, n)
+}
+
+/// A room that warms and cools, or a pump that cannot settle, makes the baseline swing slowly: its
+/// highs and lows take turns in even steps and by the same height through the whole run. Gives the
+/// time from crest to crest and the height.
+fn swell(sig: &Signal, slow: &[f64]) -> Option<(f64, f64)> {
+    let n = slow.len();
+    let every = (n / 2000).max(1);
+    let thin: Vec<(f64, f64)> = (0..n).step_by(every).map(|i| (i as f64, slow[i])).collect();
+    // The climb of the whole run is not part of the wave.
+    let climb = usual_slope(&thin.iter().step_by((thin.len() / 200).max(1)).copied().collect::<Vec<_>>());
+    let level: Vec<f64> = thin.iter().map(|(x, v)| v - climb * x).collect();
+    let (lo, hi) = level.iter().fold((f64::MAX, f64::MIN), |m, v| (m.0.min(*v), m.1.max(*v)));
+    let least = 0.5 * (hi - lo);
+    if hi - lo < 10.0 * noise(&sig.values) || hi - lo <= 0.0 {
+        return None;
     }
-    let steps: Vec<f64> = crests.windows(2).map(|c| c[1] - c[0]).collect();
-    let every = middle(steps.clone());
-    let even = steps.iter().filter(|s| { let k = (*s / every).round().max(1.0); (*s / every - k).abs() < 0.25 }).count();
-    if even * 4 < steps.len() * 3 {
-        return false;
+    // Every turn that is followed by at least half of the whole swing.
+    let (mut turns, mut far, mut up): (Vec<usize>, usize, Option<bool>) = (vec![], 0, None);
+    let mut low = 0;
+    for i in 1..level.len() {
+        match up {
+            None => {
+                if level[i] > level[far] { far = i }
+                if level[i] < level[low] { low = i }
+                if level[i] - level[low] > least { (up, far) = (Some(true), i); turns.push(low) }
+                else if level[far] - level[i] > least { up = Some(false); turns.push(far); far = i }
+            }
+            Some(true) if level[i] >= level[far] => far = i,
+            Some(false) if level[i] <= level[far] => far = i,
+            Some(rising) if (level[i] - level[far]).abs() > least => { turns.push(far); (up, far) = (Some(!rising), i) }
+            _ => (),
+        }
     }
-    let high = middle(found.peaks.iter().filter(|p| broad(p)).map(|p| p.height).chain((!found.peaks.iter().any(broad)).then_some(0.0)).collect());
-    found.peaks.retain(|p| !broad(p));
+    // From crest to crest and from low to low. The first turn can be where the run starts.
+    let steps: Vec<f64> = turns.iter().skip(1).zip(turns.iter().skip(3)).map(|(a, b)| (b - a) as f64).collect();
+    if steps.len() < 4 {
+        return None;
+    }
+    let usual = middle(steps.clone());
+    let covered = (turns[turns.len() - 1] - turns[1]) as f64 + usual;
+    // A peak on a crest moves its top to one side, so a few may be off.
+    let off = |by: f64| steps.iter().filter(|s| (*s / usual - 1.0).abs() > by).count();
+    (off(0.45) == 0 && 4 * off(0.15) <= steps.len() && covered > 0.75 * level.len() as f64)
+        .then(|| (usual * every as f64 * sig.step_min, hi - lo))
+}
+
+/// Searches again with a slow wave taken out: whatever is wider than a few peaks is the wave.
+fn still(sig: &Signal, set: &Settings, w: Widths, wave: &[f64], found: &mut Found) {
+    let flat = Signal { values: sig.values.iter().zip(wave).map(|(v, g)| v - g).collect(), ..sig.clone() };
+    found.peaks.clear();
     found.bare.clear();
+    found.dips.clear();
     found.notes.retain(|n| !n.starts_with("The trace is still") && !n.starts_with("Peaks fill"));
-    found.notes.push(format!("The baseline swings in a slow wave, a crest every {} {}{}. The crests were left out, and each peak is measured from the wave beside it. A room that warms and cools does this", short(every), sig.along(), if high > 0.0 { format!(", up to about {} {} high", short(high), sig.units) } else { String::new() }));
-    true
+    for mut layer in layers(&flat, set, w) {
+        if set.overlap != Overlap::Drop {
+            unmerge(&flat, set, &mut layer);
+        }
+        found.peaks.append(&mut layer.peaks);
+    }
+    // What the wave leaves behind is still far wider than a peak.
+    found.peaks.retain(|p| p.width_half_min.is_some_and(|v| v < 2.5 * w.at(p.retention_min)));
+    for p in &mut found.peaks {
+        let line = p.clone();
+        let at = |i: usize| drawn(&line, sig.time(i)) + wave[i];
+        let (a, b) = (index(sig, p.start_min), index(sig, p.end_min));
+        p.baseline = [at(a), at(b)];
+        p.baseline_curve = Some(traced(sig, a, b, &at));
+        for q in p.outline.iter_mut().flatten() {
+            q[1] += wave[index(sig, q[0])];
+        }
+    }
 }
 
 /// The ground under one peak: a smooth curve through the trace on both sides of it.
@@ -2226,8 +2290,15 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     let dip = |z: &[f64], i: usize| {
         let from = (0..i).rev().find(|&k| z[k] >= -sway).map_or(0, |k| k + 1);
         let to = (i..n).find(|&k| z[k] >= -sway).unwrap_or(n);
-        z[i] < deep && to - from <= 6 * half
+        if z[i] >= deep || to - from > 12 * half {
+            return false;
+        }
+        // Its width is judged at half its depth, as that of a peak.
+        let lowest = z[from..to].iter().copied().fold(0.0, f64::min);
+        to - from <= 6 * half || -lowest > 10.0 * clear && z[from..to].iter().filter(|v| **v < lowest / 2.0).count() <= 6 * half
     };
+    // What rises between two dips and stays below the ground is only the gap between them.
+    spans.retain(|p| !(z[p.apex] < deep && z[p.start].max(z[p.end]) < -10.0 * clear && p.end - p.start < 12 * half));
     // A peak beside a dip begins where the trace is back at the baseline, not at the bottom.
     for p in spans.iter_mut() {
         if dip(&z, p.start) {
@@ -2462,7 +2533,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     // A dip comes back to the ground on both sides, and is no wider than a peak might be.
     let down: Vec<f64> = d.iter().map(|v| -v).collect();
     let dips = walk(&down, up, low, half).into_iter()
-        .filter(|p| -z[p.apex] > 2.0 * clear && z[p.start].min(z[p.end]) > 0.3 * z[p.apex] && p.end - p.start < 30 * half)
+        .filter(|p| -z[p.apex] > 2.0 * clear && z[p.start].max(z[p.end]) > 0.3 * z[p.apex] && p.end - p.start < 30 * half)
         .map(|p| (sig.time(p.apex), -z[p.apex])).collect();
     Found { peaks: out, unquiet, notes, done: vec![], peak_width_min: width, widening: 0.0, sway, clear, bare, dips, folded: None }
 }
