@@ -10,4 +10,4 @@ export async function takeAway(kind) {
   await saveText(kind === 'aia' ? file.name : `${S.name}.${kind}`, fromBase64(file.data), TYPE[kind]);
   if (out.notes.length) toast(out.notes.join('. '), 9000);
 }
-export const takeWays = () => [['Excel workbook', () => takeAway('xlsx'), 'with formulas'], ['One table of everything', () => takeAway('csv'), '.csv, tidy'], ['This run for other software', () => takeAway('aia'), 'AIA .cdf']];
+export const takeWays = () => [['Excel workbook', () => takeAway('xlsx'), 'with formulas'], [S.method.compounds.length ? 'One table of the named compounds' : 'One table of every peak', () => takeAway('csv'), '.csv, tidy'], ['This run for other software', () => takeAway('aia'), 'AIA .cdf']];

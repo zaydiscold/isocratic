@@ -197,7 +197,23 @@ export async function openFiles(files) {
     const own = files.filter((f) => rawOf(pathOf(f)) === w);
     files = [...files.filter((f) => !own.includes(f)), { name: w.split('/').pop(), arrayBuffer: () => packedRun(own) }];
   }
-  let shown = performance.now();
+  // A saved project beside newer runs must never stand in for them without a word.
+  const ours = files.filter((f) => /\.(isocratic|json|isomethod)$/i.test(f.name)), kinds = new Map();
+  if (ours.length && files.length > 1) {
+    for (const f of ours) try { kinds.set(f, JSON.parse(new TextDecoder().decode(new Uint8Array(await f.arrayBuffer())))?.format); } catch { kinds.set(f, null); }
+    const saved = ours.filter((f) => kinds.get(f) === 'isocratic-project'), raw = files.length - ours.length;
+    if (saved.length && (raw || saved.length > 1)) {
+      const runs = raw && `The ${raw === 1 ? 'run' : `${raw} files`} beside ${saved.length === 1 ? 'it' : 'them'}`;
+      const pick = await choose(saved.length === 1 ? 'A saved project lies among these files' : `${saved.length} saved projects lie among these files`, 'A project brings its own copy of its runs. They can be older than the files beside it.', [runs, ...saved.slice(0, 5).map((f) => `Project ${f.name.replace(/\.[^.]+$/, '')}`), 'Cancel'].filter(Boolean));
+      if (pick === undefined || pick === 'Cancel') return;
+      files = pick === runs ? files.filter((f) => !saved.includes(f)) : saved.filter((f) => pick === `Project ${f.name.replace(/\.[^.]+$/, '')}`).slice(0, 1);
+    }
+    // Other programs write .json too. One that is none of ours does not stop the runs beside it.
+    if (raw && files.length > 1) files = files.filter((f) => !kinds.has(f) || kinds.get(f) === 'isocratic-method');
+  }
+  // Thirty folders that each hold an "Injection 1.csv" are told apart by the folder.
+  const same = new Map(); for (const f of files) same.set(f.name, (same.get(f.name) ?? 0) + 1);
+  let shown = performance.now(), method = null;
   for (const [i, f] of files.entries()) {
     const path = pathOf(f), dir = folderOf(path);
     if (performance.now() - shown > 250) { shown = performance.now(); toast(`Opening ${i + 1} of ${files.length}`); await new Promise((go) => setTimeout(go)); }
@@ -206,14 +222,14 @@ export async function openFiles(files) {
       if (/\.(isocratic|json|isomethod)$/i.test(f.name)) {
         let p; try { p = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error('this file is damaged or not from Isocratic'); }
         const name = f.name.replace(/\.[^.]+$/, '');
-        if (p?.format === 'isocratic-method') { loadMethod(p, name); return; }
+        if (p?.format === 'isocratic-method') { method = [p, name]; continue; }
         if (await settled()) openProject(p, name);
         return;
       }
       // The instrument software's own results. Its Result.xml also tells where the baselines ran.
       if (/^(report\.txt|result\.xml)$/i.test(f.name) && dir) { if (/xml$/i.test(f.name) || !reports.has(dir)) reports.set(dir, bytes); continue; }
       if (skip(path)) { if (dir) empty.add(dir); continue; }
-      const twin = dir && fresh.find((x) => x.dir === dir), name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
+      const twin = dir && fresh.find((x) => x.dir === dir), name = dir ? `${dir.split('/').pop()}/${f.name}` : same.get(f.name) > 1 && path.includes('/') ? path.split('/').slice(-2).join('/') : f.name;
       const list = inOneArchive(bytes);
       if (list) { for (const injection of await whichToOpen(f.name, list)) try { fresh.push({ run: call('open', { name, injection }, bytes), bytes, also: [], archive: name }); } catch (e) { bad.push(`${f.name}: ${e.message}`); } continue; }
       const run = call('open', { name, join: twin?.run.id, beside: dir && !twin ? beside(dir) : undefined }, bytes);
@@ -222,6 +238,7 @@ export async function openFiles(files) {
   }
   for (const d of empty) if (!fresh.some((f) => f.dir === d)) bad.push(`${d.split('/').pop()} holds no detector signal this version can read`);
   add(fresh, reports, bad);
+  if (method) loadMethod(...method);
   if (bad.length > 2) await choose(`${bad.length} files did not open`, el('ul', { className: 'plain' }, bad.map((b) => el('li', {}, b))), ['Close']);
   else if (bad.length) trouble(bad.join('. '));
 }
@@ -422,7 +439,7 @@ export function peakRows() {
   const rows = [['Run', 'Sample', 'File', 'Signal', 'Type', 'Compound', `Retention${u}`, `Area${areas.length > 1 ? '' : areas[0]}`, `Height${heights.length > 1 ? '' : heights[0]}`, 'Area %', `Amount${unit() && ` (${unit().trim()})`}`, 'Stated amount', 'Dilution', 'Note', 'Warnings', 'Set by hand', ...(judged ? ['Verdict', 'Why'] : []), `Start${u}`, `End${u}`, `Width at half height${u}`, 'Tailing', 'Plates', 'Resolution', 'S/N', 'Baseline', 'Steadiness', 'Spread with other peak widths (%)', 'SHA-256', ...(own ? ['Injection', 'Counted in', 'Unit of area'] : [])]];
   S.runs.forEach((r, i) => { const res = result(r); res.peaks.forEach((p, k) => {
     const a = res.amounts[compoundAt(res, k)];
-    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? r.amounts[a.compound] ?? r.amount : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', ...(judged ? verdictCells(res) : []), p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, wordText(r, k), wordFor(r, k)?.spread_percent, r.run.sha256, ...(own ? [r.run.injection, countsIn(r), areaIn(r).replace(/^ \(|\)$/g, '') || `${r.signal.units} × s`] : [])]);
+    rows.push([i + 1, nameOf(r), r.run.file, r.signal.name, ROLE[r.role], a?.compound, p.retention_min, p.area, p.height, p.area_percent, a?.amount, a ? a.stated ?? null : null, r.dilution, a?.note, (a?.flags ?? p.warnings).join('. '), p.manual ? 'yes' : 'no', ...(judged ? verdictCells(res) : []), p.start_min, p.end_min, p.width_half_min, p.tailing, p.plates, p.resolution, p.signal_to_noise, p.kind, wordText(r, k), wordFor(r, k)?.spread_percent, r.run.sha256, ...(own ? [r.run.injection, countsIn(r), areaIn(r).replace(/^ \(|\)$/g, '') || `${r.signal.units} × s`] : [])]);
   }); });
   return rows;
 }

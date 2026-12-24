@@ -95,7 +95,7 @@ function saysTwo(o) {
 function tableOf(o) {
   const list = W.all ? o.peaks : o.peaks.filter((p) => p.kind !== 'same'), unit = (r) => (r.units ? ` (${r.units} × ${along2() === 'min' ? 's' : along2()})` : '');
   const rows = () => [['Peak', 'What', `Time in reference (${along2()})`, `Time in run (${along2()})`, `Area in reference${unit(o.reference)}`, `Area in run${unit(o.run)}`, 'Change in area (%)', 'Change without the size of the run (%)', 'Share in reference (%)', 'Share in run (%)', 'Why'],
-    ...o.peaks.map((p) => [pairPeak(p), KIND[p.kind][0], p.reference?.at_min ?? null, p.run?.at_min ?? null, p.reference?.area ?? null, p.run?.area ?? null, p.change_percent, p.sized_percent, p.reference?.share_percent ?? null, p.run?.share_percent ?? null, p.why])];
+    ...list.map((p) => [pairPeak(p), KIND[p.kind][0], p.reference?.at_min ?? null, p.run?.at_min ?? null, p.reference?.area ?? null, p.run?.area ?? null, p.change_percent, p.sized_percent, p.reference?.share_percent ?? null, p.run?.share_percent ?? null, p.why])];
   const cell = (v, show) => el('td', {}, v == null ? '' : show(v)), named = o.peaks.some((p) => p.name), change = (p) => { if (p.kind === 'uncertain') return ''; const v = o.size_taken_out ? p.sized_percent : p.change_percent; return v == null ? '' : `${signed(v, Math.abs(v) < 10 ? 1 : 0) || '0.0'}%`; };
   return el('div', {}, el('div', { className: 'tw-tools' }, el('h2', {}, 'Peak by peak'),
     el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: W.lined, onchange: (e) => { W.lined = e.target.checked; render(); } }), 'Line up'),

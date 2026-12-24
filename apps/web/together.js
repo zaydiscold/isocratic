@@ -400,7 +400,7 @@ const MEASURES = { area: ['Area', 'area', size], height: ['Height', 'height', si
 function peakGrid(o) {
   const [word, field, show] = MEASURES[T.measure], half = o.runs.filter((r) => r.lined_up).length / 2;
   const usual = o.peaks.filter((p) => p.found_in >= half), some = T.every || !usual.length ? o.peaks : usual, list = some.length > COLUMNS ? [...some].sort((a, b) => b.found_in - a.found_in).slice(0, COLUMNS).sort((a, b) => a.at_min - b.at_min) : some;
-  const rows = () => [['Run', 'Type', 'File', ...o.peaks.map((p) => `${fixed(p.at_min, 3)} ${counted()}`)], ...o.runs.map((r) => [r.name, ROLE[r.role], r.of.run.file, ...o.peaks.map((p) => p.cells[r.i]?.[field] ?? null)])];
+  const rows = () => [['Run', 'Type', 'File', ...o.peaks.map((p) => `${fixed(p.at_min, 3)} ${counted()}`)], ...inShownOrder().map((r) => [r.name, ROLE[r.role], r.of.run.file, ...o.peaks.map((p) => p.cells[r.i]?.[field] ?? null)])];
   const odd = (r, p) => r.notes.some((n) => n.kind === 'peak' && Math.abs(n.at_min - p.at_min) <= T.out.peak_width_min);
   return [el('div', { className: 'tg-tools' }, segments('Number to show', Object.entries(MEASURES).map(([k, m]) => [k, m[0]]), T.measure, (v) => { T.measure = v; render(); }),
     o.peaks.length > usual.length && usual.length > 0 && button(`Rare peaks too`, () => { T.every = !T.every; render(); }, { 'aria-pressed': String(T.every), title: `${o.peaks.length - usual.length} peaks were found in fewer than half of the runs` }),
