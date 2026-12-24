@@ -209,15 +209,17 @@ export function drawRun(ctx, w, h, o) {
     if (x < f.pad.l || x > f.pad.l + f.iw) continue;
     ctx.font = `${named ? 600 : 400} 11px ${FONT}`;
     const half = ctx.measureText(text).width / 2 + 5, top = Math.max(f.pad.t - 6, Math.min(f.y(valueAt(signal, p.retention_min)) - 8, f.pad.t + f.ih - 8));
-    // A name that finds no room straight above its peak goes beside it or higher up. A time is left out: the table has it.
-    let best = null;
-    for (const up of named ? [0, 13, 26] : [0]) for (const side of named ? [0, 1, -1] : [0]) {
+    // A name that finds no room straight above its peak goes beside it or higher up, but not to where another peak is nearer. A time is left out: the table has it.
+    let best = null; const astray = (mid) => peaks.some((q, j) => j !== k && Math.abs(f.x(q.retention_min) - mid) < Math.abs(x - mid));
+    for (const up of named ? [0, 13, 26, 39, 52] : [0]) for (const side of named ? [0, 1, -1] : [0]) {
       const mid = Math.min(Math.max(x + side * (half - 9), f.pad.l + half), f.pad.l + f.iw - half), y = top - up;
       if (y < 10 || taken.some((q) => Math.abs(q.x - mid) < q.half + half && Math.abs(q.y - y) < 13)) continue;
-      const cost = covered(mid, half, y) * 10 + up / 13 + (side ? 0.6 : 0);
-      if (!best || cost < best.cost) best = { cost, x: mid, y, half };
+      const lost = astray(mid), cost = covered(mid, half, y) * 10 + up / 13 + (side ? 0.6 : 0) + (lost ? 8 : 0);
+      if (!best || cost < best.cost) best = { cost, x: mid, y, half, lost };
     }
     if (!best || (!named && k !== selected && best.cost > 4)) continue;
+    // With no better place a thin line leads from the name to its own peak.
+    if (named && best.lost) { ctx.strokeStyle = c.axis; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, f.y(valueAt(signal, p.retention_min)) - 2); ctx.lineTo(Math.min(Math.max(x, best.x - half + 5), best.x + half - 5), best.y + 3); ctx.stroke(); }
     taken.push(best); ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeText(text, best.x, best.y);
     ctx.fillStyle = named ? c.ink : c.soft; ctx.fillText(text, best.x, best.y);
   }
@@ -276,9 +278,13 @@ export function drawMany(ctx, w, h, o) {
       ctx.fillStyle = on ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
     });
   } else if (few) {
+    // The names stand where they hide the least of the traces, on the right if that is as good as elsewhere.
+    ctx.font = `600 11px ${FONT}`; const wide = Math.max(...list.map((q) => ctx.measureText(cut(q.name, 34)).width)) + 14, floor = f.pad.t + 12 + n * 17 - 8;
+    const hidden = (x0) => { let k = 0; for (let px = x0 - 8; px <= x0 + wide + 8; px += 2) if (list.some((r, i) => y(r, i)(valueAt(r.signal, f.t(px))) < floor)) k++; return k; };
+    let left = f.pad.l + f.iw - 16 - wide, least = hidden(left);
+    for (let px = left - 4; least && px >= f.pad.l + 8; px -= 4) { const k = hidden(px); if (k < least) { least = k; left = px; } }
     list.forEach((r, i) => {
-      const at = f.pad.t + 12 + i * 17, text = cut(r.name, 34); ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
-      const x = f.pad.l + f.iw - 10 - Math.max(...list.map((q) => ctx.measureText(cut(q.name, 34)).width)) - 6;
+      const at = f.pad.t + 12 + i * 17, text = cut(r.name, 34), x = left + 14; ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
       ctx.fillStyle = tint(r); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeText(text, x, at); ctx.fillStyle = r.id === current ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
     });
   }
