@@ -133,7 +133,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows casual changes. It is not an electronic signature.
 - It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
-- It reads the diode array spectra of Agilent, Shimadzu and Waters MassLynx ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
+- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
 Other programs do some of these. [Which, and when to use them instead](docs/compare.md).
 
