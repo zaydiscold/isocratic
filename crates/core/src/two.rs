@@ -166,6 +166,16 @@ impl Side {
     }
 }
 
+/// How far a trace stands up here over what it does a width and a half to both sides.
+fn bump(s: &Signal, t: f64, width: f64) -> Option<f64> {
+    let mean = |from: f64, to: f64| {
+        let at = |t: f64| ((t - s.start_min) / s.step_min).round();
+        let (a, b) = (at(from), at(to));
+        (a >= 0.0 && b < s.values.len() as f64 && b >= a).then(|| { let v = &s.values[a as usize..=b as usize]; v.iter().sum::<f64>() / v.len() as f64 })
+    };
+    Some(mean(t - 0.35 * width, t + 0.35 * width)? - (mean(t - 2.0 * width, t - 1.3 * width)? + mean(t + 1.3 * width, t + 2.0 * width)?) / 2.0)
+}
+
 fn percent(v: f64) -> String {
     let v = v.abs();
     if v >= 1000.0 { format!("{v:.0}%") } else if v >= 10.0 { format!("{v:.0}%") } else { format!("{v:.1}%") }
@@ -322,9 +332,16 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     // A peak that is cut off says nothing about how much was injected.
     let mut ratios: Vec<f64> = pairs.iter().filter(|(i, j)| !cut(&a.peaks[*i]) && !cut(&b.peaks[*j]) && a.doubt(&a.peaks[*i]) < 0.05 * a.peaks[*i].area && b.doubt(&b.peaks[*j]) < 0.05 * b.peaks[*j].area).map(ratio).collect();
     let good = ratios.len();
-    let common = if good >= 3 { middle(&mut ratios) } else { 1.0 };
-    let agree = ratios.iter().filter(|r| (*r / common - 1.0).abs() < 0.03).count();
-    let factor = good >= 3 && 3 * agree >= 2 * good && (common - 1.0).abs() > 0.02;
+    // Where many peaks changed, each by its own factor, those that did not still share one: the largest
+    // group that agrees. Another group half its size leaves it open which of the two is the injection.
+    let near = |r: f64| ratios.iter().copied().filter(|q| (q / r).ln().abs() < 0.03).collect::<Vec<f64>>();
+    let mut group = ratios.iter().map(|r| near(*r)).fold(vec![], |b: Vec<f64>, g| if g.len() > b.len() { g } else { b });
+    let agree = group.len();
+    let common = if good >= 3 { middle(&mut group) } else { 1.0 };
+    let second = ratios.iter().filter(|r| (*r / common).ln().abs() > 0.06).map(|r| near(*r).len()).max().unwrap_or(0);
+    let settled = good >= 3 && (3 * agree >= 2 * good || agree >= 4 && 10 * agree >= 3 * good && agree >= 2 * second);
+    let factor = settled && (common - 1.0).abs() > 0.02;
+    let open = good >= 3 && !settled && (middle(&mut ratios) - 1.0).abs() > 0.05;
     let taken_out = same_unit && factor && params["same_size"].as_bool().unwrap_or(true) || !same_unit;
     let (sum_a, sum_b) = (a.peaks.iter().map(|p| p.area).sum::<f64>(), b.peaks.iter().map(|p| p.area).sum::<f64>());
     // In units that do not compare, the whole of each run is what the two have in common.
@@ -378,6 +395,8 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
             let t = if new { t } else { to_a.go(t) };
             let _ = height;
             ("uncertain", format!("It could be hidden under {}, which is there at that time in the other run", called(t)))
+        } else if bump(&own.signal, p.retention_min, widest(p)).zip(bump(&other.signal, there, widest(p))).is_some_and(|(x, y)| x > 0.0 && y > 0.3 * x * scale) {
+            ("uncertain", format!("{} rises at that time too, but not clearly enough to count as a peak", other.name))
         } else {
             (word, format!("{} of all peak area in {}. The other run shows nothing of it there", percent(share(p, sum)), own.name))
         };
@@ -412,7 +431,7 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     if a.peaks.is_empty() || b.peaks.is_empty() {
         said.push(format!("No peak was found in {}, so there is nothing to compare", if a.peaks.is_empty() && b.peaks.is_empty() { "either run" } else if a.peaks.is_empty() { a.name.as_str() } else { b.name.as_str() }));
     } else {
-        said.push(match differ { 0 => format!("No difference found in {} peaks", rows.len()), 1 => format!("1 of {} peaks differs", rows.len()), n => format!("{n} of {} peaks differ", rows.len()) });
+        said.push(match differ { 0 if !unsure.is_empty() => format!("No difference found in {} of {} peaks", rows.len() - unsure.len(), rows.len()), 0 => format!("No difference found in {} peaks", rows.len()), 1 => format!("1 of {} peaks differs", rows.len()), n => format!("{n} of {} peaks differ", rows.len()) });
         if !new.is_empty() { said.push(format!("New: {}", largest(new.clone(), &|r| part(r, "run"), &|r| format!("{} ({} of the area)", title(r), percent(part(r, "run")))))) }
         if !gone.is_empty() { said.push(format!("Gone: {}", largest(gone.clone(), &|r| part(r, "reference"), &|r| format!("{} ({} of the area)", title(r), percent(part(r, "reference")))))) }
         let by = |r: &Value| r["sized_percent"].as_f64().unwrap_or(0.0).abs();
@@ -440,6 +459,9 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
         if let Some(g) = s.signal.gaps.first() {
             notes.push(format!("{}: readings are missing from {:.2} to {:.2} {along}{}", s.name, g[0], g[1], if s.signal.gaps.len() > 1 { format!(", and in {} more places", s.signal.gaps.len() - 1) } else { String::new() }));
         }
+    }
+    if open && same_unit {
+        notes.push("The peaks differ by many different factors, so it cannot be told how much of that is the size of the injection. Nothing was taken out. An internal standard, or the same amount in both runs, settles it".into());
     }
     let swayed: Vec<String> = rows.iter().filter(|r| r["kind"] == "same" && r["sized_percent"].as_f64().is_some_and(|v| v.abs() > over)).take(3).map(|r| format!("{} by {}", title(r), percent(r["sized_percent"].as_f64().unwrap_or(0.0)))).collect();
     if !swayed.is_empty() {

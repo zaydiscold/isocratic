@@ -438,9 +438,18 @@ fn fold(sig: &Signal, set: &Settings, half: Option<usize>) -> Found {
     let mut values = sig.values.clone();
     let fast = noise(&sig.values);
     let mut last = 0;
-    for d in find_in(&over, set).peaks {
+    for mut d in find_in(&over, set).peaks {
         // The valley between two peaks is no dip.
         let t = d.retention_min;
+        // Seen upside down, the ground of a dip runs over to the top of a peak beside it. It ends at
+        // the foot of that peak.
+        for p in up.iter().filter(|p| !in_dip(sig, p, fast)) {
+            if p.start_min > t && p.start_min < d.end_min && p.retention_min - p.start_min > 0.0 {
+                (d.end_min, d.baseline[1], d.baseline_curve) = (p.start_min, -sig.values[index(sig, p.start_min)], None);
+            } else if p.end_min < t && p.end_min > d.start_min {
+                (d.start_min, d.baseline[0], d.baseline_curve) = (p.end_min, -sig.values[index(sig, p.end_min)], None);
+            }
+        }
         if half.is_some_and(|h| !sunken(&sig.values, index(sig, t), h, d.height)) {
             continue;
         }
