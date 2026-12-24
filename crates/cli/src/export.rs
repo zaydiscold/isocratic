@@ -1,5 +1,5 @@
 //! Writes results for other programs. Never replaces a file.
-use crate::session::{from_base64, settings, Session};
+use crate::session::{from_base64, may_write, settings, trouble, Session};
 use serde_json::{json, Value};
 use std::{fs, io::{ErrorKind, Write}, path::{Path, PathBuf}};
 
@@ -13,12 +13,15 @@ fn kind(to: &Path) -> Result<&'static str, String> {
 }
 
 /// A saved project ends in .isocratic, one written by hand in .json. Anything else is a run.
-fn is_project(file: &str) -> bool {
+pub fn is_project(file: &str) -> bool {
     file == "demo" && !Path::new(file).exists() || Path::new(file).extension().is_some_and(|e| ["isocratic", "json"].iter().any(|w| e.eq_ignore_ascii_case(w)))
 }
 
 /// `from` is a project or a single run. `o` holds the options of `peaks`, which only a run takes.
 pub fn file(s: &mut Session, from: &str, to: &str, o: &Value) -> Result<Value, String> {
+    // Everything that could go wrong with the new name is said before any work is done.
+    kind(Path::new(to))?;
+    may_write(to, &["xlsx", "csv", "cdf"])?;
     let empty = |v: &Value| v.as_object().is_none_or(|o| o.values().all(Value::is_null));
     if is_project(from) {
         if !empty(&settings(o)) || !o["signal"].is_null() || !o["void"].is_null() {
@@ -65,7 +68,7 @@ pub fn project(s: &mut Session, p: &Value, home: &Path, to: &str) -> Result<Valu
         if let Err(e) = result {
             // Half a set is worse than none. Only files that were made just now go away again.
             done.iter().for_each(|n| { let _ = fs::remove_file(n); });
-            return Err(if e.kind() == ErrorKind::AlreadyExists { format!("{} already exists. Choose another name", name.display()) } else { format!("{}: {e}", name.display()) });
+            return Err(if e.kind() == ErrorKind::AlreadyExists { format!("{} already exists. Choose another name", name.display()) } else { format!("{}: {}", name.display(), trouble(&e)) });
         }
     }
     Ok(json!({ "saved": names.iter().map(|n| n.display().to_string()).collect::<Vec<_>>(), "notes": out["notes"].take() }))

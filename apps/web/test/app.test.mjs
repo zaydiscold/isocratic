@@ -194,7 +194,7 @@ check('screen, spreadsheet and command line give the same number', '#demo', asyn
   const file = await download(page, () => pick(page, 'Export', 'Every peak as CSV'), 'demo.csv'), caffeine = table(file).find((r) => r.Sample === 'Filter coffee' && r.Compound === 'Caffeine');
   const run = JSON.parse(cli('process', project, '--json')).runs[8];
   assert.equal(+caffeine['Amount (mg/L)'], run.amounts[3].amount);
-  assert.equal(+caffeine.Area, run.peaks[run.amounts[3].peak].area);
+  assert.equal(+caffeine.Area, run.peaks[run.amounts[3].peak - 1].area);
   assert.equal((await amounts(page, 'Filter coffee'))[5], run.amounts[3].amount.toFixed(2));
   assert.match(cli('verify', project), /intact|unbroken|sound/i);
 });

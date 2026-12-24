@@ -36,6 +36,8 @@ fn a_result_is_taken_apart_at_the_terminal() {
     let file = p.to_str().unwrap();
     let (code, out, _) = run(&["explain", file, "--run", "tea", "--compound", "caffeine"]);
     assert_eq!(code, 0);
+    // Long lines are folded, so the words count and not where a line ends.
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in ["Caffeine in tea: ", "Steady. ", "not an error bar", "s4 may not hold what the label says", "The others read it as 39.00 mg/L", "How it came about", "Without s4"] {
         assert!(out.contains(part), "no \"{part}\" in {out}");
     }
@@ -56,14 +58,16 @@ fn an_agent_gets_the_same() {
     assert_eq!(v["label"]["samples"], json!(["s4"]));
     assert!((v["label"]["implied"][0].as_f64().unwrap() - 39.0).abs() < 0.05);
     let alone = ask(json!({ "file": REAL }))["structuredContent"].clone();
-    assert!(!alone["runs"][0]["peaks"].as_array().unwrap().is_empty());
+    // One word on every result: the steady ones counted, the others with their reason.
+    assert_eq!(alone["columns"].as_array().unwrap().last().unwrap(), "why");
+    assert!(alone["steady"].as_str().unwrap().contains(" of 12 results") && !alone["rows"].as_array().unwrap().is_empty(), "{alone}");
     fs::remove_dir_all(p.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn slips_get_a_plain_answer() {
     let no = |args: &[&str], code: i32, part: &str| { let r = run(args); assert_eq!(r.0, code, "{args:?} {r:?}"); assert!(r.2.contains(part), "{args:?}: {}", r.2) };
-    no(&["explain"], 2, "Give a project or a run");
+    no(&["explain"], 2, "needs a project or a run");
     no(&["explain", REAL, "--at"], 2, "needs a value");
     no(&["explain", REAL, "--at", "NaN"], 2, "--at needs a time");
     no(&["explain", REAL, "--what", "x"], 2, "no option --what");

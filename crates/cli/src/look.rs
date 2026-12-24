@@ -1,9 +1,9 @@
 //! A picture of a run: above at full height, below only the bottom of it, where small peaks and
 //! wrong baselines show. The same drawing becomes an SVG file with real letters, or a PNG with
 //! letters drawn as outlines, so that it looks alike on a computer without fonts.
-use crate::{brief::{amount_of, sig}, schema::meant, session::{may_write, new_file, tidy, to_base64, Session}, tools};
+use crate::{brief::{amount_of, sig}, schema::meant, session::{may_write, tidy, write_new, to_base64, Session}, tools};
 use serde_json::{json, Value};
-use std::{collections::HashMap, fmt::Write as _, io::Write as _, sync::OnceLock};
+use std::{collections::HashMap, fmt::Write as _, sync::OnceLock};
 
 const INK: &str = "#14181B";
 const SOFT: &str = "#4F5A60";
@@ -469,7 +469,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     if let Some(to) = to {
         let svg = to.to_lowercase().ends_with(".svg");
         let body = if svg { scene.draw(w, h, panels, false).0.into_bytes() } else { picture.clone() };
-        new_file(to, &["svg", "png"])?.write_all(&body).map_err(|e| format!("{to}: {e}"))?;
+        write_new(to, &["svg", "png"], &body)?;
     }
 
     // The numbers that belong to the picture.

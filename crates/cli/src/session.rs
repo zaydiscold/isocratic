@@ -3,7 +3,7 @@ use isocratic_core::{engine::Engine, io::masslynx};
 pub use isocratic_core::export::base64 as to_base64;
 use crate::{brief, changes, schema};
 use serde_json::{json, Value};
-use std::{collections::HashMap, fmt::Write, fs, io::Write as _, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::HashMap, fmt::Write, fs, io::{ErrorKind, Read as _, Write as _}, path::{Path, PathBuf}, time::{SystemTime, UNIX_EPOCH}};
 
 #[derive(Default)]
 pub struct Session {
@@ -14,9 +14,16 @@ pub struct Session {
     pub agent: Option<Agent>,
     /// The detector signals of every run a project opened, by the engine's number for the run.
     pub signals: HashMap<u32, Value>,
+    /// The fingerprints of every file of a run, as it was read for the sums.
+    pub prints: HashMap<u32, Vec<Value>>,
     /// Which injection, by number or name, in a file or folder that holds a whole sequence.
     pub injection: Value,
+    /// Told how many files of how many are done. It says whether to go on.
+    pub watch: Option<Watch>,
+    /// What was read from the names of files where a call left it open, to pass on with the answer.
+    pub guessed: Value,
 }
+pub type Watch = Box<dyn FnMut(usize, usize) -> bool>;
 
 /// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
 pub const RUNS: [&str; 11] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "csv", "txt", "asc", "zip"];
@@ -71,6 +78,21 @@ fn area_unit(signal: &Value) -> String {
     format!("{} x {}", signal["units"].as_str().filter(|u| !u.is_empty()).unwrap_or("signal"), signal["axis"].as_str().unwrap_or("s"))
 }
 
+/// The last step before an answer leaves the program in full. Inside, peaks are numbered by their
+/// place in the list, from 0. Outside everything counts from 1, and every run says its units.
+pub fn outward(v: &mut Value) {
+    let peaks = |r: &Value| r["peaks"].is_array();
+    for r in v.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten().filter(|r| peaks(r)) {
+        r["peaks"].as_array_mut().into_iter().flatten().enumerate().for_each(|(k, p)| p["peak"] = json!(k + 1));
+        for a in r.get_mut("amounts").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(k) = a["peak"].as_u64() { a["peak"] = json!(k + 1) }
+        }
+        if r["measured_in"].is_null() { r["measured_in"] = json!("min") }
+    }
+    if v["runs"].as_array().is_some_and(|r| r.iter().any(peaks)) && v["measured_in"].is_null() { v["measured_in"] = json!("min") }
+    in_its_unit(v)
+}
+
 /// An agent says who it is. Nobody can check that, so it is written down as a claim.
 #[derive(Clone, Debug, Default)]
 pub struct Agent {
@@ -94,21 +116,52 @@ fn load(path: &Path) -> Result<Vec<u8>, String> {
         let parts = masslynx::wanted(&files, &functions).into_iter().map(|i| Ok((files[i].0.clone(), load(&path.join(&files[i].0))?))).collect::<Result<Vec<_>, String>>()?;
         return masslynx::pack(parts).map_err(|e| format!("{}: {e}", path.display()));
     }
+    let sorry = |e: &std::io::Error| format!("{}: {}", path.display(), if e.kind() == ErrorKind::NotFound { missing(path) } else { trouble(e) });
     // Asked before opening: a pipe or a device could keep us waiting for ever.
-    let about = fs::metadata(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => match path.is_relative().then(std::env::current_dir) {
-            Some(Ok(here)) => format!("{}: there is no such file. It was looked for in {}", path.display(), here.display()),
-            _ => format!("{}: there is no such file", path.display()),
-        },
-        _ => format!("{}: {e}", path.display()),
-    })?;
+    let about = fs::metadata(path).map_err(|e| sorry(&e))?;
     if !about.is_file() {
         return Err(format!("{}: this is not a file", path.display()));
     }
+    let large = |size: u64| format!("{}: at {} MB this is too large. The most is {} MB", path.display(), size / 1_000_000, LARGEST / 1_000_000);
     if about.len() > LARGEST {
-        return Err(format!("{}: at {} MB this is too large. The most is {} MB", path.display(), about.len() / 1_000_000, LARGEST / 1_000_000));
+        return Err(large(about.len()));
     }
-    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    // The file may grow while it is read, so the bound holds for the reading too.
+    let mut bytes = Vec::with_capacity(about.len() as usize);
+    fs::File::open(path).and_then(|f| f.take(LARGEST + 1).read_to_end(&mut bytes)).map_err(|e| sorry(&e))?;
+    if bytes.len() as u64 > LARGEST { Err(large(bytes.len() as u64)) } else { Ok(bytes) }
+}
+
+/// What the system said, in words that help. Never a bare error number.
+pub fn trouble(e: &std::io::Error) -> String {
+    match (e.kind(), e.raw_os_error()) {
+        (ErrorKind::NotFound, _) => "there is no such file or folder".into(),
+        // The Mac keeps programs out of Desktop, Documents and Downloads until a person lets them in.
+        (_, Some(1)) if cfg!(target_os = "macos") => "macOS keeps this program out of that folder. Allow it in System Settings, Privacy & Security, Files and Folders, for the program you type commands in".into(),
+        (_, Some(32 | 33)) if cfg!(windows) => "another program has this file open. Close it there and try again".into(),
+        (ErrorKind::PermissionDenied, _) => "you may not read or write here. Check the permissions of the file and its folder".into(),
+        (ErrorKind::StorageFull, _) => "the disk is full".into(),
+        _ => { let t = e.to_string(); t.split(" (os error").next().unwrap_or(&t).to_string() }
+    }
+}
+
+/// Why a file is not there, and what may have been meant.
+fn missing(path: &Path) -> String {
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if !folder.is_dir() {
+        return format!("there is no folder {}", folder.display());
+    }
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let wanted = name(path);
+    let mut there: Vec<String> = fs::read_dir(folder).into_iter().flatten().flatten().take(5000).map(|e| name(&e.path())).filter(|n| !n.starts_with('.')).collect();
+    there.sort();
+    // The ending left off is the slip people make most.
+    let whole = there.iter().find(|n| Path::new(n).file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&wanted)));
+    let near = whole.map_or_else(|| schema::meant(&wanted, there.iter().map(String::as_str)), |n| format!(" Did you mean \"{n}\"?"));
+    match path.is_relative().then(std::env::current_dir) {
+        Some(Ok(here)) if near.is_empty() => format!("there is no such file. It was looked for in {}", here.display()),
+        _ => format!("there is no such file.{near}").trim_end_matches('.').to_string(),
+    }
 }
 
 /// Text from a file, safe to show: characters that steer a terminal or turn the reading direction
@@ -141,10 +194,15 @@ pub fn tidy_all(v: &mut Value) {
     }
 }
 
-/// A new file with one of these endings. Never replaces one, and never makes a hidden one.
-pub fn new_file(to: &str, endings: &[&str]) -> Result<fs::File, String> {
+/// Writes a new file with one of these endings. Never replaces one, and never makes a hidden one.
+/// A file that could not be written whole goes away again: half a result looks like a result.
+pub fn write_new(to: &str, endings: &[&str], bytes: &[u8]) -> Result<(), String> {
     may_write(to, endings)?;
-    fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { taken(to) } else { format!("{to}: {e}") })
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| if e.kind() == ErrorKind::AlreadyExists { taken(to) } else { format!("{to}: {}", trouble(&e)) })?;
+    file.write_all(bytes).and_then(|_| file.sync_data()).map_err(|e| {
+        let _ = fs::remove_file(to);
+        format!("{to}: {}. Nothing was written", trouble(&e))
+    })
 }
 fn taken(to: &str) -> String {
     format!("{to} already exists. Choose another name")
@@ -156,7 +214,11 @@ pub fn may_write(to: &str, endings: &[&str]) -> Result<(), String> {
     if name.starts_with('.') || tidy(&name) != name || !endings.contains(&end.as_str()) {
         return Err(format!("{}: the new file needs a plain name ending in .{}", tidy(to), endings.join(" or .")));
     }
-    if fs::symlink_metadata(path).is_ok() { Err(taken(to)) } else { Ok(()) }
+    if fs::symlink_metadata(path).is_ok() { return Err(taken(to)) }
+    match path.parent().filter(|p| !p.as_os_str().is_empty() && !p.is_dir()) {
+        Some(p) => Err(format!("{}: there is no folder {}. Make it first", tidy(to), p.display())),
+        None => Ok(()),
+    }
 }
 
 pub fn from_base64(s: &str) -> Option<Vec<u8>> {
@@ -209,19 +271,34 @@ pub(crate) fn summary(run: &Value) -> Value {
         if let Some(o) = s.as_object_mut() {
             o.remove("values");
             o.remove("vendor");
-            if let Some(a) = o.remove("axis") {
-                o.insert("measured_in".into(), a);
-            }
+            let axis = o.remove("axis").filter(|a| !a.is_null());
+            o.insert("measured_in".into(), axis.unwrap_or(json!("min")));
         }
     }
     r
 }
 
 impl Session {
+    /// Lets every run go again, and keeps who asks and who watches.
+    pub fn fresh(&mut self) {
+        *self = Session { agent: self.agent.take(), watch: self.watch.take(), guessed: self.guessed.take(), ..Session::default() };
+    }
+
+    /// Between two files: says how far the work is, and stops it when nobody waits for it any more.
+    pub fn step(&mut self, done: usize, of: usize) -> Result<(), String> {
+        let go_on = self.watch.as_mut().is_none_or(|w| w(done, of));
+        if go_on { Ok(()) } else { Err("stopped, because the call was cancelled".into()) }
+    }
+
+    /// What to use instead, by the name it has for whoever asks.
+    pub fn instead(&self, tool: &str, command: &str) -> String {
+        if self.agent.is_some() { format!("Use {tool}") } else { format!("Use isocratic {command}") }
+    }
+
     /// The files that make up one run, traces first. A ChemStation run is a folder with one file per
     /// detector signal, and sometimes the report its own software made. An OpenLab result is a folder
     /// with one .dx per injection.
-    fn parts(file: &Path, injection: &Value) -> Result<Parts, String> {
+    fn parts(&self, file: &Path, injection: &Value) -> Result<Parts, String> {
         if !file.is_dir() {
             return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
         }
@@ -229,7 +306,7 @@ impl Session {
         if !masslynx_files(file).is_empty() {
             return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
         }
-        let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {e}", file.display()))?.flatten().map(|e| e.path()).collect();
+        let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {}", file.display(), trouble(&e)))?.flatten().map(|e| e.path()).collect();
         all.sort();
         // Traces before spectra, so that a run keeps its name and fingerprint from its first trace.
         let of = |kind: &str| all.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(kind))).cloned().collect::<Vec<_>>();
@@ -247,7 +324,7 @@ impl Session {
                 None if runs.is_empty() => {
                     let run = file.extension().is_some_and(|x| RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
                     let waters = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("raw"));
-                    Err(format!("{}: {}", file.display(), if waters { "no trace of Waters MassLynx inside. A whole run has files such as _CHRO001.DAT and _FUNC001.IDX" } else if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
+                    Err(format!("{}: {}", file.display(), if waters { "no trace of Waters MassLynx inside. A whole run has files such as _CHRO001.DAT and _FUNC001.IDX" } else if run { "no .ch or .dx trace and no .uv spectra inside" } else { return Err(format!("{}: this folder is not a run. {}, which lists what is in it", file.display(), self.instead("read_folder", "folder"))) }))
                 }
                 None => Err(format!("{}: this folder holds {} runs. Choose one with its number or name: {}", file.display(), runs.len(), runs.iter().enumerate().map(|(i, p)| format!("{} ({})", i + 1, name(p))).collect::<Vec<_>>().join(", "))),
             };
@@ -288,10 +365,18 @@ impl Session {
     }
 
     fn raw_in(&mut self, file: &str, unit: &Value, injection: &Value) -> Result<Value, String> {
-        if [".isocratic", ".json"].iter().any(|e| file.to_lowercase().ends_with(e)) {
-            return Err(format!("{file}: this is a project, not one run. Use process_sequence, or isocratic process"));
+        // Only for a person at a terminal. The input of the server belongs to its protocol.
+        if file == "-" && self.agent.is_none() {
+            let mut bytes = vec![];
+            std::io::stdin().lock().take(LARGEST + 1).read_to_end(&mut bytes).map_err(|e| format!("standard input: {}", trouble(&e)))?;
+            if bytes.is_empty() { return Err("standard input: nothing came in".into()) }
+            if bytes.len() as u64 > LARGEST { return Err(format!("standard input: more than {} MB", LARGEST / 1_000_000)) }
+            return self.engine.call("open", json!({ "name": "standard input", "time_unit": unit, "injection": injection }), &bytes).map_err(|e| format!("standard input: {e}"));
         }
-        let Parts { traces, report, beside, injection } = Self::parts(Path::new(file), injection)?;
+        if [".isocratic", ".json"].iter().any(|e| file.to_lowercase().ends_with(e)) {
+            return Err(format!("{file}: this is a project, not one run. {}", self.instead("process_sequence", "process")));
+        }
+        let Parts { traces, report, beside, injection } = self.parts(Path::new(file), injection)?;
         let mut run = Value::Null;
         for path in traces {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -325,7 +410,7 @@ impl Session {
     }
 
     pub fn open(&mut self, file: &str) -> Result<Value, String> {
-        if self.injection.is_null() {
+        if self.injection.is_null() && file != "-" {
             if let Some(list) = self.inside(file)? {
                 return Ok(list);
             }
@@ -395,13 +480,9 @@ impl Session {
             o.remove("amounts");
             o.remove("checks");
         }
-        let axis = r["signals"][i]["axis"].clone();
-        if axis.is_string() {
-            run["measured_in"] = axis.clone();
-            run["area_unit"] = json!(area_unit(&r["signals"][i]));
-            if !r["marks"].is_null() {
-                run["marks"] = r["marks"].clone();
-            }
+        (run["measured_in"], run["area_unit"]) = (json!(r["signals"][i]["axis"].as_str().unwrap_or("min")), json!(area_unit(&r["signals"][i])));
+        if !r["marks"].is_null() {
+            run["marks"] = r["marks"].clone();
         }
         Ok(run)
     }
@@ -423,7 +504,9 @@ impl Session {
         let by_hand = !has_trail(p);
         let mut demo: Option<Value> = None;
         let (mut runs, mut changed) = (vec![], vec![]);
-        for r in p["runs"].as_array().ok_or("the project lists no runs")? {
+        let all = p["runs"].as_array().ok_or("the project lists no runs")?;
+        for (n, r) in all.iter().enumerate() {
+            self.step(n, all.len())?;
             let name = r["file"].as_str().ok_or("a run has no file name")?;
             // Injections of one archive share its bytes.
             let bytes = r["data"].as_str().or_else(|| p["runs"][r["data_from"].as_u64()? as usize]["data"].as_str());
@@ -458,6 +541,7 @@ impl Session {
                     all.extend(made["signals"].as_array().into_iter().flatten().cloned());
                 }
             }
+            self.prints.insert(Self::id(&opened), std::iter::once(&opened["sha256"]).chain(opened["also"].as_array().into_iter().flatten().map(|a| &a["sha256"])).cloned().collect());
             self.signals.insert(Self::id(&opened), opened["signals"].take());
             let mut item: Value = r.as_object().into_iter().flatten().filter(|(k, _)| *k != "data" && *k != "also").map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>().into();
             item["id"] = opened["id"].clone();
@@ -511,8 +595,9 @@ impl Session {
             let i = self.engine.which(Self::id(item), &item["signal"])?;
             let s = &self.signals[&Self::id(item)][i];
             (run["signal"], run["units"]) = (s["name"].clone(), s["units"].clone());
+            run["area_unit"] = json!(area_unit(s));
             if s["axis"].is_string() {
-                (run["measured_in"], run["area_unit"]) = (s["axis"].clone(), json!(area_unit(s)));
+                run["measured_in"] = s["axis"].clone();
             } else if axis.is_string() {
                 run["measured_in"] = json!("min");
             }
@@ -559,7 +644,7 @@ impl Session {
             changed.as_object_mut().map(|o| o.remove("trail"));
         }
         let p = &changed;
-        let result = self.process(p, home)?;
+        let (result, ids) = self.sequence(p, home)?;
         let who = self.agent.as_ref().map_or("command line".into(), |a| format!("agent: {}", a.name));
         let (agent, person) = (self.agent.clone(), for_person.map(tidy));
         let mut add = |s: &mut Self, action: &str, detail: String, contents: Value| -> Result<(), String> {
@@ -582,7 +667,7 @@ impl Session {
             add(self, "Opened with a problem", "it has no audit trail, so nothing shows whether it was changed".into(), Value::Null)?;
         }
         let mut runs: Vec<Value> = vec![];
-        for (r, done) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()) {
+        for ((r, done), id) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()).zip(ids) {
             let mut r = r.clone();
             // What the file said and the sums used has to be in the project too.
             if !done["dilution"].is_null() {
@@ -591,7 +676,7 @@ impl Session {
             }
             if r["data"].is_null() && r["data_from"].is_null() && r["demo"].is_null() {
                 let file = home.join(r["path"].as_str().or(r["file"].as_str()).unwrap_or_default());
-                let Parts { traces, report, beside, injection } = Self::parts(&file, &r["injection"])?;
+                let Parts { traces, report, beside, injection } = self.parts(&file, &r["injection"])?;
                 if report.is_some() {
                     let run = self.raw_in(&file.to_string_lossy(), &Value::Null, &Value::Null)?;
                     r["vendor"] = run["signals"].as_array().into_iter().flatten().map(|s| s.get("vendor").cloned().unwrap_or(json!([]))).collect();
@@ -611,6 +696,10 @@ impl Session {
                 }
                 let list: Vec<String> = parts.iter().map(|x| format!("{} ({})", x["file"].as_str().unwrap_or(""), &x["sha256"].as_str().unwrap_or("")[..12])).collect();
                 let first = parts.remove(0);
+                // The numbers in this project came from the first reading. This is the second.
+                if !self.prints[&id].iter().eq(std::iter::once(&first).chain(&parts).map(|x| &x["sha256"])) {
+                    return Err(format!("{} changed while it was being read. Is the run still going? Nothing was saved", file.display()));
+                }
                 (r["file"], r["sha256"], r["data"], r["also"]) = (first["file"].clone(), first["sha256"].clone(), first["data"].clone(), json!(parts));
                 r.as_object_mut().map(|o| o.remove("path"));
                 // The archive itself is kept once, with the first of its injections.
@@ -633,8 +722,7 @@ impl Session {
         let path = Path::new(to);
         let name = path.file_stem().map_or("Project".into(), |n| n.to_string_lossy().into_owned());
         let body = json!({ "format": "isocratic-project", "version": 1, "name": name, "method": method, "runs": runs, "trail": trail });
-        let mut out = new_file(to, &["isocratic"])?;
-        out.write_all(body.to_string().as_bytes()).map_err(|e| format!("{to}: {e}"))?;
+        write_new(to, &["isocratic"], body.to_string().as_bytes())?;
         Ok(json!({ "saved": to, "runs": runs.len(), "passed": result["passed"], "failed": result["failed"], "trail_entries": trail.len() }))
     }
 
@@ -643,11 +731,17 @@ impl Session {
         if file == "demo" && !Path::new(file).exists() {
             return Self::demo_project();
         }
-        serde_json::from_slice(&load(Path::new(file))?).map_err(|e| format!("{file}: this is not a project: {e}"))
+        Self::json(file, "project")
     }
 
-    pub fn process_file(&mut self, file: &str) -> Result<Value, String> {
-        self.process(&Self::project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")))
+    /// A project or a plan. Both are JSON written by a person or a program.
+    pub fn json(file: &str, what: &str) -> Result<Value, String> {
+        let path = Path::new(file);
+        let run = path.extension().is_some_and(|x| RUNS.iter().chain(&RUN_FOLDERS).any(|e| x.eq_ignore_ascii_case(e)));
+        if path.is_dir() || run && path.exists() {
+            return Err(format!("{file}: this is {}, not a {what}. A {what} is a .json file, and isocratic help {what} shows one", if run { "one run" } else { "a folder" }));
+        }
+        serde_json::from_slice(&load(path)?).map_err(|e| format!("{file}: this is not a {what}, because it is not JSON: {e}"))
     }
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
@@ -676,10 +770,7 @@ impl Session {
     pub fn compare(&mut self, file: &str, o: &Value) -> Result<Value, String> {
         let r = self.raw(file)?;
         let mut v = self.engine.call("compare", json!({ "run": r["id"], "integration": settings(o) }), &[])?;
-        let axis = r["signals"][0]["axis"].clone();
-        if axis.is_string() {
-            v["measured_in"] = axis;
-        }
+        v["measured_in"] = json!(r["signals"][0]["axis"].as_str().unwrap_or("min"));
         Ok(v)
     }
 }
@@ -718,7 +809,8 @@ const HIDDEN: [&str; 16] = ["nms", "id", "sha256", "baseline", "baseline_curve",
 pub fn plain(v: &Value) -> String {
     let mut out = String::new();
     let mut v = v.clone();
-    for a in v["runs"].as_array_mut().into_iter().flatten().flat_map(|r| r["amounts"].as_array_mut().into_iter().flatten()).filter_map(Value::as_object_mut) {
+    // Asked with get, since a list has no field to reach into.
+    for a in v.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten().flat_map(|r| r["amounts"].as_array_mut().into_iter().flatten()).filter_map(Value::as_object_mut) {
         // The content belongs in the same row as the amount it comes from.
         if let Some(Value::Object(p)) = a.remove("prepared") {
             a.extend(p.into_iter().map(|(k, x)| if k == "sum" { (k, json!([x])) } else { (k, x) }));

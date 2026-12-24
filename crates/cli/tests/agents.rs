@@ -472,7 +472,7 @@ fn a_script_can_tell_a_failed_check() {
     let code = |p: &Value| { fs::write(f.file("p.json"), p.to_string()).unwrap(); let o = Command::new(BIN).args(["process", &f.file("p.json")]).output().unwrap(); (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap()) };
     let (c, text) = code(&p);
     assert_eq!(c, 3);
-    assert!(text.contains("failed_checks") && text.contains("Error %"), "it says which: {text}");
+    assert!(text.contains("2 of 42 checks failed") && text.contains("\nFailed\n") && text.contains("Error %"), "it says which: {text}");
     p["runs"].as_array_mut().unwrap().remove(3);
     assert_eq!(code(&p).0, 0);
     p["runs"][0]["file"] = json!("gone.csv");

@@ -67,7 +67,7 @@ fn propose(s: &mut Session, a: &Value, runs: &[Value], home: &Path) -> Result<(V
         let f = r["file"].as_str().ok_or("give compounds, or a file for every run so that they can be proposed")?;
         s.injection = r["injection"].clone();
         let v = s.peaks(&home.join(f).to_string_lossy(), &json!({ "signal": r["signal"] }))?;
-        if v["measured_in"].is_string() {
+        if v["measured_in"] != "min" {
             return Err(format!("{f} is measured in {}, and a gradient is planned in minutes", v["measured_in"].as_str().unwrap_or_default()));
         }
         lists.push(v["peaks"].as_array().cloned().unwrap_or_default());
@@ -109,7 +109,7 @@ fn brief(v: &Value) -> Value {
     let mut out = json!({
         "verdict": if safe > 0 { format!("{safe} of {all} gradients tried keep every pair apart in both models, with room for small slips. A prediction, not a result: run it to confirm") } else if v["doubtful"] == true { "Nothing is called safe, because the times of some compounds do not fit. Check the matches first".into() } else { format!("None of the {all} gradients tried keeps every pair apart in both models. Another solvent, pH, temperature or column may") },
         "fastest": cond(&v["map"]["fastest"]), "roomiest": cond(&v["map"]["roomiest"]), "run_that_teaches_most": cond(&v["map"]["teaches_most"]),
-        "compounds": v["compounds"].as_array().into_iter().flatten().zip(v["plan"]["compounds"].as_array().into_iter().flatten()).map(|(c, p)| { let mut c = c.clone(); c["at_min"] = p["at_min"].clone(); c["off_percent"] = json!(round(&c["off_percent"], 100.0)); for k in ["ln_k_at_35", "steepness"] { c[k] = json!(round(&c[k], 100.0)) } if let Some(o) = c.as_object_mut() { o.retain(|k, v| !v.is_null() && k != "runs" && !v.as_array().is_some_and(|a| k == "notes" && a.is_empty())) } c }).collect::<Vec<_>>(),
+        "compounds": v["compounds"].as_array().into_iter().flatten().zip(v["plan"]["compounds"].as_array().into_iter().flatten()).map(|(c, p)| { let mut c = c.clone(); c["at_min"] = p["at_min"].as_array().into_iter().flatten().map(|t| json!(round(t, 1e4))).collect(); c["off_percent"] = json!(round(&c["off_percent"], 100.0)); for k in ["ln_k_at_35", "steepness"] { c[k] = json!(round(&c[k], 100.0)) } if let Some(o) = c.as_object_mut() { o.retain(|k, v| !v.is_null() && k != "runs" && !v.as_array().is_some_and(|a| k == "notes" && a.is_empty())) } c }).collect::<Vec<_>>(),
         "notes": v["notes"],
     });
     if !v["try"].is_null() {
@@ -148,8 +148,7 @@ pub fn file(s: &mut Session, f: &str, full: bool) -> Result<Value, String> {
     if f == "demo" {
         return demo(s).map(|v| if full { v } else { brief(&v) });
     }
-    let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
-    let a: Value = serde_json::from_str(&text).map_err(|e| format!("{f}: {e}"))?;
+    let a = Session::json(f, "plan")?;
     check(&a, &object(takes(), &["dead_min", "dwell_min", "runs"]), f)?;
     let v = work(s, &a, Path::new(f).parent().unwrap_or(Path::new("")))?;
     Ok(if full { v } else { brief(&v) })

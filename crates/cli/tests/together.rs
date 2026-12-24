@@ -44,7 +44,7 @@ fn folders_files_and_mistakes() {
     assert_eq!(run(&[d, "--from", "soon"]).0, 2);
     assert_eq!(run(&[d, "--colour"]).0, 2);
     assert_eq!(run(&["/nowhere", "/nowhere2"]).0, 1);
-    assert!(run(&[]).1.contains("--reference"));
+    assert!(run(&[]).0 == 2 && run(&["--help"]).1.contains("--reference"));
 
     // The same through the tool for agents: short, and it says who chose the reference.
     let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

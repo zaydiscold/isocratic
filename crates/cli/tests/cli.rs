@@ -48,7 +48,7 @@ fn projects_process_and_tampering_is_refused() {
     fs::write(&p, json!({ "method": { "compounds": [{ "name": "A", "retention_min": 5.0 }] }, "runs": [{ "file": "a.csv", "role": "unknown", "sha256": hash }], "trail": [] }).to_string()).unwrap();
     let (code, out) = run(&["process", p.to_str().unwrap(), "--json"]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["runs"][0]["amounts"][0]["peak"], 0);
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["runs"][0]["amounts"][0]["peak"], 1, "everything counts from 1 outside");
     assert_eq!(run(&["verify", p.to_str().unwrap()]).0, 1, "nothing vouches for a project without a trail");
     let mut project: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
     let mut engine = isocratic_core::engine::Engine::default();
@@ -176,9 +176,9 @@ fn seconds_stay_seconds() {
 
 #[test]
 fn the_project_in_the_help_works_as_it_stands() {
-    for asked in [&["help"][..], &["--help"], &["process", "--help"], &["peaks", "x.cdf", "-h"]] {
+    for (asked, says) in [(&["help"][..], "isocratic help project"), (&["--help"], "isocratic help project"), (&["process", "--help"], "isocratic help project"), (&["peaks", "x.cdf", "-h"], "--min-height")] {
         let (code, text) = run(asked);
-        assert!(code == 0 && text.contains("isocratic help project"), "{asked:?}: {text}");
+        assert!(code == 0 && text.contains(says), "{asked:?}: {text}");
     }
     let dir = std::env::temp_dir().join(format!("isocratic-help-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -198,7 +198,7 @@ fn the_project_in_the_help_works_as_it_stands() {
     assert!((out["runs"][4]["amounts"][0]["amount"].as_f64().unwrap() / 40.0 - 1.0).abs() < 0.01, "ten times diluted: {}", out["runs"][4]["amounts"]);
     assert!(out["runs"][0]["amounts"][0]["peak"].is_null(), "nothing in the blank");
     // Every setting the text names is one the engine takes.
-    let (_, about) = run(&["help", "project"]);
+    let about = String::from_utf8(Command::new(env!("CARGO_BIN_EXE_isocratic")).args(["help", "project"]).output().unwrap().stderr).unwrap();
     for word in ["fixed_windows", "void_min", "max_rsd_percent", "peak_width_min", "internal", "time_unit", "skip", "edits"] {
         assert!(about.contains(word), "{word}");
     }
@@ -244,7 +244,7 @@ fn a_run_in_millilitres_never_says_minutes() {
     let words = |s: &str| s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| ["min", "minute", "minutes"].contains(&w) || w.ends_with("_min"));
     for command in ["peaks", "read"] {
         let (code, text) = run(&[command, &file]);
-        assert!(code == 0 && text.contains("_ml") && !words(&text), "{text}");
+        assert!(code == 0 && text.contains(" ml") && !words(&text), "{text}");
     }
     assert!(run(&["trace", &file]).1.starts_with("ml,"));
     let said = ask("read_trace", json!({ "file": file, "points": 40 }))["structuredContent"].clone();
@@ -256,7 +256,10 @@ fn one_run_out_of_an_archive_is_asked_for_by_number_or_name() {
     let file = format!("{FILES}chromeleon.cmbx");
     let list = ask("read_run", json!({ "file": file }))["structuredContent"].clone();
     assert_eq!(list["injections"].as_array().unwrap().len(), 3);
-    assert_eq!(run(&["peaks", &file]).0, 1);
+    // Without a choice every injection that holds something is measured.
+    let (code, all) = run(&["peaks", &file, "--json"]);
+    let all: Vec<Value> = all.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((code, all.iter().map(|r| r["injection"].clone()).collect::<Vec<_>>()), (0, vec![json!(2), json!(3)]));
     let by = |i: &str| { let (code, out) = run(&["peaks", &file, "--injection", i, "--json"]); assert_eq!(code, 0, "{out}"); out };
     assert_eq!(by("3"), by("50-fold sugar standard mix  L7"));
     assert_eq!(run(&["peaks", &format!("{FILES}labsolutions.lcd"), "--injection", "2"]).0, 1);

@@ -1,9 +1,9 @@
 //! Every tool an agent can call: its name, what it is for, what it takes and what runs it. One more
 //! entry in `TOOLS` adds a tool. `run` gets arguments that already fit the schema. A field called
 //! `picture` in its answer holds a PNG as base64 and is sent as an image.
-use crate::{brief, changes, explain, export, folder, live, look, plan, schema::*, spectra, together, session::{in_its_unit, may_write, new_file, Session}, table};
+use crate::{brief, changes, explain, export, folder, live, look, plan, schema::*, spectra, together, session::{may_write, outward, write_new, Session}, table};
 use serde_json::{json, Value};
-use std::{io::Write, path::{Path, PathBuf}};
+use std::path::{Path, PathBuf};
 
 pub struct Tool {
     pub name: &'static str,
@@ -17,12 +17,12 @@ pub struct Tool {
 }
 
 pub const TOOLS: &[Tool] = &[
-    Tool { name: "read_folder", about: "List the runs in a folder, with the sample, signals and length of each, and a proposed role and amount read from its name, with the reason. Proposals are guesses: check them. Start here with a folder.", takes: || json!({ "folder": text("The folder"), "most": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Most runs to open. Default 100" } }), needs: &["folder"], acts: false, run: folder::read },
-    Tool { name: "read_run", about: "What one file holds: sample, detector signals, range, SHA-256, fraction marks and anything that had to be assumed. A file with several injections gives their list. Start here with an unknown file.", takes: || json!({ "file": file(), "time_unit": time_unit(), "injection": injection() }), needs: &["file"], acts: false, run: |s, a| s.open(word(a, "file")) },
+    Tool { name: "read_folder", about: "List the runs in a folder, with the sample, signals and length of each, and a proposed role and amount read from its name, with the reason. Proposals are guesses: check them. Start here with a folder. Subfolders are named, not opened.", takes: || json!({ "folder": text("The folder"), "most": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Most runs to open. Default 100" } }), needs: &["folder"], acts: false, run: folder::read },
+    Tool { name: "read_run", about: "What one file holds: sample, detector signals, range, SHA-256, fraction marks and anything that had to be assumed. A file with several injections gives their list. Start here with an unknown file.", takes: || json!({ "file": text("Path to one run: .cdf, .ch, .uv, .dx, .lcd, .gcd, .cmbx, .csv, .txt, .asc, a UNICORN .zip, or a .D, .raw, .rslt or .sirslt folder"), "time_unit": time_unit(), "injection": injection() }), needs: &["file"], acts: false, run: |s, a| s.open(word(a, "file")) },
     Tool { name: "find_peaks", about: "Find and measure the peaks in one run: retention, height, area, plates, tailing, resolution, signal to noise. Read the remarks before trusting an area.", takes: find_peaks_takes, needs: &["file"], acts: false, run: find_peaks },
     Tool { name: "read_spectra", about: spectra::ABOUT, takes: spectra::takes, needs: &["file"], acts: false, run: |s, a| spectra::read(s, word(a, "file"), a) },
     Tool { name: "read_trace", about: "The trace as [minutes, signal] pairs, or [ml, signal] when measured_in says so, thinned so that no peak vanishes. To judge a baseline, look is better and shorter.", takes: || json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "from": number("Start, in minutes"), "to": number("End, in minutes"), "points": { "type": "integer", "minimum": 10, "maximum": 2000, "description": "About how many. Default 400" } }), needs: &["file"], acts: false, run: |s, a| s.sketch(word(a, "file"), a) },
-    Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project or project_file. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: false, run: process_sequence },
+    Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project or project_file. Saved once with save_project, a sequence need not be sent again. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: false, run: process_sequence },
     Tool { name: "try_changes", about: "Try hand edits, other settings or other time windows on a sequence or one file, and get back only what differs, before and after. Saves nothing.", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "changes": changes() }), &[]), needs: &["changes"], acts: false, run: try_changes },
     Tool { name: "look", about: "A picture of a run, a stretch of it or one peak, with its baselines: above at full height, below only the bottom, where small peaks and wrong baselines show. Judge shapes from the picture, take numbers from the text.", takes: look_takes, needs: &[], acts: false, run: look::tool },
     Tool { name: "export_table", about: "Write results to a new .csv or .tsv file, one row per result: amounts, peaks, checks or calibration.", takes: || with(json!({ "what": one_of(&["amounts", "peaks", "checks", "calibration"], "Which table"), "save_as": to_file("ending in .csv or .tsv"), "changes": same_changes() }), &[]), needs: &["what", "save_as"], acts: true, run: export_table },
@@ -38,7 +38,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "app_status", about: "What is open in the person's Isocratic window: project, run, view, selected peak, checks. Works only while the person lets agents in.", takes: || live::takes(json!({})), needs: &[], acts: false, run: |s, a| live::ask(s, "status", a) },
     Tool { name: "app_show", about: "Turn the person's window to a page, run, peak or stretch of time. While the person is working it only leaves an offer to look.", takes: || live::takes(json!({ "page": one_of(&live::PAGES, "Page"), "run": run(), "compound": text("Compound to select"), "peak": { "type": "integer", "minimum": 1, "description": "Peak to select, counted from 1" }, "from": number("Start of the view, in minutes"), "to": number("End of the view, in minutes") })), needs: &[], acts: true, run: |s, a| live::ask(s, "show", a) },
     Tool { name: "app_look", about: "What the person sees now, as data and as a picture drawn from the same view.", takes: || live::takes(json!({})), needs: &[], acts: false, run: |s, a| live::ask(s, "look", a) },
-    Tool { name: "app_propose", about: "Suggest changes to the open sequence. The person sees before and after on a card and accepts or refuses. Nothing changes until they do, and no tool can accept.", takes: || live::takes(json!({ "state": text("state from app_status, so that the suggestion fits what is open"), "reason": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Why, for the person" }, "changes": changes() })), needs: &["state", "reason", "changes"], acts: true, run: |s, a| live::ask(s, "propose", a) },
+    Tool { name: "app_propose", about: "Suggest changes to the open sequence. The person sees before and after on a card and accepts or refuses. Nothing changes until they do, and no tool can accept.", takes: || live::takes(json!({ "state": text("state from app_status, so that the suggestion fits what is open"), "reason": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Why, for the person" }, "changes": same_changes() })), needs: &["state", "reason", "changes"], acts: true, run: |s, a| { check(&a["changes"], &changes(), "changes")?; live::ask(s, "propose", a) } },
     Tool { name: "app_proposal", about: "What became of a suggestion: waiting, accepted, refused, stale or withdrawn, with the person's note.", takes: || live::takes(json!({ "proposal": text("From app_propose"), "withdraw": yes("Take it back") })), needs: &["proposal"], acts: true, run: |s, a| live::ask(s, "proposal", a) },
 ];
 
@@ -49,7 +49,7 @@ pub fn word<'a>(a: &'a Value, k: &str) -> &'a str {
 
 /// Fields that go with every tool for a whole sequence, and further ones.
 fn with(own: Value, more: &[Value]) -> Value {
-    let mut all = json!({ "project_file": project_file(), "project": same_project(), "folder": text("Folder that file names in project start from. Default: where the server runs"), "allow_outside": allow_outside() });
+    let mut all = json!({ "project_file": project_file(), "project": same_project(), "folder": text("Where file names in project start"), "allow_outside": allow_outside() });
     for part in std::iter::once(&own).chain(more) {
         for (k, v) in part.as_object().into_iter().flatten() {
             all[k] = v.clone();
@@ -84,7 +84,7 @@ fn compare_takes() -> Value {
 fn find_peaks_takes() -> Value {
     let mut p = with_detail(measuring(), false);
     p["void"] = json!({ "type": "number", "minimum": 0, "description": "Void time, for retention factors" });
-    p["edits"] = json!({ "type": "array", "maxItems": 200, "items": edit(), "description": "Hand edits, in order. The answer says what each one did" });
+    p["edits"] = json!({ "type": "array", "maxItems": 200, "items": { "type": "object" }, "description": "Hand edits, in order, each like edit in try_changes. The answer says what each one did" });
     p
 }
 fn look_takes() -> Value {
@@ -98,7 +98,7 @@ fn look_takes() -> Value {
 
 /// The sequence a call is about, wherever it comes from, and where its file names start.
 /// `changes` in the call are not made here.
-pub fn sequence_of(a: &Value) -> Result<(Value, PathBuf), String> {
+pub fn sequence_of(s: &mut Session, a: &Value) -> Result<(Value, PathBuf), String> {
     let given: Vec<&str> = ["project_file", "project", "file"].into_iter().filter(|k| !a[*k].is_null()).collect();
     match given[..] {
         ["project_file"] => {
@@ -109,7 +109,14 @@ pub fn sequence_of(a: &Value) -> Result<(Value, PathBuf), String> {
             }
             Ok((p, home))
         }
-        ["project"] => Ok((a["project"].clone(), PathBuf::from(a["folder"].as_str().unwrap_or(".")))),
+        ["project"] => {
+            let mut p = a["project"].clone();
+            if p["runs"].is_null() {
+                let folder = a["folder"].as_str().ok_or("project needs \"runs\", or folder to take every run in it")?;
+                folder::as_runs(s, &mut p, folder)?;
+            }
+            Ok((p, PathBuf::from(a["folder"].as_str().unwrap_or("."))))
+        }
         ["file"] => {
             let mut r = json!({ "file": a["file"] });
             for k in ["signal", "time_unit", "injection"] {
@@ -156,12 +163,11 @@ fn no_place(a: &Value) -> Result<(), String> {
 }
 fn full(v: &Value, a: &Value) -> Result<Value, String> {
     let mut spoken = v.clone();
-    in_its_unit(&mut spoken);
+    outward(&mut spoken);
     let text = spoken.to_string();
     match a["save_as"].as_str() {
         Some(to) => {
-            may_write(to, &["json"])?;
-            new_file(to, &["json"])?.write_all(text.as_bytes()).map_err(|e| format!("{to}: {e}"))?;
+            write_new(to, &["json"], text.as_bytes())?;
             Ok(json!({ "saved": to, "characters": text.len(), "verdict": brief::verdict(v), "failed_checks": v["failed_checks"] }))
         }
         None if text.len() > LONG => Err(format!("in full this is {} characters, which is more than most agents are shown. Pass save_as to write it to a new .json file, or use detail summary", text.len())),
@@ -174,18 +180,19 @@ fn unit_of(p: &Value) -> &str {
 }
 
 fn find_peaks(s: &mut Session, a: &Value) -> Result<Value, String> {
+    a["edits"].as_array().into_iter().flatten().enumerate().try_for_each(|(i, e)| check(e, &edit(), &format!("edits[{i}]")))?;
     let v = s.peaks(word(a, "file"), a)?;
     if a["detail"] == "full" { full(&v, a) } else { no_place(a).map(|_| brief::one_file(&v)) }
 }
 
 fn process_sequence(s: &mut Session, a: &Value) -> Result<Value, String> {
-    let (p, home) = sequence_of(a)?;
+    let (p, home) = sequence_of(s, a)?;
     let v = s.process(&p, &home)?;
     answer(&v, a, unit_of(&p))
 }
 
 fn try_changes(s: &mut Session, a: &Value) -> Result<Value, String> {
-    let (mut p, home) = sequence_of(a)?;
+    let (mut p, home) = sequence_of(s, a)?;
     let before = s.process(&p, &home)?;
     let made = changes::apply(&mut p, &a["changes"])?;
     p.as_object_mut().map(|o| o.remove("trail"));
@@ -197,7 +204,7 @@ fn save_project(s: &mut Session, a: &Value) -> Result<Value, String> {
     if !a["file"].is_null() {
         return Err("save_project takes a project or project_file".into());
     }
-    let (p, home) = sequence_of(a)?;
+    let (p, home) = sequence_of(s, a)?;
     s.save(&p, &home, word(a, "save_as"), a["for_person"].as_str(), &a["changes"])
 }
 
@@ -209,7 +216,7 @@ fn export_table(s: &mut Session, a: &Value) -> Result<Value, String> {
 
 fn export_file(s: &mut Session, a: &Value) -> Result<Value, String> {
     may_write(word(a, "save_as"), &["xlsx", "csv", "cdf"])?;
-    let (p, home) = sequence_of(a)?;
+    let (p, home) = sequence_of(s, a)?;
     export::project(s, &p, &home, word(a, "save_as"))
 }
 
@@ -217,7 +224,7 @@ fn export_file(s: &mut Session, a: &Value) -> Result<Value, String> {
 /// engine's number for every run.
 #[allow(clippy::type_complexity)]
 pub fn changed(s: &mut Session, a: &Value) -> Result<((Value, Value), Vec<u32>), String> {
-    let (mut p, home) = sequence_of(a)?;
+    let (mut p, home) = sequence_of(s, a)?;
     if a["changes"].is_array() {
         s.sealed(&p)?;
         changes::apply(&mut p, &a["changes"])?;
@@ -229,5 +236,9 @@ pub fn changed(s: &mut Session, a: &Value) -> Result<((Value, Value), Vec<u32>),
 
 /// The list as an agent gets it, always in the same order.
 pub fn listed() -> Vec<Value> {
-    TOOLS.iter().map(|t| json!({ "name": t.name, "description": t.about, "inputSchema": object((t.takes)(), t.needs), "annotations": { "readOnlyHint": !t.acts, "destructiveHint": false, "openWorldHint": false } })).collect()
+    TOOLS.iter().map(|t| json!({ "name": t.name, "description": t.about, "inputSchema": object((t.takes)(), t.needs), "annotations": { "readOnlyHint": !t.acts, "openWorldHint": false } })).map(|mut t| {
+        // Only for a tool that writes does it mean anything whether it destroys.
+        if t["annotations"]["readOnlyHint"] == false { t["annotations"]["destructiveHint"] = json!(false) }
+        t
+    }).collect()
 }

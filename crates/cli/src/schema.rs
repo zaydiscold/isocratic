@@ -24,28 +24,28 @@ pub fn object(fields: Value, need: &[&str]) -> Value {
     json!({ "type": "object", "properties": fields, "required": need, "additionalProperties": false })
 }
 pub fn file() -> Value {
-    text("Path to a .cdf, .ch, .dx, .csv or .txt file, or a ChemStation .D folder")
+    text("Path to one run, any kind that read_run opens")
 }
 pub fn signal() -> Value {
-    json!({ "type": ["integer", "string"], "minimum": 0, "description": "Detector signal: its number from 0, or its name. Default 0" })
+    json!({ "type": ["integer", "string"], "minimum": 0, "description": "Detector signal, by number from 0 or by name. Default 0" })
 }
 pub fn injection() -> Value {
-    json!({ "type": ["integer", "string"], "minimum": 1, "description": "Which run, by number from 1 or by name, in a file that holds several" })
+    json!({ "type": ["integer", "string"], "minimum": 1, "description": "Which run of a file that holds several, by number from 1 or by name" })
 }
 pub fn time_unit() -> Value {
-    one_of(&["minutes", "seconds"], "Only for a text file that does not say what its times are")
+    one_of(&["minutes", "seconds"], "Only for text that does not say")
 }
 pub fn run() -> Value {
     json!({ "type": "integer", "minimum": 1, "description": "Which run, counted from 1" })
 }
 pub fn to_file(about: &str) -> Value {
-    text(&format!("Path of the new file, {about}. Never replaces a file"))
+    text(&format!("New file {about}"))
 }
 pub fn project_file() -> Value {
-    text("Path to a project (.isocratic or .json), or demo for the built-in one")
+    text("Path to an .isocratic or .json project, or demo")
 }
 pub fn allow_outside() -> Value {
-    yes("Lets project_file name files outside its own folder. Only for a project you trust")
+    yes("Let project_file name files outside its folder. Only if you trust it")
 }
 
 /// A change made by hand, as the engine takes it.
@@ -104,15 +104,15 @@ pub fn project() -> Value {
             "reference": { "type": "boolean", "description": "One of the runs that show what is usual when many runs are put side by side in the app" },
             "bands": { "type": "array", "maxItems": 20, "description": "Traces to add out of the spectra of the run, by wavelength. signal then names one", "items": object(json!({ "nm": above_zero("Wavelength"), "width": { "type": "number", "minimum": 0, "description": "Default 4 nm" } }), &["nm"]) },
         }), &["file"]) },
-    }), &["runs"]);
-    p["description"] = json!("A sequence. For runs measured in ml, every value that ends in _min is in ml");
+    }), &[]);
+    p["description"] = json!("A sequence. Leave runs out to take every run in folder, with roles and amounts guessed from the names. For runs measured in ml, every value that ends in _min is in ml");
     p
 }
 
 /// The same project for tools that are used after process_sequence. It is checked just as strictly.
 /// Written out in full in every tool, it would cost an agent thousands of tokens before it begins.
 pub fn same_project() -> Value {
-    json!({ "type": "object", "description": "A sequence, as in process_sequence", "properties": { "method": { "type": "object" }, "runs": { "type": "array", "items": { "type": "object" } } }, "required": ["runs"] })
+    json!({ "type": "object", "description": "As in process_sequence", "properties": { "method": { "type": "object" }, "runs": { "type": "array", "items": { "type": "object" } } } })
 }
 
 /// Things to try or to suggest. Each does one thing.
@@ -133,7 +133,7 @@ pub const SETTINGS: [&str; 11] = ["peak_width_min", "widening", "slope", "min_he
 // Checking --------------------------------------------------------------
 
 /// How many letters to change to get from one word to the other.
-fn apart(a: &str, b: &str) -> usize {
+pub fn apart(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().take(80).collect(), b.to_lowercase().chars().take(80).collect());
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for i in 1..=a.len() {
@@ -266,6 +266,7 @@ const KEPT: [&str; 7] = ["path", "sha256", "data", "also", "kept", "vendor", "de
 /// was made, and may remember compounds that were taken out since.
 pub fn check_project(p: &Value, at: &str) -> Result<(), String> {
     let Some(o) = p.as_object() else { return Err(format!("{at} must be an object with method and runs, not {}", shown(p))) };
+    if p["runs"].is_null() { return Err(format!("{at} needs \"runs\", the list of its files")) }
     if p["trail"].as_array().is_some_and(|t| !t.is_empty()) {
         return Ok(());
     }

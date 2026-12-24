@@ -1,0 +1,450 @@
+//! Three people at the program: a chemist who is new to the terminal, somebody who writes scripts,
+//! and an agent. Every test here is a place where one of them got stuck.
+use serde_json::{json, Value};
+use std::{fs, io::{BufRead, BufReader, Write}, path::PathBuf, process::{Command, Output, Stdio}, time::{Duration, Instant}};
+
+const BIN: &str = env!("CARGO_BIN_EXE_isocratic");
+const FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/");
+
+/// A folder of its own for each test, gone again at the end.
+struct Place(PathBuf);
+impl Place {
+    fn new(name: &str) -> Place {
+        let p = std::env::temp_dir().join(format!("isocratic-people-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Place(p)
+    }
+    fn at(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
+    }
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::create_dir_all(self.0.join(name).parent().unwrap()).unwrap();
+        fs::write(self.0.join(name), text).unwrap();
+    }
+    /// Runs the program inside this folder.
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        told(Command::new(BIN).current_dir(&self.0).args(args).output().unwrap())
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let (_, out, err) = self.run(args);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out} {err}"))
+    }
+    /// Asks the agent server one thing after another, in this folder.
+    fn ask(&self, asked: &[(&str, Value)]) -> Vec<Value> {
+        let mut c = Command::new(BIN).current_dir(&self.0).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut i = c.stdin.take().unwrap();
+        for (n, (name, a)) in asked.iter().enumerate() {
+            writeln!(i, "{}", json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": name, "arguments": a } })).unwrap();
+        }
+        drop(i);
+        String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["result"].clone()).collect()
+    }
+}
+impl Drop for Place {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+fn told(o: Output) -> (i32, String, String) {
+    (o.status.code().unwrap_or(-1), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+}
+
+/// Peaks at known places with known areas (mAU x s) on a flat line, ten minutes long.
+fn trace(peaks: &[(f64, f64)]) -> String {
+    const WIDE: f64 = 0.04;
+    let mut t = String::from("Time (min),UV (mAU)\n");
+    for i in 0..3000 {
+        let x = i as f64 / 300.0;
+        let y: f64 = peaks.iter().map(|(at, area)| area / (60.0 * WIDE * (2.0 * std::f64::consts::PI).sqrt()) * (-0.5 * ((x - at) / WIDE).powi(2)).exp()).sum();
+        t += &format!("{x:.5},{:.6}\n", 2.0 + y + 0.004 * ((i * 7919 % 101) as f64 / 50.0 - 1.0));
+    }
+    t
+}
+
+/// Standards of 5, 10, 25 and 50, a check of 25, a blank and three samples, by names a lab would
+/// use. A is at 3 min with 40 per unit, B at 5 min with 60. Lot B holds something at 7 min.
+fn assay(p: &Place, folder: &str) {
+    let both = |a: f64| vec![(3.0, 40.0 * a), (5.0, 60.0 * a)];
+    p.write(&format!("{folder}/01_Blank.csv"), trace(&[]));
+    for (name, a) in [("02_STD1_5ugmL", 5.0), ("03_STD2_10ugmL", 10.0), ("04_STD3_25ugmL", 25.0), ("05_STD4_50ugmL", 50.0), ("06_QC1_25ugmL", 25.0), ("07_Lot A", 20.0), ("09_Lot C", 30.0)] {
+        p.write(&format!("{folder}/{name}.csv"), trace(&both(a)));
+    }
+    p.write(&format!("{folder}/08_Lot B.csv"), trace(&[(3.0, 1000.0), (5.0, 1500.0), (7.0, 100.0)]));
+}
+fn method() -> Value {
+    json!({ "compounds": [{ "name": "A", "retention_min": 3.0 }, { "name": "B", "retention_min": 5.0 }] })
+}
+
+// The chemist ----------------------------------------------------------
+
+#[test]
+fn a_file_alone_is_enough() {
+    let p = Place::new("bare");
+    p.write("my run.csv", trace(&[(3.0, 500.0)]));
+    p.write("p.json", json!({ "runs": [{ "file": "my run.csv" }] }).to_string());
+    let (code, out, _) = p.run(&["my run.csv"]);
+    assert!(code == 0 && out.contains("1 peak. Times in min, areas in mAU × s"), "{out}");
+    // The area that was put in, 500, and its place in the list from 1.
+    let row: Vec<&str> = out.lines().find(|l| l.trim_start().starts_with("1  ")).unwrap().split_whitespace().collect();
+    assert_eq!(row[1], "3.000");
+    assert!((row[2].parse::<f64>().unwrap() - 500.0).abs() < 1.0, "{out}");
+    assert!(p.run(&["."]).1.contains("probably a"));
+    assert!(p.run(&["p.json"]).1.contains("Nothing was tested"));
+    // What people type before they know better.
+    for (args, says) in [(&["plot", "my run.csv"][..], "Did you mean \"look\"?"), (&["peeks", "my run.csv"], "Did you mean \"peaks\"?"), (&["my", "run.csv"], "put quotes around it: \"my run.csv\""), (&["read", "my", "run.csv"], "quotes"), (&["--fast"], "no option --fast"), (&["peaks", "my run.csv", "--witdh", "1"], "Did you mean --width?")] {
+        let (code, _, err) = p.run(args);
+        assert!(code == 2 && err.contains(says) && err.lines().count() == 1, "{args:?}: {code} {err}");
+    }
+    for args in [&["--version"][..], &["-V"], &["-v"], &["version"]] {
+        assert_eq!(p.run(args).1, format!("isocratic {}\n", isocratic_core::VERSION));
+    }
+    assert!(p.run(&["help", "look"]).1.contains("--panels") && p.run(&["look", "--help"]).1.contains("--panels"));
+    assert!(p.run(&["help", "lok"]).2.contains("Did you mean \"look\"?"));
+}
+
+#[test]
+fn a_wrong_name_gets_the_right_one_back() {
+    let p = Place::new("names");
+    p.write("04_STD3_25ugmL.csv", trace(&[(3.0, 500.0)]));
+    p.write("p.json", "{}");
+    for (args, says) in [
+        (&["peaks", "04_STD3_25ugmL"][..], "Did you mean \"04_STD3_25ugmL.csv\"?"), (&["peaks", "04_STD3_25ugml.cvs"], "Did you mean \"04_STD3_25ugmL.csv\"?"), (&["peaks", "zzz.cdf"], "It was looked for in"), (&["peaks", "data/a.cdf"], "there is no folder data"),
+        (&["process", "04_STD3_25ugmL.csv"], "this is one run, not a project"), (&["verify", "04_STD3_25ugmL.csv"], "this is one run"), (&["save", ".", "x.isocratic"], "this is a folder, not a project"), (&["peaks", "p.json"], "this is a project, not one run. Use isocratic process"), (&["read", "."], "Use isocratic folder"),
+        (&["export", "04_STD3_25ugmL.csv", "out/x.xlsx"], "there is no folder out"), (&["peaks", "*.cdf"], "nothing here has a name like that"),
+    ] {
+        let (code, _, err) = p.run(args);
+        assert!(code == 1 && err.contains(says) && !err.contains("os error"), "{args:?}: {code} {err}");
+        // An agent has tools of another name. A person at the terminal has never heard of them.
+        assert!(!err.contains("read_folder") && !err.contains("process_sequence"), "{err}");
+    }
+    // As it arrives from a Windows shell, which leaves the star to the program.
+    assert!(p.run(&["peaks", "*.csv"]).1.contains("1 peak."));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_door_is_named_in_words() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Place::new("closed");
+    p.write("a.csv", trace(&[(3.0, 500.0)]));
+    fs::set_permissions(p.0.join("a.csv"), fs::Permissions::from_mode(0)).unwrap();
+    // The administrator may read everything, and then there is nothing to see.
+    if fs::read(p.0.join("a.csv")).is_err() {
+        let (code, _, err) = p.run(&["peaks", "a.csv"]);
+        assert!(code == 1 && err.contains("Check the permissions") && !err.contains("os error"), "{err}");
+    }
+}
+
+#[test]
+fn what_failed_stands_at_the_top_and_all_of_it_fits() {
+    let p = Place::new("screen");
+    let (code, out, _) = p.run(&["process", "demo"]);
+    assert_eq!(code, 3);
+    assert!(out.starts_with("1 of 164 checks failed.") && out.lines().take(6).any(|l| l.contains("Run 14") && l.contains("Caffeine")), "{out}");
+    // What to type next works as it stands.
+    let next: Vec<&str> = out.lines().find_map(|l| l.strip_prefix("To see why:")).unwrap().split_whitespace().skip(1).collect();
+    assert!(p.run(&next).1.starts_with("Caffeine in Check 10 mg per L"));
+    assay(&p, "data");
+    p.write("data/p.json", json!({ "method": method(), "runs": [{ "file": "02_STD1_5ugmL.csv", "role": "standard", "amount": 5 }, { "file": "05_STD4_50ugmL.csv", "role": "standard", "amount": 50 }, { "file": "08_Lot B.csv" }] }).to_string());
+    let real = format!("{FILES}agilent_hplc.cdf");
+    for args in [&["demo"][..], &["demo", "--run", "9"], &["process", "data/p.json"], &["peaks", &real], &["compare", &real], &["read", &real], &["data"], &["explain", "demo"], &["explain", "demo", "--run", "9", "--compound", "Caffeine"], &["together", "--demo"], &["plan", "demo"], &["look", "demo", "--run", "9"]] {
+        let (_, out, err) = p.run(args);
+        // Only a name that is long by itself may stand out.
+        out.lines().filter(|l| !l.contains(&real)).for_each(|l| assert!(l.chars().count() <= 80, "{args:?}: {l}"));
+        assert!(!out.contains("retention_min") && !out.contains("rows:"), "{args:?}: {out} {err}");
+    }
+    assert!(p.run(&["look", "demo", "--run", "9"]).2.contains("demo.png already exists"), "a picture is never replaced");
+}
+
+/// The number of a peak in one command is the number of that peak in every other.
+#[test]
+fn a_peak_has_one_number_everywhere() {
+    let p = Place::new("number");
+    let v = p.json(&["process", "demo", "--json"]);
+    let run = &v["runs"][8];
+    let a = run["amounts"].as_array().unwrap().iter().find(|a| a["compound"] == "Caffeine").unwrap();
+    let n = a["peak"].as_u64().unwrap();
+    assert_eq!(run["peaks"][n as usize - 1]["peak"], n);
+    assert!((run["peaks"][n as usize - 1]["retention_min"].as_f64().unwrap() - 8.45).abs() < 0.1);
+    let seen = p.json(&["look", "demo", "--run", "9", "--peak", &n.to_string(), "--json"]);
+    assert!(seen["rows"].as_array().unwrap().iter().any(|r| r[0] == n && r[1] == "Caffeine"), "{seen}");
+    // And every run says what its numbers are in.
+    assert_eq!((&run["measured_in"], &run["area_unit"]), (&json!("min"), &json!("mAU x s")));
+    let full = p.ask(&[("process_sequence", json!({ "project_file": "demo", "detail": "full", "save_as": "full.json" }))]);
+    assert_eq!(full[0]["isError"], false);
+    let kept: Value = serde_json::from_slice(&fs::read(p.0.join("full.json")).unwrap()).unwrap();
+    assert_eq!(kept["runs"][8]["amounts"], run["amounts"]);
+}
+
+#[test]
+fn an_example_can_be_kept_as_a_file() {
+    let p = Place::new("example");
+    for what in ["project", "plan"] {
+        let (code, out, err) = p.run(&["help", what]);
+        assert!(code == 0 && serde_json::from_str::<Value>(&out).is_ok() && err.contains("To start from this example"), "{what}: {out}");
+    }
+}
+
+// The one who writes scripts -------------------------------------------
+
+/// Every row has as many cells as the heading, quotes and all.
+fn grid(csv: &str) -> Vec<Vec<String>> {
+    let rows: Vec<Vec<String>> = csv.lines().map(|l| {
+        let (mut cells, mut quoted) = (vec![String::new()], false);
+        for c in l.chars() {
+            match c { '"' => quoted = !quoted, ',' if !quoted => cells.push(String::new()), c => cells.last_mut().unwrap().push(c) }
+        }
+        cells
+    }).collect();
+    rows.iter().for_each(|r| assert_eq!(r.len(), rows[0].len(), "{r:?}"));
+    rows
+}
+
+#[test]
+fn a_thousand_files_make_one_table() {
+    let p = Place::new("many");
+    for i in 1..=30 {
+        p.write(&format!("data/run {i}.csv"), if i == 4 { trace(&[]) } else { trace(&[(3.0, 100.0 * i as f64), (6.0, 50.0)]) });
+    }
+    p.write("data/run 7.csv", "nothing that is a run");
+    let (code, out, err) = p.run(&["peaks", "data", "--csv"]);
+    assert_eq!(code, 1, "one file could not be read");
+    assert!(err.lines().count() == 1 && err.contains("run 7.csv"), "{err}");
+    let rows = grid(&out);
+    let col = |n: &str| rows[0].iter().position(|h| h == n).unwrap();
+    // In the order a person counts, two rows each, and one for the empty and one for the broken run.
+    let files: Vec<&str> = rows[1..].iter().map(|r| r[col("file")].as_str()).collect();
+    let mut once = files.clone();
+    once.dedup();
+    assert_eq!(once, (1..=30).map(|i| format!("data/run {i}.csv")).collect::<Vec<_>>());
+    assert_eq!(files.len(), 28 * 2 + 2);
+    for r in &rows[1..] {
+        let i: f64 = r[0].trim_start_matches("data/run ").trim_end_matches(".csv").parse().unwrap();
+        match (i as i32, r[col("peak")].as_str()) {
+            (4, k) => assert!(k.is_empty() && r[col("note")].contains("no peak")),
+            (7, k) => assert!(k.is_empty() && r[col("note")].contains("could not be read")),
+            (_, "1") => assert!((r[col("area")].parse::<f64>().unwrap() / (100.0 * i) - 1.0).abs() < 0.01, "{r:?}"),
+            (_, k) => assert_eq!(k, "2"),
+        }
+    }
+    assert_eq!((rows[1][col("measured_in")].as_str(), rows[1][col("area_unit")].as_str()), ("min", "mAU x s"));
+    assert_eq!(p.run(&["peaks", "data", "--csv"]).1, out, "the same again, byte for byte");
+    // One line of JSON for each run, the broken one included.
+    let lines: Vec<Value> = p.run(&["peaks", "data", "--json"]).1.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 30);
+    assert!(lines[6]["error"].is_string() && lines[29]["path"] == "data/run 30.csv");
+}
+
+#[test]
+fn a_run_can_come_through_a_pipe() {
+    let p = Place::new("pipe");
+    let mut c = Command::new(BIN).current_dir(&p.0).args(["peaks", "-", "--json"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(trace(&[(3.0, 500.0)]).as_bytes()).unwrap();
+    let v: Value = serde_json::from_slice(&c.wait_with_output().unwrap().stdout).unwrap();
+    assert!((v["peaks"][0]["area"].as_f64().unwrap() - 500.0).abs() < 1.0);
+    let (code, _, err) = told(Command::new(BIN).args(["read", "-"]).stdin(Stdio::null()).output().unwrap());
+    assert!(code == 1 && err.contains("nothing came in"), "{err}");
+    // For the server that same channel carries the protocol. It must never be read as a file.
+    let r = p.ask(&[("find_peaks", json!({ "file": "-" })), ("read_run", json!({ "file": "-" }))]);
+    assert!(r.len() == 2 && r.iter().all(|r| r["isError"] == true), "{r:?}");
+}
+
+#[test]
+fn tables_print_and_errors_are_json() {
+    let p = Place::new("tables");
+    for what in ["amounts", "peaks", "checks", "calibration"] {
+        let (code, out, _) = p.run(&["table", "demo", what]);
+        assert!(code == 0 && !out.starts_with('\u{feff}') && grid(&out).len() > 5, "{what}: {out}");
+    }
+    p.write("broken.json", "{");
+    p.write("bad.csv", "no run");
+    for args in [&["read", "gone.cdf"][..], &["peaks", "bad.csv"], &["spectra", "gone.uv"], &["plan", "gone.json"], &["plan", "broken.json"], &["process", "broken.json"], &["together", "gone.cdf", "gone2.cdf"], &["explain", "gone.json"], &["look", "gone.cdf", "x.png"], &["table", "gone.json", "peaks"], &["folder", "gone"]] {
+        let (code, out, err) = p.run(&[args, &["--json"]].concat());
+        assert!(code == 1 && serde_json::from_str::<Value>(&out).is_ok_and(|v| v["error"].is_string()) && !err.is_empty(), "{args:?}: {code} {out} {err}");
+    }
+}
+
+#[test]
+fn completions_know_every_command_and_option() {
+    let p = Place::new("complete");
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (code, out, _) = p.run(&["completions", shell]);
+        assert!(code == 0 && ["peaks", "watch", "min-height", "calibration"].iter().all(|w| out.contains(w)), "{shell}");
+        // Where the shell is there, it has to take the script.
+        let check = match shell { "bash" | "zsh" => vec!["-n"], "fish" => vec!["--no-execute"], _ => continue };
+        p.write("script", out);
+        if let Ok(o) = Command::new(shell).args(check).arg(p.at("script")).output() {
+            assert!(o.status.success(), "{shell}: {}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    assert_eq!(p.run(&["completions", "tcsh"]).0, 2);
+}
+
+#[test]
+fn a_folder_is_watched_and_a_run_is_measured_once_it_stands_still() {
+    let p = Place::new("watch");
+    p.write("old.csv", trace(&[(3.0, 100.0)]));
+    let mut c = Command::new(BIN).current_dir(&p.0).args(["watch", ".", "--csv"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let (tell, hear) = std::sync::mpsc::channel();
+    let out = c.stdout.take().unwrap();
+    std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| { let _ = tell.send(l); }));
+    let next = |s: u64| hear.recv_timeout(Duration::from_secs(s));
+    assert!(next(20).unwrap().starts_with("file,"));
+    // The instrument writes the run in pieces.
+    let whole = trace(&[(3.0, 500.0)]);
+    let mut f = fs::File::create(p.0.join("new.csv")).unwrap();
+    for part in whole.as_bytes().chunks(whole.len() / 6 + 1) {
+        f.write_all(part).unwrap();
+        f.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    drop(f);
+    let row = next(20).unwrap();
+    let _ = c.kill();
+    let _ = c.wait();
+    let area: f64 = row.split(',').nth(10).unwrap().parse().unwrap();
+    assert!(row.contains("new.csv") && (area - 500.0).abs() < 1.0, "the whole run, not a part of it: {row}");
+}
+
+// The agent -------------------------------------------------------------
+
+#[test]
+fn what_no_check_looks_at_is_said() {
+    let p = Place::new("other");
+    assay(&p, "data");
+    let r = p.ask(&[("process_sequence", json!({ "folder": "data", "project": { "method": method() } }))]);
+    let v = &r[0]["structuredContent"];
+    // Named by nobody, in one lot: 100 of 2600 of the area.
+    let o = &v["other_peaks"];
+    assert_eq!(o["columns"], json!(["at_min", "runs", "largest_area_percent", "in_run", "also_in_blank"]));
+    assert_eq!(o["rows"].as_array().unwrap().len(), 1, "{o}");
+    let row = &o["rows"][0];
+    assert!((row[0].as_f64().unwrap() - 7.0).abs() < 0.01 && row[1] == "8" && (row[2].as_f64().unwrap() - 100.0 / 26.0).abs() < 0.05 && row[4] == false, "{row}");
+    assert!(p.run(&["demo"]).1.contains("Other peaks. Outside every window of the method. No check looks at them."));
+}
+
+#[test]
+fn a_folder_is_enough_for_a_sequence() {
+    let p = Place::new("guess");
+    assay(&p, "data");
+    let r = p.ask(&[
+        ("process_sequence", json!({ "folder": "data", "project": { "method": method() } })), ("process_sequence", json!({ "project": { "method": method() } })),
+        ("save_project", json!({ "folder": "data", "project": { "method": method() }, "save_as": p.at("s.isocratic") })), ("process_sequence", json!({ "project_file": p.at("s.isocratic") })),
+    ]);
+    let v = &r[0]["structuredContent"];
+    assert_eq!(v["amounts"], "amount in µg/mL", "{v}");
+    // 20, 25 and 30 went in.
+    for (n, want) in [(6, 20.0), (7, 25.0), (8, 30.0)] {
+        for k in [3, 4] { assert!((v["rows"][n][k].as_f64().unwrap() / want - 1.0).abs() < 0.01, "{}", v["rows"][n]) }
+    }
+    // It says that these are guesses, and which.
+    let g = &v["runs_from_names"];
+    assert!(g["note"].as_str().unwrap().contains("guesses") && g["standards"].as_str().unwrap().starts_with("02_STD1_5ugmL.csv = 5") && g["blanks"] == "01_Blank.csv" && g["checks"] == "06_QC1_25ugmL.csv = 25.0", "{g}");
+    assert!(r[1]["isError"] == true && r[1]["content"][0]["text"].as_str().unwrap().contains("or folder"), "{}", r[1]);
+    assert_eq!(r[2]["structuredContent"]["runs"], 9);
+    assert_eq!(r[3]["structuredContent"]["rows"], v["rows"], "saved once, it need not be sent again");
+    // Amounts in two units cannot share a curve.
+    p.write("mixed/std 5 ppm.csv", trace(&[(3.0, 100.0)]));
+    p.write("mixed/std 5 ugmL.csv", trace(&[(3.0, 100.0)]));
+    let r = p.ask(&[("process_sequence", json!({ "folder": "mixed", "project": { "method": method() } }))]);
+    assert!(r[0]["isError"] == true && r[0]["content"][0]["text"].as_str().unwrap().contains("different units"));
+}
+
+#[test]
+fn a_standard_that_fails_leads_to_the_tool_that_knows_why() {
+    let p = Place::new("label");
+    assay(&p, "data");
+    // It says 50 and holds 39.
+    p.write("data/05_STD4_50ugmL.csv", trace(&[(3.0, 40.0 * 39.0), (5.0, 60.0 * 39.0)]));
+    p.write("data/051_STD5_100ugmL.csv", trace(&[(3.0, 4000.0), (5.0, 6000.0)]));
+    let r = p.ask(&[("process_sequence", json!({ "folder": "data", "project": { "method": method() } })), ("explain_result", json!({ "folder": "data", "project": { "method": method() }, "run": "07_Lot A.csv", "compound": "A" }))]);
+    let next = r[0]["structuredContent"]["next"][0].as_str().unwrap();
+    assert!(next.starts_with("explain_result with run "), "{next}");
+    let label = &r[1]["structuredContent"]["label"];
+    assert!((label["implied"][0].as_f64().unwrap() - 39.0).abs() < 0.1, "{label}");
+}
+
+#[test]
+fn short_answers_stay_short() {
+    let p = Place::new("short");
+    let r = p.ask(&[("explain_result", json!({ "project_file": "demo", "run": 9, "compound": "Caffeine" })), ("explain_result", json!({ "project_file": "demo" })), ("find_peaks", json!({ "file": "x".repeat(200_000) })), ("try_changes", json!({ "project_file": "demo", "changes": [{ "setting": "weight", "value": "none" }] }))]);
+    let size = |r: &Value| r["content"][0]["text"].as_str().unwrap().len();
+    // Before, these were 5600, 28000 and 200000 characters.
+    assert!(size(&r[0]) < 3500, "{} {}", size(&r[0]), r[0]);
+    assert!(size(&r[1]) < 9000, "{}", size(&r[1]));
+    assert!(r[2]["isError"] == true && size(&r[2]) < 2300, "{}", size(&r[2]));
+    // Another curve moves amounts and no areas, so there are none in the answer.
+    let columns = r[3]["structuredContent"]["amounts"]["columns"].as_array().unwrap();
+    assert!(!columns.iter().any(|c| c.as_str().unwrap().starts_with("area")), "{columns:?}");
+}
+
+#[test]
+fn a_blank_shows_nobody_what_is_usual() {
+    let p = Place::new("roles");
+    for i in 1..=12 { p.write(&format!("data/Lot {i}.csv"), trace(&[(3.0, 800.0 + i as f64), (5.0, 1500.0)])) }
+    p.write("data/Blank 1.csv", trace(&[]));
+    p.write("data/STD 5ugmL.csv", trace(&[(3.0, 200.0), (5.0, 300.0)]));
+    let r = p.ask(&[("compare_runs", json!({ "files": ["data"] }))]);
+    let v = &r[0]["structuredContent"];
+    assert_eq!((v["reference_runs"].as_u64(), v["not_judged"].as_str()), (Some(12), Some("1 blank and 1 standard, as their names or files say")), "{v}");
+    assert!(v["differ"].as_array().unwrap().is_empty(), "{v}");
+    // Drift is seen from run to run, so lot 10 must not come before lot 2.
+    let all = p.json(&["together", "data", "--json"]);
+    let names: Vec<&str> = all["runs"].as_array().unwrap().iter().map(|r| r["file"].as_str().unwrap()).filter(|n| n.starts_with("Lot")).collect();
+    assert_eq!(names, (1..=12).map(|i| format!("Lot {i}.csv")).collect::<Vec<_>>());
+}
+
+/// The width around a wavelength was once taken for the width of a peak as well, 4 nm for 4 min,
+/// and no peak was found.
+#[test]
+fn a_band_of_wavelengths_is_not_the_width_of_a_peak() {
+    let p = Place::new("band");
+    let file = format!("{FILES}spectra.uv");
+    let at = |w: &[&str]| p.json(&[&["spectra", &file, "--nm", "280", "--json"], w].concat())["peaks"].clone();
+    assert_eq!(at(&[]).as_array().unwrap().len(), 3);
+    assert_eq!(at(&["--width", "4"]), at(&[]), "4 nm is what it takes when nothing is said");
+    assert_eq!(at(&["--width", "10"]).as_array().unwrap().len(), 3);
+}
+
+/// Sends lines, and gives what comes back in time.
+fn talk(p: &Place, lines: &[Value], pause: Duration) -> Vec<Value> {
+    let mut c = Command::new(BIN).current_dir(&p.0).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut i = c.stdin.take().unwrap();
+    for l in lines { writeln!(i, "{l}").unwrap(); i.flush().unwrap(); std::thread::sleep(pause); }
+    drop(i);
+    String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+#[test]
+fn a_call_can_be_called_off_and_tells_how_far_it_is() {
+    let p = Place::new("cancel");
+    let whole = trace(&[(2.0, 500.0), (3.0, 500.0), (5.0, 300.0)]);
+    for i in 0..600 { p.write(&format!("data/{i}.csv"), &whole) }
+    let call = |id: u32, name: &str, a: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": a, "_meta": { "progressToken": format!("t{id}") } } });
+    let long = || json!({ "folder": "data", "most": 500 });
+    let off = |id: u32| json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "enough" } });
+    // The first runs when it is called off, the second still waits, the third is wanted. Calling off
+    // something unknown changes nothing.
+    let start = Instant::now();
+    let r = talk(&p, &[call(1, "read_folder", long()), call(2, "read_folder", long()), off(1), off(2), off(77), json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" })], Duration::ZERO);
+    let quick = start.elapsed();
+    let answered: Vec<&Value> = r.iter().filter(|m| !m["id"].is_null()).map(|m| &m["id"]).collect();
+    assert_eq!(answered, [&json!(3)], "no word to a call that was called off");
+    let start = Instant::now();
+    let r = talk(&p, &[call(1, "read_folder", long()), call(2, "compare_runs", json!({ "files": ["data"] }))], Duration::ZERO);
+    assert!(quick < start.elapsed(), "stopped in the middle, not at the end");
+    // How far it is, only rising and never after the answer.
+    for id in [1, 2] {
+        let end = r.iter().position(|m| m["id"] == id).unwrap();
+        let steps: Vec<(usize, f64)> = r.iter().enumerate().filter(|(_, m)| m["method"] == "notifications/progress" && m["params"]["progressToken"] == format!("t{id}")).map(|(k, m)| (k, m["params"]["progress"].as_f64().unwrap())).collect();
+        assert!(steps.iter().all(|s| s.0 < end) && steps.windows(2).all(|w| w[0].1 < w[1].1), "{steps:?}");
+    }
+}
+
+#[test]
+fn two_servers_never_write_over_each_other() {
+    let p = Place::new("two");
+    let ask = |n: usize| json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": "save_project", "arguments": { "project_file": "demo", "save_as": "same.isocratic" } } });
+    let all: Vec<Vec<Value>> = std::thread::scope(|s| { let t: Vec<_> = (0..4).map(|n| { let (p, ask) = (&p, &ask); s.spawn(move || talk(p, &[ask(n)], Duration::ZERO)) }).collect(); t.into_iter().map(|t| t.join().unwrap()).collect() });
+    assert_eq!(all.iter().filter(|r| r[0]["result"]["isError"] == false).count(), 1, "{all:?}");
+    assert_eq!(p.run(&["verify", "same.isocratic"]).0, 0);
+}

@@ -1,13 +1,13 @@
 //! Results as a table for a spreadsheet or a script: one row per result, one thing per column.
-use crate::{brief::along, session::{new_file, tidy}};
+use crate::{brief::along, session::{tidy, write_new}};
 use serde_json::{json, Value};
-use std::io::Write;
 
 pub const ENDINGS: [&str; 2] = ["csv", "tsv"];
+pub const KINDS: [&str; 4] = ["amounts", "peaks", "checks", "calibration"];
 
 /// A cell as the app writes it. A number stays a number. Text that a spreadsheet would run as a
 /// formula gets a quote in front.
-fn cell(v: &Value, tabs: bool) -> String {
+pub fn cell(v: &Value, tabs: bool) -> String {
     let s = match v {
         Value::Null => String::new(),
         Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
@@ -130,13 +130,18 @@ pub fn rows(p: &Value, v: &Value, what: &str) -> Vec<Vec<Value>> {
     out
 }
 
+/// One table as plain CSV for whatever reads the output of this program.
+pub fn text(p: &Value, v: &Value, what: &str) -> String {
+    rows(p, v, what).iter().map(|r| r.iter().map(|c| cell(c, false)).collect::<Vec<_>>().join(",") + "\n").collect()
+}
+
 /// Writes one table to a new file.
 pub fn write(p: &Value, v: &Value, what: &str, to: &str) -> Result<Value, String> {
     let tabs = to.to_lowercase().ends_with(".tsv");
     let rows = rows(p, v, what);
     let text = rows.iter().map(|r| r.iter().map(|c| cell(c, tabs)).collect::<Vec<_>>().join(if tabs { "\t" } else { "," })).collect::<Vec<_>>().join("\r\n");
     // The mark in front tells Excel that µ and é are written in UTF-8.
-    new_file(to, &ENDINGS)?.write_all(format!("\u{feff}{text}").as_bytes()).map_err(|e| format!("{to}: {e}"))?;
+    write_new(to, &ENDINGS, format!("\u{feff}{text}").as_bytes())?;
     Ok(json!({ "saved": to, "rows": rows.len() - 1, "columns": rows[0], "verdict": crate::brief::verdict(v) }))
 }
 
