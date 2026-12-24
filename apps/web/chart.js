@@ -3,7 +3,8 @@ import { $, all, choose, toast } from './view.js';
 import { SvgPen, besideStack, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
 import { S, areaHead, change, compared, compoundAt, compute, countsIn, heightHead, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
 import { fixed } from './names.js';
-import { pick, render, sketch } from './app.js';
+import { pick, render } from './app.js';
+import { sketch } from './start.js';
 import { trialNow } from './steady.js';
 
 const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);

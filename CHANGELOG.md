@@ -16,7 +16,7 @@
 - **For agents:** a folder and a method are enough for a sequence. Answers name the peaks that no check looks at, and point to the tool that finds a wrongly labelled standard. A long call says how far it is and can be stopped. The tool list and the longest answers are shorter.
 - **Never mixed:** runs in AU and runs in mAU, or in any two units, no longer share a curve. They get no amount and a failed check. A copy of a standard no longer passes as an independent check.
 - **Damaged and hostile files** are refused in a sentence. Small files built to fill the memory no longer do. If the engine stops, your open work stays.
-- **New icon.**
+- **New logo, and an opening.** One dark band parts into colours, and each runs in a straight line to its peak. It takes under two seconds and any click or key goes straight past it.
 - **Names** in Polish, Czech, Turkish, Greek, Russian or Vietnamese are drawn in pictures. For Chinese, Japanese, Korean and Arabic a PNG says so in their place, and an SVG shows them.
 - **Fixed:** on a narrow screen the name of a small peak could stand over its neighbour. A name now stays nearest to its own peak, or a thin line joins them. The list of runs in Overlay keeps off the peaks.
 - **Fixed:** in text tables with a gap and rounded times, very narrow peaks after the gap came out up to 9% too low. Their areas were right. `spectra --nm` with a `--width` found no peaks. Runs side by side stand in the order of their numbers, 2 before 10, which the search for drift needs. Blanks and standards no longer count as what is usual.

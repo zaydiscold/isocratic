@@ -1,0 +1,19 @@
+/* The empty first page: its picture, the mark beside the name, and a file held over the window. */
+.start canvas { height: 210px; margin-bottom: 26px; }
+.brand svg { overflow: visible; }
+.brand .ml { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.start .btn { transition: background-color .12s, border-color .12s, opacity .12s, transform .12s; }
+.start .btn:not(.solid):hover { border-color: var(--axis); } .start .btn:active { transform: scale(.98); }
+/* On the first page a file lands on the picture, which stays in sight. */
+.start > div > :not(canvas) { transition: opacity .16s; }
+.drop:has(.start) .start > div > :not(canvas) { opacity: .28; } .drop:has(.start) .start > div > .tiny { opacity: 0; }
+.drop:has(.start)::after { background: color-mix(in srgb, var(--focus) 5%, transparent); inset: 58px 10px 38px; place-items: end center; padding-bottom: 4vh; }
+@media (max-height: 760px) { .start canvas { height: 170px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .drop::after { animation: held .16s ease-out; } @keyframes held { from { opacity: 0; transform: scale(1.012); } }
+  /* The mark is written along with the picture, peak by peak. */
+  .opening .brand .ml { stroke-dasharray: 26; animation: written 1.5s linear backwards; } @keyframes written { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
+  .opening .brand path:not(.ml) { transform-origin: 0 17px; animation: risen .42s cubic-bezier(.2, .8, .3, 1) backwards; } @keyframes risen { from { transform: scaleY(0); } }
+  .opening .brand .m0 { animation-delay: .3s; } .opening .brand .m1 { animation-delay: .68s; } .opening .brand .m2 { animation-delay: 1.05s; }
+}
+@media (prefers-reduced-motion: reduce) { .start .btn, .start > div > * { transition: none; } }
