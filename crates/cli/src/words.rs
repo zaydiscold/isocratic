@@ -244,12 +244,13 @@ pub fn sequence(v: &Value, unit: &str, name: &str) -> String {
 }
 
 /// One run of a sequence with everything known about it.
-pub fn one_run(v: &Value, n: usize) -> Result<String, String> {
+pub fn one_run(v: &Value, unit: &str, n: usize) -> Result<String, String> {
     let short = brief::run(v, n)?;
     let r = &v["runs"][n - 1];
     let mut out = String::new();
     let _ = writeln!(out, "{}", line_of(&[format!("Run {n}"), text(&r["sample"]), text(&r["file"]), text(&r["signal"]), text(&r["role"]).replace("unknown", "sample")]));
-    let _ = writeln!(out, "{}\n", units(r));
+    let amounts = if unit.is_empty() || list(r, "amounts").next().is_none() { String::new() } else { format!(", amounts in {unit}") };
+    let _ = writeln!(out, "{}{amounts}\n", units(r));
     peak_table(r, &mut out);
     let missing: Vec<String> = list(&short, "not_found").map(text).collect();
     if !missing.is_empty() { wrap("\n", &format!("Not found: {}", missing.join(", ")), &mut out) }

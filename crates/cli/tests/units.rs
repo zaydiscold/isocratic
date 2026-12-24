@@ -162,3 +162,11 @@ fn an_agent_can_settle_the_time_unit_and_the_injection() {
     assert_eq!(ask("find_peaks", json!({ "file": archive, "injection": 2 }))["sample"], whole["injections"][1]["name"]);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn one_run_of_a_sequence_says_the_unit_of_its_amounts() {
+    let (code, out) = run(&["demo", "--run", "9"]);
+    assert!(code == 0 && out.contains("Times in min, areas in mAU × s, amounts in mg/L"), "{out}");
+    let (_, peaks) = run(&["peaks", &format!("{FILES}minutes.cdf")]);
+    assert!(!peaks.contains("amounts in"), "a run without a method has none: {peaks}");
+}

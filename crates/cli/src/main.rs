@@ -206,12 +206,13 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             let p = Session::project(f)?;
             let mut v = s.process(&p, folder_of(f))?;
             let failed = name == "process" && v["failed_checks"].as_array().is_some_and(|f| !f.is_empty());
+            let unit = p["method"]["calibration"]["unit"].as_str().unwrap_or("");
             let text = match o["run"].as_u64() {
                 Some(n) => {
-                    let one = words::one_run(&v, n as usize)?;
+                    let one = words::one_run(&v, unit, n as usize)?;
                     if json { let run = v["runs"][n as usize - 1].take(); v["runs"] = json!([run]); shown(v, &plainly).0 } else { words::safe(&one) }
                 }
-                None => { let unit = p["method"]["calibration"]["unit"].as_str().unwrap_or(""); shown(v, &|v| words::sequence(v, unit, &quoted(f))).0 }
+                None => shown(v, &|v| words::sequence(v, unit, &quoted(f))).0,
             };
             (text, if failed { 3 } else { 0 })
         }

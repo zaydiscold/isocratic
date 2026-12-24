@@ -103,7 +103,7 @@ const SCENES = {
   async end(t, page) {
     await page.setContent(`<style>*{margin:0;box-sizing:border-box}body{height:100vh;background:#14181b;color:#fff;font:25px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;display:grid;place-content:center;justify-items:center;text-align:center}
       img{width:104px;margin-bottom:26px}h1{font-size:62px;letter-spacing:-.03em;line-height:1.1;margin-bottom:14px}p{color:#a3b0b6}b{color:#fff;font-weight:600;margin-top:30px;font-size:27px}</style>
-      <img src="data:image/svg+xml;base64,${readFileSync(at('docs/images/icon.svg')).toString('base64')}"><h1>Isocratic</h1><p>Free and open source. Nothing leaves your computer.<br>Browser, desktop, command line, and 22 tools for agents.</p><b>github.com/zaydiscold/isocratic</b>`);
+      <img src="data:image/svg+xml;base64,${readFileSync(at('docs/images/icon.svg')).toString('base64')}"><h1>Isocratic</h1><p>Free and open source. Your files stay on your computer.<br>Browser, desktop, command line, and 22 tools for agents.</p><b>github.com/zaydiscold/isocratic</b>`);
     await page.waitForTimeout(150); await t.hold(3.2);
   },
 };

@@ -39,12 +39,19 @@ fn a_folder_with_links_to_itself_is_watched_like_any_other() {
     thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| { let _ = tell.send(l); }));
     thread::spawn(move || BufReader::new(err).lines().map_while(Result::ok).for_each(|l| { let _ = other.send(l); }));
     let until = |word: &str| (0..10).find_map(|_| hear.recv_timeout(Duration::from_secs(20)).ok().filter(|l| l.contains(word)));
-    let began = until("Watching").and_then(|_| until("file,"));
+    // The word to the person and the head of the table come on two ways, so either may be first.
+    let (mut word, mut head) = (false, false);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !(word && head) && std::time::Instant::now() < end {
+        let Ok(l) = hear.recv_timeout(Duration::from_secs(20)) else { break };
+        word |= l.contains("Watching");
+        head |= l.contains("file,");
+    }
     fs::write(p.0.join("new.csv"), trace(false)).unwrap();
     let row = until("new.csv");
     let _ = c.kill();
     let _ = c.wait();
-    assert!(began.is_some(), "it never began");
+    assert!(word && head, "it never began");
     assert!(row.is_some(), "the new run was not measured");
 }
 
