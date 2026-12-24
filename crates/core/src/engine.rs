@@ -517,6 +517,10 @@ impl Engine {
         Self::signal(self.runs.get(&id).ok_or("no such run")?, signal)
     }
 
+    pub(crate) fn trace_of(&self, id: u32, signal: &Value) -> Option<&Signal> {
+        self.which(id, signal).ok().map(|i| &self.runs[&id].signals[i])
+    }
+
     /// What a signal of an open run is measured along, when that is not minutes.
     pub fn axis(&self, id: u32, signal: &Value) -> Option<String> {
         self.which(id, signal).ok().and_then(|i| self.runs[&id].signals[i].axis.clone())
@@ -563,7 +567,8 @@ impl Engine {
         // and widths cannot be applied to.
         let axis = sums::axis(&rows).cloned();
         let along = axis.as_deref().unwrap_or("min").to_string();
-        let same = |r: &Row| r.run.signals[r.signal].axis == axis;
+        let lead = sums::lead(&rows);
+        let same = |r: &Row| lead.is_none_or(|l| sums::comparable(l, &r.run.signals[r.signal]));
         if set.peak_width_min.is_none() || set.widening.is_none() {
             let some = |only: bool| -> Vec<Widths> {
                 let traces: Vec<&Signal> = rows.iter().filter(|r| same(r) && (!only || r.role == "standard")).map(|r| &r.run.signals[r.signal]).collect();
@@ -592,7 +597,7 @@ impl Engine {
         for r in &mut rows {
             let sig = &r.run.signals[r.signal];
             let last = &memory[&(r.item.id, r.signal)];
-            let same = sig.axis == axis;
+            let same = lead.is_none_or(|l| sums::comparable(l, sig));
             let Found { peaks, notes, done, .. } = complete(sig, if same { &set } else { &own }, last.1.clone(), &r.item.edits, m.void_min.filter(|_| same));
             r.matches = if same { identify(&m.compounds, &peaks, m.fixed_windows) } else { Matches { peaks: vec![None; m.compounds.len()], at: vec![0.0; m.compounds.len()], follows: false } };
             (r.peaks, r.done) = (peaks, done);

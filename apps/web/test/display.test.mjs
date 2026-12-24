@@ -72,9 +72,9 @@ check('Review and Results say the same about every amount', '#demo', async (page
   assert.equal(await page.locator('.fault h2').innerText(), `${cause}.`); assert.equal(await page.evaluate(() => document.activeElement.className), 'fault hard');
 });
 
-/** Ten standards and checks and six samples of two compounds. The first peak is wide: too few plates in every run. */
+/** Ten standards and checks and six samples of two compounds. The first peak is wide: too few plates in every run. The noise differs, or the check would be a copy of a standard. */
 function wide() {
-  const n = 2400, run = (name, amount) => { let text = 'Time (min),Signal (mAU)\n'; for (let i = 0; i <= n; i++) { const t = i / 200, g = (c, s) => Math.exp(-0.5 * ((t - c) / s) ** 2); text += `${t},${(amount * (2 * g(3, 0.08) + 4 * g(8, 0.09)) + Math.sin(i * 1.7) * 0.004).toFixed(5)}\n`; } const file = join(out, `${name}.csv`); writeFileSync(file, text); return file; };
+  const n = 2400, run = (name, amount) => { let text = 'Time (min),Signal (mAU)\n'; for (let i = 0; i <= n; i++) { const t = i / 200, g = (c, s) => Math.exp(-0.5 * ((t - c) / s) ** 2); text += `${t},${(amount * (2 * g(3, 0.08) + 4 * g(8, 0.09)) + Math.sin(i * 1.7 + parseInt(name)) * 0.004).toFixed(5)}\n`; } const file = join(out, `${name}.csv`); writeFileSync(file, text); return file; };
   return [...[1, 2, 5, 10, 20, 50].map((a, i) => run(`${String(i + 1).padStart(2, '0')} Standard ${a} mg per L`, a)), ...[7, 8, 9].map((i) => run(`${String(i).padStart(2, '0')} Lot ${i}`, i * 2)), run('10 Check 10 mg per L', 10)];
 }
 const nameTwo = async (page) => { await page.locator('.run', { hasText: 'Standard 50' }).click(); for (const [i, n] of ['Early', 'Late'].entries()) { await page.locator('.table tbody tr').nth(i).click(); await press(page, 'Name this peak'); await page.keyboard.type(n); await page.keyboard.press('Enter'); await page.locator('.table tbody tr', { hasText: n }).waitFor(); } };

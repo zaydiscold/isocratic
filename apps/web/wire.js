@@ -28,8 +28,24 @@ export const holdKey = (id, text) => { const t = String(text ?? '').trim(); if (
 export const hasKey = (id) => heldKeys.has(id);
 /** Only for the Keychain of the Mac app, which is asked to keep it. */
 export const keyFor = (id) => heldKeys.get(id) ?? '';
-/** Nothing on the page may show a key, not even when a provider sends it back. */
-export function hideKeys(text) { let t = String(text ?? ''); for (const k of heldKeys.values()) t = t.replaceAll(k, '…'); return t; }
+// This many letters of a key in a row are a piece of it. Shorter ones stand in ordinary words too.
+const KEY_PIECE = 8, KEY_GAP = /[\s\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/;
+/** Nothing on the page may show a key or a piece of one, not even when a provider or a model sends it back, on one line or over two. */
+export function hideKeys(text) {
+  const t = String(text ?? '');
+  if (!heldKeys.size) return t;
+  const pieces = new Set(), at = [];
+  for (const k of heldKeys.values()) for (let i = 0; i + KEY_PIECE <= k.length; i++) pieces.add(k.slice(i, i + KEY_PIECE));
+  // The text without its gaps, and where each of its letters stands.
+  let bare = '', out = '', done = 0;
+  for (let i = 0; i < t.length; i++) if (!KEY_GAP.test(t[i])) { at.push(i); bare += t[i]; }
+  for (let i = 0; i + KEY_PIECE <= bare.length; i++) if (pieces.has(bare.slice(i, i + KEY_PIECE))) {
+    let end = i + KEY_PIECE;
+    while (end < bare.length && pieces.has(bare.slice(end + 1 - KEY_PIECE, end + 1))) end++;
+    out += `${t.slice(done, at[i])}…`; done = at[end - 1] + 1; i = end - 1;
+  }
+  return out + t.slice(done);
+}
 /** The same for errors, which can repeat a key in part. Anything that looks like a piece of one goes too. */
 export function withoutKeys(text) {
   return hideKeys(text).replace(/\b(sk|key|pk)-[\w*.-]{4,}/gi, '…').replace(/bearer\s+\S+/gi, '…').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();

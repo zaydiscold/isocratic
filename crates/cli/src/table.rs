@@ -66,14 +66,34 @@ pub fn rows(p: &Value, v: &Value, what: &str) -> Vec<Vec<Value>> {
         h
     };
     let ends = |r: &Value| -> Vec<Value> { if own { vec![json!(along(r)), if r["area_unit"].is_null() { json!(format!("{} x s", r["units"].as_str().unwrap_or("signal"))) } else { r["area_unit"].clone() }] } else { vec![] } };
+    // What speaks against a sample goes with every number taken from it.
+    let judged = list(v, "runs").any(|r| r["verdict"].is_object());
+    let verdict = |r: &Value| -> Vec<Value> {
+        let (v, lost) = (&r["verdict"], list(&r["verdict"], "not_usable").filter_map(Value::as_str).collect::<Vec<_>>());
+        if !judged { return vec![] }
+        vec![if lost.is_empty() { v["state"].clone() } else { json!(format!("{}: not {}", v["state"].as_str().unwrap_or(""), lost.join(" and not "))) }, json!(said(v, "reasons"))]
+    };
+    let one = |of: &dyn Fn(&Value) -> String| -> String {
+        let mut all: Vec<String> = list(v, "runs").map(of).collect();
+        all.sort_unstable();
+        all.dedup();
+        if all.len() == 1 && !all[0].is_empty() { format!(" ({})", all[0]) } else { String::new() }
+    };
+    let area = format!("Area{}", one(&|r| r["area_unit"].as_str().map_or_else(|| r["units"].as_str().map_or(String::new(), |u| format!("{u} x s")), String::from)));
+    let height = format!("Height{}", one(&|r| r["units"].as_str().unwrap_or("").into()));
+    let judging = |mut h: Vec<Value>| -> Vec<Value> {
+        if let Some(at) = h.iter().position(|t| t == "Set by hand").filter(|_| judged) { h.splice(at + 1..at + 1, [json!("Verdict"), json!("Why")]); }
+        h
+    };
     match what {
         "amounts" => {
-            out.push(headed(heads(&["Run", "Sample", "File", "Signal", "Type", "Compound", "Amount", "Unit", "Stated amount", "Error %", "Dilution", "Note", "Warnings", "Set by hand", "Peak", "Retention (min)", "Area", "Height"])));
+            out.push(judging(headed(heads(&["Run", "Sample", "File", "Signal", "Type", "Compound", "Amount", "Unit", "Stated amount", "Error %", "Dilution", "Note", "Warnings", "Set by hand", "Peak", "Retention (min)", &area, &height]))));
             for (n, r) in list(v, "runs").enumerate() {
                 for a in list(r, "amounts") {
                     let peak = a["peak"].as_u64().map_or(&Value::Null, |k| &r["peaks"][k as usize]);
                     out.push(vec![json!(n + 1), r["sample"].clone(), r["file"].clone(), r["signal"].clone(), json!(role(r)), a["compound"].clone(), a["amount"].clone(), json!(unit), stated(n, &a["compound"]), a["error_percent"].clone(), p["runs"][n]["dilution"].clone(), a["note"].clone(), json!(said(a, "flags")), json!(a["manual"] == true),
                         a["peak"].as_u64().map_or(Value::Null, |k| json!(k + 1)), peak["retention_min"].clone(), peak["area"].clone(), peak["height"].clone()]);
+                    out.last_mut().into_iter().for_each(|row| { row.splice(14..14, verdict(r)); });
                     out.last_mut().into_iter().for_each(|row| row.extend(ends(r)));
                 }
             }
@@ -81,13 +101,14 @@ pub fn rows(p: &Value, v: &Value, what: &str) -> Vec<Vec<Value>> {
         "peaks" => {
             // The same rows as Every peak as CSV in the app.
             let amount = if unit.is_empty() { "Amount".into() } else { format!("Amount ({unit})") };
-            out.push(headed(heads(&["Run", "Sample", "File", "Signal", "Type", "Compound", "Retention (min)", "Area", "Height", "Area %", &amount, "Stated amount", "Dilution", "Note", "Warnings", "Set by hand", "Start (min)", "End (min)", "Width at half height (min)", "Tailing", "Plates", "Resolution", "S/N", "Baseline", "SHA-256"])));
+            out.push(judging(headed(heads(&["Run", "Sample", "File", "Signal", "Type", "Compound", "Retention (min)", &area, &height, "Area %", &amount, "Stated amount", "Dilution", "Note", "Warnings", "Set by hand", "Start (min)", "End (min)", "Width at half height (min)", "Tailing", "Plates", "Resolution", "S/N", "Baseline", "SHA-256"]))));
             for (n, r) in list(v, "runs").enumerate() {
                 for (k, q) in list(r, "peaks").enumerate() {
                     let a = list(r, "amounts").find(|a| a["peak"] == k).unwrap_or(&Value::Null);
                     let g = |f: &str| q[f].clone();
                     out.push(vec![json!(n + 1), r["sample"].clone(), r["file"].clone(), r["signal"].clone(), json!(role(r)), a["compound"].clone(), g("retention_min"), g("area"), g("height"), g("area_percent"), a["amount"].clone(), if a.is_null() { Value::Null } else { stated(n, &a["compound"]) }, p["runs"][n]["dilution"].clone(), a["note"].clone(),
                         json!(if a.is_null() { said(q, "warnings") } else { said(a, "flags") }), json!(q["manual"] == true), g("start_min"), g("end_min"), g("width_half_min"), g("tailing"), g("plates"), g("resolution"), g("signal_to_noise"), g("kind"), r["sha256"].clone()]);
+                    out.last_mut().into_iter().for_each(|row| { row.splice(16..16, verdict(r)); });
                     out.last_mut().into_iter().for_each(|row| row.extend(ends(r)));
                 }
             }
@@ -108,7 +129,7 @@ pub fn rows(p: &Value, v: &Value, what: &str) -> Vec<Vec<Value>> {
             }
             for x in list(v, "problems") {
                 let r = x["run"].as_u64().map_or(&Value::Null, |n| &v["runs"][n as usize - 1]);
-                out.push(vec![x["run"].clone(), r["sample"].clone(), r["file"].clone(), Value::Null, json!(if x["problem"].as_str().is_some_and(|t| t.starts_with("measured in ")) { "Fits the method" } else { "Same signal as the standards" }), x["problem"].clone(), Value::Null, Value::Null, json!("failed")]);
+                out.push(vec![x["run"].clone(), r["sample"].clone(), r["file"].clone(), Value::Null, json!(if x["problem"].as_str().is_some_and(|t| t.starts_with("measured in ")) { "Fits the method" } else if x["problem"].as_str().is_some_and(|t| t.starts_with("holds exactly")) { "Data of its own" } else { "Same signal as the standards" }), x["problem"].clone(), Value::Null, Value::Null, json!("failed")]);
             }
         }
         _ => {

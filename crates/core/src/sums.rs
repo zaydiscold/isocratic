@@ -1,6 +1,6 @@
 //! From peaks to amounts, checks and a word on every sample. The engine has measured the peaks;
 //! this is what follows from them across the whole sequence.
-use crate::{assay::*, calibrate::*, engine::*, identify::*, integrate::*, model::Run, related};
+use crate::{assay::*, calibrate::*, engine::*, identify::*, integrate::*, model::{Run, Signal}, related};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -21,8 +21,23 @@ pub(crate) struct Row<'a> {
 /// What the sequence is about: minutes when nothing is said, or millilitres. The first standard says
 /// it, or else the first run. The method counts the same way.
 pub(crate) fn axis<'a>(rows: &[Row<'a>]) -> Option<&'a String> {
+    lead(rows)?.axis.as_ref()
+}
+
+/// The trace that says what the sequence is about.
+pub(crate) fn lead<'a>(rows: &[Row<'a>]) -> Option<&'a Signal> {
     let lead = rows.iter().find(|r| r.role == "standard").or(rows.first())?;
-    lead.run.signals[lead.signal].axis.as_ref()
+    Some(&lead.run.signals[lead.signal])
+}
+
+/// Whether the areas of two traces can be set against each other. Those of one in AU are a thousandth
+/// of those of the same one in mAU. A unit that is not known here is given the benefit of the doubt.
+pub(crate) fn comparable(a: &Signal, b: &Signal) -> bool {
+    let known = |s: &Signal| {
+        let u = s.units.trim().to_lowercase().replace(['\u{b5}', '\u{3bc}'], "u");
+        ["riu", "au", "v", "a"].iter().find_map(|base| u.strip_suffix(base).filter(|p| ["", "m", "u", "n", "p"].contains(p)).map(|p| (*base, p.to_string())))
+    };
+    a.axis == b.axis && known(a).zip(known(b)).is_none_or(|(a, b)| a == b)
 }
 
 impl Row<'_> {
@@ -558,14 +573,33 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         }
     }
 
-    // Places and widths in minutes say nothing about a run in millilitres.
-    let fits = |r: &Row| r.run.signals[r.signal].axis.as_ref() == ours;
+    // Places and widths in minutes say nothing about a run in millilitres, nor areas in mAU about one in AU.
+    let head = lead(rows);
+    let fits = |r: &Row| head.is_none_or(|h| comparable(h, &r.run.signals[r.signal]));
     for (n, r) in rows.iter().enumerate().filter(|(_, r)| !fits(r)) {
         tally.add(false);
-        let theirs = r.run.signals[r.signal].along();
-        let text = format!("measured in {theirs}, while the method counts in {along}. Its peaks were found with automatic settings, and no compounds were looked for");
+        let theirs = &r.run.signals[r.signal];
+        let text = if theirs.axis.as_ref() == ours {
+            format!("measured in {}, while the {} was measured in {}. Areas in one cannot be set against areas in the other, so no compounds were looked for. Export all runs in the same unit", theirs.units, if has_standards { "first standard" } else { "first run" }, head.map_or("", |h| &h.units))
+        } else {
+            format!("measured in {}, while the method counts in {along}. Its peaks were found with automatic settings, and no compounds were looked for", theirs.along())
+        };
         problems.push(json!({ "run": r.item.id, "problem": text }));
         bad[n].push(Cause::new(format!("It was {text}"), vec![]));
+    }
+    // A copy of a standard always agrees with it, so as a check it proves nothing.
+    let copy = |a: &Row, b: &Row| {
+        let (x, y) = (&a.run.signals[a.signal], &b.run.signals[b.signal]);
+        !a.run.sha256.is_empty() && !b.run.sha256.is_empty() && x.start_min == y.start_min && x.step_min == y.step_min && x.values == y.values
+    };
+    for (n, r) in rows.iter().enumerate().filter(|(_, r)| r.is("check")) {
+        let Some(first) = rows.iter().find(|s| s.is("standard") && copy(r, s)) else { continue };
+        tally.add(false);
+        let text = format!("holds exactly the same data as the standard {}, so it proves nothing", first.name());
+        problems.push(json!({ "run": r.item.id, "problem": text }));
+        for (k, _) in rows.iter().enumerate().filter(|(_, r)| r.is("unknown")) {
+            look[k].push(Cause { text: format!("Check {} {text}", r.name()), of: vec![], shown: Some((n + 1, "Same data".into())) });
+        }
     }
     // Responses at two wavelengths cannot share a calibration curve.
     let trace = |r: &Row| r.run.signals[r.signal].name.clone();
@@ -628,6 +662,9 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                     bad[n].push(Cause::new(if why.starts_with(&q.name) { why } else { format!("{}: {why}", q.name) }, vec![c]));
                 }
                 // What the blanks hold of it, against what this sample does.
+                if c == 0 && limits.max_blank_percent.is_some() && rows.iter().any(|r| r.is("blank") && !fits(r)) {
+                    look[n].push(Cause::new("A blank could not be set against this sample, because it was measured in another unit".into(), vec![]));
+                }
                 let most = rows.iter().filter(|r| r.is("blank")).filter_map(|r| plain(r, c)).fold(0.0, f64::max);
                 if let (Some(y), Some(l)) = (plain(&rows[n], c).filter(|y| *y > 0.0), limits.max_blank_percent.filter(|_| internal != Some(c))) {
                     if 100.0 * most / y > l {

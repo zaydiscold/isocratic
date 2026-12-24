@@ -550,3 +550,37 @@ fn what_is_drawn_of_a_carrying_peak_is_what_is_counted() {
     let twice: f64 = line.iter().zip(line.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]) * (a[1] + b[1])).sum();
     near(&f.peaks[0], twice / 2.0 * 60.0, 0.002);
 }
+
+/// A detector whose limit lies low writes that limit many times in a row, however much noise there is.
+#[test]
+fn a_low_limit_under_noise_is_a_flat_top() {
+    let mut sig = run(8.0, 0.08, |t| 10.0 + bell(t, 4.0, 40.0, 0.12));
+    sig.values.iter_mut().for_each(|v| *v = v.min(12.0));
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 1);
+    says(&f.peaks[0], "Flat top");
+    // Noise on a peak that was not cut off is no limit.
+    let f = auto(&run(8.0, 0.08, |t| 10.0 + bell(t, 4.0, 2.0, 0.12)));
+    assert!(f.peaks[0].warnings.iter().all(|w| !w.contains("Flat top")), "{:?}", f.peaks);
+}
+
+/// A front that rises slower than drift does is left out of the area. Then that is said, with how
+/// much lies there. Drift itself, and a hump that falls away on both sides, get no such word.
+#[test]
+fn a_front_too_slow_to_see_is_named() {
+    let slow = |t: f64| if t < 20.0 { 60.0 * ((t - 20.0) / 1.2).exp() } else { 0.0 };
+    let word = |f: &Found| f.peaks.iter().any(|p| p.warnings.iter().any(|w| w.contains("The trace keeps falling")));
+    let f = auto(&run(30.0, 8.0, |t| 10.0 + bell(t, 20.0, 1000.0, 0.05) + slow(t)));
+    assert!(word(&f), "{:?}", f.peaks);
+    for sig in [run(30.0, 8.0, |t| 10.0 + 3.0 * t + bell(t, 20.0, 1000.0, 0.05)), run(30.0, 8.0, |t| 10.0 + bell(t, 20.0, 1000.0, 0.05) + bell(t, 20.0, 60.0, 3.0)), run(30.0, 8.0, |t| 10.0 + bell(t, 20.0, 1000.0, 0.05))] {
+        let f = auto(&sig);
+        assert!(!word(&f), "{:?}", f.peaks);
+    }
+}
+
+/// A trace of nothing but zeros has nothing to say about where it ends.
+#[test]
+fn a_trace_of_zeros_is_not_high_at_its_end() {
+    let f = auto(&run(8.0, 0.0, |_| 0.0));
+    assert!(f.peaks.is_empty() && !f.notes.iter().any(|n| n.contains("still high")), "{:?}", f.notes);
+}

@@ -118,7 +118,7 @@ These two work on the demo as they stand.
 { "project_file": "demo", "changes": [{ "run": 9, "edit": { "kind": "set", "start_min": 8.2, "end_min": 8.7 } }] }
 ```
 
-It answers that caffeine in Filter coffee goes from 41.162 to 37.177, that 55 amounts stay, and that the end of the new baseline lies 5% of the peak's height above the automatic one, so it probably runs through the peak. Nothing is saved.
+It answers that caffeine in Filter coffee goes from 41.153 to 37.168, that 55 amounts stay, and that the end of the new baseline lies 5% of the peak's height above the automatic one, so it probably runs through the peak. Nothing is saved.
 
 `look`:
 

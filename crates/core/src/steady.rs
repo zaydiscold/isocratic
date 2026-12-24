@@ -116,11 +116,11 @@ fn peaks(row: &Value) -> Vec<Peak> {
     serde_json::from_value(row["peaks"].clone()).unwrap_or_default()
 }
 
-/// The peak that stands where this one stood.
-fn same(list: &[Peak], p: &Peak) -> Option<usize> {
+/// The peak that stands where this one stood, and not where one of its neighbours (`home`) stood.
+fn same(list: &[Peak], p: &Peak, home: &[Peak]) -> Option<usize> {
     let far = |q: &Peak| (q.retention_min - p.retention_min).abs();
     let k = (0..list.len()).min_by(|&a, &b| far(&list[a]).total_cmp(&far(&list[b])))?;
-    (far(&list[k]) <= p.width_half_min.unwrap_or((p.end_min - p.start_min) / 4.0) / 2.0).then_some(k)
+    (far(&list[k]) <= p.width_half_min.unwrap_or((p.end_min - p.start_min) / 4.0) / 2.0 && home.iter().all(|h| (list[k].retention_min - h.retention_min).abs() >= far(&list[k]))).then_some(k)
 }
 
 /// The amount this peak was given, if it is a compound and has one.
@@ -136,17 +136,16 @@ fn doubtful(warnings: &[String]) -> Option<&String> {
 
 // Steadiness ------------------------------------------------------------
 
-/// What a run is measured along, when that is not minutes.
-fn axis(e: &Engine, r: &Value) -> Option<String> {
-    e.axis(r["id"].as_u64()? as u32, &r["signal"])
-}
-
-/// Whether the method speaks of this run: whether it is measured along the same axis as the first
-/// standard, or as the first run where there is none.
+/// Whether the method speaks of this run: whether it is measured along the same axis and in the same
+/// unit as the first standard, or as the first run where there is none.
 fn follows(e: &Engine, p: &Value, id: &Value) -> bool {
     let list = || p["runs"].as_array().into_iter().flatten();
     let lead = list().find(|r| r["role"] == "standard").or(list().next());
-    lead.and_then(|r| axis(e, r)) == list().find(|r| r["id"] == *id).and_then(|r| axis(e, r))
+    let trace = |r: &Value| e.trace_of(r["id"].as_u64()? as u32, &r["signal"]);
+    match (lead.and_then(trace), list().find(|r| r["id"] == *id).and_then(trace)) {
+        (Some(a), Some(b)) => crate::sums::comparable(a, b),
+        _ => true,
+    }
 }
 
 /// One word for each peak of the runs asked for, from three measurements of it.
@@ -181,13 +180,13 @@ fn each_word(e: &mut Engine, case: &Case, only: &[Value]) -> Result<Value, Strin
 }
 
 fn words(now: &Value, again: [&Value; 2], height: bool) -> Vec<Value> {
-    let others = again.map(peaks);
-    peaks(now).iter().enumerate().map(|(k, p)| word(now, k, p, again, &others, height)).collect()
+    let (home, others) = (peaks(now), again.map(peaks));
+    home.iter().enumerate().map(|(k, p)| word(now, k, p, &home, again, &others, height)).collect()
 }
 
-fn word(now: &Value, k: usize, p: &Peak, again: [&Value; 2], others: &[Vec<Peak>; 2], height: bool) -> Value {
+fn word(now: &Value, k: usize, p: &Peak, home: &[Peak], again: [&Value; 2], others: &[Vec<Peak>; 2], height: bool) -> Value {
     let size = |p: &Peak| if height { p.height } else { p.area };
-    let found = [0, 1].map(|i| same(&others[i], p));
+    let found = [0, 1].map(|i| same(&others[i], p, home));
     let of = if height { "height" } else { "area" };
     let say = |class: &str, why: String, more: Value| {
         let mut v = json!({ "steady": class, "why": why, "of": of, "value": size(p) });
@@ -249,6 +248,8 @@ struct Target<'a> {
     id: &'a Value,
     compound: Option<&'a str>,
     peak: &'a Peak,
+    /// Every peak of its run, itself among them.
+    home: &'a [Peak],
     /// "amount", "area" or "height": what the number is.
     of: &'static str,
     value: f64,
@@ -415,7 +416,7 @@ fn name(out: &Value, id: &Value) -> String {
 fn reading(out: &Value, t: &Target) -> Option<(f64, Peak)> {
     let r = row(out, t.id);
     let mut list = peaks(r);
-    let k = same(&list, t.peak)?;
+    let k = same(&list, t.peak, t.home)?;
     let value = match t.of {
         // The peak has to be the same compound still, or it is another number.
         "amount" => r["amounts"].as_array()?.iter().find(|a| a["peak"] == k && a["compound"].as_str() == t.compound)?["amount"].as_f64()?,
@@ -521,7 +522,7 @@ fn explain(e: &mut Engine, p: &Value) -> Result<Value, String> {
         return Err("that run is not in the sequence".into());
     }
     let mut case = if follows(e, p, &id) { Case::new(e, p, Some(std::slice::from_ref(&id)))? } else if p["compound"].is_string() {
-        return Err(format!("{} is not measured along the same axis as the method, so no compound is looked for in it. Give the place of a peak instead", run.file));
+        return Err(format!("{} is not measured along the same axis and in the same unit as the method, so no compound is looked for in it. Give the place of a peak instead", run.file));
     } else { Case::alone(e, p, &id)? };
     if case.method["calibration"].is_null() { case.method["calibration"] = json!({}) }
     let now = case.process(e)?;
@@ -541,10 +542,10 @@ fn explain(e: &mut Engine, p: &Value) -> Result<Value, String> {
     let compound = entry["compound"].as_str();
     let height = case.method["calibration"]["height"] == true;
     let (of, value) = match entry["amount"].as_f64() { Some(a) => ("amount", a), None if height => ("height", peak.height), None => ("area", peak.area) };
-    let t = Target { id: &id, compound, peak, of, value };
+    let t = Target { id: &id, compound, peak, home: &list, of, value };
     let again = [case.aside(e, &case.wider(WIDTHS[0]))?, case.aside(e, &case.wider(WIDTHS[1]))?];
     let rows = [row(&again[0], &id), row(&again[1], &id)];
-    let word = word(&r, k, peak, rows, &rows.map(peaks), height);
+    let word = word(&r, k, peak, &list, rows, &rows.map(peaks), height);
     let item = case.runs.iter().find(|r| r["id"] == id).cloned().unwrap_or_default();
     let signal = &run.signals[e.which(run.id, &item["signal"])?];
     let along = signal.axis.as_deref().unwrap_or("min");
@@ -642,7 +643,7 @@ fn sums(case: &Case, now: &Value, item: &Value, s: &Signal, p: &Peak, entry: &Va
             step("Response", format!("Other runs state how much of the internal standard {i} went in and this one does not. It cannot be guessed, so there is no amount."), None, None);
             return (steps, sound);
         }
-        let (beside, added) = (if height { q.height } else { q.area }, item["amounts"][i].as_f64());
+        let (beside, added) = (if height { q.height } else { q.area }, item["amounts"][i].as_f64().filter(|a| *a > 0.0));
         let ratio = printed(y) / printed(beside) * added.unwrap_or(1.0);
         step("Response", format!("Divided by the {} of the internal standard {i} in the same run, times {}.", if height { "height" } else { "area" }, added.map_or("1, because no run states its amount".into(), |a| format!("the {} added of it", full(a)))), Some(format!("response = {} ÷ {} × {} = {}", full(y), full(beside), full(added.unwrap_or(1.0)), full(ratio))), Some(ratio));
         y = ratio;

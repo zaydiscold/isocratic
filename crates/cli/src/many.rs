@@ -32,8 +32,10 @@ fn measure(file: &str, o: &Value) -> Vec<Done> {
     }).collect()
 }
 
+/// Names come from files, and a table on a screen must not steer it any more than words do.
 fn csv_row(cells: &[Value]) -> String {
-    cells.iter().map(|c| table::cell(c, false)).collect::<Vec<_>>().join(",") + "\n"
+    let clean = |c: &Value| match c { Value::String(s) => json!(tidy(s)), c => c.clone() };
+    cells.iter().map(|c| table::cell(&clean(c), false)).collect::<Vec<_>>().join(",") + "\n"
 }
 fn head() -> String {
     COLUMNS.map(|c| c.0).join(",") + "\n"
@@ -43,11 +45,20 @@ fn head() -> String {
 fn rows(d: &Done) -> String {
     let empty = Value::Null;
     let (r, note) = match &d.result { Ok(r) => (r, "no peak stands clear of the noise".to_string()), Err(e) => (&empty, format!("could not be read: {e}")) };
+    // About the peak, then about the whole run: what was measured in it, and what the file left open.
+    let said = |p: &Value| {
+        let mut all: Vec<String> = vec![];
+        for t in [&p["warnings"], &r["notes"], &r["file_notes"]].into_iter().flat_map(|l| l.as_array().into_iter().flatten()).filter_map(Value::as_str) {
+            let t = t.trim_end_matches('.').to_string();
+            if !all.contains(&t) { all.push(t) }
+        }
+        all.join(". ")
+    };
     let row = |p: &Value, k: Value, note: &str| csv_row(&COLUMNS.map(|(name, field)| match name {
         "file" => json!(d.file),
         "injection" => d.injection.clone(),
         "peak" => k.clone(),
-        "warnings" => json!(p["warnings"].as_array().into_iter().flatten().chain(r["file_notes"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<Vec<_>>().join(". ")),
+        "warnings" => json!(said(p)),
         "note" => json!(note),
         _ if ["sample", "signal", "measured_in", "units", "area_unit", "sha256"].contains(&field) => r[field].clone(),
         _ => p[field].clone(),
@@ -106,11 +117,13 @@ pub fn peaks(from: &[String], o: &Value, form: Form) -> Result<i32, String> {
 }
 
 /// What tells that a file has not changed: its size and its time, with everything in it for a folder.
+/// Inside a folder a link to another folder is not followed, since it can lead back to where it lies.
 fn stamp(p: &Path) -> Option<(u64, SystemTime)> {
     let m = fs::metadata(p).ok()?;
     let own = (m.len(), m.modified().ok()?);
     if !m.is_dir() { return Some(own) }
-    Some(fs::read_dir(p).ok()?.flatten().filter_map(|e| stamp(&e.path())).fold((0, own.1), |a, b| (a.0 + b.0, a.1.max(b.1))))
+    let leads_away = |p: &Path| p.is_dir() && fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink());
+    Some(fs::read_dir(p).ok()?.flatten().map(|e| e.path()).filter(|p| !leads_away(p)).filter_map(|p| stamp(&p)).fold((0, own.1), |a, b| (a.0 + b.0, a.1.max(b.1))))
 }
 
 /// `isocratic watch`: measures each run once its file stands still. Ends only with an error, or when

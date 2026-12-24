@@ -29,7 +29,7 @@ check('a UNICORN run is in millilitres everywhere, and in minutes nowhere', '', 
   // It starts on the UV at 280 nm, and the other detectors are a choice away.
   assert.deepEqual(await page.locator('.trace option').allInnerTexts(), ['UV 1_280', 'UV 2_295', 'Conc B', 'pH']);
   await page.locator('.table tbody tr').first().click();
-  assert.equal(await big(page), '-12.228ml');
+  assert.equal(await big(page), '-12.227ml');
   const head = await page.locator('.table thead').innerText();
   assert.match(head, /Retention \(ml\)/); assert.match(head, /Area \(mAU × ml\)/);
   // 3.3915 mAU ml by UNICORN, which draws the baseline a little lower here.

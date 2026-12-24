@@ -1101,3 +1101,26 @@ fn a_mass_spectrometers_aia_file_opens_on_its_total_ion_current() {
     let b = cdf(1201, &[], &[("total_intensity", "", vec![-9999.0; 1201]), ("scan_acquisition_time", "", time)]);
     assert!(open("a.cdf", &b, json!({})).unwrap_err().contains("without their times"));
 }
+
+/// Two missing stretches with one reading between them, on the top of a peak. The straight lines
+/// across them add a third to the area, so they have to be named.
+#[test]
+fn two_missing_stretches_side_by_side_are_both_named() {
+    let keep = |t: f64| !(2.92..3.08).contains(&t) || (t - 3.0).abs() < 1e-9;
+    let text: String = (0..1800).map(|i| i as f64 / 300.0).filter(|t| keep(*t)).map(|t| format!("{t:.6},{:.4}\n", bell(t))).collect();
+    let t = read_table(format!("Time (min),mAU\n{text}").as_bytes(), None).unwrap();
+    assert_eq!(t.signals[0].gaps.len(), 2, "{:?}", t.signals[0].gaps);
+}
+
+/// A pace that goes up and down smoothly is no rounding, and a peak keeps its area through it.
+#[test]
+fn a_pace_that_changes_smoothly_changes_no_area() {
+    let time = |i: usize| { let x = i as f64; (x + 0.7 * (x * 0.2).sin()) / 300.0 };
+    let peak = |t: f64| 100.0 * (-0.5 * ((t - 3.0) / 0.01f64).powi(2)).exp();
+    let text: String = (0..1800).map(|i| format!("{:.12},{:.9}\n", time(i), peak(time(i)))).collect();
+    let t = read_table(format!("Time (min),mAU\n{text}").as_bytes(), None).unwrap();
+    let s = &t.signals[0];
+    let area = s.values.iter().sum::<f64>() * s.step_min;
+    let want = 100.0 * 0.01 * (2.0 * std::f64::consts::PI).sqrt();
+    assert!((area / want - 1.0).abs() < 0.02, "{area} should be {want}");
+}

@@ -19,8 +19,8 @@ check('a strong peak is steady and a weak one hangs on choices, with the reason 
   // The largest comes first, and the whole number still reads as it did.
   const list = (await page.locator('#steady .way span:last-child').allInnerTexts()).map((t) => Math.abs(parseFloat(t.replace('−', '-'))));
   assert.deepEqual(list, [...list].sort((a, b) => b - a));
-  assert.equal((await big(page)).replace(/\s*mg\/L/, ''), '0.3416');
-  assert.equal(await page.locator('#amount .loose').innerText(), '416');
+  assert.equal((await big(page)).replace(/\s*mg\/L/, ''), '0.3204');
+  assert.equal(await page.locator('#amount .loose').innerText(), '204');
 });
 
 check('the page says the same as the command line', '#demo', async (page) => {
@@ -36,7 +36,7 @@ check('the sums can be copied, and add up by hand', '#demo', async (page) => {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await ready(page); await press(page, 'Show the sums'); await press(page, 'Copy');
   const text = await page.evaluate(() => navigator.clipboard.readText());
-  assert.match(text, /^Caffeine in Filter coffee\n41\.16/);
+  assert.match(text, /^Caffeine in Filter coffee\n41\.15/);
   await press(page, 'Copy the points');
   const rows = (await page.evaluate(() => navigator.clipboard.readText())).split('\n').slice(1).map((l) => l.split('\t').map(Number));
   let area = 0; for (let i = 1; i < rows.length; i++) area += ((rows[i][1] - rows[i][2] + rows[i - 1][1] - rows[i - 1][2]) / 2) * (rows[i][0] - rows[i - 1][0]) * 60;

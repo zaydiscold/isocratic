@@ -2,10 +2,20 @@
 //! each row, and read like any other table, so a workbook and the CSV saved from it give the same
 //! run. Several sheets with a trace are several runs.
 use super::{listed, table::read_table, xml, zip::Zip, Read, ReadError};
-use std::{borrow::Cow, fmt::Write};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, fmt::Write};
 
-/// The most that all parts of one workbook may unpack to.
+/// The most that all parts of one workbook which stay in memory together may unpack to.
 const ROOM: usize = 512 << 20;
+/// The most that all its sheets may unpack to while we look for the ones with a trace.
+const ALL: usize = 1 << 30;
+/// Sheets of cells pack to a tenth or a thirtieth. What grows more than 200 times was made to fill the
+/// memory. Small files may, up to this size.
+const SMALL: usize = 64 << 20;
+/// The most sheets a workbook may have. All of them are looked at.
+const SHEETS: usize = 1_000;
+/// Cells, empty ones before a full one included, that a whole workbook may have beyond what its size
+/// explains. A column far to the right costs its rows as many as there are columns before it.
+const CELLS: usize = 16_000_000;
 /// How many rows tell whether a sheet holds a trace.
 const GLANCE: usize = 300;
 /// The last column Excel has.
@@ -30,6 +40,15 @@ struct Book {
     /// The sheets its author hid.
     hidden: Vec<String>,
     room: usize,
+    /// What all sheets together may still unpack to, and make in cells and in letters. A text or a
+    /// sheet that is used many times takes hardly any space in the file, but its full size here.
+    all: usize,
+    cells: usize,
+    letters: usize,
+}
+
+fn too_much() -> ReadError {
+    ReadError::NotThisFormat("this workbook unfolds to far more cells and text than a trace needs. Save the sheet with the trace as CSV and open that".into())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,23 +100,31 @@ fn decode(b: Vec<u8>) -> String {
 
 impl Book {
     fn open(z: &Zip) -> Result<Self, ReadError> {
-        let mut room = ROOM;
+        let packed: usize = z.parts.iter().map(|p| p.packed()).sum();
+        let mut room = packed.saturating_mul(200).saturating_add(SMALL).min(ROOM);
         let find = |name: &str| z.parts.iter().position(|p| p.name.trim_start_matches('/').eq_ignore_ascii_case(name));
         if z.parts.iter().any(|p| p.name == "content.xml") {
             return Err(ReadError::NotThisFormat("this is an OpenDocument spreadsheet. Save it as .xlsx or CSV and open that".into()));
         }
         let mut part = |name: &str| find(name).map(|i| z.parts[i].unpack(&mut room)).transpose().map(|b| b.map(decode));
         let Some(book) = part("xl/workbook.xml")? else { return Err(ReadError::NotThisFormat("this is a binary Excel workbook (.xlsb). Save it as .xlsx or CSV and open that".into())) };
+        if marks(&book).filter(|m| m.0 == "sheet").count() > SHEETS {
+            return Err(ReadError::NotThisFormat(format!("this workbook has more than {SHEETS} sheets. Save the one with the trace as CSV and open that")));
+        }
         let links = part("xl/_rels/workbook.xml.rels")?.unwrap_or_default();
-        let targets: Vec<(String, String)> = marks(&links).filter(|m| m.0 == "Relationship").filter_map(|m| Some((xml::attribute(m.1, "Id")?, xml::attribute(m.1, "Target")?))).collect();
+        let targets: HashMap<String, String> = marks(&links).filter(|m| m.0 == "Relationship").filter_map(|m| Some((xml::attribute(m.1, "Id")?, xml::attribute(m.1, "Target")?))).collect();
         let mut sheets: Vec<(Sheet, bool)> = marks(&book).filter(|m| m.0 == "sheet").filter_map(|(_, mark, _)| {
             let id = xml::attribute(mark, "r:id").or_else(|| mark.split_once(":id=\"").and_then(|r| r.1.split('"').next()).map(String::from))?;
-            let target = &targets.iter().find(|t| t.0 == id)?.1;
+            let target = targets.get(&id)?;
             let path = if let Some(whole) = target.strip_prefix('/') { whole.to_string() } else { format!("xl/{target}") };
             let hidden = xml::attribute(mark, "state").is_some_and(|s| s != "visible");
             // Charts have a sheet of their own, without cells.
             Some((Sheet { name: xml::attribute(mark, "name").unwrap_or_default(), part: find(&path).filter(|_| !path.contains("chartsheets"))? }, hidden))
         }).collect();
+        let mut parts = HashSet::new();
+        if !sheets.iter().all(|s| parts.insert(s.0.part)) {
+            return Err(ReadError::Damaged("two sheets of this workbook are one and the same".into()));
+        }
         // What its author hid is not meant to be seen, unless there is nothing else.
         let mut hidden = vec![];
         if sheets.iter().any(|s| !s.1) {
@@ -109,14 +136,18 @@ impl Book {
         if sheets.is_empty() {
             return Err(ReadError::NotThisFormat("this workbook names no sheet with cells".into()));
         }
-        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, hidden, room })
+        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, hidden, room, all: ALL, cells: CELLS, letters: SMALL })
     }
 
     /// The first rows of a sheet as text, or all of them.
     fn text(&mut self, z: &Zip, k: usize, rows: usize) -> Result<String, ReadError> {
-        // Only what stays in memory together counts, and that is one sheet at a time.
-        let mut room = self.room;
+        // Of the room only what stays in memory together counts, and that is one sheet at a time.
+        let mut room = self.room.min(self.all);
         let x = decode(z.parts[self.sheets[k].part].unpack(&mut room)?);
+        self.all = self.all.saturating_sub(x.len());
+        // A full cell takes at least sixteen letters of XML, and its text is rarely longer than that.
+        let mut cells = self.cells.saturating_add(x.len() / 16);
+        let mut letters = self.letters.saturating_add(x.len().saturating_mul(4));
         let (mut out, mut wide, mut next, mut seen, mut cell) = (String::new(), 0, 0, 0, None);
         for (name, mark, at) in marks(&x) {
             match name {
@@ -150,6 +181,8 @@ impl Book {
                         },
                         _ => raw,
                     };
+                    cells = cells.checked_sub(here.saturating_sub(wide)).ok_or_else(too_much)?;
+                    letters = letters.checked_sub(shown.len()).ok_or_else(too_much)?;
                     // A cell of several pieces of text goes on where it was.
                     (wide..*here).for_each(|_| out.push('\t'));
                     wide = wide.max(*here);
@@ -162,6 +195,8 @@ impl Book {
                 _ => {}
             }
         }
+        // What a sheet did not need of its own share does not help the next one.
+        (self.cells, self.letters) = (self.cells.min(cells), self.letters.min(letters));
         Ok(out)
     }
 }
@@ -197,7 +232,12 @@ fn strings(x: &str) -> Vec<String> {
 
 fn looks(x: &str) -> Vec<Look> {
     let number = |mark: &str, name: &str| xml::attribute(mark, name).and_then(|v| v.parse::<u32>().ok());
-    let own: Vec<(u32, String)> = marks(x).filter(|m| m.0 == "numFmt").filter_map(|m| Some((number(m.1, "numFmtId")?, xml::attribute(m.1, "formatCode")?))).collect();
+    let mut own: HashMap<u32, Look> = HashMap::new();
+    for m in marks(x).filter(|m| m.0 == "numFmt") {
+        if let (Some(id), Some(code)) = (number(m.1, "numFmtId"), xml::attribute(m.1, "formatCode")) {
+            own.entry(id).or_insert_with(|| look(&code));
+        }
+    }
     let mut inside = false;
     marks(x).filter_map(|(name, mark, _)| {
         match name {
@@ -208,7 +248,7 @@ fn looks(x: &str) -> Vec<Look> {
                 return Some(match id {
                     14..=17 | 22 | 27..=31 | 36 | 50..=58 => Look::Date,
                     18..=21 | 32..=35 | 45..=47 => Look::Time,
-                    _ => own.iter().find(|f| f.0 == id).map_or(Look::Number, |f| look(&f.1)),
+                    _ => own.get(&id).copied().unwrap_or(Look::Number),
                 });
             }
             _ => {}

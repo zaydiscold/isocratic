@@ -103,7 +103,7 @@ pub fn failed_checks(v: &Value) -> Vec<Value> {
         out.push(json!({ "compound": v["uniformity"]["compound"], "check": "Content uniformity", "value": sig(&v["uniformity"]["acceptance_value"]), "limit": "at most 15" }));
     }
     for p in list(v, "problems") {
-        out.push(json!({ "run": p["run"], "check": if word(&p["problem"]).starts_with("measured in ") { "Fits the method" } else { "Same signal as the standards" }, "value": p["problem"] }));
+        out.push(json!({ "run": p["run"], "check": if word(&p["problem"]).starts_with("measured in ") { "Fits the method" } else if word(&p["problem"]).starts_with("holds exactly") { "Data of its own" } else { "Same signal as the standards" }, "value": p["problem"] }));
     }
     out.iter_mut().for_each(lean);
     out

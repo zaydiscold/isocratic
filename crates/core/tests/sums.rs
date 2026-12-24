@@ -21,9 +21,10 @@ fn run(e: &mut Engine, name: &str, peaks: &[(f64, f64)]) -> Value {
 /// A batch from (name, peaks, what the project says about the run).
 fn batch(method: Value, runs: &[(&str, &[(f64, f64)], Value)]) -> (Engine, Value) {
     let mut e = Engine::default();
-    let list: Vec<Value> = runs.iter().map(|(name, peaks, say)| {
+    // No two injections are the same to the last digit, so each lies a hair higher than the one before.
+    let list: Vec<Value> = runs.iter().enumerate().map(|(k, (name, peaks, say))| {
         let mut r = say.clone();
-        r["id"] = run(&mut e, name, peaks);
+        r["id"] = e.call("open", json!({ "name": format!("{name}.csv") }), text(peaks, |_| k as f64 * 1e-3).as_bytes()).unwrap()["id"].clone();
         r
     }).collect();
     (e, json!({ "method": method, "runs": list }))
@@ -585,4 +586,52 @@ fn a_fault_of_one_compound_leaves_the_others_standing() {
     runs[4].1 = &[(4.0, 300.0)];
     let kept = go(both(true), &runs);
     assert_eq!(kept["runs"][5]["verdict"]["state"], "not usable", "{}", kept["runs"][5]["verdict"]);
+}
+
+/// Areas in AU are a thousandth of those in mAU. Set against each other they once gave an amount a
+/// thousand times too low, with every check passed.
+#[test]
+fn runs_in_two_units_are_never_set_against_each_other() {
+    let mut e = Engine::default();
+    let mut list: Vec<Value> = LEVELS.iter().map(|(n, p, a)| json!({ "id": run(&mut e, n, p), "role": "standard", "amount": a })).collect();
+    let other = text(&[(4.0, 0.45)], |_| 0.0).replace("(mAU)", "(AU)");
+    for role in ["unknown", "blank"] {
+        list.push(json!({ "id": e.call("open", json!({ "name": format!("{role}.csv") }), other.as_bytes()).unwrap()["id"], "role": role }));
+    }
+    list.push(json!({ "id": run(&mut e, "tea", &[(4.0, 450.0)]) }));
+    let out = e.call("process", json!({ "method": { "compounds": drug(), "limits": { "max_blank_percent": 5.0 } }, "runs": list }), &[]).unwrap();
+    assert_eq!(out["runs"][4]["amounts"][0]["amount"], Value::Null);
+    assert_eq!(out["runs"][4]["verdict"]["state"], "not usable");
+    assert!(says(&out["runs"][4]["verdict"]["reasons"], "measured in AU, while the first standard was measured in mAU"), "{}", out["runs"][4]["verdict"]);
+    // The other sample is right, but its blank says nothing about it.
+    near(&out["runs"][6]["amounts"][0]["amount"], 15.0, 1e-4);
+    assert_eq!(out["runs"][6]["verdict"]["state"], "look", "{}", out["runs"][6]["verdict"]);
+}
+
+#[test]
+fn a_copy_of_a_standard_is_no_check() {
+    let (mut e, mut p) = batch(json!({ "compounds": drug() }), &levels());
+    let list = p["runs"].as_array_mut().unwrap();
+    let copy = e.call("open", json!({ "name": "c.csv" }), text(&LEVELS[1].1, |_| 1e-3).as_bytes()).unwrap()["id"].clone();
+    list.push(json!({ "id": copy, "role": "check", "amount": 10.0 }));
+    list.push(json!({ "id": run(&mut e, "tea", &[(4.0, 450.0)]) }));
+    let out = e.call("process", p, &[]).unwrap();
+    assert!(says(&out["runs"][5]["verdict"]["reasons"], "holds exactly the same data as the standard s10"), "{}", out["runs"][5]["verdict"]);
+    assert_eq!((failed(&out), out["runs"][5]["verdict"]["state"].as_str()), (1, Some("look")));
+}
+
+/// Both ways of working out an amount count an internal standard of 0 as not stated.
+#[test]
+fn an_internal_standard_of_nothing_is_not_stated() {
+    let both = |a: f64| [(4.0, a), (7.0, 300.0)];
+    let made: Vec<_> = LEVELS.iter().map(|l| both(l.1[0].1)).collect();
+    let mut runs: Vec<(&str, &[(f64, f64)], Value)> = LEVELS.iter().zip(&made).map(|(l, p)| (l.0, &p[..], json!({ "role": "standard", "amounts": { "Drug": l.2, "IS": 0.0 } }))).collect();
+    let tea = both(450.0);
+    runs.push(("tea", &tea, json!({ "amounts": { "IS": 0.0 } })));
+    let (mut e, mut p) = batch(with_internal(), &runs);
+    let amount = e.call("process", p.clone(), &[]).unwrap()["runs"][4]["amounts"][0]["amount"].as_f64().unwrap();
+    assert!((amount - 15.0).abs() < 1e-4);
+    (p["run"], p["compound"]) = (p["runs"][4]["id"].clone(), json!("Drug"));
+    let told = e.call("explain", p, &[]).unwrap();
+    assert_eq!(told["agrees"], true, "{told}");
 }

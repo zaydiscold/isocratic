@@ -253,3 +253,15 @@ fn openlab_and_ezchrom() {
         }
     }
 }
+
+/// The detector is at its limit for much of this run, so the ground lies far below what looks like it.
+/// The instrument's own table has 23 peaks on this trace.
+#[test]
+fn a_run_at_the_limit_of_the_detector_keeps_its_tall_peaks() {
+    let Some(b) = file("reference/shimadzu-pda/shimadzuDAD_Anthocyanin.txt") else { return };
+    let run: Run = serde_json::from_value(Engine::default().call("open", json!({ "name": "a.txt" }), &b).unwrap()).unwrap();
+    let sig = run.signals.iter().find(|s| s.name.contains("AD2")).unwrap();
+    let found = isocratic_core::integrate::find(sig, &Default::default());
+    let tall = found.peaks.iter().filter(|p| p.height > 100.0).count();
+    assert!(tall >= 18, "{tall} of {}", found.peaks.len());
+}

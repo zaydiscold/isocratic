@@ -3,6 +3,9 @@ use super::{le, ReadError};
 
 const FREE: usize = 0xFFFF_FFFF;
 
+/// Why a file whose pieces name each other in turn is not read.
+const CIRCLE: &str = "the list of its pieces runs in a circle or past its end";
+
 struct Entry {
     name: String,
     /// 1 for a storage, 2 for a stream, 5 for the root.
@@ -85,10 +88,12 @@ impl<'a> Ole<'a> {
     /// The sectors that follow each other from this one on, up to `size` bytes.
     fn chain(&self, start: usize, size: usize) -> Result<Vec<u8>, ReadError> {
         let (mut out, mut at) = (vec![], start);
-        // A chain longer than the file goes round in circles.
         while out.len() < size && at < FREE - 5 {
-            let s = self.sector(at).filter(|_| out.len() < self.b.len()).ok_or_else(|| damaged("the end of the file is missing"))?;
-            out.extend_from_slice(s);
+            // A chain longer than the file goes round in circles.
+            if out.len() >= self.b.len() {
+                return Err(damaged(CIRCLE));
+            }
+            out.extend_from_slice(self.sector(at).ok_or_else(|| damaged("the end of the file is missing"))?);
             at = self.next.get(at).map_or(FREE, |n| *n as usize);
         }
         if size != usize::MAX {
@@ -130,11 +135,19 @@ impl<'a> Ole<'a> {
     pub fn stream(&self, path: &[&str]) -> Result<Vec<u8>, ReadError> {
         let missing = || ReadError::Damaged(format!("\"{}\" is missing", path.join("/")));
         let e = self.find(path).map(|i| &self.entries[i]).filter(|e| e.kind == 2).ok_or_else(missing)?;
+        // The size is only what the file says. Nothing in it can be longer than the file itself.
+        if e.size > self.b.len() {
+            return Err(damaged("part of the file is missing"));
+        }
         if e.size >= self.cutoff {
             return self.chain(e.start, e.size);
         }
         let (mut out, mut at) = (vec![], e.start);
         while out.len() < e.size {
+            // The same for the small sectors, which are all in one place.
+            if out.len() >= self.small.len() {
+                return Err(damaged(CIRCLE));
+            }
             let from = at.checked_mul(1 << self.small_shift).ok_or_else(missing)?;
             out.extend_from_slice(self.small.get(from..from + (1 << self.small_shift)).ok_or_else(missing)?);
             at = self.small_next.get(at).map_or(FREE, |n| *n as usize);

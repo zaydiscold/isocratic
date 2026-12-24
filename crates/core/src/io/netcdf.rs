@@ -88,6 +88,13 @@ fn numbers(raw: &[u8], kind: usize) -> Vec<f64> {
     }
 }
 
+/// The variables that are used here. A file may hold thousands of others.
+const USED: [&str; 17] = [
+    "ordinate_values", "raw_data_retention", "actual_sampling_interval", "actual_delay_time", "total_intensity", "scan_acquisition_time",
+    "peak_retention_time", "peak_width", "peak_area", "peak_height", "peak_area_percent", "peak_start_detection_code", "peak_stop_detection_code",
+    "baseline_start_time", "baseline_stop_time", "baseline_start_value", "baseline_stop_value",
+];
+
 pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
     let wide = match b.get(..4) {
         Some(b"CDF\x01") => false,
@@ -128,8 +135,25 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         records = b.len().saturating_sub(first).checked_div(stride).unwrap_or(0);
     }
     let (mut vars, mut texts) = (HashMap::new(), HashMap::new());
+    // Variables lie side by side, so together they are never longer than the file.
+    let mut room = b.len();
     for (name, shape, attrs, kind, begin, grows, len) in heads {
         let part = |at: usize| at.checked_add(len).and_then(|e| b.get(at..e)).ok_or_else(cut);
+        // The last piece first: a file that ends too early is refused before anything is copied, and
+        // so is one whose pieces have no length, of which there could be billions.
+        if grows && records > 0 {
+            if len == 0 {
+                return Err(ReadError::Damaged(format!("the records of {name} have no length")));
+            }
+            part((records - 1).checked_mul(stride).and_then(|o| o.checked_add(begin)).ok_or_else(cut)?)?;
+        } else if !grows {
+            part(begin)?;
+        }
+        if !USED.contains(&name.as_str()) {
+            continue;
+        }
+        let whole = if grows { len.checked_mul(records) } else { Some(len) };
+        room = whole.and_then(|n| room.checked_sub(n)).ok_or_else(|| ReadError::Damaged("its variables lie on top of each other".into()))?;
         let raw = if grows {
             let mut all = vec![];
             for r in 0..records {

@@ -359,7 +359,7 @@ fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
 /// The part that depends only on the trace and the settings.
 pub fn find(sig: &Signal, set: &Settings) -> Found {
     let odd = strays(sig);
-    let find_in = if set.dips { fold } else { without_ghosts };
+    let find_in = if set.dips { |sig: &Signal, set: &Settings| fold(sig, set, None) } else { without_ghosts };
     if !odd.is_empty() {
         let mut found = find_in(&bridged(sig, &odd), set);
         // One outside the chosen window has no part in the result.
@@ -380,7 +380,7 @@ fn without_ghosts(sig: &Signal, set: &Settings) -> Found {
     if found.dips.is_empty() || set.slope.is_some() || ghosts(&found) == 0 || found.notes.iter().any(|n| n.starts_with("The baseline swings")) {
         return found;
     }
-    let mut next = fold(sig, set);
+    let mut next = fold(sig, set, Some(half_window(sig, found.peak_width_min)));
     let turned = next.folded.take().unwrap_or_default();
     next.peaks.retain(|p| { let top = index(sig, p.retention_min); turned.get(top).is_none_or(|v| *v <= sig.values[top]) });
     // Every peak that had nothing to do with a dip has to come out of it as it was.
@@ -393,16 +393,25 @@ fn without_ghosts(sig: &Signal, set: &Settings) -> Found {
     next
 }
 
-/// Whether the trace on both sides of a dip lies above it for the most part. A valley between two
-/// peaks on a tail looks like a dip up close, but the trace beyond it is lower still.
+/// Whether the trace on both sides of a dip lies above it for the most part, and next to nothing for a
+/// long way around lies as low. A valley between two peaks on a tail looks like a dip up close, but the
+/// trace beyond it is lower still, and in a crowd of peaks there are other valleys like it.
 fn sunken(y: &[f64], at: usize, half: usize, depth: f64) -> bool {
+    let wide = &y[at.saturating_sub(150 * half)..(at + 150 * half).min(y.len())];
+    let step = (wide.len() / 2000).max(1);
+    let mut around: Vec<f64> = wide.iter().step_by(step).copied().collect();
+    let low = around.len() / 10;
+    if *around.select_nth_unstable_by(low, f64::total_cmp).1 - y[at] < 0.25 * depth {
+        return false;
+    }
     let sides = [(at.saturating_sub(12 * half), at.saturating_sub(2 * half)), ((at + 2 * half).min(y.len()), (at + 12 * half).min(y.len()))];
     sides.iter().filter(|(a, b)| b - a > half).all(|&(a, b)| median(y[a..b].to_vec()) - y[at] > 0.1 * depth)
 }
 
 /// Finds dips on the trace turned upside down, folds each of them up about its own baseline, and
-/// searches what comes of that. From there on a dip is a peak like any other.
-fn fold(sig: &Signal, set: &Settings) -> Found {
+/// searches what comes of that. From there on a dip is a peak like any other. Where nobody asked for
+/// dips to be counted, only those go that are `sunken`, by the half window given.
+fn fold(sig: &Signal, set: &Settings, half: Option<usize>) -> Found {
     let up = find_in(sig, set).peaks;
     let over = Signal { values: sig.values.iter().map(|v| -v).collect(), ..sig.clone() };
     let mut values = sig.values.clone();
@@ -411,6 +420,9 @@ fn fold(sig: &Signal, set: &Settings) -> Found {
     for d in find_in(&over, set).peaks {
         // The valley between two peaks is no dip.
         let t = d.retention_min;
+        if half.is_some_and(|h| !sunken(&sig.values, index(sig, t), h, d.height)) {
+            continue;
+        }
         let above = |p: &Peak| sig.values[index(sig, t)] > drawn(p, t) - 0.5 * d.height;
         // It has to come back up, too: on both sides where it stands alone, on one beside another dip.
         let (a, b) = (index(sig, d.start_min), index(sig, d.end_min));
@@ -1103,7 +1115,7 @@ fn rough(sig: &Signal, w: Widths, found: &mut Found) {
 /// only measured between them, which makes it look too small. So they go in rounds, each with the
 /// noise of what is left. A run with only a few keeps them: some are real (scripts/hard.py).
 fn sift(sig: &Signal, set: &Settings, w: Widths, found: &mut Found) {
-    let all = found.peaks.len();
+    let (all, fast) = (found.peaks.len(), noise(&sig.values));
     for _ in 0..8 {
         let mut tried = found.peaks.clone();
         if tried.is_empty() {
@@ -1111,11 +1123,13 @@ fn sift(sig: &Signal, set: &Settings, w: Widths, found: &mut Found) {
         }
         finish(sig, set, w, &mut tried, found.unquiet.clone(), None);
         // In a forest of bumps that hardly stand clear of what lies between them, those of the usual
-        // height are the baseline too, also where no quiet stretch is left to compare them with.
+        // height are the baseline too, also where no quiet stretch is left to compare them with. But
+        // where they tower over the scatter from point to point, it is a crowd of real peaks that
+        // leaves nothing quiet between them.
         let mut clear: Vec<f64> = tried.iter().filter_map(|p| p.signal_to_noise).collect();
         clear.sort_by(f64::total_cmp);
-        let forest = tried.len() >= 20 && clear.len() >= 8 && clear[clear.len() / 2] < 1.5 * DETECTED;
         let usual = middle(tried.iter().map(|p| p.height).collect());
+        let forest = usual < 100.0 * fast && tried.len() >= 20 && clear.len() >= 8 && clear[clear.len() / 2] < 1.5 * DETECTED;
         let low: Vec<bool> = tried.iter().map(|p| p.signal_to_noise.is_some_and(|r| r < DETECTED) || forest && p.height < 3.0 * usual && p.signal_to_noise.is_none_or(|r| r < 2.0 * DETECTED)).collect();
         let n = low.iter().filter(|l| **l).count();
         let crowded = forest || n >= 8 && n * 4 >= low.len();
@@ -1322,7 +1336,10 @@ fn unmerge(sig: &Signal, set: &Settings, found: &mut Found) {
 /// warning, when no set of curves describes it.
 fn apart(sig: &Signal, mut group: Vec<Peak>, hidden: &[(usize, f64)], noise: f64, sway: f64, around: &dyn Fn(f64, f64) -> f64) -> Vec<Peak> {
     let misfit = |group: &mut Vec<Peak>, why: &str| {
-        for p in group.iter_mut().filter(|p| p.peak_to_valley.is_some_and(|r| r < 1.0 / DEEP_VALLEY)) {
+        // A deep valley is no comfort where what lies beyond it may be this peak's own slow front.
+        let areas: Vec<f64> = group.iter().map(|p| p.area).collect();
+        let much = |k: usize| [k.checked_sub(1), Some(k + 1)].into_iter().flatten().filter_map(|j| areas.get(j)).any(|a| *a > 0.05 * areas[k]);
+        for (_, p) in group.iter_mut().enumerate().filter(|(k, p)| p.peak_to_valley.is_some_and(|r| r < 1.0 / DEEP_VALLEY || much(*k))) {
             p.warnings.push(format!("{why}. They were cut at the valley instead"));
         }
     };
@@ -1502,6 +1519,10 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
             (p.tailing, p.asymmetry) = (None, None);
             p.warnings.push("Flat top. The detector was probably saturated, so the true peak is larger".into());
         }
+        if let Some((min, part, front)) = beyond(sig, p, &spans, fast) {
+            let (side, what) = if front { ("before this peak begins", "front") } else { ("after this peak ends", "tail") };
+            p.warnings.push(format!("The trace keeps falling for {} {along} {side}. If that is its slow {what}, its area is {} larger", short(min), percent(part)));
+        }
         if p.retention_min < 0.0 {
             p.warnings.push("Before the injection, so it does not come from this sample".into());
         }
@@ -1593,6 +1614,18 @@ fn flat_top(sig: &Signal, p: &Peak, noise: f64) -> Option<f64> {
     let width = p.width_half_min.filter(|_| p.height > 0.0)?;
     let (a, b) = (index(sig, p.start_min), index(sig, p.end_min));
     let base = |i: usize| p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (i - a) as f64 / (b - a).max(1) as f64;
+    // Noise never gives the same highest reading many times in a row. A detector at its limit does,
+    // however low that limit lies.
+    let most = sig.values[a..=b].iter().copied().fold(f64::MIN, f64::max);
+    let (mut run, mut longest) = (0, (0, a));
+    for i in a..=b {
+        run = if sig.values[i] == most { run + 1 } else { 0 };
+        longest = longest.max((run, i));
+    }
+    let same = 5.0 + 2.5 * width * (4.0 * grain(&sig.values) / p.height).sqrt() / sig.step_min;
+    if longest.0 as f64 > same {
+        return Some(sig.time(longest.1) - (longest.0 - 1) as f64 / 2.0 * sig.step_min);
+    }
     let depth = (0.01 * p.height).max(5.0 * noise);
     if depth > 0.2 * p.height {
         return None;
@@ -1605,6 +1638,53 @@ fn flat_top(sig: &Signal, p: &Peak, noise: f64) -> Option<f64> {
     // For a Gaussian the stretch within `depth` of the top is 1.2 widths times the root of depth over height.
     let round = 1.2 * width * (depth / p.height).sqrt() / sig.step_min;
     (long >= 5 && long as f64 > 1.9 * round).then(|| sig.time(top) + (after as f64 - 1.0 - before as f64) / 2.0 * sig.step_min)
+}
+
+/// How long the trace keeps falling beyond one end of a peak before it levels out, what part of the
+/// peak's area lies there, and whether that is its front. A front or tail that is slow enough looks
+/// like drift, and drift is what a peak is measured from. Drift does not level out, though, and a
+/// broad hump falls away on both sides.
+fn beyond(sig: &Signal, p: &Peak, spans: &[(f64, f64, f64)], noise: f64) -> Option<(f64, f64, bool)> {
+    let wide = 2.0 * p.width_half_min.filter(|w| *w > 0.0 && p.height > 0.0 && p.area > 0.0)?;
+    let len = ((wide / sig.step_min) as usize).max(8);
+    let (a, b) = (index(sig, p.start_min), index(sig, p.end_min));
+    // The mean of one stretch after another, going away from the peak, up to the next one.
+    let levels = |front: bool| -> Vec<f64> {
+        let limit = if front {
+            spans.iter().filter(|s| s.1 <= p.start_min).map(|s| index(sig, s.1)).max().unwrap_or(0)
+        } else {
+            spans.iter().filter(|s| s.0 >= p.end_min).map(|s| index(sig, s.0)).min().unwrap_or(sig.values.len() - 1)
+        };
+        let room = if front { a.saturating_sub(limit) } else { limit.saturating_sub(b) };
+        (0..(room / len).min(60)).map(|k| {
+            let from = if front { a - (k + 1) * len } else { b + k * len };
+            sig.values[from..from + len].iter().sum::<f64>() / len as f64
+        }).collect()
+    };
+    let sure = 3.0 * noise * (2.0 / len as f64).sqrt();
+    let fall = |front: bool| -> Option<(usize, f64, f64)> {
+        let v = levels(front);
+        // It has to level out, and stay level for a while.
+        let far = v.get(v.len().checked_sub(10)?..)?;
+        let (one, two) = (far[..5].iter().sum::<f64>() / 5.0, far[5..].iter().sum::<f64>() / 5.0);
+        let floor = (one + two) / 2.0;
+        let k = v.iter().take_while(|l| **l - floor > sure.max(0.05 * (v[0] - floor))).count();
+        // It falls all the way, fast at first and then ever more slowly, as a front or a tail does.
+        let falls = v[..k].windows(2).all(|w| w[0] - w[1] > -sure);
+        if (one - two).abs() > sure || k < 3 || k + 10 > v.len() || !falls || v[k / 2] - floor > 0.42 * (v[0] - floor) {
+            return None;
+        }
+        Some((k, p.baseline[usize::from(!front)] - floor, v[..k].iter().map(|l| l - floor).sum::<f64>() * len as f64 * sig.step_min * sig.area_factor()))
+    };
+    [true, false].into_iter().find_map(|front| {
+        let (k, drop, area) = fall(front)?;
+        // On the way down from a taller peak the trace falls on one side and rises on the other.
+        let other = levels(!front).first().map_or(0.0, |v| (p.baseline[usize::from(front)] - v).abs());
+        // The slope of the baseline carries what lies under the peak as well.
+        let under = drop / 2.0 * (p.end_min - p.start_min) * sig.area_factor();
+        let part = (area + under) / p.area;
+        (drop > 5.0 * sure && other < 0.3 * drop && part > 0.03).then(|| (k as f64 * len as f64 * sig.step_min, part, front))
+    })
 }
 
 fn in_dip(sig: &Signal, p: &Peak, noise: f64) -> bool {
@@ -2570,6 +2650,10 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     // A dip is about as narrow as a peak. Where the trace stays below for longer, the baseline is
     // what runs too high there, and the foot stays where it is.
     let deep = -(0.25 * clear).max(4.0 * sway);
+    // With a detector at its limit for much of the run, that limit passes for the ground. What lies
+    // below it then are the valleys between peaks, and the trace gets lower than those elsewhere.
+    let seen = s.clone();
+    let under = |i: usize, depth: f64| sunken(&seen, i, half, depth);
     let dip = |z: &[f64], i: usize| {
         let from = (0..i).rev().find(|&k| z[k] >= -sway).map_or(0, |k| k + 1);
         let to = (i..n).find(|&k| z[k] >= -sway).unwrap_or(n);
@@ -2578,10 +2662,10 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
         }
         // Its width is judged at half its depth, as that of a peak.
         let lowest = z[from..to].iter().copied().fold(0.0, f64::min);
-        to - from <= 6 * half || -lowest > 10.0 * clear && z[from..to].iter().filter(|v| **v < lowest / 2.0).count() <= 6 * half
+        to - from <= 6 * half || -lowest > 10.0 * clear && z[from..to].iter().filter(|v| **v < lowest / 2.0).count() <= 6 * half && under(i, -lowest)
     };
     // What rises between two dips and stays below the ground is only the gap between them.
-    spans.retain(|p| !(z[p.apex] < deep && z[p.start].max(z[p.end]) < -10.0 * clear && p.end - p.start < 12 * half));
+    spans.retain(|p| !(z[p.apex] < deep && z[p.start].max(z[p.end]) < -10.0 * clear && p.end - p.start < 12 * half && under(p.start, -z[p.start]) && under(p.end, -z[p.end])));
     // A peak beside a dip begins where the trace is back at the baseline, not at the bottom.
     for p in spans.iter_mut() {
         if dip(&z, p.start) {
@@ -2614,7 +2698,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     }
 
     // Too little of a last peak can be there to call it one, and still too much to say nothing.
-    if notes.iter().all(|m| !m.starts_with("The trace is still")) && z[n - 1 - half / 2] >= min_height && spans.last().is_none_or(|p| p.end + 3 < n) {
+    if notes.iter().all(|m| !m.starts_with("The trace is still")) && z[n - 1 - half / 2] >= min_height && z[n - 1 - half / 2] > 0.0 && spans.last().is_none_or(|p| p.end + 3 < n) {
         notes.push(format!("The trace is still high above its baseline where it ends, at {:.3} {}. Anything coming out there is cut off and was left out", sig.time(n - 1), sig.along()));
     }
 

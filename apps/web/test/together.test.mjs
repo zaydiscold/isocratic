@@ -22,7 +22,7 @@ check('Thirty made-up runs: four faults, each named, and nobody else', '', async
   assert.match(text[0], /^09 Tablet lot 709 0\.2\d min late throughout/);
   assert.match(text[1], /^13 Tablet lot 713 Baseline raised from [67]\.\d to (9|10)\.\d min/);
   assert.match(text[2], /^17 Tablet lot 717 Everything at (5[6-9]|60)%/);
-  assert.match(text[3], /^24 Tablet lot 724 .*New peak at 6\.1/);
+  assert.match(text[3], /^24 Tablet lot 724 .*New peak at 6\.09/);
   assert.match(await page.locator('.tg-says').innerText(), /because no reference was chosen/);
   assert.match(await page.locator('#tg-side').innerText(), /earlier with every run/);
 });

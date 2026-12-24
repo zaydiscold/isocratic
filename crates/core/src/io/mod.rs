@@ -196,12 +196,13 @@ pub fn drawn(time: &[f64], y: &[f64], per: f64) -> Result<Signal, ReadError> {
                     v.push(across(*x));
                 }
             } else {
-                // One long step between two ordinary ones: rows are missing. A detector that
-                // changes its rate takes many long steps in a row.
+                // One long step among ordinary ones, or two or three: rows are missing. A detector
+                // that changes its rate takes many long steps in a row.
                 let step = time[i] - t0;
-                let beside = [k.checked_sub(1).map(|p| t0 - time[p]), time.get(i + 1).map(|n| n - time[i])];
+                let long = |j: usize| time[j] - time[j - 1] > 0.4 * step;
+                let beside = (k.saturating_sub(2).max(1)..=k).chain(i + 1..(i + 4).min(time.len())).filter(|j| long(*j)).count();
                 let extra = (step / pace).round();
-                if (step > 2.5 * usual && beside.iter().flatten().all(|b| step > 2.5 * b) || single && twice(i)) && extra < 1e6 && bridged + extra < BRIDGED {
+                if (step > 2.5 * usual && beside <= 2 || single && twice(i)) && extra < 1e6 && bridged + extra < BRIDGED {
                     bridged += extra;
                     gaps.push([t0 / per, time[i] / per]);
                     for m in 1..extra as usize {
@@ -230,7 +231,14 @@ fn is_even(time: &[f64]) -> bool {
     let least = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).fold(f64::MAX, f64::min);
     // Repeated times mean the file rounds them to something coarser than the spacing.
     let rounded = if time.windows(2).any(|w| w[1] == w[0]) { least } else { 0.0 };
-    time.iter().enumerate().all(|(i, t)| (t - time[0] - step * i as f64).abs() <= 0.75 * step.max(rounded))
+    if !time.iter().enumerate().all(|(i, t)| (t - time[0] - step * i as f64).abs() <= 0.75 * step.max(rounded)) {
+        return false;
+    }
+    // Rounding goes up and down from one time to the next. A pace that changes for a while adds up
+    // over the width of a peak, and would change its area by as much.
+    let grain = [1.0, 0.1, 0.01, 0.001, 1e-4, 1e-5, 1e-6].into_iter().find(|g| time.iter().all(|t| ((t / g).round() - t / g).abs() < 1e-3)).unwrap_or(0.0);
+    let loose = 1.01 * grain.max(rounded) + 0.35 * step;
+    [8, 24].into_iter().all(|w| time.windows(w + 1).all(|v| (v[w] - v[0] - step * w as f64).abs() <= loose))
 }
 
 /// The first time, the spacing and the values on evenly spaced times. Times that are even apart

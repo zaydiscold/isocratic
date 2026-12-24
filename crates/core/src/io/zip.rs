@@ -1,9 +1,13 @@
 //! Zip archives, as far as instrument software uses them: stored and deflated members, the 64-bit
 //! size fields, and archives with rubbish after their end.
 use super::{le, ReadError};
+use std::collections::HashSet;
 
 /// The most one member may unpack to. Real traces are far smaller, a zip bomb is not.
 const LIMIT: usize = 256 << 20;
+
+/// The most runs one archive may hold. Its list is gone through again for every run that is opened.
+const RUNS: usize = 5_000;
 
 #[derive(Clone)]
 pub struct Part<'a> {
@@ -20,13 +24,22 @@ pub struct Zip<'a> {
     pub parts: Vec<Part<'a>>,
 }
 
+/// Whether a name ends like this, in small letters or capitals.
+fn ends(name: &str, end: &str) -> bool {
+    name.len() >= end.len() && name.as_bytes()[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+}
+
 impl Part<'_> {
     /// Without its folders.
     pub fn base(&self) -> &str {
         self.name.rsplit(['/', '\\']).next().unwrap_or("")
     }
+    /// How long it is in the archive.
+    pub fn packed(&self) -> usize {
+        self.packed.len()
+    }
     pub fn ends(&self, end: &str) -> bool {
-        self.name.len() >= end.len() && self.name.as_bytes()[self.name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+        ends(&self.name, end)
     }
     /// The member itself. `room` is how many bytes one file may still unpack to, over all members.
     pub fn unpack(&self, room: &mut usize) -> Result<Vec<u8>, ReadError> {
@@ -70,7 +83,21 @@ fn crc(b: &[u8]) -> u32 {
 
 impl<'a> Zip<'a> {
     pub fn read(b: &'a [u8]) -> Result<Self, ReadError> {
-        list(b).map(|parts| Zip { parts }).ok_or_else(|| ReadError::Damaged("the archive is incomplete".into()))
+        let z = list(b).map(|parts| Zip { parts }).ok_or_else(|| ReadError::Damaged("the archive is incomplete".into()))?;
+        let n = if z.parts.len() > RUNS { z.runs() } else { 0 };
+        if n > RUNS {
+            return Err(ReadError::NotThisFormat(format!("this archive holds {n} runs, and {RUNS} is the most that can be read from one. Unpack it and open the folder")));
+        }
+        Ok(z)
+    }
+
+    /// How many runs lie in here as files or folders of their own: Agilent .dx and .D, Waters .raw.
+    fn runs(&self) -> usize {
+        let folders: HashSet<&str> = self.parts.iter().filter_map(|p| {
+            let end = p.name.char_indices().find(|(i, c)| matches!(c, '/' | '\\') && [".d", ".raw"].iter().any(|e| ends(&p.name[..*i], e)))?.0;
+            Some(&p.name[..end])
+        }).collect();
+        folders.len() + self.parts.iter().filter(|p| p.ends(".dx")).count()
     }
 
     /// UNICORN leaves up to 150 KB of zeros after the archives inside its archives.
