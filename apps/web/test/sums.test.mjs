@@ -2,8 +2,8 @@
 // worked out with NumPy (docs/sums.md).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { areas, cell, check, open, press, save, tab, toast, type, undo } from './page.mjs';
-import { REFERENCE, assay, drift, impurities, tablets } from './sums.projects.mjs';
+import { areas, cell, check, cli, open, press, save, tab, toast, type, undo } from './page.mjs';
+import { REFERENCE, assay, drift, impurities, local, nine, openBracket, tablets } from './sums.projects.mjs';
 
 const main = (page) => page.locator('.main').innerText();
 const line = async (page, sample) => (await page.locator('.page tbody tr', { hasText: sample }).first().locator('td').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
@@ -95,3 +95,146 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) check(`the
     for (const place of places) { const [name, part] = place.split('/'); await tab(page, name); if (part) await press(page, part); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${file} ${place}`); }
   }
 }, { width, height });
+
+// Engine fields the page can do without while older engines do not send them yet.
+const withBrackets = () => {
+  const decode = TextDecoder.prototype.decode;
+  TextDecoder.prototype.decode = function (input, options) {
+    const text = decode.call(this, input, options);
+    if (!text.startsWith('{"ok":')) return text;
+    try {
+      const reply = JSON.parse(text), ok = reply.ok;
+      if (ok?.curves && ok.runs) {
+        for (const c of ok.curves) if (Array.isArray(c.brackets)) c.brackets.forEach((b, i) => {
+          if (b.fit?.r2 == null) return;
+          b.pass = b.fit.r2 >= 0.995;
+          b.runs = [[4], [8], [12]][i] ?? [];
+        });
+        return JSON.stringify(reply);
+      }
+    } catch {}
+    return text;
+  };
+};
+const withoutBrackets = () => {
+  const decode = TextDecoder.prototype.decode;
+  TextDecoder.prototype.decode = function (input, options) {
+    const text = decode.call(this, input, options);
+    if (!text.startsWith('{"ok":')) return text;
+    try {
+      const reply = JSON.parse(text), ok = reply.ok;
+      if (ok?.curves && ok.runs) {
+        for (const c of ok.curves) if (Array.isArray(c.brackets)) for (const b of c.brackets) { delete b.pass; delete b.runs; }
+        return JSON.stringify(reply);
+      }
+    } catch {}
+    return text;
+  };
+};
+const withRelated = () => {
+  const decode = TextDecoder.prototype.decode;
+  TextDecoder.prototype.decode = function (input, options) {
+    const text = decode.call(this, input, options);
+    if (!text.startsWith('{"ok":')) return text;
+    try {
+      const reply = JSON.parse(text), ok = reply.ok, patch = window.__related;
+      if (patch && ok?.runs) {
+        for (const r of ok.runs) if (r.related) {
+          if (patch.places == null) delete r.related.places; else r.related.places = patch.places;
+          for (const p of r.related.peaks ?? []) if (p.reported) p.rounded = patch.rounded;
+          r.related.total_rounded = patch.total;
+        }
+        return JSON.stringify(reply);
+      }
+    } catch {}
+    return text;
+  };
+};
+const reportText = async (page) => { await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue'); return page.locator('#report').textContent(); };
+
+check('switching impurities away from a reference clears it, and switching back restores it', '', async (page) => {
+  await open(page, impurities()); await tab(page, 'Method');
+  await page.getByLabel('Main compound').selectOption('Drug'); await press(page, 'A dilution');
+  assert.equal(await page.getByLabel('Which solution').inputValue(), '0.1% solution');
+  await type(page.getByLabel('It stands for (%)'), '0.25');
+  await press(page, 'Main peak');
+  let file = JSON.parse(readFileSync(await save(page, 'main comparison.isocratic'), 'utf8'));
+  assert.equal(file.method.related.against, 'main');
+  assert.ok(!('reference' in file.method.related), JSON.stringify(file.method.related));
+  await press(page, 'A dilution');
+  assert.equal(await page.getByLabel('Which solution').inputValue(), '0.1% solution');
+  assert.equal(await page.getByLabel('It stands for (%)').inputValue(), '0.25');
+  await press(page, 'All peaks');
+  file = JSON.parse(readFileSync(await save(page, 'total comparison.isocratic'), 'utf8'));
+  assert.equal(file.method.related.against, 'total');
+  assert.ok(!('reference' in file.method.related), JSON.stringify(file.method.related));
+});
+
+check('an ordinary sample is never chosen automatically as the reference solution', '', async (page) => {
+  await open(page, impurities()); await tab(page, 'Sequence'); await type(cell(page, 'Sample', 1), 'Batch 0');
+  await tab(page, 'Method'); await page.getByLabel('Main compound').selectOption('Drug'); await press(page, 'A dilution');
+  assert.equal(await page.getByLabel('Which solution').inputValue(), '');
+  const file = JSON.parse(readFileSync(await save(page, 'no reference.isocratic'), 'utf8'));
+  assert.equal(file.method.related.against, 'reference');
+  assert.ok(!('reference' in file.method.related), JSON.stringify(file.method.related));
+});
+
+check('a failed bracket shows its own R2 and the runs it serves, in Checks and the report', '', async (page) => {
+  const file = local(), out = JSON.parse(cli('process', file, '--json')), c = out.curves[0];
+  const bad = c.brackets.find((b) => b.fit.r2 < 0.995), own = bad.fit.r2.toFixed(5), pooled = c.fit.r2.toFixed(5);
+  assert.ok(bad && pooled !== own);
+  await open(page, file); await tab(page, 'Checks');
+  const checks = (await page.locator('.main').innerText()).replace(/\s+/g, ' ');
+  assert.match(checks, new RegExp(`R² is ${own} for the bracket serving Between 1, below the limit of 0\\.995`));
+  assert.ok(!checks.includes(`R² is ${pooled}`), checks);
+  const text = await reportText(page);
+  assert.ok(text.includes(`R² is ${own} for the bracket serving Between 1`), text);
+  assert.ok(!text.includes(`R² ${c.fit.r2.toFixed(4)}`), text);
+}, undefined, withBrackets);
+
+check('without per-bracket fields the pooled R2 still shows as before', '', async (page) => {
+  const file = local(), out = JSON.parse(cli('process', file, '--json')), pooled = out.curves[0].fit.r2.toFixed(5);
+  await open(page, file); await tab(page, 'Checks');
+  assert.match((await page.locator('.main').innerText()).replace(/\s+/g, ' '), new RegExp(`R² is ${pooled}, below the limit of 0\\.995`));
+  const text = await reportText(page);
+  assert.ok(text.includes(`R² ${out.curves[0].fit.r2.toFixed(4)}`), text);
+}, undefined, withoutBrackets);
+
+check('a related table with places shows exactly that many decimals, on the page and the report', '', async (page) => {
+  await page.evaluate(() => { window.__related = { places: 3, rounded: 0.312, total: 0.456 }; });
+  await open(page, impurities(REFERENCE)); await tab(page, 'Results'); await press(page, 'Impurities');
+  const table = (await page.locator('.page').innerText()).replace(/\s+/g, ' ');
+  assert.match(table, /0\.312/); assert.match(table, /0\.456/);
+  const text = await reportText(page);
+  assert.ok(text.includes('0.312') && text.includes('0.456'), text);
+}, undefined, withRelated);
+
+check('without places a threshold typed as 0.10 still shows at least two decimals below 1%', '', async (page) => {
+  await page.evaluate(() => { window.__related = { places: null, rounded: 0.3, total: 0.3 }; });
+  await open(page, impurities({ ...REFERENCE, threshold_percent: 0.1 })); await tab(page, 'Results'); await press(page, 'Impurities');
+  const table = (await page.locator('.page').innerText()).replace(/\s+/g, ' ');
+  assert.match(table, /0\.30/);
+  assert.ok(!/0\.3(?!\d)/.test(table), table);
+  const text = await reportText(page);
+  assert.ok(text.includes('0.30'), text);
+}, undefined, withRelated);
+
+check('a uniformity test that could not be judged prints its problem', '', async (page) => {
+  const file = nine(), problem = JSON.parse(cli('process', file, '--json')).uniformity.problem;
+  assert.ok(problem);
+  await open(page, file);
+  const text = await reportText(page);
+  assert.match(text, /Content uniformity of Drug/);
+  assert.ok(text.includes(problem), text);
+});
+
+check('a sample that is not usable prints its own state and reasons in the report', '', async (page) => {
+  const file = openBracket(), out = JSON.parse(cli('process', file, '--json')), sample = out.runs.find((r) => r.role === 'unknown');
+  assert.equal(sample.verdict.state, 'not usable');
+  assert.ok(sample.verdict.reasons.length > 0);
+  await open(page, file);
+  const text = await reportText(page);
+  assert.match(text, /Samples and their state/);
+  assert.ok(text.includes('Sample 1') && text.includes('not usable'), text);
+  for (const why of sample.verdict.reasons) assert.ok(text.includes(why), `${why}\n${text}`);
+});

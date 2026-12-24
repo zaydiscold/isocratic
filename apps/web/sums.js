@@ -106,18 +106,18 @@ const OF = { unit: 'in one unit', weight: 'per unit of weight', flask: 'in the f
 /** What the amount in the solution comes to in the sample itself. */
 export const contentText = (p) => (p ? [p.percent_of_label != null && `${fixed(p.percent_of_label, 2)}% of label`, `${short(p.content)} ${OF[p.of]}`].filter(Boolean).join(', ') : '');
 
-// Rounded as the engine did: below 1% to the places of the threshold, from there on to one.
-export const share = (v) => { const t = S.method.related.threshold_percent; return v == null ? '' : fixed(v, v >= 1 ? 1 : t > 0 ? (String(t).split('.')[1] ?? '').length : 2); };
+// Rounded as the engine did: below 1% to the places the engine gives, or the threshold's places but at least two, from there on to one.
+export const share = (v, places) => { const t = S.method.related.threshold_percent; const fine = places ?? (t > 0 ? Math.max(2, (String(t).split('.')[1] ?? '').length) : 2); return v == null ? '' : fixed(v, v >= 1 ? 1 : fine); };
 export function relatedPart() {
   const q = S.method.related, runs = S.runs.filter((r) => result(r).related), r = runs.find((x) => x.id === S.at) ?? runs[0];
   if (!r) return el('p', { className: 'lead' }, 'No sample to look at yet. Set the types under Sequence.');
   const against = { total: 'all peaks that count', main: `the peak of ${q.main}`, reference: `${q.reference?.sample ?? 'the reference solution'}, which stands for ${plain(q.reference?.percent)}%` }[q.against], T = result(r).related;
   const largest = (t) => t.peaks.filter((p) => p.reported).reduce((a, b) => (a && a.percent >= b.percent ? a : b), null);
   return [el('p', { className: 'lead' }, `Percent by ${S.method.calibration.height ? 'height' : 'area'} against ${against}. ${q.threshold_percent > 0 ? `Only peaks above ${plain(q.threshold_percent)}% are reported and added up.` : 'No reporting threshold is set, so every peak counts.'} The total is added up first and rounded after.`),
-    el('table', { className: 'fit', style: 'margin-bottom:26px' }, heads([['Sample', 'l'], 'Reported', 'Largest (%)', 'Total (%)', ...(q.limit_total_percent != null ? ['Limit (%)'] : [])]), el('tbody', {}, runs.map((x) => { const t = result(x).related, top = t.problem ? null : largest(t); return el('tr', { className: 'pick', 'aria-selected': String(x === r), onclick: () => pick(x.id) }, el('td', { className: 'l' }, nameOf(x)), t.problem ? el('td', { className: 'l no', colSpan: 4 }, t.problem) : [el('td', {}, String(t.peaks.filter((p) => p.reported).length)), el('td', {}, top ? share(top.rounded) : 'none'), el('td', { className: t.total_pass === false ? 'fail' : '' }, share(t.total_rounded)), q.limit_total_percent != null && el('td', { className: 'soft' }, plain(t.total_limit))]); }))),
+    el('table', { className: 'fit', style: 'margin-bottom:26px' }, heads([['Sample', 'l'], 'Reported', 'Largest (%)', 'Total (%)', ...(q.limit_total_percent != null ? ['Limit (%)'] : [])]), el('tbody', {}, runs.map((x) => { const t = result(x).related, top = t.problem ? null : largest(t); return el('tr', { className: 'pick', 'aria-selected': String(x === r), onclick: () => pick(x.id) }, el('td', { className: 'l' }, nameOf(x)), t.problem ? el('td', { className: 'l no', colSpan: 4 }, t.problem) : [el('td', {}, String(t.peaks.filter((p) => p.reported).length)), el('td', {}, top ? share(top.rounded, t.places) : 'none'), el('td', { className: t.total_pass === false ? 'fail' : '' }, share(t.total_rounded, t.places)), q.limit_total_percent != null && el('td', { className: 'soft' }, plain(t.total_limit))]); }))),
     el('h2', { className: 'part' }, nameOf(r)), T.problem ? el('p', { className: 'note bad wide' }, T.problem) : [el('table', { className: 'fit' }, heads([['Peak', 'l'], 'Percent', 'Limit (%)', 'Retention', ['Relative', '', `Retention divided by that of ${q.main}`], ['Response', '', 'Relative response factor. The area is divided by it'], 'Area', ['', 'l']]),
-      el('tbody', {}, T.peaks.map((p, k) => el('tr', { className: `pick${p.reported || p.main ? '' : ' faded'}`, onclick: () => { S.tab = 'Review'; pick(r.id); pickPeak(p.peak); } }, el('td', { className: 'l' }, p.compound ?? `Peak ${k + 1}`), el('td', { className: p.pass === false ? 'fail' : '', title: p.percent == null ? '' : `Before rounding: ${plain(+p.percent.toPrecision(6))}` }, share(p.rounded)), el('td', { className: 'soft' }, plain(p.limit)), el('td', {}, fixed(p.retention_min, 3)), el('td', {}, fixed(p.relative_retention, 2)), el('td', { className: 'soft' }, plain(p.relative_response)), el('td', {}, size(p.area)), el('td', { className: 'l soft why' }, p.main ? 'main peak' : p.ignored ? `not counted, ${p.ignored}` : !p.reported ? 'at or below the threshold' : p.warnings[0] ?? '')))),
-      el('tfoot', {}, el('tr', {}, el('td', { className: 'l' }, 'Total'), el('td', { className: T.total_pass === false ? 'fail' : '', title: `Before rounding: ${plain(+T.total.toPrecision(6))}` }, share(T.total_rounded)), el('td', { className: 'soft' }, plain(T.total_limit)), el('td', { colSpan: 5 })))), T.notes.map((n) => el('p', { className: 'note wide' }, n))]];
+      el('tbody', {}, T.peaks.map((p, k) => el('tr', { className: `pick${p.reported || p.main ? '' : ' faded'}`, onclick: () => { S.tab = 'Review'; pick(r.id); pickPeak(p.peak); } }, el('td', { className: 'l' }, p.compound ?? `Peak ${k + 1}`), el('td', { className: p.pass === false ? 'fail' : '', title: p.percent == null ? '' : `Before rounding: ${plain(+p.percent.toPrecision(6))}` }, share(p.rounded, T.places)), el('td', { className: 'soft' }, plain(p.limit)), el('td', {}, fixed(p.retention_min, 3)), el('td', {}, fixed(p.relative_retention, 2)), el('td', { className: 'soft' }, plain(p.relative_response)), el('td', {}, size(p.area)), el('td', { className: 'l soft why' }, p.main ? 'main peak' : p.ignored ? `not counted, ${p.ignored}` : !p.reported ? 'at or below the threshold' : p.warnings[0] ?? '')))),
+      el('tfoot', {}, el('tr', {}, el('td', { className: 'l' }, 'Total'), el('td', { className: T.total_pass === false ? 'fail' : '', title: `Before rounding: ${plain(+T.total.toPrecision(6))}` }, share(T.total_rounded, T.places)), el('td', { className: 'soft' }, plain(T.total_limit)), el('td', { colSpan: 5 })))), T.notes.map((n) => el('p', { className: 'note wide' }, n))]];
 }
 export const UNIFORM = { pass: ['Passes', 'yes'], fail: ['Fails', 'no'], 'test 20 more': ['Test 20 more units', 'care'] };
 export function uniformityPart() {
@@ -131,6 +131,9 @@ export function uniformityPart() {
 // Method ----------------------------------------------------------------
 
 const above = (v) => { if (!(v > 0)) throw new Error('That needs a number above 0'); return v; };
+// The last reference solution chosen, kept out of the method while another comparison is on so switching back can restore it.
+let keptReference = null;
+const looksLikeReference = (name) => /ref|dil|0[.,]\d+\s*%/i.test(name);
 /** The cards for impurities and content uniformity. Off, they are one line each. */
 export function testCards() {
   const M = S.method, names = M.compounds.map((c) => c.name), q = M.related, u = M.uniformity;
@@ -138,12 +141,25 @@ export function testCards() {
   const f = (o, key, text, more) => field(text, o[key], (v) => change('Change method', `${text}: ${plain(v) || 'none'}`, () => { o[key] = v ?? (key === 'threshold_percent' ? 0 : null); }), more);
   const which = (text, value, set) => el('div', { className: 'field' }, el('span', { className: 'soft' }, text), select(text, [['', 'Not used'], ...names.map((n) => [n, n])], value ?? '', set));
   const samples = [...new Set(S.runs.filter((r) => r.role === 'unknown').map(nameOf))];
-  const point = (sample, percent) => { q.reference = sample ? { sample, percent } : null; };
+  const point = (sample, percent) => { if (sample) q.reference = { sample, percent }; else delete q.reference; };
+  const solutions = () => [...new Set([...(q.reference ? [q.reference.sample] : []), ...samples])];
+  const compareWith = (v, t) => change('Change method', `Impurities compared with: ${t}`, () => {
+    if (q.against === 'reference' && q.reference) keptReference = { ...q.reference };
+    q.against = v;
+    if (v === 'reference') {
+      if (!q.reference) {
+        const back = keptReference && samples.includes(keptReference.sample) ? keptReference : null;
+        const auto = samples.find(looksLikeReference);
+        const next = back ? { ...back } : auto ? { sample: auto, percent: 0.1 } : null;
+        if (next) q.reference = next; else delete q.reference;
+      }
+    } else delete q.reference;
+  });
   return [el('article', { className: 'card' }, el('h2', {}, 'Impurities'), el('p', { className: 'soft small' }, 'Every other peak of a sample as a percentage of the main one.'),
     which('Main compound', q?.main, (v) => change('Change method', `Impurities beside: ${v || 'not used'}`, () => { if (!v) delete M.related; else M.related = { ...(q ?? { against: 'total', threshold_percent: 0.05 }), main: v }; })),
-    q && [el('div', { className: 'stack' }, el('span', { className: 'soft' }, 'Compared with'), segments('Compared with', [['total', 'All peaks', 'Area percent'], ['main', 'Main peak'], ['reference', 'A dilution', 'A solution of the main compound, diluted to a known percentage']], q.against, (v, t) => change('Change method', `Impurities compared with: ${t}`, () => { q.against = v; if (v === 'reference' && !q.reference) point(samples.find((n) => /ref|dil|0[.,]\d+\s*%/i.test(n)) ?? samples.at(-1), 0.1); }))),
-      q.against === 'reference' && q.reference && [el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Which solution'), select('Which solution', [...new Set([q.reference.sample, ...samples])].map((n) => [n, n]), q.reference.sample, (v) => change('Change method', `Reference solution: ${v}`, () => point(v, q.reference.percent)))),
-        field('It stands for (%)', q.reference.percent, (v) => change('Change method', `Reference solution stands for ${plain(v)}%`, () => point(q.reference.sample, above(v))))],
+    q && [el('div', { className: 'stack' }, el('span', { className: 'soft' }, 'Compared with'), segments('Compared with', [['total', 'All peaks', 'Area percent'], ['main', 'Main peak'], ['reference', 'A dilution', 'A solution of the main compound, diluted to a known percentage']], q.against, compareWith)),
+      q.against === 'reference' && [el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Which solution'), select('Which solution', [...(q.reference ? [] : [['', 'Choose a solution']]), ...solutions().map((n) => [n, n])], q.reference?.sample ?? '', (v) => change('Change method', `Reference solution: ${v || 'none'}`, () => point(v, q.reference?.percent ?? 0.1)))),
+        q.reference && field('It stands for (%)', q.reference.percent, (v) => change('Change method', `Reference solution stands for ${plain(v)}%`, () => point(q.reference.sample, above(v))))],
       f(q, 'threshold_percent', 'Report above (%)', { title: 'Peaks at or below this are left out of the total' }), f(q, 'ignore_before_min', `Ignore peaks before (${methodIn()})`, { placeholder: 'none', title: 'Solvent and salts' }), f(q, 'limit_percent', 'Each at most (%)', { placeholder: 'not tested' }), f(q, 'limit_total_percent', 'Total at most (%)', { placeholder: 'not tested' }),
       names.length > 1 && el('table', { className: 'grid', style: 'margin-top:8px' }, heads([['Known impurity', 'l'], ['Response', '', 'Relative response factor: how strongly it answers beside the main compound. The area is divided by it'], 'Limit (%)']), el('tbody', {}, M.compounds.filter((c) => c.name !== q.main).map((c) => el('tr', {}, el('td', { className: 'l' }, c.name), ['relative_response', 'limit_percent'].map((k) => el('td', {}, el('input', { value: plain(c[k]), placeholder: k === 'limit_percent' ? plain(q.limit_percent) : '1', 'aria-label': `${k === 'limit_percent' ? 'Limit' : 'Response'} of ${c.name}`, autocomplete: 'off', inputMode: 'decimal', onchange: (e) => { const t = e.target.value.trim(), v = t === '' ? null : readNumber(t); change('Change compound', `${c.name}, ${k === 'limit_percent' ? 'limit' : 'relative response'}: ${t || 'none'}`, () => { if (t === '') delete c[k]; else c[k] = above(v); }); } }))))))) ]),
   (prepared() || u) && el('article', { className: 'card' }, el('h2', {}, 'Content uniformity'), el('p', { className: 'soft small' }, 'For 10 or 30 single units, each with a volume and a label claim under Sequence.'),

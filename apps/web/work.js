@@ -26,6 +26,23 @@ export const nameOf = (r) => r.sample || r.run.sample;
 export const compoundAt = (res, k) => (k == null ? -1 : res?.amounts.findIndex((a) => a.peak === k) ?? -1);
 export const unit = () => (S.method.calibration.unit ? ` ${S.method.calibration.unit}` : '');
 export const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.map((s) => s.name)))];
+/** The detector signal a run means: nothing is the first, text is a channel name first and then a whole number from 0, and a number is its place. */
+export function signalAt(run, which) {
+  const place = (i) => Number.isInteger(i) && i >= 0 && i < run.signals.length ? i : -1;
+  let at = -1;
+  if (which == null) at = 0;
+  else if (typeof which === 'string') {
+    const named = run.signals.findIndex((s) => s.name === which);
+    if (named >= 0) at = named;
+    else if (/^\+?\d+$/.test(which.trim())) at = Number(which.trim());
+  } else if (typeof which === 'number' && Number.isInteger(which) && which >= 0) at = which;
+  if (place(at) < 0) {
+    const asked = typeof which === 'string' ? `“${which}”` : which == null ? '' : String(which);
+    const has = run.signals.map((s, i) => `${i} (${s.name})`).join(', ');
+    throw new Error(`${run.file} has no signal ${asked}. It has ${has}`);
+  }
+  return at;
+}
 // Most runs count in minutes. Protein purification counts in millilitres, and areas follow: signal times ml.
 export const countsIn = (r = now()) => r?.signal.axis ?? 'min';
 export const methodIn = () => S.out?.axis ?? 'min';
@@ -97,17 +114,17 @@ export const redo = () => step(S.next, S.past, 'Redo');
 // Runs ------------------------------------------------------------------
 
 // A run can hold several detector signals. One is worked on at a time, each with its own hand edits.
-export function show(r) { fitBands(r); r.signal = r.run.signals[r.trace] ?? r.run.signals[0]; r.floor = r.floors[r.trace] ??= median(r.signal.values); return r; }
+export function show(r) { fitBands(r); r.trace = signalAt(r.run, r.trace); r.signal = r.run.signals[r.trace]; r.floor = r.floors[r.trace] ??= median(r.signal.values); return r; }
 function record(run, more = {}) {
   const r = { id: run.id, run, bytes: null, also: [], unit: null, demo: null, reported: false, floors: {}, trace: 0, kept: {}, role: 'unknown', amount: null, amounts: {}, dilution: null, prep: null, sample: null, edits: [], skip: [], bands: [], reference: null, ...more };
+  r.trace = signalAt(run, r.trace);
   fitBands(r);
-  if (!run.signals[r.trace]) r.trace = 0;
   S.all.set(r.id, r);
   return show(r);
 }
-export function setTrace(r, i) { if (i < 0 || i === r.trace) return; r.kept[r.trace] = r.edits; r.edits = r.kept[i] ?? []; r.trace = i; show(r); }
+export function setTrace(r, i) { const at = signalAt(r.run, i); if (at === r.trace) return; r.kept[r.trace] = r.edits; r.edits = r.kept[at] ?? []; r.trace = at; show(r); }
 export function useTrace(name) {
-  change('Change detector signal', name, () => { for (const r of S.runs) setTrace(r, r.run.signals.findIndex((s) => s.name === name)); });
+  change('Change detector signal', name, () => { for (const r of S.runs) try { setTrace(r, signalAt(r.run, name)); } catch { /* this run has no such channel and stays on its own */ } });
   home(); render();
   const missing = S.runs.filter((r) => r.signal.name !== name).length;
   if (missing) toast(`${missing} of ${S.runs.length} runs do not have ${name} and stay on their own signal`);
@@ -315,10 +332,10 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
       const reported = Array.isArray(r.vendor?.[0]);
       if (reported) { call('report', { run: run.id, vendor: r.vendor }); run.signals.forEach((s, k) => { s.vendor = r.vendor[k] ?? []; }); }
       fitBands({ run, bands: r.bands });
-      const at = typeof r.signal === 'string' ? run.signals.findIndex((s) => s.name === r.signal) : r.signal ?? 0;
-      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: Math.max(0, at), kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [], bands: r.bands ?? [], reference: r.reference ?? null });
+      const at = signalAt(run, r.signal);
+      return record(run, { bytes, also, unit: r.time_unit ?? null, demo: r.demo ?? null, reported, trace: at, kept: r.kept ?? {}, role: r.role && r.role !== 'sample' ? r.role : 'unknown', amount: r.amount ?? null, amounts: r.amounts ?? {}, dilution: r.dilution ?? null, prep: r.prep ?? null, sample: r.sample ?? null, edits: r.edits ?? [], skip: r.skip ?? [], bands: r.bands ?? [], reference: r.reference ?? null });
     });
-    const method = merge(blank(), p.method), out = processed(method, runs), all = S.all;
+    const method = withoutStaleReference(merge(blank(), p.method)), out = processed(method, runs), all = S.all;
     S.all = old.all; clear();
     Object.assign(S, { all, runs, method, out, name, place, trail: p.trail ?? [], at: runs[0]?.id ?? null });
   } catch (e) { for (const id of S.all.keys()) if (!old.all.has(id)) call('close', { id }); Object.assign(S, old); throw e; }
@@ -329,8 +346,9 @@ export function openProject(p, name = p.name ?? 'Project', place = null) {
   if (problems) toast(`Careful with this project: ${problems}`, 12000);
 }
 
+const withoutStaleReference = (method) => { if (method?.related && method.related.against !== 'reference') delete method.related.reference; return method; };
 function loadMethod(p, name) {
-  change('Load method', name, () => { S.method = merge(blank(), p.method); });
+  change('Load method', name, () => { S.method = withoutStaleReference(merge(blank(), p.method)); });
   const theirs = p.axis ?? 'min';
   if (S.runs.length && theirs !== methodIn()) toast(`Careful: method ${name} was made for runs counted in ${theirs}, and these count in ${methodIn()}. Its places and widths do not fit them`, 12000);
   else toast(`Method ${name} is in use`);

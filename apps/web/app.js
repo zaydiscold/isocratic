@@ -215,7 +215,7 @@ function columns() {
     ...(S.each ? S.method.compounds.map((c) => ({ head: c.name, get: (r) => plain(r.amounts[c.name]), hint: (r) => (result(r).prepared ? short(result(r).prepared.amount) : plain(r.amount)), set: number(c.name, (r, v) => { if (v == null) delete r.amounts[c.name]; else r.amounts[c.name] = v; }), title: `What a standard or check holds of ${c.name}, where that is not the amount on the left` })) : []),
     { head: 'Dilution', get: (r) => plain(r.dilution), hint: () => '1', set: number('Dilution', (r, v) => { r.dilution = v; }, true), title: 'Times the sample was diluted. Its amounts are multiplied by it' },
     ...(S.weighed || prepared() ? prepColumns(number) : []),
-    ...(names.length > 1 ? [{ head: 'Signal', get: (r) => String(r.trace), set: (r, t) => { const i = r.run.signals[+t] ? +t : r.run.signals.findIndex((s) => s.name === t); if (i < 0) return `${nameOf(r)} has no signal “${t}”`; setTrace(r, i); return null; }, options: (r) => r.run.signals.map((s, i) => [String(i), s.name]) }] : []),
+    ...(names.length > 1 ? [{ head: 'Signal', get: (r) => String(r.trace), set: (r, t) => { try { setTrace(r, t); return null; } catch (e) { return e.message; } }, options: (r) => r.run.signals.map((s, i) => [String(i), s.name]) }] : []),
   ];
 }
 function sequence() {
@@ -328,8 +328,17 @@ export const tile = (what, value, note) => el('div', { className: 'tile' }, el('
 
 const CHECKS = ['Resolution', 'Tailing', 'Plates', 'Signal to noise', 'Error %'];
 export const checkText = (c) => (c.value == null ? 'not measurable' : (c.check === 'Error %' ? signed(c.value) : fixed(c.value, c.check === 'Plates' || c.check === 'Signal to noise' ? 0 : 2)));
+const namesOfRuns = (ids) => { const list = [...new Set((ids ?? []).map((id) => S.runs.find((r) => r.id === id)).filter(Boolean).map(nameOf))]; return list.length > 2 ? `${list[0]} to ${list.at(-1)}` : list.join(' and '); };
+/** Brackets that failed on their own fit, once the engine says which runs they serve. */
+export const failedBrackets = (c) => (c.brackets ?? []).filter((b) => b.pass === false && b.fit?.r2 != null && Array.isArray(b.runs));
 /** Why a curve did not pass. */
-export const curveFault = (c) => { const r = c.fit?.r2 ?? Math.min(...(c.brackets ?? []).map((b) => b.fit?.r2 ?? 1)); return c.problem ? (c.problem.startsWith(c.compound) ? c.problem : `${c.compound}: ${c.problem}`) : `${c.compound}: R² is ${r.toFixed(5)}, below the limit of ${plain(S.method.limits.min_r2)}`; };
+export const curveFault = (c) => {
+  if (c.problem) return c.problem.startsWith(c.compound) ? c.problem : `${c.compound}: ${c.problem}`;
+  const bad = failedBrackets(c), limit = plain(S.method.limits.min_r2);
+  if (bad.length) return bad.map((b) => `${c.compound}: R² is ${b.fit.r2.toFixed(5)} for the bracket serving ${namesOfRuns(b.runs) || 'its samples'}, below the limit of ${limit}`).join('. ');
+  const r = c.fit?.r2 ?? Math.min(...(c.brackets ?? []).map((b) => b.fit?.r2 ?? 1));
+  return `${c.compound}: R² is ${r.toFixed(5)}, below the limit of ${limit}`;
+};
 /** What was not tested, and why, since that is not the same as passing. */
 export function untestedText() {
   const by = new Map(); for (const u of S.out.untested) { const key = `${u.check}: ${u.why}`; by.set(key, (by.get(key) ?? 0) + 1); }
