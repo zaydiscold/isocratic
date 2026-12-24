@@ -43,7 +43,7 @@ pub fn attribute(e: &str, name: &str) -> Option<String> {
     Some(plain(&head[from..from + head[from..].find('"')?]))
 }
 
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     if !s.contains('&') {
         return s.into();
     }

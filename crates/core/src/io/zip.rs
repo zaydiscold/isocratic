@@ -5,6 +5,7 @@ use super::{le, ReadError};
 /// The most one member may unpack to. Real traces are far smaller, a zip bomb is not.
 const LIMIT: usize = 256 << 20;
 
+#[derive(Clone)]
 pub struct Part<'a> {
     pub name: String,
     /// How long it is unpacked, as the archive says.
@@ -143,7 +144,11 @@ fn list(b: &[u8]) -> Option<Vec<Part<'_>>> {
             more = &more[4 + len..];
         }
         let from = head.checked_add(30)?.checked_add(le(b, head.checked_add(26)?, 2)?)?.checked_add(le(b, head.checked_add(28)?, 2)?)?;
-        out.push(Part { name: String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned(), size, check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
+        let name_ = String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned();
+        // A Mac adds a shadow of every file when it packs a folder.
+        if !name_.starts_with("__MACOSX/") && !name_.rsplit('/').next().is_some_and(|n| n.starts_with("._")) {
+            out.push(Part { name: name_, size, check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
+        }
         at += 46 + name + extra + note;
     }
     Some(out)

@@ -157,7 +157,7 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
         return Err(ReadError::NotThisFormat(if o.has(&["LC Raw Data"]) || o.has(&["GC Raw Data"]) {
             format!("this file comes from an older Shimadzu program, whose layout this version does not read. {EXPORT}")
         } else if o.has(&["Workbook"]) {
-            "this is an Excel workbook. Save the sheet as CSV and open that".into()
+            "this is an Excel workbook of the old kind (.xls). Save it as .xlsx or CSV and open that".into()
         } else {
             "this file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV".into()
         }));

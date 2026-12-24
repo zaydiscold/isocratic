@@ -6,16 +6,42 @@ const ROOM: usize = 512 << 20;
 
 /// The runs in an OpenLab result (.sirslt, .rslt) that was packed as one archive.
 pub fn runs<'z, 'a>(z: &'z Zip<'a>) -> Vec<&'z Part<'a>> {
-    // A Mac adds a shadow of every file when it packs a folder.
-    let mut list: Vec<_> = z.parts.iter().filter(|p| p.ends(".dx") && !p.base().starts_with("._")).collect();
+    let mut list: Vec<_> = z.parts.iter().filter(|p| p.ends(".dx")).collect();
     list.sort_by(|a, b| a.name.cmp(&b.name));
     list
 }
 
-pub fn read_dx(z: &Zip) -> Result<Read, ReadError> {
-    if z.has("xl/workbook.xml") {
-        return Err(ReadError::NotThisFormat("this is an Excel workbook. Save the sheet as CSV and open that".into()));
+/// The run folders (.D) in an archive that holds several. Their traces belong to different samples.
+pub fn folders(z: &Zip) -> Vec<String> {
+    let mut list: Vec<String> = z.parts.iter().filter(|p| p.ends(".ch") || p.ends(".uv")).map(|p| {
+        let lower = p.name.to_ascii_lowercase();
+        let end = lower.find(".d/").or_else(|| lower.find(".d\\")).map_or(p.name.len() - p.base().len(), |i| i + 3);
+        p.name[..end].to_string()
+    }).collect();
+    list.sort();
+    list.dedup();
+    list
+}
+
+/// One of these folders, as an archive of its own.
+pub fn folder<'a>(z: &Zip<'a>, name: &str) -> Zip<'a> {
+    Zip { parts: z.parts.iter().filter(|p| p.name.starts_with(name)).cloned().collect() }
+}
+
+/// What to say about an archive without a trace: what else it is, and what to do with it.
+fn nothing(z: &Zip) -> String {
+    if z.has("injection.acmd") || z.has(".acaml") {
+        return if z.has(".bin") { "this OpenLab file holds only mass spectra, and no single-wavelength trace" } else { "no detector trace inside this archive" }.into();
     }
+    const RUNS: [&str; 16] = [".cdf", ".dx", ".lcd", ".gcd", ".cmbx", ".csv", ".txt", ".tsv", ".asc", ".arw", ".xlsx", ".xlsm", ".prm", ".mzml", ".zip", ".raw"];
+    match z.parts.iter().filter(|p| RUNS.iter().any(|e| p.ends(e))).count() {
+        0 => "this archive holds no run that Isocratic can read".into(),
+        1 => "this is a packed folder. Unpack it and open the file inside".into(),
+        n => format!("this is a packed folder with {n} files that may be runs. Unpack it and open the folder"),
+    }
+}
+
+pub fn read_dx(z: &Zip) -> Result<Read, ReadError> {
     let mut room = ROOM;
     let mut found = z.parts.iter().filter(|p| p.ends(".ch")).map(|p| read_ch(&p.unpack(&mut room)?)).collect::<Result<Vec<_>, _>>()?;
     found.sort_by(|p, q| p.signal.name.cmp(&q.signal.name));
@@ -32,9 +58,10 @@ pub fn read_dx(z: &Zip) -> Result<Read, ReadError> {
     let mut run = match (found.first(), &spectra) {
         (Some(f), _) => Read { sample: f.sample.clone(), acquired: f.acquired.clone(), operator: f.operator.clone(), method: f.method.clone(), ..Read::default() },
         (None, Some(s)) => Read { sample: s.sample.clone(), acquired: s.acquired.clone(), operator: s.operator.clone(), method: s.method.clone(), ..Read::default() },
-        (None, None) => return Err(ReadError::NotThisFormat(if z.has(".bin") { "this OpenLab file holds only mass spectra, and no single-wavelength trace".into() } else { "no detector trace inside this archive".into() })),
+        (None, None) => return Err(ReadError::NotThisFormat(nothing(z))),
     };
-    (run.format, run.signals, run.spectra, run.notes) = ("Agilent OpenLab", found.into_iter().map(|f| f.signal).collect(), spectra.and_then(|s| s.spectra), notes);
+    let folder = z.parts.iter().any(|p| p.name.to_ascii_lowercase().contains(".d/"));
+    (run.format, run.signals, run.spectra, run.notes) = (if folder { "Agilent ChemStation" } else { "Agilent OpenLab" }, found.into_iter().map(|f| f.signal).collect(), spectra.and_then(|s| s.spectra), notes);
     Ok(run)
 }
 

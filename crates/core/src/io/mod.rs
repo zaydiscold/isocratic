@@ -12,6 +12,7 @@ pub mod openlab;
 pub mod shimadzu;
 pub mod table;
 pub mod unicorn;
+pub mod workbook;
 pub mod xml;
 pub mod zip;
 use crate::model::{Hints, Mark, Signal, Spectra};
@@ -161,6 +162,9 @@ pub fn drawn(time: &[f64], y: &[f64], per: f64) -> Result<Signal, ReadError> {
     let mut steps: Vec<f64> = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
     let mid = steps.len() / 2;
     let usual = *steps.select_nth_unstable_by(mid, f64::total_cmp).1;
+    // Times may be rounded so far that the middle step is not the pace. The mean of all ordinary ones is.
+    let (sum, count) = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g <= 2.5 * usual).fold((0.0, 0.0), |(s, n), g| (s + g, n + 1.0));
+    let pace = sum / f64::max(count, 1.0);
     // One row missing here and there is a step of twice the usual length. Where many steps are that
     // long, the detector took its time instead.
     let twice = |i: usize| {
@@ -187,7 +191,7 @@ pub fn drawn(time: &[f64], y: &[f64], per: f64) -> Result<Signal, ReadError> {
                 // changes its rate takes many long steps in a row.
                 let step = time[i] - t0;
                 let beside = [k.checked_sub(1).map(|p| t0 - time[p]), time.get(i + 1).map(|n| n - time[i])];
-                let extra = (step / usual).round();
+                let extra = (step / pace).round();
                 if (step > 2.5 * usual && beside.iter().flatten().all(|b| step > 2.5 * b) || single && twice(i)) && extra < 1e6 && bridged + extra < BRIDGED {
                     bridged += extra;
                     gaps.push([t0 / per, time[i] / per]);

@@ -1,5 +1,5 @@
 //! Files as instrument software writes them, made up here so that every number is known.
-use isocratic_core::{engine::Engine, io::{masslynx, table::read_table}, model::Run};
+use isocratic_core::{engine::Engine, io::{masslynx, table::read_table, zip::pack}, model::Run};
 use serde_json::{json, Value};
 
 fn bell(t: f64) -> f64 {
@@ -733,6 +733,126 @@ fn a_cell_that_became_a_date_costs_one_point_and_not_the_run() {
         let r = is_known("a date", text.as_bytes(), 0, "Signal", "mAU");
         let g = &r.signals[0].gaps;
         assert!(g.len() == 1 && (g[0][0] - 999.0 / 60.0).abs() < 1e-4 && (g[0][1] - 1001.0 / 60.0).abs() < 1e-4, "{g:?}");
+    }
+}
+
+/// Times printed with too few digits come in steps of 0.003 and 0.004 min. The pace is neither, and a
+/// break in the run must be filled at the true one, or every point after it lands beside its place.
+#[test]
+fn a_break_in_a_run_with_rounded_times_leaves_every_value_alone() {
+    let pace = 0.0036667;
+    let text = lines(|i| if (500..568).contains(&i) { String::new() } else { format!("{:.3},{:.4}", i as f64 * pace, if i == 900 { 1500.0 } else { i as f64 / 100.0 }) });
+    let r = open("rounded.csv", format!("Time (min),mV\n{text}").as_bytes(), json!({})).unwrap();
+    let s = &r.signals[0];
+    assert_eq!((s.values.len(), s.gaps.len()), (1201, 1), "{:?}", s.gaps);
+    // One point as high as this has no width, so any drawing anew would cut it down.
+    assert_eq!((s.values[900], s.values[899], s.values[1200]), (1500.0, 8.99, 12.0));
+    close(s.step_min, pace, 1e-6);
+}
+
+// Excel workbooks -------------------------------------------------------------------------------
+
+/// One cell: its type, its style and what stands in it.
+fn cell(at: &str, kind: &str, style: usize, holds: &str) -> String {
+    if kind == "inlineStr" { format!("<c r=\"{at}\" t=\"{kind}\"><is><t>{holds}</t></is></c>") } else { format!("<c r=\"{at}\" s=\"{style}\" t=\"{kind}\"><v>{holds}</v></c>") }
+}
+
+fn row(i: usize, cells: &[String]) -> String {
+    format!("<row r=\"{i}\">{}</row>", cells.concat())
+}
+
+/// A workbook as Excel lays it out. Styles: 0 a number, 1 a clock, 2 a day, 3 a clock of its own kind.
+fn workbook(sheets: &[(&str, &str, String)], strings: &[&str]) -> Vec<u8> {
+    let of = |f: &dyn Fn(usize, &(&str, &str, String)) -> String| sheets.iter().enumerate().map(|(i, s)| f(i + 1, s)).collect::<String>();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
+        ("xl/workbook.xml".into(), format!("<?xml version=\"1.0\"?><workbook><sheets>{}</sheets></workbook>", of(&|i, s| format!("<sheet name=\"{}\" sheetId=\"{i}\" state=\"{}\" r:id=\"rId{i}\"/>", s.0, s.1))).into()),
+        ("xl/_rels/workbook.xml.rels".into(), format!("<Relationships>{}</Relationships>", of(&|i, _| format!("<Relationship Id=\"rId{i}\" Type=\"worksheet\" Target=\"worksheets/sheet{i}.xml\"/>"))).into()),
+        ("xl/styles.xml".into(), "<styleSheet><numFmts><numFmt numFmtId=\"170\" formatCode=\"[h]:mm:ss.000;@\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"21\"/><xf numFmtId=\"14\"/><xf numFmtId=\"170\"/></cellXfs></styleSheet>".into()),
+        ("xl/sharedStrings.xml".into(), format!("<sst>{}</sst>", strings.iter().map(|s| format!("<si>{s}</si>")).collect::<String>()).into()),
+    ];
+    parts.extend(sheets.iter().enumerate().map(|(i, s)| (format!("xl/worksheets/sheet{}.xml", i + 1), format!("<worksheet><sheetData>{}</sheetData></worksheet>", s.2).into())));
+    pack(&parts, true).unwrap()
+}
+
+/// The known run as rows of a sheet, below a row with the headings.
+fn sheet(head: [&str; 2], line: impl Fn(usize) -> [String; 2]) -> String {
+    row(1, &[cell("B1", "inlineStr", 0, head[0]), cell("D1", "inlineStr", 0, head[1])]) + &(0..1201).map(|i| row(i + 2, &line(i))).collect::<String>()
+}
+
+#[test]
+fn an_excel_sheet_reads_like_the_text_saved_from_it() {
+    let at = |i: usize| i as f64 / 60.0;
+    let numbers = |i: usize| [cell(&format!("B{}", i + 2), "n", 0, &format!("{:e}", at(i))), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))];
+    let plain = sheet(["Time (min)", "UV &amp; 254 nm (mAU)"], numbers);
+    let r = is_known("numbers", &workbook(&[("Sheet1", "visible", plain.clone())], &[]), 0, "UV & 254 nm", "mAU");
+    assert_eq!((r.format.as_str(), r.notes.len()), ("Excel workbook", 0), "{:?}", r.notes);
+    // Headings among the shared words, in pieces, with a hint how to say them.
+    let words = ["not this", "<r><t>Time</t></r><r><t xml:space=\"preserve\"> (min)</t></r>", "<t>FID (pA)</t><rPh><t>efu ai di</t></rPh>"];
+    let shared = row(1, &[cell("B1", "s", 0, "1"), cell("D1", "s", 0, "2")]) + &(0..1201).map(|i| row(i + 2, &numbers(i))).collect::<String>();
+    is_known("shared words", &workbook(&[("a", "visible", shared)], &words), 0, "FID", "pA");
+    // A clock is a share of a day. As a plain number, 6 min would read 0.0042.
+    for style in [1, 3] {
+        let clock = sheet(["Time", "FID (pA)"], |i| [cell(&format!("B{}", i + 2), "", style, &format!("{}", at(i) / 1440.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))]);
+        is_known("a clock", &workbook(&[("a", "visible", clock)], &[]), 0, "FID", "pA");
+    }
+    // Excel took one value for a day in January. That costs one point, and is said.
+    let dated = sheet(["Time (min)", "FID (pA)"], |i| if i == 1000 { [numbers(i)[0].clone(), cell("D1002", "", 2, "46027")] } else { numbers(i) });
+    let r = is_known("a date", &workbook(&[("a", "visible", dated)], &[]), 0, "FID", "pA");
+    assert_eq!(r.signals[0].gaps.len(), 1);
+}
+
+#[test]
+fn every_sheet_with_a_trace_is_a_run_and_hidden_ones_stay_hidden() {
+    let run = |up: f64| sheet(["Time (min)", "mV"], move |i| [cell(&format!("B{}", i + 2), "", 0, &format!("{}", i as f64 / 60.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i) + up))]);
+    let about = row(1, &[cell("A1", "inlineStr", 0, "Notes")]) + &row(2, &[cell("A2", "inlineStr", 0, "Column 4.6 x 150")]);
+    let b = workbook(&[("About", "visible", about.clone()), ("Blank", "visible", run(1.0)), ("Old", "hidden", run(2.0)), ("Std 1", "visible", run(3.0))], &[]);
+    let list = Engine::default().call("inside", json!({}), &b).unwrap();
+    assert_eq!(list["injections"].as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap(), x["empty"] == true)).collect::<Vec<_>>(), [("About", true), ("Blank", false), ("Std 1", false)]);
+    let e = open("a.xlsx", &b, json!({})).unwrap_err();
+    assert!(e.contains("Std 1"), "{e}");
+    let r = open("a.xlsx", &b, json!({ "injection": 3 })).unwrap();
+    assert_eq!((r.sample.as_str(), r.injection), ("Std 1", Some(3)));
+    close(r.signals[0].values[360], known(360) + 3.0, 1e-9);
+    // Only one sheet holds a trace: no question to ask.
+    let one = workbook(&[("About", "visible", about.clone()), ("Trace", "visible", run(0.0))], &[]);
+    is_known("one of two", &one, 0, "Signal", "mV");
+    let e = open("a.xlsx", &workbook(&[("About", "visible", about.clone()), ("More", "visible", about.clone())], &[]), json!({})).unwrap_err();
+    assert!(e.contains("none of the 2 sheets"), "{e}");
+    let e = open("a.xlsx", &workbook(&[("About", "visible", about)], &[]), json!({})).unwrap_err();
+    assert!(!e.contains("damaged"), "{e}");
+}
+
+#[test]
+fn other_and_broken_workbooks_get_an_answer() {
+    let zip = |names: &[&str]| pack(&names.iter().map(|n| (n.to_string(), b"<x/>".to_vec())).collect::<Vec<_>>(), true).unwrap();
+    for (names, says) in [(vec!["xl/workbook.bin", "xl/styles.bin"], ".xlsb"), (vec!["mimetype", "content.xml"], "OpenDocument"), (vec!["xl/workbook.xml"], "no sheet")] {
+        let e = open("a", &zip(&names), json!({})).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+    // A cell far outside the sheet must not make a line of a billion gaps.
+    let e = open("a.xlsx", &workbook(&[("a", "visible", row(1, &[cell("ZZZZ1", "", 0, "1")]))], &[]), json!({})).unwrap_err();
+    assert!(e.contains("outside its sheet"), "{e}");
+    let small = workbook(&[("a", "visible", sheet(["Time (min)", "mV"], |i| [cell(&format!("B{}", i + 2), "", 0, &i.to_string()), cell(&format!("D{}", i + 2), "s", 0, &i.to_string())])), ("b", "visible", "<row><c><v>1</v>".into())], &["<t>7</t>"]);
+    endures("a.xlsx", &small);
+}
+
+/// Two run folders packed together are two samples, not one run with the traces of both.
+#[test]
+fn an_archive_of_run_folders_keeps_the_samples_apart() {
+    let ch = include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec();
+    let part = |n: &str, b: &[u8]| (n.to_string(), b.to_vec());
+    let day = pack(&[part("day/b_2.D/DAD1A.ch", &ch), part("day/b_2.D/RUN.LOG", b"x"), part("day/a_1.D/DAD1A.ch", &ch), part("__MACOSX/day/a_1.D/._DAD1A.ch", b"shadow")], true).unwrap();
+    let list = Engine::default().call("inside", json!({}), &day).unwrap();
+    assert_eq!(list["injections"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a_1.D", "b_2.D"]);
+    assert!(open("day.zip", &day, json!({})).unwrap_err().contains("holds 2 injections"));
+    let r = open("day.zip", &day, json!({ "injection": 2 })).unwrap();
+    assert_eq!((r.signals.len(), r.format.as_str()), (1, "Agilent ChemStation"));
+    // One folder, with what a Mac leaves beside every file.
+    let one = pack(&[part("a_1.D/DAD1A.ch", &ch), part("__MACOSX/a_1.D/._DAD1A.ch", b"shadow")], true).unwrap();
+    assert_eq!(open("one.zip", &one, json!({})).unwrap().signals.len(), 1);
+    for (names, says) in [(vec!["w/a.csv", "w/b.csv", "w/c.pdf"], "2 files that may be runs"), (vec!["a.cdf"], "open the file inside"), (vec!["a.pdb", "b.doc"], "holds no run")] {
+        let e = open("a.zip", &pack(&names.iter().map(|n| part(n, b"x")).collect::<Vec<_>>(), true).unwrap(), json!({})).unwrap_err();
+        assert!(e.contains(says), "{e}");
     }
 }
 

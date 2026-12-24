@@ -1,0 +1,271 @@
+//! Excel workbooks (.xlsx, .xlsm) that hold traces. Every sheet is written out as text, one line for
+//! each row, and read like any other table, so a workbook and the CSV saved from it give the same
+//! run. Several sheets with a trace are several runs.
+use super::{table::read_table, xml, zip::Zip, Read, ReadError};
+use std::{borrow::Cow, fmt::Write};
+
+/// The most that all parts of one workbook may unpack to.
+const ROOM: usize = 512 << 20;
+/// How many rows tell whether a sheet holds a trace.
+const GLANCE: usize = 300;
+/// The last column Excel has.
+const COLUMNS: usize = 16_384;
+
+pub fn is(z: &Zip) -> bool {
+    z.parts.iter().any(|p| ["xl/workbook.xml", "xl/workbook.bin"].iter().any(|n| p.name.eq_ignore_ascii_case(n))) || z.parts.iter().any(|p| p.name == "content.xml") && z.parts.iter().any(|p| p.name == "mimetype")
+}
+
+struct Sheet {
+    name: String,
+    /// Where it lies in the archive.
+    part: usize,
+}
+
+/// The parts of a workbook that all sheets share.
+struct Book {
+    sheets: Vec<Sheet>,
+    strings: Vec<String>,
+    /// For every style of cell, whether it shows its number as a time or a date.
+    looks: Vec<Look>,
+    room: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Number,
+    Time,
+    Date,
+}
+
+/// Every opening mark in some XML: its name without a prefix, the mark itself, and where the text
+/// after it starts.
+struct Marks<'a> {
+    x: &'a str,
+    at: usize,
+}
+
+impl<'a> Iterator for Marks<'a> {
+    type Item = (&'a str, &'a str, usize);
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let from = self.at + self.x.get(self.at..)?.find('<')?;
+            let to = from + self.x[from..].find('>')? + 1;
+            self.at = to;
+            let mark = &self.x[from..to];
+            let name = mark[1..mark.len() - 1].split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("");
+            if !mark.starts_with("</") && !name.starts_with(['?', '!']) {
+                return Some((name.rsplit(':').next().unwrap_or(name), mark, to));
+            }
+        }
+    }
+}
+
+fn marks(x: &str) -> Marks<'_> {
+    Marks { x, at: 0 }
+}
+
+/// The text from here to the next mark, with what stands for special letters put back.
+fn text_at(x: &str, at: usize) -> Cow<'_, str> {
+    let raw = &x[at..at + x[at..].find('<').unwrap_or(0)];
+    if raw.contains('&') { Cow::Owned(xml::plain(raw)) } else { Cow::Borrowed(raw) }
+}
+
+fn decode(b: Vec<u8>) -> String {
+    match String::from_utf8(b) {
+        Ok(s) => s,
+        Err(e) => xml::decode(e.as_bytes()),
+    }
+}
+
+impl Book {
+    fn open(z: &Zip) -> Result<Self, ReadError> {
+        let mut room = ROOM;
+        let find = |name: &str| z.parts.iter().position(|p| p.name.trim_start_matches('/').eq_ignore_ascii_case(name));
+        if z.parts.iter().any(|p| p.name == "content.xml") {
+            return Err(ReadError::NotThisFormat("this is an OpenDocument spreadsheet. Save it as .xlsx or CSV and open that".into()));
+        }
+        let mut part = |name: &str| find(name).map(|i| z.parts[i].unpack(&mut room)).transpose().map(|b| b.map(decode));
+        let Some(book) = part("xl/workbook.xml")? else { return Err(ReadError::NotThisFormat("this is a binary Excel workbook (.xlsb). Save it as .xlsx or CSV and open that".into())) };
+        let links = part("xl/_rels/workbook.xml.rels")?.unwrap_or_default();
+        let targets: Vec<(String, String)> = marks(&links).filter(|m| m.0 == "Relationship").filter_map(|m| Some((xml::attribute(m.1, "Id")?, xml::attribute(m.1, "Target")?))).collect();
+        let mut sheets: Vec<(Sheet, bool)> = marks(&book).filter(|m| m.0 == "sheet").filter_map(|(_, mark, _)| {
+            let id = xml::attribute(mark, "r:id").or_else(|| mark.split_once(":id=\"").and_then(|r| r.1.split('"').next()).map(String::from))?;
+            let target = &targets.iter().find(|t| t.0 == id)?.1;
+            let path = if let Some(whole) = target.strip_prefix('/') { whole.to_string() } else { format!("xl/{target}") };
+            let hidden = xml::attribute(mark, "state").is_some_and(|s| s != "visible");
+            // Charts have a sheet of their own, without cells.
+            Some((Sheet { name: xml::attribute(mark, "name").unwrap_or_default(), part: find(&path).filter(|_| !path.contains("chartsheets"))? }, hidden))
+        }).collect();
+        // What its author hid is not meant to be seen, unless there is nothing else.
+        if sheets.iter().any(|s| !s.1) {
+            sheets.retain(|s| !s.1);
+        }
+        let strings = part("xl/sharedStrings.xml")?.map(|x| strings(&x)).unwrap_or_default();
+        let looks = part("xl/styles.xml")?.map(|x| looks(&x)).unwrap_or_default();
+        if sheets.is_empty() {
+            return Err(ReadError::Damaged("this workbook names no sheet with cells".into()));
+        }
+        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, room })
+    }
+
+    /// The first rows of a sheet as text, or all of them.
+    fn text(&mut self, z: &Zip, k: usize, rows: usize) -> Result<String, ReadError> {
+        // Only what stays in memory together counts, and that is one sheet at a time.
+        let mut room = self.room;
+        let x = decode(z.parts[self.sheets[k].part].unpack(&mut room)?);
+        let (mut out, mut wide, mut seen, mut cell) = (String::new(), 0, 0, None);
+        for (name, mark, at) in marks(&x) {
+            match name {
+                "row" => {
+                    if seen == rows {
+                        break;
+                    }
+                    out.push('\n');
+                    (seen, wide, cell) = (seen + 1, 0, None);
+                }
+                "c" => {
+                    let here = xml::attribute(mark, "r").and_then(|r| column(&r)).unwrap_or(wide).max(wide);
+                    if here >= COLUMNS {
+                        return Err(ReadError::Damaged("a cell of this workbook lies outside its sheet".into()));
+                    }
+                    let look = xml::attribute(mark, "s").and_then(|s| self.looks.get(s.parse::<usize>().ok()?).copied()).unwrap_or(Look::Number);
+                    cell = Some((here, xml::attribute(mark, "t").unwrap_or_default(), look));
+                }
+                // The value of a cell, or a piece of text written straight into it.
+                "v" | "t" => {
+                    let Some((here, kind, look)) = &cell else { continue };
+                    let raw = text_at(&x, at);
+                    let shown = match kind.as_str() {
+                        "s" => raw.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)).map_or("", String::as_str).into(),
+                        "" | "n" => match (look, raw.trim().parse::<f64>()) {
+                            (Look::Time, Ok(v)) if (0.0..1000.0).contains(&v) => Cow::Owned(clock(v)),
+                            (Look::Date | Look::Time, Ok(_)) => "date".into(),
+                            _ => raw,
+                        },
+                        _ => raw,
+                    };
+                    // A cell of several pieces of text goes on where it was.
+                    (wide..*here).for_each(|_| out.push('\t'));
+                    wide = wide.max(*here);
+                    out.extend(shown.chars().map(|c| match c {
+                        '\t' | '\n' | '\r' => ' ',
+                        '"' => '\'',
+                        c => c,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Which column "BC12" stands in, from 0.
+fn column(cell: &str) -> Option<usize> {
+    let letters = cell.bytes().take_while(u8::is_ascii_alphabetic);
+    letters.take(4).fold(None, |n, c| Some(n.map_or(0, |n: usize| n + 1) * 26 + (c.to_ascii_uppercase() - b'A') as usize))
+}
+
+/// A share of a day as hours, minutes and seconds.
+fn clock(days: f64) -> String {
+    let ms = (days * 86_400_000.0).round() as u64;
+    format!("{}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+fn strings(x: &str) -> Vec<String> {
+    let (mut out, mut sound): (Vec<String>, bool) = (vec![], false);
+    for (name, _, at) in marks(x) {
+        match name {
+            "si" => (_, sound) = (out.push(String::new()), false),
+            "r" => sound = false,
+            // How to pronounce it, which is not part of the text.
+            "rPh" => sound = true,
+            "t" if !sound => if let Some(s) = out.last_mut() {
+                let _ = write!(s, "{}", text_at(x, at));
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+fn looks(x: &str) -> Vec<Look> {
+    let number = |mark: &str, name: &str| xml::attribute(mark, name).and_then(|v| v.parse::<u32>().ok());
+    let own: Vec<(u32, String)> = marks(x).filter(|m| m.0 == "numFmt").filter_map(|m| Some((number(m.1, "numFmtId")?, xml::attribute(m.1, "formatCode")?))).collect();
+    let mut inside = false;
+    marks(x).filter_map(|(name, mark, _)| {
+        match name {
+            "cellXfs" => inside = true,
+            "cellStyles" | "dxfs" | "cellStyleXfs" => inside = false,
+            "xf" if inside => {
+                let id = number(mark, "numFmtId").unwrap_or(0);
+                return Some(match id {
+                    14..=17 | 22 | 27..=31 | 36 | 50..=58 => Look::Date,
+                    18..=21 | 32..=35 | 45..=47 => Look::Time,
+                    _ => own.iter().find(|f| f.0 == id).map_or(Look::Number, |f| look(&f.1)),
+                });
+            }
+            _ => {}
+        }
+        None
+    }).collect()
+}
+
+/// What a format such as "0.000", "mm:ss.0" or "dd/mm/yyyy" shows.
+fn look(code: &str) -> Look {
+    // Words in quotes, colours and currencies in brackets, and letters after a backslash say nothing.
+    let (mut plain, mut quoted, mut all) = (String::new(), false, code.chars().peekable());
+    while let Some(c) = all.next() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '\\' | '_' | '*' => _ = all.next(),
+            '[' => {
+                let word: String = all.by_ref().take_while(|c| *c != ']').collect();
+                if word.chars().all(|c| matches!(c.to_ascii_lowercase(), 'h' | 'm' | 's')) {
+                    plain.push_str(&word);
+                }
+            }
+            c => plain.push(c.to_ascii_lowercase()),
+        }
+    }
+    if plain.contains("general") {
+        Look::Number
+    } else if plain.contains(['d', 'y']) {
+        Look::Date
+    } else if plain.contains(['h', 's']) {
+        Look::Time
+    } else {
+        Look::Number
+    }
+}
+
+/// The name of every sheet, and whether it holds no trace. An error when none does.
+pub fn sheets(z: &Zip) -> Result<Vec<(String, bool)>, ReadError> {
+    let mut book = Book::open(z)?;
+    let mut why = None;
+    let mut out = vec![];
+    for k in 0..book.sheets.len() {
+        let read = book.text(z, k, GLANCE).and_then(|t| read_table(t.as_bytes(), None));
+        out.push((book.sheets[k].name.clone(), read.is_err()));
+        why = why.or(read.err());
+    }
+    match why {
+        Some(e) if out.iter().all(|s| s.1) => Err(if out.len() == 1 { e } else { ReadError::NotThisFormat(format!("none of the {} sheets of this workbook holds columns of time and signal", out.len())) }),
+        _ => Ok(out),
+    }
+}
+
+pub fn read(z: &Zip, k: usize, unit: Option<&str>) -> Result<Read, ReadError> {
+    let mut book = Book::open(z)?;
+    if k >= book.sheets.len() {
+        return Err(ReadError::NotThisFormat(format!("this workbook has {} sheets", book.sheets.len())));
+    }
+    let text = book.text(z, k, usize::MAX)?;
+    let mut run = read_table(text.as_bytes(), unit)?;
+    run.format = "Excel workbook";
+    if run.sample.is_empty() && book.sheets.len() > 1 {
+        run.sample = book.sheets[k].name.clone();
+    }
+    Ok(run)
+}
