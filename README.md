@@ -2,16 +2,22 @@
   <img src="docs/images/icon.svg" alt="" width="88" height="88" />
   <h1>Isocratic</h1>
   <p><strong>Open your chromatograms without the vendor's software.</strong><br/>
-  Peaks, amounts, checks, spectra and your next gradient. On your desktop, in a browser, on the command line or through an agent.<br/>
-  Free, open source, and your files stay on your computer.</p>
+  Isocratic reads chromatography files and measures peaks, calibration curves, amounts and system suitability checks.<br/>
+  It runs as one web page, as a Mac, Windows or Linux app, and on the command line. Free, open source, and your files stay on your computer.</p>
 
   <p>
     <a href="https://zaydiscold.github.io/isocratic/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
     <a href="https://github.com/zaydiscold/isocratic/releases/latest"><strong>Download</strong></a> &nbsp;·&nbsp;
+    <a href="docs/start.md"><strong>Which page do I need?</strong></a> &nbsp;·&nbsp;
     <a href="docs/agents.md"><strong>Command line and agents</strong></a> &nbsp;·&nbsp;
     <a href="docs/accuracy.md"><strong>How accurate is it?</strong></a> &nbsp;·&nbsp;
     <a href="docs/compare.md"><strong>What else is there?</strong></a>
   </p>
+
+  <p><strong>What it does.</strong> Isocratic reads a chromatogram saved by instrument software and turns the trace into peaks with areas, heights and system suitability measures. It builds calibration curves, reports amounts in the unit you ran in, checks standards and samples, and shows diode array spectra.</p>
+  <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
+  <p><strong>Start in one minute.</strong> On the web, open <a href="https://zaydiscold.github.io/isocratic/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
+  <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
 
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
@@ -25,7 +31,7 @@
 A chromatograph draws a line. Turning that line into "41 mg of caffeine per litre" usually takes software that is sold with the instrument, licensed per seat, and gone when you leave the lab. Isocratic does that part for free, shows its working, and never sends your files anywhere.
 
 - **Nothing to set up.** Drop a folder in. Noise, peak width and baseline are measured from each run, and you only touch a setting to overrule it.
-- **Reads what you already have.** The files of eight instrument programs, text from three more, CSV, Excel, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
+- **Reads what you already have.** Files from Agilent ChemStation, OpenLab and EZChrom; Shimadzu LabSolutions; Waters MassLynx and Empower text; Thermo Chromeleon 7; Cytiva UNICORN; DataApex Clarity; OpenChrom; plus CSV, Excel and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
 - **Counts in the unit you ran in.** A protein purification is measured in millilitres. Its axis, widths and areas stay in millilitres, and it is never quietly mixed with runs in minutes.
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
@@ -67,6 +73,7 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 |---|---:|
 | Separate peaks, over 1,000 times the noise | 0.01% or less |
 | Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.08% |
+| Separate peaks, 10 to 100 times the noise | 0.32% to 1.33% |
 | Merged peaks, 100 to 1,000 times the noise | 0.13% |
 | The same with a peak shape the engine was not built for | 0.59% |
 | If every pair were cut at the valley instead | 1.06%, or 0.75% with the other shape |
@@ -107,9 +114,12 @@ isocratic watch data/                       # measure each new run as it lands
 isocratic peaks week.cmbx --injection 8     # one run out of an archive
 isocratic spectra run.D                     # does each peak keep one spectrum?
 isocratic compare run.D                     # our areas beside ChemStation's
-isocratic help project > project.json       # a sequence to start from: put your own names in
+isocratic help project > project.json       # a template: replace the file names with your own
+# put the named files in the same folder, then:
 isocratic process project.json              # and work it through, like the demo
 ```
+
+Not sure which screen to open? [Which page do I need?](docs/start.md) has a short path for each kind of work.
 
 Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
 
@@ -154,6 +164,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `crates/cli` | Command line and agent server |
 | `crates/wasm`, `apps/web` | Browser version, no framework, packed into one file |
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
+| `docs/start.md` | Which page to open for each kind of work, from assay to proteins in mL to scripting |
 | `docs/steady.md` | How far to trust one number, and how often that word is wrong |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |

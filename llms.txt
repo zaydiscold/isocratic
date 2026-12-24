@@ -2,7 +2,8 @@
 
 > Free, open-source chromatography software: reads AIA/ANDI .cdf, Agilent .ch, .D and OpenLab .dx, .rslt and .sirslt, Shimadzu .lcd and .gcd, Waters MassLynx .raw folders, Chromeleon .cmbx, Cytiva UNICORN results (.zip, in millilitres), DataApex Clarity .prm, text exports of LabSolutions, Chromeleon, UNICORN, EZChrom, OpenChrom and Empower, Excel workbooks and CSV; finds and integrates peaks without settings; separates merged peaks; builds calibration curves; reports amounts and system suitability; shows the diode array spectra of Agilent, Shimadzu, Waters and Clarity files; compares two runs peak by peak; puts many runs side by side; plans the next gradient from two or three runs. One Rust engine behind a desktop app, a single-file web app, a command line tool and an MCP server.
 
-- [Command line and agents](docs/agents.md): installation, the 23 MCP tools, tested example calls, suggesting changes in the open Mac app, exit codes, what to check before trusting a number
+- [Which page do I need?](docs/start.md): short paths for drug assay and impurities, peptides and oligos, proteins in mL, GC and forensics, ion chromatography and food, teaching, and scripting or agents
+- [Command line and agents](docs/agents.md): installation, every command and option, every project field, the 23 MCP tools and their arguments, tested example calls, suggesting changes in the open Mac app, exit codes, what to check before trusting a number
 
 Start with `read_folder` or `read_run`, then `process_sequence`, which can take its runs from the names in a folder. Answers are short by default and never leave out a failed check, or a peak that no check looks at. With a shell and no MCP: `isocratic run.cdf` measures a file, `isocratic peaks data/ --csv` a folder, `isocratic help scripts` explains the output. Try edits with `try_changes`, judge baselines with `look`, hand over with `save_project`. Only a person can accept a change in the app.
 

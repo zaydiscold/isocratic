@@ -14,6 +14,7 @@ many runs agree and which do not. It opens as soon as three runs are open.
 - **Compare thirty runs** on the start screen opens made-up injections with four planted faults.
 
 The same from a terminal is `isocratic together <files or folder>`, and for agents the tool `compare_runs`.
+`--reference <text>` can be repeated, `--no-stretch` only moves runs and never stretches them evenly, `--table` prints every peak in every run as CSV, and `--demo` uses the built-in thirty made-up injections. `--from`, `--to`, `--signal` and `--time-unit` limit what is compared. In a project file, a run marked `"reference": true` is a reference run when it opens in the app.
 For two runs there is [Compare](two.md).
 
 ## How it is worked out

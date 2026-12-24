@@ -188,13 +188,40 @@ isocratic data/
 
 ```sh
 isocratic look run.cdf --peak 3                 # run.png with that peak, large
-isocratic help project > project.json           # a sequence to start from
+isocratic help project > project.json           # a template: replace the file names with your own
 isocratic process project.json                  # what failed, amounts, curves, other peaks
 isocratic explain project.json --run "Filter coffee" --compound Caffeine
 isocratic watch data/                           # measures each new run as it lands
 ```
 
 For a peak without a name, `explain` takes `--at 8.45` in place of `--compound`.
+
+### Commands and options
+
+| Command | What it does and what it takes |
+|---|---|
+| `peaks <files or folders>` | Measure peaks. Takes `--signal`, `--injection`, `--from`, `--to`, `--width`, `--widening`, `--slope`, `--min-height`, `--overlap auto\|drop\|fit`, `--dips`, `--void`, `--time-unit minutes\|seconds`, `--csv`, `--json`. A single `-` reads one run from standard input. |
+| `look <file or project> [new.png or new.svg]` | Draw a run or peak with its baselines. Takes `--signal`, `--injection`, `--from`, `--to`, `--run`, `--compound`, `--peak`, `--panels both\|full\|baseline`, `--time-unit`, `--json`. |
+| `read <file>` | List sample, signals, length, notes and injections. Takes `--injection`, `--time-unit`, `--json`. |
+| `trace <file>` | Print the trace as CSV, time first. Takes `--signal`, `--injection`, `--time-unit`. |
+| `spectra <file>` | Check whether each peak keeps one spectrum. Takes `--at <min>`, `--nm <nm>`, `--width <nm>`, `--blank <file>`, `--from`, `--to`, `--injection`, `--json`. |
+| `compare <file>` | Put our peaks beside the instrument software's peak table. Takes `--injection`, `--from`, `--to`, `--width`, `--widening`, `--slope`, `--min-height`, `--overlap`, `--dips`, `--time-unit`, `--json`. |
+| `folder <folder>` | List runs and propose roles and amounts from names. Takes `--json`. |
+| `together <files or folders>` | Compare many runs. Takes `--reference <text>` (repeatable), `--from`, `--to`, `--signal`, `--time-unit`, `--no-stretch`, `--table`, `--demo`, `--json`. |
+| `diff <reference> <run>` | Compare two runs peak by peak. Takes `--over`, `--from`, `--to`, `--signal`, `--injections <a,b>`, `--time-unit`, `--no-line-up`, `--keep-size`, `--csv`, `--demo <name>`, `--json`. |
+| `process <project>` | Run a sequence. Takes `--run`, `--json`. Exit code 3 means it ran and some checks failed. |
+| `explain <project or file>` | Explain one result or print one word for every result. Takes `--run`, `--compound`, `--at`, `--signal`, `--injection`, `--time-unit`, `--json`. |
+| `watch <folder>` | Measure each new run as it arrives. Takes `--signal`, `--from`, `--to`, `--width`, `--widening`, `--slope`, `--min-height`, `--overlap`, `--dips`, `--void`, `--time-unit`, `--csv`, `--all` (also measure runs already there), `--json`. |
+| `plan <plan.json>` | Plan the next gradient. Takes `--json`. |
+| `table <project> <amounts, peaks, checks or calibration> [new.csv]` | Print a results table or write it to a new CSV file. Takes `--json`. |
+| `export <file or project> <new file>` | Write `.xlsx`, `.csv` or AIA `.cdf`. Single-run options are those of `peaks` without `--csv`. Takes `--json`. |
+| `save <project> <new.isocratic>` | Write one sealed file for the app. Takes `--json`. |
+| `verify <project>` | Check whether a saved project or its files changed outside Isocratic. Takes `--json`. |
+| `demo` | Run the built-in made-up sequence. Takes `--run`, `--json`. |
+| `mcp` | Serve the tools on standard input and output. No options. |
+| `completions <bash\|zsh\|fish\|powershell>` | Print a shell completion script. |
+
+`isocratic help`, `isocratic help <command>`, `isocratic help files`, `isocratic help project` and `isocratic help scripts` print the same reference. `--width`, `--widening`, `--slope` and `--min-height` overrule the automatic measurement of peak width, widening, slope and smallest height. `--void` sets the void time or void volume used for retention factors. `--overlap` chooses automatic fitting or cutting for merged peaks. `--dips` counts departures below the baseline as peaks. `--signal` picks a detector signal by number from 0 or by name, and `--injection` picks a run from a file that holds several.
 
 The Tab key can finish commands, options and names. For zsh, the shell of a Mac: `echo 'eval "$(isocratic completions zsh)"' >> ~/.zshrc`. There are such scripts for bash, fish and PowerShell too.
 
@@ -222,10 +249,84 @@ curl -s https://example.org/run.csv | isocratic peaks -
 | 2 | Wrong usage |
 | 3 | `process` ran, and some checks of the sequence failed |
 
+## Every field of a project
+
+`isocratic help project` prints a template on standard output and the notes on standard error. A project has `method` and `runs`. File names in `runs` start from the folder of the project file. For a run measured in millilitres, every value ending in `_min` is in millilitres.
+
+**Method**
+
+| Field | Meaning |
+|---|---|
+| `compounds` | List of `{ name, retention_min }`. Optional `window_min` (half width, default 0.15), `relative_response` (default 1, used for impurities) and `limit_percent` (this compound's own impurity limit). |
+| `calibration.curve` | `linear`, `linear_zero`, `quadratic` or `one_point` (one standard, for samples from 80 to 120% of it). |
+| `calibration.weight` | `none`, `1/x` (default) or `1/x2`. |
+| `calibration.height` | `true` uses heights in place of areas. |
+| `calibration.unit` | The amount unit shown in results, such as `mg/L`. |
+| `calibration.internal` | Name of the internal standard compound. Give its amount in every run, or in none when it is always the same. |
+| `calibration.bracketing` | `none`, `overall` (standards on both sides, one curve) or `each` (nearest standards on each side, which takes out drift). |
+| `integration` | `peak_width_min`, `widening`, `slope`, `min_height`, `from_min`, `to_min`, `overlap` (`auto`, `drop` or `fit`), `dips`. Leave out unless a result looks wrong; the engine measures them from the standards. |
+| `fixed_windows` | `true` keeps time windows where they are in a run that came early or late. Default follows the windows when several compounds agree. |
+| `void_min` | Void time or void volume, for retention factors. |
+| `limits` | `min_resolution` (default 1.5), `min_tailing` (0.8), `max_tailing` (1.8), `min_plates` (2000), `min_signal_to_noise` (10), `min_r2` (0.995), `max_error_percent` (15), `max_rsd_percent`, `max_drift_percent`, `internal_range_percent` ([50, 150]) and `max_blank_percent` (1). A limit that is left out takes its default. Set a limit to null to switch that test off. |
+| `related` | Impurities as percentages. `main` names the main compound. `against` is `total`, `main` or `reference`; `reference` is `{ sample, percent }` for a diluted solution. Also `threshold_percent`, `limit_percent`, `limit_total_percent`, `ignore_before_min` and `round_first`. |
+| `uniformity` | `{ compound }` for content uniformity over 10 or 30 runs. Optional `target_percent` (default 100) is the labelled strength the result is compared with. |
+
+**Each run**
+
+| Field | Meaning |
+|---|---|
+| `file` | File or folder name, relative to the project file. |
+| `sample` | Name to show in place of the name in the file. |
+| `role` | `standard`, `check`, `blank` or `unknown` (default; `sample` means `unknown`). |
+| `amount` | What a standard or check holds of every compound. |
+| `amounts` | `{ compound: amount }` when a standard holds different amounts of each compound. |
+| `dilution` | Times a sample was diluted. Taken from the file when the file says so. |
+| `signal` | Detector signal by number from 0 or by name. |
+| `time_unit` | `minutes` or `seconds`, for text that does not say. |
+| `injection` | Run of a file that holds several, by number from 1 or by name. |
+| `prep` | Preparation: `weight`, `purity_percent` (default 100), `volumes` (`[50, [5, 50]]` for 50 mL then 5 to 50), `unit_weight`, `label_claim`, `label_claims` (`{ compound: amount }`) and `recovery_percent` (default 100). In a standard it gives the amount; in a sample it gives the content of one unit. |
+| `edits` | Hand edits in order: `{ kind: "set", start_min, end_min }`, `{ kind: "split", at_min }` or `{ kind: "remove", start_min, end_min }`. |
+| `skip` | Compounds to leave out of this run's curve. |
+| `reference` | `true` marks a run as a reference for the **Together** page. |
+| `bands` | Up to 20 traces added from the run's spectra: `{ nm, width }`, with `width` default 4 nm. They appear as signals named like `280 nm, 4 nm wide`. |
+
+## What each agent tool takes
+
+All tools that work on a sequence accept `project_file` (a saved `.isocratic`, a `.json` project or `"demo"`), `project`, `folder` (where project file names start) and `allow_outside` (let a project name files outside its folder; use only when you trust it). `detail` is `summary` (default), `run` (with `run`) or `full` (requires `save_as` to keep a large answer in a file).
+
+| Tool | Other arguments |
+|---|---|
+| `read_folder` | `folder`, `most` (default 100, at most 500). |
+| `read_run` | `file`, `time_unit`, `injection`. |
+| `find_peaks` | `file`, `signal`, `time_unit`, `injection`, `from`, `to`, `width`, `widening`, `min_height`, `slope`, `overlap`, `dips`, `void`, `edits`, `detail`, `save_as`. |
+| `read_trace` | `file`, `signal`, `time_unit`, `injection`, `from`, `to`, `points` (10 to 2000, default 400). |
+| `read_spectra` | `file`, `injection`, `at`, `nm`, `width` (default 4), `blank`, `blank_injection`, `from`, `to`. |
+| `process_sequence` | `project` or `project_file` or `folder`, `detail`, `run`, `save_as`. |
+| `try_changes` | `file` or `project_file`, `signal`, `time_unit`, `injection`, `changes`. |
+| `look` | `file` or `project_file`, `signal`, `time_unit`, `injection`, `run`, `compound`, `peak`, `from`, `to`, `changes`, `panels` (`both`, `full` or `baseline`), `width` (400 to 2000, default 1200), `height` (300 to 2000, default 640), `save_as` (`.svg` or `.png`). |
+| `export_table` | `what` (`amounts`, `peaks`, `checks` or `calibration`), `save_as` (`.csv` or `.tsv`), `changes`, plus sequence arguments. |
+| `export_file` | `save_as` (`.xlsx`, `.csv` or `.cdf`), `file`, `signal`, `time_unit`, `injection`, plus sequence arguments. |
+| `save_project` | `save_as` (`.isocratic`), `for_person`, `changes`, plus sequence arguments. |
+| `explain_result` | `file` or `project_file`, `signal`, `time_unit`, `injection`, `run`, `compound`, `at`. |
+| `compare_with_instrument` | `file`, `time_unit`, `injection`, `from`, `to`, `width`, `widening`, `min_height`, `slope`, `overlap`, `dips`. |
+| `compare_two_runs` | `reference`, `run`, `injections` (`[reference, run]`), `signal`, `time_unit`, `from`, `to`, `over` (default 5), `line_up` (default true), `same_size` (default true). |
+| `compare_runs` | `files`, `reference` (list of text matched in names), `signal`, `time_unit`, `from`, `to`, `table`. |
+| `plan_gradient` | `dead_min`, `dwell_min`, `runs` (each `{ name, file, signal, injection, program }`, with `program` a list of `[minutes, percent]` pairs), optional `goal` (default 1.5), `compounds` (each `{ name, at_min, width_half_min }`), `try` and `map` (`{ minutes, start, end }`). |
+| `verify_project` | `project_file` (a saved `.isocratic` file). |
+| `run_demo` | `run`, `detail`, `save_as`. |
+| `app_status`, `app_look` | No arguments. |
+| `app_show` | `page`, `run`, `compound`, `peak`, `from`, `to`. |
+| `app_propose` | `state`, `reason`, `changes`. |
+| `app_proposal` | `proposal`, optional `withdraw`. |
+
+A change in `changes` does one thing: `{ run, edit }` draws a baseline, splits or removes a peak; `{ run, clear_edit }` takes back that hand edit by its number; `{ run, leave_out }` or `{ run, bring_back }` removes or restores a standard for one compound; `{ compound, retention_min, window_min }` moves a time window; `{ setting, value }` changes one setting. `setting` is one of `peak_width_min`, `widening`, `slope`, `min_height`, `from_min`, `to_min`, `overlap`, `dips`, `fixed_windows`, `curve`, `weight` or `height`, and `value: null` makes an integration setting automatic.
+
 ## How it was tested
 
 `crates/cli/tests/people.rs` follows a chemist, a script and an agent through their work, with areas and amounts that were put in beforehand. `crates/cli/tests/agents.rs` holds a server open and sends it broken bytes, endless lines, every wrong type for every field, and calls to every tool. Areas are compared with the formula of a bell curve, and pictures with the numbers they show. `crates/cli/tests/live.rs` does the same to the socket. `apps/web/test/agent.test.mjs` plays the agent at a real page: clicks from a script are ignored, 300 random questions change nothing, and Undo brings every number back.
 
 The protocol follows the revisions 2024-11-05 to 2025-11-25 with a handshake, and 2026-07-28 without one.
+
+Which page to open for each kind of work: [start.md](start.md).
 
 Pictures are drawn with [resvg](https://github.com/linebender/resvg) (MIT or Apache-2.0). Their letters are outlines from [Inter](https://github.com/google/fonts/tree/main/ofl/inter) (SIL Open Font License 1.1, in `crates/cli/font/OFL.txt`).

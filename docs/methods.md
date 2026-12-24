@@ -101,6 +101,8 @@ A warning means that the number beside it may be wrong for a reason the engine c
 | Asymmetry | back over front at 10% of height | common practice |
 | Retention factor | (t - t₀) / t₀ | [3] |
 
+The void time t₀ is not measured from the run. Give it with `--void` or `void_min` in a method (`isocratic help project`); without it retention factors are left empty. The fixed and moving time-window rules are set by `fixed_windows`; see [agents.md](agents.md#every-field-of-a-project) for every project field and default.
+
 Ph. Eur. asks for the noise to be measured over 20 widths at half height, and permits 5 when there is no room [4]. Isocratic takes the nearest quiet stretch of 20 widths, then 10, 5, 3 and 2, and shows which one it used. Where a detector writes whole numbers and the noise is smaller than one of them, points are first averaged by 5, 15 or 45. Below 5, treat the figure as a rough guide. USP takes the noise from a blank injection. Isocratic takes it from the run itself.
 
 ## Calibration (`calibrate.rs`)

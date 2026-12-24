@@ -18,6 +18,8 @@ more of one solvent makes everything leave sooner. It opens as soon as two runs 
 From a terminal: `isocratic plan plan.json` (`isocratic help plan` shows one, `isocratic plan demo` works at once).
 For agents: `plan_gradient`. Without compounds in it, both propose the matches from the files and hand them back.
 
+A plan file has `dead_min`, `dwell_min` (dwell volume divided by flow), `goal` (wanted resolution, default 1.5), `runs` and optional `try`. Each run has `name`, `file` and `program`, a list of `[minute, percent strong solvent]` pairs, and may also give `signal` and `injection`. To name the peaks yourself, add `compounds`: each has `name`, `at_min` (one entry per run, `null` where not seen) and optional `width_half_min`. For the map, `map` takes `minutes` (`[shortest, longest]`), `start` (`[lowest, highest]`) and `end`. Leave `goal`, `compounds`, `try` and `map` out to let the planner propose matches and use its defaults.
+
 ## How it is worked out
 
 **Retention.** ln k = ln kw + 2 ln(1 + Bφ) − Sφ/(1 + Bφ), where φ is the part of strong solvent [1]. Two of these
