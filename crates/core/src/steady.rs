@@ -67,7 +67,7 @@ impl Case {
     fn alone(e: &mut Engine, p: &Value, id: &Value) -> Result<Case, String> {
         let run = p["runs"].as_array().into_iter().flatten().find(|r| r["id"] == *id).ok_or("that run is not in the sequence")?;
         let keep = |v: &Value, keys: &[&str]| -> Value { keys.iter().filter(|k| !v[**k].is_null()).map(|k| (k.to_string(), v[*k].clone())).collect::<serde_json::Map<_, _>>().into() };
-        let method = json!({ "integration": keep(&p["method"]["integration"], &["overlap"]), "calibration": keep(&p["method"]["calibration"], &["height"]) });
+        let method = json!({ "integration": keep(&p["method"]["integration"], &["overlap", "dips"]), "calibration": keep(&p["method"]["calibration"], &["height"]) });
         Case::new(e, &json!({ "method": method, "runs": [keep(run, &["id", "signal", "sample", "role", "edits"])] }), None)
     }
 

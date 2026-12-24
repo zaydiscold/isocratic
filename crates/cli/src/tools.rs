@@ -74,6 +74,7 @@ fn measuring() -> Value {
         "width": above_zero("Width at half height of the narrowest peak, in minutes. Best left out"), "widening": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "How much wider peaks get per minute. Best left out" },
         "min_height": { "type": "number", "minimum": 0, "description": "Smallest height to keep" }, "slope": above_zero("Slope that starts a peak, per minute. Best left out"),
         "overlap": one_of(&["auto", "drop", "fit"], "Merged peaks. auto (default) fits curves where a cut would misplace area, drop always cuts at the valley, fit always fits"),
+        "dips": { "type": "boolean", "description": "Count what goes below the baseline as peaks too, as with refractive index or indirect UV" },
     })
 }
 fn compare_takes() -> Value {

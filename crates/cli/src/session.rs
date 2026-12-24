@@ -697,7 +697,7 @@ fn lost_trail(p: &Value) -> bool {
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
 pub fn settings(o: &Value) -> Value {
     let mut set = json!({});
-    for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap")] {
+    for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap"), ("dips", "dips")] {
         if !o[word].is_null() {
             set[field] = o[word].clone();
         }

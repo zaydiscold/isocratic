@@ -64,6 +64,7 @@ fn integration() -> Value {
         "widening": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "How much wider peaks get per minute" },
         "slope": above_zero("Slope that starts a peak, per minute"), "min_height": { "type": "number", "minimum": 0 },
         "from_min": { "type": "number" }, "to_min": { "type": "number" }, "overlap": { "type": "string", "enum": ["auto", "drop", "fit"], "description": "Merged peaks: auto, cut at the valley, or fit curves" },
+        "dips": { "type": "boolean", "description": "Counts what goes below the baseline as peaks too, as with refractive index or indirect UV" },
     }), &[]);
     o["description"] = json!("Leave out unless a result looks wrong: it is measured from the standards");
     o
@@ -128,7 +129,7 @@ pub fn changes() -> Value {
 pub fn same_changes() -> Value {
     json!({ "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "object" }, "description": "Changes to make first, as in try_changes" })
 }
-pub const SETTINGS: [&str; 11] = ["peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "fixed_windows", "curve", "weight", "height"];
+pub const SETTINGS: [&str; 12] = ["peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "dips", "fixed_windows", "curve", "weight", "height"];
 
 // Checking --------------------------------------------------------------
 

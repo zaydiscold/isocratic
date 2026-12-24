@@ -70,6 +70,8 @@ Options for peaks, compare and the export of a single run. Whatever you leave ou
   --min-height <v>       Smallest height to keep
   --overlap <word>       Merged peaks: auto fits curves where a cut misplaces area,
                          drop always cuts at the valley, fit always fits
+  --dips                 Count what goes below the baseline as peaks too, as with
+                         refractive index or indirect UV
   --void <min>           Void time, for retention factors
 
 Options for look: --signal, --from and --to as above, and
@@ -112,7 +114,8 @@ Also possible, all optional:
                        bracketing: each uses the standards before and after a sample, which takes
                        out drift. overall wants standards on both sides and pools them all
   method.integration   peak_width_min, widening, slope, min_height, from_min, to_min,
-                       overlap: auto, drop or fit. Measured from the standards when left out
+                       overlap: auto, drop or fit. Measured from the standards when left out.
+                       dips: true counts what goes below the baseline as peaks too
   method.fixed_windows true keeps the time windows in place in a run that came early or late
   method.void_min      Void time, for retention factors
   method.limits        min_resolution, min_tailing, max_tailing, min_plates,
@@ -161,6 +164,10 @@ fn main() {
     let mut flags = serde_json::Map::new();
     while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version") {
         let key = args.remove(i);
+        if key == "--dips" {
+            flags.insert("dips".into(), json!(true));
+            continue;
+        }
         let word = (i < args.len()).then(|| args.remove(i)).unwrap_or_default();
         let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
         let value = match (key.as_str(), number) {
@@ -190,10 +197,10 @@ fn main() {
     }
     // An option that would do nothing is a slip, and says so.
     let takes: &[&str] = match words.first() {
-        Some(&"peaks") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "void"],
-        Some(&"compare") => &["from", "to", "width", "widening", "slope", "min_height", "overlap"],
+        Some(&"peaks") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "dips", "void"],
+        Some(&"compare") => &["from", "to", "width", "widening", "slope", "min_height", "overlap", "dips"],
         Some(&"trace") => &["signal"],
-        Some(&"export") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "void"],
+        Some(&"export") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "dips", "void"],
         Some(&"look") => &["signal", "from", "to", "run", "compound", "peak", "panels", "time_unit"],
         _ => &[],
     };

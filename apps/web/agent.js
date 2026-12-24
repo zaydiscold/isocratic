@@ -142,7 +142,7 @@ async function agentLook() {
 
 const agentNumber = (v, what) => { if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`${what} must be a number`); return v; };
 const EDITS = { set: ['start_min', 'end_min'], split: ['at_min'], remove: ['start_min', 'end_min'] };
-const PLACE = { fixed_windows: null, curve: 'calibration', weight: 'calibration', height: 'calibration', peak_width_min: 'integration', widening: 'integration', slope: 'integration', min_height: 'integration', from_min: 'integration', to_min: 'integration', overlap: 'integration' };
+const PLACE = { fixed_windows: null, curve: 'calibration', weight: 'calibration', height: 'calibration', peak_width_min: 'integration', widening: 'integration', slope: 'integration', min_height: 'integration', from_min: 'integration', to_min: 'integration', overlap: 'integration', dips: 'integration' };
 /** Makes the changes of a suggestion and says what each one is. The same words as try_changes. */
 function agentApply(changes) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 50) throw new Error('changes must be a list of 1 to 50');
@@ -159,7 +159,7 @@ function agentApply(changes) {
     if (act === 'setting') {
       if (!Object.hasOwn(PLACE, c.setting) || c.value === undefined) throw new Error(`${at} needs a setting and a value`);
       const of = (m) => (PLACE[c.setting] ? m[PLACE[c.setting]] : m), was = of(S.method)[c.setting];
-      of(S.method)[c.setting] = c.value ?? of(call('defaults'))[c.setting] ?? null;
+      of(S.method)[c.setting] = c.value ?? of(call('defaults'))[c.setting] ?? (c.setting === 'dips' ? false : null);
       const word = (v) => (v == null ? 'automatic' : typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v));
       return `${SETTING[c.setting]}: ${word(was)} to ${word(of(S.method)[c.setting])}`;
     }
@@ -176,7 +176,7 @@ function agentApply(changes) {
     return `${nameOf(r)}: ${out ? 'leave it out of' : 'put it back on'} the curve of ${name}`;
   });
 }
-const SETTING = { fixed_windows: 'Fixed time windows', curve: 'Curve', weight: 'Weight', height: 'Heights in place of areas', peak_width_min: 'Narrowest peak', widening: 'Widening', slope: 'Slope', min_height: 'Smallest height', from_min: 'Find peaks from', to_min: 'Find peaks to', overlap: 'Merged peaks' };
+const SETTING = { fixed_windows: 'Fixed time windows', curve: 'Curve', weight: 'Weight', height: 'Heights in place of areas', peak_width_min: 'Narrowest peak', widening: 'Widening', slope: 'Slope', min_height: 'Smallest height', from_min: 'Find peaks from', to_min: 'Find peaks to', overlap: 'Merged peaks', dips: 'Count dips' };
 
 const agentMarks = () => S.runs.flatMap((r, i) => { const res = result(r); return [...res.notes, ...res.amounts.flatMap((a) => a.flags.map((f) => `${a.compound}: ${f}`)), ...res.peaks.flatMap((p, k) => (compoundAt(res, k) < 0 ? p.warnings.map((w) => `peak at ${fixed(p.retention_min, 2)} min: ${w}`) : []))].map((t) => `Run ${i + 1}, ${t}`); });
 
