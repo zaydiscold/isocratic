@@ -17,6 +17,40 @@ test('names say what a run is for, and no more than that', () => {
   ]) assert.deepEqual(guess(name), { role, amount, unit }, name);
 });
 
+// What a chemist would read. A wrong unit is worse than none, so the second list has to stay empty.
+const SPELLINGS = [
+  ['Standard 1 mg per L', 1, 'mg/L'], ['Standard 1 mg per mL', 1, 'mg/mL'], ['Std 5 ug per ml', 5, 'µg/mL'], ['Std 5 mcg/mL', 5, 'µg/mL'], ['Std 5 mcg per mL', 5, 'µg/mL'],
+  ['Std 5 µg/mL', 5, 'µg/mL'], ['Std 5 μg/mL', 5, 'µg/mL'], ['Std 10 mg:L', 10, 'mg/L'], ['Std 10 mg : L', 10, 'mg/L'], ['Std 10 mg∕L', 10, 'mg/L'], ['Std 10 mg⁄L', 10, 'mg/L'], ['Std 10 mg／L', 10, 'mg/L'], ['Std 10 mg / L', 10, 'mg/L'],
+  ['Std 10 mg L-1', 10, 'mg/L'], ['Std 10 mg L^-1', 10, 'mg/L'], ['Std 10 mg L⁻¹', 10, 'mg/L'], ['Std 10 mg·L−1', 10, 'mg/L'], ['Std 10 mgL-1', 10, 'mg/L'], ['Std 10 µg mL⁻¹', 10, 'µg/mL'], ['Std 10 ng.mL-1', 10, 'ng/mL'],
+  ['Std\u00a010\u00a0mg/L', 10, 'mg/L'], ['Std 10\u202fmg/L', 10, 'mg/L'], ['Std 10\u2009mg\u2009L⁻¹', 10, 'mg/L'], ['Std 1\u202f000 ng/mL', 1000, 'ng/mL'], ['Std 1 000 ng/mL', 1000, 'ng/mL'],
+  ['Std 2,5 mg/L', 2.5, 'mg/L'], ['Std 0,05 mg per L', 0.05, 'mg/L'], ['Std ,5 mg/L', 0.5, 'mg/L'], ['Std 1,000 ug/L', 1000, 'µg/L'],
+  ['Std_0.5_mg_L', 0.5, 'mg/L'], ['Std-0.5-mg-L', 0.5, 'mg/L'], ['caf_std_0.5mgL', 0.5, 'mg/L'], ['Std 5 ugmL', 5, 'µg/mL'], ['STD 5 UG/ML', 5, 'µg/mL'], ['Std 3 ng_per_mL', 3, 'ng/mL'],
+  ['Std 10 mg/dL', 10, 'mg/dL'], ['Std 4 mg/kg', 4, 'mg/kg'], ['Std 4 ng/g', 4, 'ng/g'], ['Std 2 mmol/L', 2, 'mmol/L'], ['Std 2 mmol per L', 2, 'mmol/L'], ['Std 2 nmol L-1', 2, 'nmol/L'], ['Std 7 mM', 7, 'mM'], ['Std 7 μM', 7, 'µM'], ['Std 5 mg per litre', 5, 'mg/L'], ['Std 5 mg per liter', 5, 'mg/L'],
+  ['Kalibrierung Standard 5 mg pro L', 5, 'mg/L'], ['Std 5 PPM', 5, 'ppm'], ['Std 12 ng', 12, 'ng'], ['Std B12 10 mg/L', 10, 'mg/L'], ['Std C18 column 10 ppm', 10, 'ppm'],
+];
+const NO_AMOUNT = [
+  'Std 5 mg/tablet', 'Std 5 mg per tablet', 'Std 5 mg in 10 mL', 'Std 10 mL', 'Std 1 µL', 'Std 3 L', 'Std 5 mg L5', 'Std 1 mg L-tyrosine', 'Std 5 mm column', 'Std 5 min', 'Std 254 nm', 'Std 25 C', 'Std 5 Mg',
+  'Std 5 mg/min', 'Std 5 mg/', 'Std 1/10 ppm', 'Std 1:10', 'Std 1.2.3 ppm', 'Std A 10 ppm B 20 ppm', 'Std ppm', 'Std PPARG 5', 'Std 5 mgLot', 'Std 5 g', 'Std 2 mol', 'Std 5 M NaOH', 'Std 30 %', 'Std C18', 'Std B12',
+];
+
+test('a unit in a name is read in every way people write it', () => {
+  for (const [name, amount, unit] of SPELLINGS) assert.deepEqual(guess(name), { role: 'standard', amount, unit }, name);
+});
+
+test('a unit that could mean two things stays empty', () => {
+  for (const name of NO_AMOUNT) { const g = guess(name); assert.deepEqual([g.role, g.amount, g.unit], ['standard', null, null], name); }
+  // A bare weight is an amount in a standard, whatever word follows it.
+  for (const name of ['Std 5 mg LC', 'Std 1 mg Lot 5', 'Std 1 mg Lysine', 'Std 1 mg LOD']) assert.deepEqual(guess(name), { role: 'standard', amount: 1 * name.match(/\d/)[0], unit: 'mg' }, name);
+  for (const name of ['5 mg LC', 'Tablet 200 mg', 'Lot 5 mg', 'B12 5 mg tablet', '10 mL']) assert.deepEqual(guess(name), { role: 'unknown', amount: null, unit: null }, name);
+  // Where a weight was read but not what it is per, the page can say so.
+  for (const name of ['Std 5 mg per tablet', 'Std 5 mg L5', 'Std 5 mg/min']) assert.ok(guess(name).doubt, name);
+  assert.equal(guess('Std 3').doubt, undefined);
+  // The same amount twice, in two units, is one amount.
+  assert.deepEqual(guess('Std 1 mg/L (1000 ng/mL)'), { role: 'standard', amount: 1, unit: 'mg/L' });
+  // Hostile names end quickly and quietly.
+  for (const name of ['', ' ', '\u0000', '1'.repeat(5000), 'mg/'.repeat(4000), '1 mg per '.repeat(3000), '1 000 '.repeat(3000), ',.'.repeat(5000)]) { const t = performance.now(); guess(name); assert.ok(performance.now() - t < 500, `${name.slice(0, 12)} took too long`); }
+});
+
 test('units convert only where that is sound', () => {
   assert.equal(convert(1000, 'ppb', 'ppm'), 1);
   assert.equal(convert(25, 'µg/mL', 'mg/L'), 25);

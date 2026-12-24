@@ -35,10 +35,12 @@ export const signed = (v, places = 1) => { if (v == null) return ''; const t = f
 
 // How many of the first unit in its family one of these is. Only units in one family convert.
 const FAMILIES = [
-  { 'pg/mL': 1e-6, 'ng/L': 1e-6, 'ng/mL': 1e-3, 'µg/L': 1e-3, 'mg/L': 1, 'µg/mL': 1, 'ng/µL': 1, 'g/L': 1e3, 'mg/mL': 1e3, 'µg/µL': 1e3 },
+  { 'pg/mL': 1e-6, 'ng/L': 1e-6, 'ng/mL': 1e-3, 'µg/L': 1e-3, 'µg/dL': 1e-2, 'mg/L': 1, 'µg/mL': 1, 'ng/µL': 1, 'mg/dL': 10, 'g/L': 1e3, 'mg/mL': 1e3, 'µg/µL': 1e3, 'g/dL': 1e4 },
   { ppt: 1e-6, ppb: 1e-3, ppm: 1 },
-  { pM: 1e-6, 'pmol/L': 1e-6, nM: 1e-3, 'nmol/L': 1e-3, 'pmol/mL': 1e-3, 'µM': 1, 'µmol/L': 1, 'nmol/mL': 1, mM: 1e3, 'mmol/L': 1e3, 'µmol/mL': 1e3 },
+  { pM: 1e-6, 'pmol/L': 1e-6, nM: 1e-3, 'nmol/L': 1e-3, 'pmol/mL': 1e-3, 'µM': 1, 'µmol/L': 1, 'nmol/mL': 1, mM: 1e3, 'mmol/L': 1e3, 'µmol/mL': 1e3, 'mol/L': 1e6 },
+  { 'ng/kg': 1e-6, 'ng/g': 1e-3, 'µg/kg': 1e-3, 'mg/kg': 1, 'µg/g': 1, 'ng/mg': 1, 'mg/g': 1e3, 'g/kg': 1e3, 'µg/mg': 1e3 },
   { pg: 1e-6, ng: 1e-3, 'µg': 1, mg: 1e3 },
+  { pmol: 1e-6, nmol: 1e-3, 'µmol': 1, mmol: 1e3 },
 ];
 export function convert(value, from, to) {
   if (from === to || !from || !to) return value;
@@ -46,16 +48,47 @@ export function convert(value, from, to) {
   return f ? Number((value * f[from] / f[to]).toPrecision(12)) : null;
 }
 
-// "ugml", "UG/ML" and "ug-mL" all mean µg/mL, since a file name cannot hold a slash.
-function readUnit(t) {
-  const u = t.toLowerCase().replace(/μ|µ/g, 'u').replace(/[\s/_-]+/g, '');
-  if (/^pp[mbt]$/.test(u)) return u;
-  const m = u.match(/^([pnum]?)(g|mol)([mu]?l)$/);
-  if (m) return `${m[1].replace('u', 'µ')}${m[2]}/${{ l: 'L', ml: 'mL', ul: 'µL' }[m[3]]}`;
-  if (/^[pnu]g$|^mg$/.test(u)) return u.replace('u', 'µ');
-  return /^\s*[pnumµμ]M$/.test(t) ? t.trim().replace(/u|μ/, 'µ') : null;
+// What an amount is per: said plainly, as a power of minus one, or only by standing next to each other,
+// since a file name cannot hold a slash. A Mac writes the slash in a file name as a colon.
+const PREFIX = 'mc|[pnuµμm]', BELOW = `((?:${PREFIX}|[dk])?(?:l|g)|lit(?:er|re)s?)`;
+const PER = new RegExp(`^(?:\\s*[/:∕⁄／]\\s*|[\\s_-]+(?:per|pro|par|por)[\\s_-]+)${BELOW}(?!\\p{L})`, 'iu');
+const POWER = new RegExp(`^[\\s_.·⋅•*×-]*${BELOW}[\\s_]*\\^?[\\s({]*[-−–‐‑⁻]\\s*[1¹](?![\\d.,]*\\d)`, 'iu');
+const BESIDE = /^([\s_-]*)((?:mc|[uµμmd])?l)(?!\p{L})/iu;
+// Something is divided by, and it is not a volume or a weight that could be read.
+const OPEN = /^\s*[/∕⁄／]|^\s*:\S|^[\s_-]+(?:per|pro|par|por|in)[\s_-]+\S|^[\s_-]+(?:mc|[pnuµμmk])?g(?!\p{L})/iu;
+const prefix = (p = '') => p.toLowerCase().replace(/^(mc|u|μ|µ)$/, 'µ');
+const below = (t) => { const [, p, what] = t.match(/^(mc|[pnuµμmdk])?([lg])(?!i)/i) ?? [null, '', 'l']; return prefix(p) + (what.toLowerCase() === 'l' ? 'L' : 'g'); };
+const known = (u) => (FAMILIES.some((f) => u in f) ? u : null);
+
+/** The unit a text starts with: `{ unit }`, `{ doubt: true }` where it could mean two things, or nothing. */
+function unitAt(text, loud) {
+  let m = text.match(/^pp[mbt](?!\p{L})/iu); if (m) return { unit: m[0].toLowerCase() };
+  m = text.match(/^([pnumµμ])M(?!\p{L})/u); if (m) return { unit: `${prefix(m[1])}M` };
+  m = text.match(new RegExp(`^(${PREFIX})?(g|mol)`, 'iu')); if (!m) return null;
+  const top = prefix(m[1]) + m[2].toLowerCase(), rest = text.slice(m[0].length), said = rest.match(PER) ?? rest.match(POWER);
+  if (said) { const unit = known(`${top}/${below(said[1])}`); return unit ? { unit } : { doubt: true }; }
+  const next = rest.match(BESIDE);
+  if (next) {
+    // "mg L5" may be lot 5, and "mg L-tyrosine" is a weight of tyrosine.
+    const after = rest.slice(next[0].length), unsure = /^l$/i.test(next[2]) && (/^\d/.test(after) || (/\s/.test(next[1]) && /^-[\p{L}\d]/u.test(after))), unit = known(`${top}/${below(next[2])}`);
+    return unsure || !unit ? { doubt: true } : { unit };
+  }
+  if (OPEN.test(rest)) return { doubt: true };
+  // "5 Mg" may be magnesium. A weight by itself has to be written like one.
+  return /^\p{L}/u.test(rest) || !known(top) || !(loud || /^(mc|[pnuµμm])(g|mol)$/.test(m[0])) ? null : { unit: top };
 }
-const MASS = /^(pg|ng|µg|mg)$/;
+const ALONE = /^[pnµm](g|mol)$/;
+
+/** Every amount in a name, in order: a number and what follows it. */
+function amountsIn(name) {
+  const loud = !/\p{Ll}/u.test(name), out = [];
+  // Digits after a single letter are a code, such as B12 or C18. "1/10 ppm" is not ten.
+  for (const m of name.matchAll(/(?<![\d.,]|\d[/:]|(?<!\p{L})\p{L})((?:\d{1,3}(?:[\u00a0\u2009\u202f]\d{3})+|\d{1,3}(?: 000)+)(?!\d)|[.,]?\d[\d.,]*)/gu)) {
+    const digits = m[1].replace(/[.,]+$/, ''), rest = name.slice(m.index + digits.length), gap = rest.match(/^[\s_-]*/)[0].length, at = unitAt(rest.slice(gap), loud), amount = readNumber(digits.replace(/^,/, '0,'));
+    if (at && amount != null) out.push({ amount, unit: at.unit ?? null, text: `${digits} ${rest.slice(gap).match(/^\S*(?:\s+(?:per|in)\s+\S+)?/)[0]}` });
+  }
+  return out;
+}
 
 // Sample names ----------------------------------------------------------
 
@@ -66,13 +99,14 @@ export function guess(name) {
   const has = (...words) => new RegExp(`(^|[^a-z])(${words.join('|')})(?![a-z])`, 'i').test(t);
   const spiked = has('spiked?', 'spike', 'fortified', 'recovery');
   if (!spiked && (has('blank', 'blk', 'diluent') || /^[\s\d.]*(solvent|meoh|methanol|acetonitrile|acn|water|h2o|h2 o|mobile phase|buffer)[\s\d.]*$/i.test(t))) return { role: 'blank', amount: null, unit: null };
-  const found = [...t.matchAll(/(\d[\d.,]*)\s*((?:[pnumµμ]?(?:g|mol)[\s/-]*[mµμu]?l|pp[mbt]|[pnumµμ]M|[pnumµμ]g)(?![A-Za-z]))/gi)]
-    .map((m) => ({ amount: readNumber(m[1].replace(/[.,]+$/, '')), unit: readUnit(m[2]) })).filter((x) => x.unit && x.amount != null);
+  const all = amountsIn(String(name).replace(/\.[a-z]{1,5}$/i, '')), clear = all.filter((x) => x.unit), parts = clear.filter((x) => !ALONE.test(x.unit));
   const check = has('qc', 'qcs', 'check', 'ccv', 'icv', 'control', 'lqc', 'mqc', 'hqc'), standard = has('std', 'stds', 'standard', 'standards', 'cal', 'calib', 'calibration', 'calibrator', 'level', 'lvl');
-  // A bare mass is an amount only where the name also says standard or check.
-  const dose = found.find((x) => !MASS.test(x.unit)) ?? (check || standard ? found[0] : null);
-  const role = spiked ? 'unknown' : check ? 'check' : standard || (dose && !has('samples?', 'unknown', 'unk')) ? 'standard' : 'unknown';
-  return role === 'unknown' || !dose ? { role, amount: null, unit: null } : { role, ...dose };
+  // A bare mass is an amount only where the name also says standard or check. Two different amounts are none.
+  const same = parts.every((x) => x.amount === parts[0].amount || convert(x.amount, x.unit, parts[0].unit) === parts[0].amount), dose = same ? parts[0] ?? (check || standard ? clear[0] : null) : null;
+  const role = spiked ? 'unknown' : check ? 'check' : standard || (parts.length && !has('samples?', 'unknown', 'unk')) ? 'standard' : 'unknown';
+  if (role === 'unknown') return { role, amount: null, unit: null };
+  if (dose && (parts.length || all.length === clear.length)) return { role, amount: dose.amount, unit: dose.unit };
+  return { role, amount: null, unit: null, ...(all.length ? { doubt: (all.find((x) => !x.unit) ?? all[0]).text } : {}) };
 }
 
 // Orders names as a person would: 5 before 10.

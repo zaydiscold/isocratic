@@ -214,13 +214,14 @@ function add(fresh, reports, bad) {
   if (!fresh.length) { render(); return; }
   const first = !S.runs.length, before = S.method && snapshot();
   if (first && !S.past.length) S.method = blank();
-  let read = 0; const odd = [];
+  let read = 0; const odd = [], vague = [];
   for (const { run, bytes, also, reported } of fresh) {
     // What the file says about itself comes first. A plain "sample" is often only a default.
     const g = guess(run.sample || run.file), said = run.hints?.role, role = said && said !== 'sample' ? said : g.role, C = S.method.calibration;
     if (g.amount != null && !C.unit) C.unit = g.unit;
     const amount = role === 'standard' || role === 'check' ? convert(g.amount, g.unit, C.unit) : null;
     if (g.amount != null && amount == null) odd.push(run.sample);
+    if (g.doubt) vague.push([run.sample || run.file, g.doubt]);
     if (amount != null) read++;
     S.runs.push(record(run, { bytes, also, reported: !!reported, role, amount, dilution: role === 'unknown' ? run.hints?.dilution ?? null : null }));
   }
@@ -232,6 +233,7 @@ function add(fresh, reports, bad) {
   const units = [...new Set(S.runs.map(countsIn))];
   if (units.length > 1) toast(`These runs are not measured along the same axis: ${units.map((u) => `${S.runs.filter((r) => countsIn(r) === u).length} in ${u}`).join(', ')}. The method counts in ${methodIn()}. The others are shown, but not compared`, 12000);
   else if (odd.length) toast(`${odd.slice(0, 3).join(', ')}: the amount in the name is not in ${S.method.calibration.unit}. Type it in under Sequence`);
+  else if (vague.length) toast(`The unit in ${vague.length > 1 ? `${vague.length} names` : 'one name'} is not clear, such as “${vague[0][1]}” in ${vague[0][0]}. Type the amount in under Sequence`);
   else if (read) toast(`${read > 1 ? `The amounts of ${read} standards and checks` : 'The amount of one standard'} came from the name${read > 1 ? 's' : ''}. Have a look under Sequence`);
   else if (S.runs.some(loose)) toast(`The file does not say minutes or seconds. It was read as ${timesIn(S.runs.find(loose))}. Change it under Run, on the right`);
 }
