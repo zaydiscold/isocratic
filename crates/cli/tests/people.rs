@@ -500,3 +500,15 @@ fn dips_are_counted_when_asked_for() {
         }
     }
 }
+
+/// The disk is full halfway through. Half a result looks like a result, so nothing stays behind.
+#[cfg(unix)]
+#[test]
+fn a_file_that_does_not_fit_leaves_nothing_behind() {
+    let p = Place::new("half");
+    for (args, name) in [("export demo x.xlsx", "x.xlsx"), ("look demo --run 9 x.png", "x.png"), ("table demo peaks x.csv", "x.csv")] {
+        // Files may grow to one or two thousand bytes here. Without its signal the write itself fails.
+        let (code, out, err) = told(Command::new("sh").current_dir(&p.0).args(["-c", &format!("trap '' XFSZ; ulimit -f 2; exec \"{BIN}\" {args}")]).output().unwrap());
+        assert!(code == 1 && err.contains(name) && !p.0.join(name).exists(), "{args}: {code} {out}{err}");
+    }
+}
