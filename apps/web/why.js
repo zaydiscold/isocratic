@@ -32,14 +32,14 @@ export const faultIn = (r, check, compound) => faults().find((f) => f.check === 
 
 const SORTS = { standard: 'standard', check: 'check', unknown: 'sample', blank: 'blank' };
 /** A run by name, with its number where another has the same name. */
-const oneRun = (r) => (S.runs.filter((x) => nameOf(x) === nameOf(r)).length > 1 ? `${nameOf(r)} (run ${S.runs.indexOf(r) + 1})` : nameOf(r));
+export const oneRun = (r) => (S.runs.filter((x) => nameOf(x) === nameOf(r)).length > 1 ? `${nameOf(r)} (run ${S.runs.indexOf(r) + 1})` : nameOf(r));
 /** "Check 10 mg/L", "all 10 standards and checks", "3 of 8 samples". */
 function whose(f, list) {
   if (list.length === 1) return oneRun(list[0].r);
   const sorts = [...new Set(list.map((x) => SORTS[x.r.role]))].map((w) => `${w}s`).join(' and '), every = f.all && list.length === f.of;
   return `${every ? (list.length === 2 ? 'both' : `all ${list.length}`) : list.length} ${sorts}`;
 }
-function rangeOf(f, list) {
+export function rangeOf(f, list = f.list) {
   const v = list.map((x) => x.c.value).filter((x) => x != null).sort((a, b) => a - b), u = percentOf(f.check), gone = list.length - v.length;
   if (!v.length) return 'It could not be measured';
   const [a, b] = [valueText(f, v[0]), valueText(f, v.at(-1))];

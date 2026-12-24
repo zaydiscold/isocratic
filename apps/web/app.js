@@ -234,6 +234,8 @@ function sequence() {
           cols.map((c, j) => cell(r, i, c, j)), prepared() && el('td', { className: 'l soft', title: sumOf(r) }, comesTo(r)), el('td', { className: 'l soft file', title: r.run.file }, r.run.file), dated && el('td', { className: 'l soft' }, when(r.run.acquired)), el('td', {}, button('Remove', () => removeRuns([r]), { className: 'btn quiet', 'aria-label': `Remove row ${i + 1}` }))))))),
   ];
 }
+/** The mean of repeats, with what it counts: an amount where there is one, else an area or a height. */
+export const meanText = (g) => (g.mean == null ? '' : g.of === 'amount' ? `${short(g.mean)}${unit()}` : `${size(g.mean)} ${(S.method.calibration.height ? heightHead() : areaHead()).slice(2, -1) || (S.method.calibration.height ? 'height' : 'area')}`);
 let lastMark = 0;
 function mark(e, i) {
   const on = !S.marked.has(S.runs[i].id), [a, b] = e.shiftKey ? [lastMark, i].sort((x, y) => x - y) : [i, i];
@@ -297,7 +299,7 @@ const unfit = (r, c) => { const v = result(r).verdict; return v?.state === 'not 
 function repeats() {
   const of = (g) => S.runs.filter((r) => g.runs.includes(r.id)), max = S.method.limits.max_rsd_percent;
   return [el('p', { className: 'lead' }, 'Runs of the same sample, and standards or checks with the same amount. Give two runs one name under Sequence and they are repeats.'),
-    el('table', { className: 'fit' }, heads([['Repeats of', 'l'], ['Compound', 'l'], 'Runs', 'Mean', ['Spread (RSD)', '', max == null ? 'Set a limit under Method' : `Limit: ${max}%`]]), el('tbody', {}, S.out.repeats.map((g) => { const list = of(g), c = S.method.compounds.findIndex((x) => x.name === g.compound); return el('tr', {}, el('td', { className: 'l', title: list.map(nameOf).join(', ') }, list[0].role === 'unknown' ? nameOf(list[0]) : `${ROLE[list[0].role]}${holds(list[0])}`), el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${colourAt(c)}` }), g.compound), el('td', {}, g.missing ? el('span', { className: 'care' }, `${g.count} of ${g.injections}`) : String(g.count)), el('td', {}, g.mean == null ? '' : g.of === 'amount' ? `${short(g.mean)}${unit()}` : `${size(g.mean)} ${S.method.calibration.height ? 'height' : 'area'}`), el('td', { className: g.pass === false ? 'fail' : '' }, g.rsd_percent == null ? '' : `${fixed(g.rsd_percent, 2)}%`)); }))),
+    el('table', { className: 'fit' }, heads([['Repeats of', 'l'], ['Compound', 'l'], 'Runs', 'Mean', ['Spread (RSD)', '', max == null ? 'Set a limit under Method' : `Limit: ${max}%`]]), el('tbody', {}, S.out.repeats.map((g) => { const list = of(g), c = S.method.compounds.findIndex((x) => x.name === g.compound); return el('tr', {}, el('td', { className: 'l', title: list.map(nameOf).join(', ') }, list[0].role === 'unknown' ? nameOf(list[0]) : `${ROLE[list[0].role]}${holds(list[0])}`), el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${colourAt(c)}` }), g.compound), el('td', {}, g.missing ? el('span', { className: 'care' }, `${g.count} of ${g.injections}`) : String(g.count)), el('td', {}, meanText(g)), el('td', { className: g.pass === false ? 'fail' : '' }, g.rsd_percent == null ? '' : `${fixed(g.rsd_percent, 2)}%`)); }))),
     [...new Set(S.out.repeats.flatMap((g) => g.notes))].map((n) => el('p', { className: 'note wide' }, n))];
 }
 const middle = (v) => { const a = [...v].sort((x, y) => x - y); return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null; };
@@ -390,7 +392,11 @@ export function render() {
   morph($('#app'), el('div', { id: 'app', className: some ? `${page.runs ? '' : 'no-runs'}${page.side ? '' : ' no-side'}`.trim() : 'empty' }, top(), ...(some ? [page.runs && sideList(), el('main', { className: 'main', 'data-page': S.tab }, page.body()), page.side?.()] : [welcome()]), footer()));
   bindChart($('#chart'));
   const row = $('.table tr[aria-selected="true"]'), box = $('.table');
-  if (row && (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + 30)) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 2);
+  if (row) {
+    // The chosen peak is brought into view, and no row is left half behind the headings.
+    const head = $('.table thead').offsetHeight, half = row.offsetTop - (box.clientHeight + head) / 2;
+    if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + head) box.scrollTop = half <= 0 ? 0 : [...row.parentElement.rows].find((r) => r.offsetTop - head >= half).offsetTop - head;
+  }
   if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} ${now().signal.axis ?? 'minutes'}${doubts(now(), S.peak).length ? ', with a warning' : ''}` : ''); }
   $('.tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (S.at !== shown) { shown = S.at; $('.run[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }

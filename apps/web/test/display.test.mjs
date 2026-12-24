@@ -64,6 +64,10 @@ check('Review and Results say the same about every amount', '#demo', async (page
   // One cause, in the same words on all three pages, and one click from the amount to the check.
   const cause = 'Check 10 mg per L (run 14) read Caffeine 16.2% too low'; assert.ok((await inReview(page, 'Filter coffee', 'Caffeine')).text.includes(cause));
   await tab(page, 'Results'); assert.ok((await page.locator('.why-not').innerText()).includes(cause)); assert.match(heads.at(-1), /run 14\) read 16\.2% too low/);
+  // On paper the failed check has its run, its value and its limit.
+  await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue');
+  const paper = await page.locator('#report table', { hasText: 'Limit' }).first().locator('tr').evaluateAll((l) => l.map((t) => [...t.cells].map((c) => c.textContent)));
+  assert.deepEqual(paper, [['Run', 'Compound', 'Check', 'Value', 'Limit'], ['Check 10 mg per L (run 14)', 'Caffeine', 'Error %', '−16.2%', 'at most 15']]);
   await tab(page, 'Review'); await page.getByRole('button', { name: 'See the check' }).click();
   assert.equal(await page.locator('.fault h2').innerText(), `${cause}.`); assert.equal(await page.evaluate(() => document.activeElement.className), 'fault hard');
 });
@@ -144,3 +148,14 @@ check('on a phone the name of the peak stays while the numbers are moved along',
   await box.evaluate((b) => { b.scrollLeft = 200; }); assert.ok(await box.evaluate((b) => b.scrollLeft) > 20, 'the table is wider than a phone');
   assert.equal(await left(), 0);
 }, { width: 390, height: 844 });
+
+check('the mean of repeats says what it counts, on the page and on paper', '', async (page) => {
+  // Two runs of one sample with peaks of 60 and 62 high and 0.08 min wide: 61 x 0.08 x 60 x 2.50663 = 733.9 mAU s on average.
+  await open(page, [bells('01 Standard 5 mg per L', [[3, 50]]), bells('02 Lot 7', [[3, 60]]), bells('03 Lot 7', [[3, 62]])]); await page.waitForSelector('#chart');
+  await page.locator('.table tbody tr').first().click(); await press(page, 'Name this peak'); await page.keyboard.type('Drug'); await page.keyboard.press('Enter');
+  await tab(page, 'Sequence'); for (const [i, t] of ['Std', 'Lot 7', 'Lot 7'].entries()) await type(page.getByLabel(`Sample, row ${i + 1}`), t);
+  await page.getByLabel('Amount (mg/L), row 1').fill(''); await page.keyboard.press('Enter');
+  await tab(page, 'Results'); await press(page, 'Repeats'); const mean = await page.locator('.page tbody tr').first().locator('td').nth(3).innerText();
+  assert.match(mean, /^73\d\.\d+ mAU × s$/); assert.ok(Math.abs(parseFloat(mean) / 733.9 - 1) < 0.005, mean);
+  await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue'); assert.ok((await page.locator('#report').textContent()).includes(mean));
+});

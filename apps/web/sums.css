@@ -5,4 +5,4 @@ tfoot td { border-top: 1px solid var(--line); font-weight: 600; } tfoot td.soft 
 .fit tr[aria-selected="true"] td:first-child { background: var(--focus-wash); }
 @media (max-width: 720px) { .tiles { display: grid; grid-template-columns: 1fr 1fr; } .tile { min-width: 0; } .card .grid td { padding: 2px 0; } .card .grid td > .btn { padding: 0 2px; } .card .grid input:not([type="checkbox"]) { padding: 0 4px; min-width: 56px; } .card .grid td.l input:not([type="checkbox"]) { min-width: 96px; } }
 .box.menu { width: auto; }
-.tiny.wraps { white-space: normal; min-width: 88px; max-width: 250px; } @media (max-width: 1080px) { .tiny.wraps { max-width: 150px; } }
+.tiny.wraps { white-space: normal; min-width: 88px; max-width: 250px; } @media (max-width: 1080px) { .tiny.wraps { max-width: 150px; } } @media (max-width: 720px) { th .tiny.wraps { width: 170px; max-width: none; } }

@@ -63,7 +63,7 @@ kbd { font: 10.5px var(--mono); color: var(--faint); border: 1px solid var(--lin
 .dot.good { background: var(--good); } .dot.bad { background: var(--bad); } .dot.look { background: var(--warn); }
 
 .main { grid-area: main; display: flex; flex-direction: column; overflow: hidden; }
-.bar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex: none; overflow-x: auto; }
+.bar { display: flex; align-items: center; gap: 6px; min-height: 45px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex: none; overflow-x: auto; }
 .bar h1 { font-size: 14px; font-weight: 600; margin-right: 6px; white-space: nowrap; flex: 0 1 auto; min-width: 70px; overflow: hidden; text-overflow: ellipsis; }
 .bar .btn { flex: none; }
 .main:not([data-page="Review"]) .bar { padding-left: 20px; padding-right: 20px; flex-wrap: wrap; }
@@ -135,8 +135,8 @@ input:hover, select:hover { border-color: var(--axis); }
 .card h2 { font-size: 14px; font-weight: 600; }
 .card canvas { width: 100%; height: 270px; display: block; margin: 8px 0 4px; cursor: pointer; }
 .wide { max-width: 1060px; } .fit { width: auto; min-width: min(560px, 100%); } .fit th, .fit td { padding-left: 14px; padding-right: 14px; } .fit th:first-child, .fit td:first-child { padding-left: 6px; position: sticky; left: 0; background: var(--card); } .fit th:first-child { z-index: 2; } .fit td:first-child { z-index: 1; }
-.snug { width: auto; } .tests { table-layout: fixed; min-width: 640px; } .tests th:first-child { width: 25%; } .tests th:nth-child(2) { width: 19%; }
-.small { font-size: 12px; } .card > .small { margin: 2px 0 8px; } .tiny { font-size: 11px; } .part { font-size: 14px; margin-bottom: 4px; } .long { white-space: normal; overflow-wrap: anywhere; } .why { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+.snug { width: auto; } .tests { table-layout: fixed; min-width: 700px; } .tests th:first-child, .tests td:first-child { position: sticky; left: 0; background: var(--card); } .tests th:first-child { z-index: 2; width: 25%; } .tests td:first-child { z-index: 1; } .tests th:nth-child(2) { width: 19%; }
+.small { font-size: 12px; } .card > .small { margin: 2px 0 8px; } .tiny { font-size: 11px; } .part { font-size: 14px; margin-bottom: 4px; } .long { white-space: normal; overflow-wrap: anywhere; min-width: 180px; } .why { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
 .empty .lead { max-width: 56ch; }
 /* One missed limit: a sentence, its values beside the limit, and what to do. */
 .faults { display: grid; gap: 14px; max-width: 760px; margin: 6px 0 30px; } .fault { border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px 14px; scroll-margin: 20px; } .fault h2 { font-size: 15px; font-weight: 600; margin-bottom: 3px; text-wrap: balance; } .fault.hard h2 { color: var(--bad); }
@@ -189,7 +189,8 @@ code { font: 11px var(--mono); }
 @media (max-width: 720px) {
   html, body { height: auto; } .brand { font-size: 15px; gap: 9px; }
   #app { height: auto; min-height: 100dvh; display: flex; flex-direction: column; }
-  .top { flex-wrap: wrap; height: auto; gap: 8px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; } .tabs { order: 9; width: 100%; height: 36px; overflow-x: auto; padding-right: 30px; mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); } .tabs button { flex: none; } .tabs .first { margin-left: 13px; } .tabs .first::before { left: -7px; top: 10px; }
+  .top { flex-wrap: wrap; height: auto; gap: 8px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; } .tabs { order: 9; width: 100%; height: 36px; overflow-x: auto; padding-right: 30px; scroll-padding: 0 34px; mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); } .tabs button { flex: none; } .tabs .first { margin-left: 13px; } .tabs .first::before { left: -7px; top: 10px; }
+  .grid.snug :is(td, th):nth-child(3) { position: sticky; left: 0; background: var(--card); z-index: 1; } .grid.snug th:nth-child(3) { z-index: 2; }
   /* The runs become a strip to swipe, and only where a run is being looked at. */
   .side { flex: none; } .side .head { padding: 8px 12px 2px; } .runs { display: flex; padding: 0 6px 6px; } .run { flex: 0 0 172px; }
   #app:has(.main:not([data-page="Review"])) .side, .find { display: none; }
