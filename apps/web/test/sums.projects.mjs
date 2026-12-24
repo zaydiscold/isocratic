@@ -16,3 +16,14 @@ export const impurities = (related) => {
 export const REFERENCE = { main: 'Drug', against: 'reference', reference: { sample: '0.1% solution', percent: 0.1 }, threshold_percent: 0.05 };
 export const tablets = () => project('tablets', { compounds: drug, calibration: one, uniformity: { compound: 'Drug' } }, [['std.csv', [[4, 1500]], { role: 'standard', amount: 0.5, sample: 'Standard' }],
   ...[93.23, 96.79, 94.84, 93.98, 104.42, 111.78, 100.33, 102.06, 104.58, 101.98].map((v, i) => [`tablet ${i + 1}.csv`, [[4, 15 * v]], { sample: `Tablet ${i + 1}`, prep: { volumes: [100], label_claim: 50 } }])]);
+
+export const local = () => project('local', { compounds: drug, calibration: { unit: 'mg/L', bracketing: 'each' } },
+  [0, 1, 2, 3].flatMap((i) => [
+    ...[10, 20, 30].map((a) => [`set ${i + 1} ${a}.csv`, [[4, a * 10 * (i ? 1 : 1.067)]], { role: 'standard', amount: a, sample: `Set ${i + 1} ${a}` }]),
+    ...(i < 3 ? [[`between ${i + 1}.csv`, [[4, 150]], { sample: `Between ${i + 1}` }]] : []),
+  ]));
+export const nine = () => project('nine', { compounds: drug, calibration: one, uniformity: { compound: 'Drug' } }, [['std.csv', [[4, 1500]], { role: 'standard', amount: 0.5, sample: 'Standard' }],
+  ...[93.23, 96.79, 94.84, 93.98, 104.42, 111.78, 100.33, 102.06, 104.58].map((v, i) => [`tablet ${i + 1}.csv`, [[4, 15 * v]], { sample: `Tablet ${i + 1}`, prep: { volumes: [100], label_claim: 50 } }])]);
+export const openBracket = () => project('open bracket', { compounds: drug, calibration: { curve: 'one_point', unit: 'mg/L', bracketing: 'each' } },
+  [[10, 'Standard 10'], [20, 'Standard 20'], [30, 'Standard 30']].map(([a, sample]) => [`std ${a}.csv`, [[4, a * 100]], { role: 'standard', amount: a, sample }])
+    .concat([['sample.csv', [[4, 1500]], { sample: 'Sample 1' }]]));

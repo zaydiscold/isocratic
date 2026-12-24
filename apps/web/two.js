@@ -10,7 +10,7 @@ import { render } from './app.js';
 // What is on this page and nowhere else. Nothing here changes a result.
 const W = { a: null, b: null, over: 5, lined: true, sized: true, way: 'Mirrored', high: null, x: null, at: null, hover: null, drag: null, key: '', out: null, problem: null, map: null, all: true };
 const KIND = { new: ['New', 'up'], more: ['Larger', 'up'], gone: ['Gone', 'down'], less: ['Smaller', 'down'], uncertain: ['Not sure', 'unsure'], same: ['Same', 'even'] };
-const tells = (p) => p.kind !== 'same' && p.kind !== 'uncertain';
+const tells = (p) => p.kind === 'new' || p.kind === 'more' || p.kind === 'gone' || p.kind === 'less';
 let pairList = null;
 export const pairNames = () => (pairList ??= call('two_demos'));
 export const openPair = (name) => { Object.assign(W, { a: null, b: null, x: null, at: null, high: null, over: 5 }); return openTwo(name); };
@@ -69,14 +69,14 @@ function tableOf(o) {
   const list = W.all ? o.peaks : o.peaks.filter((p) => p.kind !== 'same'), unit = (r) => (r.units ? ` (${r.units} × ${along2() === 'min' ? 's' : along2()})` : '');
   const rows = () => [['Peak', 'What', `Time in reference (${along2()})`, `Time in run (${along2()})`, `Area in reference${unit(o.reference)}`, `Area in run${unit(o.run)}`, 'Change in area (%)', 'Change without the size of the run (%)', 'Share in reference (%)', 'Share in run (%)', 'Why'],
     ...o.peaks.map((p) => [pairPeak(p), KIND[p.kind][0], p.reference?.at_min ?? null, p.run?.at_min ?? null, p.reference?.area ?? null, p.run?.area ?? null, p.change_percent, p.sized_percent, p.reference?.share_percent ?? null, p.run?.share_percent ?? null, p.why])];
-  const cell = (v, show) => el('td', {}, v == null ? '' : show(v)), named = o.peaks.some((p) => p.name), change = (p) => { const v = o.size_taken_out ? p.sized_percent : p.change_percent; return v == null ? '' : `${signed(v, Math.abs(v) < 10 ? 1 : 0) || '0.0'}%`; };
+  const cell = (v, show) => el('td', {}, v == null ? '' : show(v)), named = o.peaks.some((p) => p.name), change = (p) => { if (p.kind === 'uncertain') return ''; const v = o.size_taken_out ? p.sized_percent : p.change_percent; return v == null ? '' : `${signed(v, Math.abs(v) < 10 ? 1 : 0) || '0.0'}%`; };
   return el('div', {}, el('div', { className: 'tw-tools' }, el('h2', {}, 'Peak by peak'),
     el('label', { className: 'tick' }, el('input', { type: 'checkbox', checked: W.lined, onchange: (e) => { W.lined = e.target.checked; render(); } }), 'Line up'),
     el('label', { className: 'tick', title: 'When nearly every peak changed by one factor, that is the injection and not the sample' }, el('input', { type: 'checkbox', checked: W.sized, onchange: (e) => { W.sized = e.target.checked; render(); } }), 'Take out injection size'),
     select('Smallest change to remark on', [1, 2, 5, 10, 20].map((v) => [v, `Over ${v}%`]), W.over, (v) => { W.over = v; render(); }, { className: 'auto' }),
     button(W.all ? 'Only differences' : 'Every peak', () => { W.all = !W.all; render(); }), button('Save as CSV', () => saveTable(rows(), 'two runs compared')), button('Copy', () => copyTable(rows()), { className: 'btn quiet' })),
   el('div', { className: 'tw-scroll' }, el('table', { className: 'fit', id: 'two-table' }, heads([[named ? 'Peak' : 'Time', 'l'], ['What', 'l'], 'Reference', 'Run', [o.size_taken_out ? 'Change, sized' : 'Change', '', o.size_taken_out ? `After the size of the whole run (${fixed(100 * o.size, 0)}%) is taken out` : 'Of the area'], ['Share', '', 'Part of all peak area in the reference'], ['Share in run', '', 'Part of all peak area in the run'], ['', 'l']]),
-    el('tbody', {}, list.map((p) => { const i = o.peaks.indexOf(p); return el('tr', { 'aria-selected': String(W.at === i), onclick: () => lookAtPair(i) }, el('td', { className: 'l' }, el('button', { type: 'button', title: `${fixed(p.at_min, 3)} ${along2()}` }, pairPeak(p))), el('td', { className: 'l' }, el('span', { className: `tw-kind ${KIND[p.kind][1]}` }, KIND[p.kind][0])), cell(p.reference?.area, size), cell(p.run?.area, size), el('td', {}, change(p)), cell(p.reference?.share_percent, (v) => `${fixed(v, 2)}%`), cell(p.run?.share_percent, (v) => `${fixed(v, 2)}%`), el('td', { className: 'tw-why' }, p.why && `${p.why}.`)); })))));
+    el('tbody', {}, list.map((p) => { const i = o.peaks.indexOf(p); return el('tr', { 'aria-selected': String(W.at === i), onclick: () => lookAtPair(i) }, el('td', { className: 'l' }, el('button', { type: 'button', title: `${fixed(p.at_min, 3)} ${along2()}` }, pairPeak(p))), el('td', { className: 'l' }, el('span', { className: `tw-kind ${p.kind === 'uncertain' ? 'unsure' : KIND[p.kind]?.[1] ?? 'even'}` }, p.kind === 'uncertain' ? 'Not sure' : KIND[p.kind]?.[0] ?? 'Same')), cell(p.reference?.area, size), cell(p.run?.area, size), el('td', {}, change(p)), cell(p.reference?.share_percent, (v) => `${fixed(v, 2)}%`), cell(p.run?.share_percent, (v) => `${fixed(v, 2)}%`), el('td', { className: 'tw-why' }, p.why && `${p.why}.`)); })))));
 }
 /** Brings one peak into the middle of the picture. */
 function lookAtPair(i) {
@@ -136,7 +136,7 @@ function paintTwo() {
   font(600); for (const [text, y] of mirror ? [[o.reference.name, top + 12], [o.run.name, body - 11]] : []) { used.push([left, left + 16 + ctx.measureText(text).width, y]); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.lineWidth = 3; ctx.strokeStyle = c.wash; ctx.strokeText(text, left + 9, y); ctx.fillStyle = c.ink; ctx.fillText(text, left + 9, y); }
   for (const p of [...o.peaks].sort((q, r) => tells(r) - tells(q) || weight(r) - weight(q))) {
     const px = x(p.at_min); if (px < left || px > right || (!tells(p) && p !== chosen && (!p.name || (w < 560 && p !== main)))) continue;
-    const change = p.sized_percent, word = p.kind === 'new' ? 'new' : p.kind === 'gone' ? 'gone' : tells(p) ? `${change > 0 ? '+' : '−'}${fixed(Math.abs(change), 0)}%` : '', text = [pairPeak(p), word].filter(Boolean).join(' '), below = mirror && KIND[p.kind][1] === 'up';
+    const change = p.sized_percent, word = p.kind === 'uncertain' ? '' : p.kind === 'new' ? 'new' : p.kind === 'gone' ? 'gone' : tells(p) ? `${change > 0 ? '+' : '−'}${fixed(Math.abs(change), 0)}%` : '', text = [pairPeak(p), word].filter(Boolean).join(' '), below = mirror && KIND[p.kind][1] === 'up';
     const v = below ? (p.run.height / o.size) : Math.max(p.reference?.height ?? 0, mirror ? 0 : (p.run?.height ?? 0) / o.size), y = below ? Math.min(body - 9, down(v) + 11) : Math.max(top + 10, up(v) - 10);
     for (const k of [0, 14, 28, 42]) if (label(text, px, below ? y - k : y - k > top + 9 ? y - k : y + k, tells(p), tells(p) ? (KIND[p.kind][1] === 'up' ? more : less) : c.soft)) break;
   }

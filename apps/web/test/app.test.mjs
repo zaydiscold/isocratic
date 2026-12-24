@@ -372,3 +372,47 @@ check('a phone shows every page without scrolling the page sideways', '#demo', a
   for (const name of PAGES) { await tab(page, name); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name); }
 }, { width: 390, height: 844 });
 });
+
+// Two detector channels, one with a different response in the sample so the chosen channel changes the amount.
+let folded = 0;
+const twoSignals = (name, uv280) => {
+  const file = join(out, name); let text = 'Time (min),UV 254 nm (mAU),UV 280 nm (mAU)\n';
+  for (let i = 0; i <= 1200; i++) { const t = i / 200, peak = (h) => h * Math.exp(-0.5 * ((t - 3) / 0.05) ** 2); text += `${t.toFixed(3)},${peak(100).toFixed(6)},${peak(uv280).toFixed(6)}\n`; }
+  writeFileSync(file, text); return file;
+};
+const signalProject = (signal) => {
+  const name = `channels ${++folded}`, std = twoSignals(`${name} std.csv`, 100), unknown = twoSignals(`${name} unknown.csv`, 400);
+  const plan = join(out, `${name}.json`), packed = join(out, `${name}.isocratic`);
+  writeFileSync(plan, JSON.stringify({ format: 'isocratic-project', version: 1, name, method: { compounds: [{ name: 'A', retention_min: 3 }], calibration: { curve: 'one_point', unit: 'mg/L' } }, runs: [
+    { file: std, sample: 'std', role: 'standard', amount: 10, signal },
+    { file: unknown, sample: 'unknown', signal },
+  ] }));
+  cli('save', plan, packed);
+  return packed;
+};
+
+check('a project signal written as text opens the channel the engine means, and saving keeps it', '', async (page) => {
+  const project = signalProject('1');
+  await open(page, project); await page.waitForSelector('#chart');
+  await page.locator('.run').nth(1).click();
+  assert.match(await page.locator('.info').innerText(), /Detector\s+UV 280 nm/);
+  assert.match((await amounts(page, 'unknown')).join(' '), /40(\.0+)?/);
+  const saved = await save(page, 'signal text.isocratic'), data = JSON.parse(readFileSync(saved, 'utf8'));
+  assert.deepEqual(data.runs.map((r) => r.signal), [1, 1]);
+  const out = JSON.parse(cli('process', saved, '--json'));
+  assert.ok(Math.abs(out.runs[1].amounts[0].amount - 40) < 0.5, String(out.runs[1].amounts[0].amount));
+});
+
+check('a project naming a channel it does not have is refused with the channels it has', '', async (page) => {
+  const good = signalProject('1'), bad = join(out, 'missing channel.isocratic'), data = JSON.parse(readFileSync(good, 'utf8'));
+  for (const r of data.runs) r.signal = '9';
+  writeFileSync(bad, JSON.stringify(data));
+  await open(page, good); await page.waitForSelector('#chart');
+  const before = await rows(page);
+  await open(page, bad);
+  await page.locator('.toast', { hasText: /has no signal/ }).waitFor();
+  const message = await toast(page);
+  assert.match(message, /has no signal “9”/);
+  assert.match(message, /0 \(UV 254 nm\), 1 \(UV 280 nm\)/);
+  assert.deepEqual(await rows(page), before);
+});

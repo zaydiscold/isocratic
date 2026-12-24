@@ -74,3 +74,38 @@ check('Narrow and dark, every example fits its page', '', async (page) => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name);
   }
 });
+
+const uncertain = () => {
+  const decode = TextDecoder.prototype.decode;
+  TextDecoder.prototype.decode = function (input, options) {
+    const text = decode.call(this, input, options);
+    if (!text.startsWith('{"ok":')) return text;
+    try {
+      const reply = JSON.parse(text), ok = reply.ok;
+      if (ok?.peaks && ok?.trace && ok?.reference && typeof ok.reference === 'object' && ok.reference.id != null) {
+        const p = ok.peaks.find((q) => q.kind === 'new') ?? ok.peaks[0];
+        if (p) {
+          p.kind = 'uncertain'; p.change_percent = null; p.sized_percent = null;
+          p.reference = null; p.run = p.run ?? p.reference;
+          p.why = 'It could be hidden under the main peak';
+        }
+        return JSON.stringify(reply);
+      }
+    } catch {}
+    return text;
+  };
+};
+
+check('a peak that is not sure is never marked or coloured as new or gone', '', async (page) => {
+  await pair(page, 'Peptide, heat stress');
+  const row = page.locator('#two-table tbody tr').filter({ hasText: /Fragment 1-13/ }).first();
+  const text = await row.innerText();
+  assert.match(text, /Not sure/); assert.doesNotMatch(text, /\b(New|Gone)\b/);
+  const kind = row.locator('.tw-kind');
+  assert.match(await kind.getAttribute('class'), /\bunsure\b/); assert.doesNotMatch(await kind.getAttribute('class'), /\b(up|down)\b/);
+  await row.click();
+  assert.match(await page.locator('#said').innerText(), /Not sure/);
+  const got = await download(page, () => press(page, 'Save as CSV'), 'uncertain.csv');
+  const lines = readFileSync(got, 'utf8').replace(/^\ufeff/, '').trim().split(/\r?\n/);
+  assert.ok(lines.some((l) => /^Fragment 1-13,Not sure,/.test(l)), lines.join('\n'));
+}, undefined, uncertain);
