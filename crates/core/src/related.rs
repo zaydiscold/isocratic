@@ -97,6 +97,8 @@ pub struct Sample<'a> {
     /// Mean response of the reference solution, and its signal to noise.
     pub reference: Option<(f64, Option<f64>)>,
     pub height: bool,
+    /// The compound added to every run on purpose. It is no impurity.
+    pub internal: Option<usize>,
     /// What stands behind a place in the run, such as "min".
     pub along: &'a str,
 }
@@ -120,6 +122,9 @@ pub fn table(r: &Related, compounds: &[Compound], s: &Sample) -> Value {
     let ignored: Vec<Option<String>> = s.peaks.iter().enumerate().map(|(k, p)| {
         if k == main {
             return None;
+        }
+        if s.internal.is_some_and(|i| s.found[i] == Some(k)) {
+            return Some("internal standard".into());
         }
         if size(p) <= 0.0 {
             return Some("nothing above the baseline".into());

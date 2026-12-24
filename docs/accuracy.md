@@ -95,6 +95,19 @@ Below a resolution of 0.6 two peaks look like one, and nothing is said. The othe
 
 The wrong ones are what time alone can do: when a compound is missing and a stranger comes out in its window, nothing in the trace gives it away. Look at the spectrum, or spike the sample.
 
+## Broad peaks
+
+Proteins and polymers can take a minute or more to come out, and a program that looks for narrow peaks sees
+only noise there. `scripts/broad.py` makes 100 runs with one broad peak, half a minute to two minutes wide at half height
+and 12 to 60 times the noise, and 200 runs with noise and drift alone. The engine was improved on these same runs.
+
+| | Before | Now |
+|---|---:|---:|
+| Broad peaks missed, of 100 | 41 | **0** |
+| Peaks reported in 200 empty runs | 0 | **0** |
+
+Their areas are off by 1.9% in the middle and by 9.7% at the 95th percentile.
+
 ## Against instrument software
 
 `crates/core/tests/fixtures/agilent_hplc.cdf` is a real Agilent run from the public test data of [cheminfo/netcdfjs](https://github.com/cheminfo/netcdfjs), with the peak table the instrument's software stored in it. No setting was tuned on it. `isocratic compare` shows this:
@@ -175,7 +188,7 @@ We set the others up as well as we could from their documentation, but their aut
 ## Where it is weak
 
 - **Small peaks merged into larger ones.** Below 30 times the noise, one in six is not found. A better separation helps. No setting does.
-- **A peak hidden inside another.** When two peaks are so close that the trace shows one top and no clear shoulder, one peak is reported, with the area of both. Below a resolution of 0.6 there is usually no warning. The same goes for an impurity of 1% on the side of a large peak. No program that sees one wavelength can rule this out.
+- **A peak hidden inside another.** When two peaks are so close that the trace shows one top and no clear shoulder, one peak is reported, with the area of both. Below a resolution of 0.6 there is usually no warning. The same goes for an impurity of 1% on the side of a large peak. No program that sees one wavelength can rule this out. In our trials a peptide with 1.3% of an impurity on its side was called 100% pure, and an antibody lost a charge variant of 10% the same way.
 - **Slow tails.** They look much like a hidden second peak. Most get a warning that may be needless, and one in eighty is split in two.
 - **Steep solvent steps.** One peak in twenty is off by more than 5%, mostly with a warning.
 - **Runs with no quiet stretch.** Where peaks fill the whole run, areas come out up to 7% low. A note says so.
@@ -188,6 +201,7 @@ pip install numpy scipy
 python3 scripts/truth.py 1000 --fresh           # the first table
 python3 scripts/truth.py 1000 --fresh --cut     # always cut at the valley
 python3 scripts/truth.py 1000 --fresh --other   # the other peak shape
+python3 scripts/broad.py                        # broad peaks in noise
 python3 scripts/hard.py --fresh                 # blanks, cut-off peaks, solvent steps, moved runs, hidden peaks
 ```
 

@@ -88,7 +88,7 @@ fn grid(v: &Value) -> Vec<Vec<Value>> {
     out
 }
 
-fn csv(rows: &[Vec<Value>]) -> String {
+pub fn csv(rows: &[Vec<Value>]) -> String {
     let cell = |v: &Value| match v {
         Value::Null => String::new(),
         Value::String(s) => {

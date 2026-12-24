@@ -14,6 +14,7 @@ many runs agree and which do not. It opens as soon as three runs are open.
 - **Compare thirty runs** on the start screen opens made-up injections with four planted faults.
 
 The same from a terminal is `isocratic together <files or folder>`, and for agents the tool `compare_runs`.
+For two runs there is [Compare](two.md).
 
 ## How it is worked out
 

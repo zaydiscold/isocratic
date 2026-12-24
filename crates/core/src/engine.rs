@@ -359,7 +359,7 @@ impl Engine {
             "seal" => Ok(json!({ "contents": contents(params) })),
             "verify" => verify(params),
             // Parts with their own file answer to their own operations.
-            _ => [crate::spectra::call, crate::together::call, crate::steady::call, crate::export::call, crate::plan::call]
+            _ => [crate::spectra::call, crate::together::call, crate::two::call, crate::steady::call, crate::export::call, crate::plan::call]
                 .iter()
                 .find_map(|part| part(self, op, &params, data))
                 .unwrap_or_else(|| Err(format!("unknown operation {op}"))),

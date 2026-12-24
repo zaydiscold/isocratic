@@ -145,6 +145,16 @@ pub(crate) fn sensible(m: &Method, item: &Item, run: &Run, role: &str, saved: bo
     Ok(notes)
 }
 
+/// The note on a dip where the standards give a peak, or the other way round.
+const OTHER_WAY: &str = "points the other way than in the standards";
+/// Warnings of a peak after which its amount cannot simply be used, and the same in short.
+const WRONG_SIZE: [(&str, &str); 4] = [
+    ("Flat top", "is cut off at the limit of the detector, so there is more of it than this"),
+    ("Cut off", "is not complete, because the trace ends on it"),
+    ("Fitted curves did not match", "is merged with a neighbour, and how much belongs to which is not known"),
+    ("These peaks have another shape", "is merged with a neighbour, and how much belongs to which is not certain"),
+];
+
 /// One thing that speaks against a sample: in words, for which compounds (none means for all of
 /// them), and what showed it: the place of a run in the sequence, from 1, and the check.
 #[derive(Clone)]
@@ -344,6 +354,15 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         (!v.is_empty()).then(|| mean(&v)).filter(|v| *v > 0.0)
     });
 
+    // ---- Up or down ----
+    // Where the standards give a peak, a dip is not the compound, however well its time fits.
+    let dips = |r: &Row, c: usize| r.matches.peaks[c].map(|k| r.peaks[k].dip);
+    let down: Vec<Option<bool>> = (0..m.compounds.len()).map(|c| {
+        let seen: Vec<bool> = rows.iter().filter(|r| r.is("standard")).filter_map(|r| dips(r, c)).collect();
+        (!seen.is_empty()).then(|| 2 * seen.iter().filter(|d| **d).count() > seen.len())
+    }).collect();
+    let upside = |r: &Row, c: usize| !r.is("standard") && down[c].zip(dips(r, c)).is_some_and(|(a, b)| a != b);
+
     // ---- Every run ----
     let has_standards = rows.iter().any(|r| r.is("standard"));
     let mut runs = vec![];
@@ -381,10 +400,13 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             let p = &peaks[k];
             let y = response(r, c);
             let f = curve_of(n, c);
-            let on_curve = f.zip(y).and_then(|(f, y)| f.amount(y));
+            let turned = upside(r, c) || internal.is_some_and(|i| upside(r, i));
+            let on_curve = f.zip(y).filter(|_| !turned).and_then(|(f, y)| f.amount(y));
             let value = on_curve.map(|v| if r.is("standard") { v } else { v * item.dilution.unwrap_or(1.0) });
             let one = m.calibration.curve == Curve::OnePoint;
-            let note = if internal == Some(c) {
+            let note = if turned {
+                Some(OTHER_WAY)
+            } else if internal == Some(c) {
                 Some("internal standard")
             } else if internal.is_some() && inside(r).is_none() {
                 Some("internal standard amount missing")
@@ -465,7 +487,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                 // One of them without the peak spoils the solution, not only its own injection.
                 let reference = (!v.is_empty() && v.len() == used.len()).then(|| (mean(&v), used.iter().filter_map(|r| r.peaks[r.matches.peaks[main]?].signal_to_noise).reduce(f64::min)));
                 let blanks: Vec<(&str, &[Peak])> = rows.iter().filter(|r| r.is("blank")).map(|r| (r.name(), &r.peaks[..])).collect();
-                let table = related::table(q, &m.compounds, &related::Sample { peaks, found: &r.matches.peaks, blanks: &blanks, reference, height, along });
+                let table = related::table(q, &m.compounds, &related::Sample { peaks, found: &r.matches.peaks, blanks: &blanks, reference, height, internal, along });
                 if let Some(p) = table["problem"].as_str() {
                     problems.push(json!({ "run": item.id, "problem": format!("Related substances: {p}") }));
                     bad[n].push(Cause::new(format!("Related substances: {p}"), vec![]));
@@ -527,8 +549,15 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         let what = if r.is("unknown") { r.name().trim().to_lowercase() } else { format!("{:?}", (0..m.compounds.len()).filter(|c| internal != Some(*c)).map(|c| given(r, c)).collect::<Vec<_>>()) };
         groups.entry(format!("{} {what}", r.role)).or_default().push(i);
     }
+    let copy = |a: &Row, b: &Row| {
+        let (x, y) = (&a.run.signals[a.signal], &b.run.signals[b.signal]);
+        !a.run.sha256.is_empty() && !b.run.sha256.is_empty() && x.start_min == y.start_min && x.step_min == y.step_min && x.values == y.values
+    };
+    let flat = |r: &Row| { let v = &r.run.signals[r.signal].values; v.iter().all(|y| *y == v[0]) };
+    let twins: Vec<Option<usize>> = rows.iter().enumerate().map(|(n, r)| (!r.is("blank") && !flat(r)).then(|| rows[..n].iter().position(|s| s.role == r.role && copy(r, s))).flatten()).collect();
     let mut repeats = vec![];
     let mut loose: Vec<Cause> = vec![];
+    let mut shaky: Vec<Cause> = vec![];
     for list in groups.values().filter(|g| g.len() > 1) {
         let known = rows[list[0]].known();
         for (c, q) in m.compounds.iter().enumerate().filter(|(c, _)| internal != Some(*c)) {
@@ -549,7 +578,8 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             let middle = |v: &[f64]| (!v.is_empty()).then(|| mean(v));
             let missing = list.len() - v.len();
             let rsd = spread(v).map(|s| s.1);
-            let ok = limits.max_rsd_percent.map(|l| tally.add(missing == 0 && rsd.is_some_and(|r| r <= l)));
+            let copied = list.iter().filter(|i| twins[**i].is_some_and(|t| list.contains(&t))).count();
+            let ok = limits.max_rsd_percent.map(|l| tally.add(missing == 0 && copied == 0 && rsd.is_some_and(|r| r <= l)));
             let mut said = vec![];
             if missing > 0 {
                 said.push(format!("{missing} of {} {} no {}", list.len(), if missing == 1 { "has" } else { "have" }, if amount { "amount" } else { "response" }));
@@ -557,11 +587,17 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             if !amount && !known && list.iter().any(|&i| rows[i].item.dilution.unwrap_or(1.0) != rows[list[0]].item.dilution.unwrap_or(1.0)) {
                 said.push("These were not diluted alike, so their responses differ for that reason too".into());
             }
-            if ok == Some(false) {
+            if copied > 0 {
+                said.push(format!("{copied} of {} {} a copy of another, so this says nothing about how well the instrument repeats", list.len(), if copied == 1 { "is" } else { "are each" }));
+            }
+            if ok == Some(false) && (copied == 0 || missing > 0) {
                 let text = format!("Repeats of {} spread by {}", q.name, rsd.map_or("an unknown amount, because one is missing".into(), |r| format!("{r:.2}%")));
                 if rows[list[0]].is("standard") {
                     loose.push(Cause::new(format!("Standards: {}", text.to_lowercase().replacen(&q.name.to_lowercase(), &q.name, 1)), vec![c]));
                 } else {
+                    if rows[list[0]].is("check") {
+                        shaky.push(Cause::new(format!("Checks: {}", text.to_lowercase().replacen(&q.name.to_lowercase(), &q.name, 1)), vec![c]));
+                    }
                     list.iter().for_each(|&i| look[i].push(Cause::new(text.clone(), vec![c])));
                 }
             }
@@ -588,10 +624,6 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         bad[n].push(Cause::new(format!("It was {text}"), vec![]));
     }
     // A copy of a standard always agrees with it, so as a check it proves nothing.
-    let copy = |a: &Row, b: &Row| {
-        let (x, y) = (&a.run.signals[a.signal], &b.run.signals[b.signal]);
-        !a.run.sha256.is_empty() && !b.run.sha256.is_empty() && x.start_min == y.start_min && x.step_min == y.step_min && x.values == y.values
-    };
     for (n, r) in rows.iter().enumerate().filter(|(_, r)| r.is("check")) {
         let Some(first) = rows.iter().find(|s| s.is("standard") && copy(r, s)) else { continue };
         tally.add(false);
@@ -599,6 +631,17 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         problems.push(json!({ "run": r.item.id, "problem": text }));
         for (k, _) in rows.iter().enumerate().filter(|(_, r)| r.is("unknown")) {
             look[k].push(Cause { text: format!("Check {} {text}", r.name()), of: vec![], shown: Some((n + 1, "Same data".into())) });
+        }
+    }
+    // Nor are two copies of one injection two measurements. They repeat perfectly, and mean nothing.
+    for (n, r) in rows.iter().enumerate() {
+        let Some(first) = twins[n] else { continue };
+        tally.add(false);
+        let text = format!("holds exactly the same data as {}, so it is not a second measurement", if rows[first].name() == r.name() { format!("run {}", first + 1) } else { format!("{}, run {}", rows[first].name(), first + 1) });
+        problems.push(json!({ "run": r.item.id, "problem": text }));
+        for (k, other) in [(n, first), (first, n)] {
+            // The first of many copies says it once.
+            if r.is("unknown") && (k == n || !look[k].iter().any(|c| c.shown.as_ref().is_some_and(|s| s.1 == "Same data"))) { look[k].push(Cause { text: format!("It holds exactly the same data as run {}, so the two are one measurement", other + 1), of: vec![], shown: Some((other + 1, "Same data".into())) }) }
         }
     }
     // Responses at two wavelengths cannot share a calibration curve.
@@ -652,6 +695,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                 }
             }
             bad[n].extend(loose.iter().cloned());
+            look[n].extend(shaky.iter().cloned());
             if mode != Bracketing::None && has_standards && (a.is_none() || b.is_none()) {
                 bad[n].push(Cause::new(format!("There is no standard {} it, so nothing shows that the instrument held", if a.is_none() { "before" } else { "after" }), vec![]));
             }
@@ -674,6 +718,14 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                 let note = runs[n]["amounts"][c]["note"].as_str().unwrap_or("");
                 if matches!(note, "above highest standard" | "does not fit the curve" | "outside 80 to 120% of the standard") {
                     look[n].push(Cause::new(format!("{} is {}", q.name, note.replace("above highest", "above the highest").replace("does not fit", "off")), vec![c]));
+                }
+                if note == OTHER_WAY {
+                    bad[n].push(Cause::new(format!("{} points the other way than in the standards, one up and one down, so this is not the same thing and has no amount", q.name), vec![c]));
+                }
+                // The amount rests on a size that is known to be off.
+                let off: Vec<&str> = runs[n]["amounts"][c]["flags"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|f| WRONG_SIZE.iter().find(|(start, _)| f.starts_with(start))).map(|w| w.1).collect();
+                if let Some(why) = off.first().filter(|_| internal != Some(c) || measured.contains(&c)) {
+                    look[n].push(Cause::new(format!("{} {why}", q.name), vec![c]));
                 }
                 if note == "internal standard not found" {
                     bad[n].push(Cause::new(format!("The internal standard was not found, so there is no amount of {}", q.name), vec![c]));
@@ -720,8 +772,22 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
     }
     if let Some(u) = &m.uniformity {
         let c = m.compounds.iter().position(|c| c.name == u.compound).unwrap_or(0);
-        let units: Vec<(u32, f64)> = rows.iter().enumerate().filter(|(_, r)| r.item.prep.as_ref().is_some_and(|p| p.weight.is_none())).filter_map(|(n, r)| Some((r.item.id, claims[n][c]?))).collect();
+        let all: Vec<(usize, Option<f64>)> = rows.iter().enumerate().filter(|(_, r)| r.is("unknown") && r.item.prep.as_ref().is_some_and(|p| p.weight.is_none() && (p.label_claim.is_some() || p.label_claims.contains_key(&u.compound)))).map(|(n, _)| (n, claims[n][c])).collect();
+        let units: Vec<(u32, f64)> = all.iter().filter_map(|(n, v)| Some((rows[*n].item.id, (*v)?))).collect();
         let mut v = acceptance(&units.iter().map(|u| u.1).collect::<Vec<_>>(), u.target_percent);
+        // A unit without a result is a unit with a question. To leave it out would pass a batch on the
+        // units that went well, and to count a copy would pass it on one.
+        let named = |which: Vec<usize>| { let some: Vec<&str> = which.iter().take(3).map(|n| rows[*n].name()).collect(); if which.len() > 3 { format!("{} and {} more", some.join(", "), which.len() - 3) } else { joined(&some) } };
+        let missing: Vec<usize> = all.iter().filter(|a| a.1.is_none()).map(|a| a.0).collect();
+        let copies: Vec<usize> = all.iter().filter(|a| twins[a.0].is_some_and(|t| all.iter().any(|b| b.0 == t))).map(|a| a.0).collect();
+        let stop = if !missing.is_empty() {
+            Some((format!("{} of {} units {} no amount of {} ({}). Without {} the test cannot be judged", missing.len(), all.len(), if missing.len() == 1 { "has" } else { "have" }, u.compound, named(missing.clone()), if missing.len() == 1 { "it" } else { "them" }), &missing))
+        } else if !copies.is_empty() {
+            Some((format!("{} of {} units hold the data of another one ({}), and one injection is one unit. The test cannot be judged", copies.len(), all.len(), named(copies.clone())), &copies))
+        } else { None };
+        if let Some((text, which)) = stop {
+            v = json!({ "units": all.len(), "problem": text, "pass": tally.add(false), "without": which.iter().map(|n| rows[*n].item.id).collect::<Vec<_>>() });
+        }
         v["compound"] = json!(u.compound);
         v["runs"] = json!(units.iter().map(|u| json!({ "run": u.0, "percent_of_label": u.1 })).collect::<Vec<_>>());
         if v["problem"].is_null() {

@@ -13,8 +13,8 @@ const T = { at: null, lined: true, part: 'Picture', odd: false, group: '', x: nu
 const counted = () => T.out?.measured_in ?? 'min';
 const FEW = 5, LENS = 208, COLUMNS = 40;
 // More than usual, and less. Told apart by colour-blind readers, on white and on the dark card.
-const MORE = { light: '#AB5809', dark: '#FE9C54' }, LESS = { light: '#0859AC', dark: '#6FADFD' };
-const themed = (pair) => pair[document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'];
+export const MORE = { light: '#AB5809', dark: '#FE9C54' }, LESS = { light: '#0859AC', dark: '#6FADFD' };
+export const themed = (pair) => pair[document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'];
 
 // Comparing -------------------------------------------------------------
 

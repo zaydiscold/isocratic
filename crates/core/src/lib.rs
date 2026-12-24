@@ -16,5 +16,6 @@ pub mod steady;
 mod sums;
 mod xlsx;
 pub mod together;
+pub mod two;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

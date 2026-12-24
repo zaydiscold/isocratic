@@ -44,6 +44,9 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
     <td width="50%"><img src="docs/images/stacked-dark.png" alt="Fourteen runs stacked, in dark mode" /><br/><sub><strong>A whole sequence at a glance.</strong> One row per run, brighter where more was detected.</sub></td>
   </tr>
   <tr>
+    <td colspan="2"><img src="docs/images/compare.png" alt="A fresh peptide above the line and a stressed one below it, with the new and larger impurities in orange" /><br/><sub><strong>One run against another, peak by peak.</strong> What is new, what is gone, what grew, and the purity in both. <a href="docs/two.md">How</a>.</sub></td>
+  </tr>
+  <tr>
     <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Measure at any wavelength, and see whether a peak is one substance from front to tail.</sub></td>
     <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Lined up, with a word on which differ and where.</sub></td>
   </tr>
@@ -90,6 +93,7 @@ cargo install --git https://github.com/zaydiscold/isocratic isocratic
 isocratic demo                              # peaks, calibration, amounts, checks
 isocratic explain demo --run "Filter coffee" --compound Caffeine   # how one number came about
 isocratic look demo --run 9 coffee.png      # a picture with every baseline
+isocratic diff --demo "Peptide, heat stress" # two runs, peak by peak: new, gone, more, less
 isocratic together --demo                   # which run differs from the rest, and where
 isocratic plan demo                         # what another gradient would do, from three runs
 isocratic save demo new.isocratic           # a sealed file for the app
@@ -156,7 +160,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `docs/plan.md` | Planning the next gradient from two or three runs, and how often that is right |
 | `docs/assistant.md` | Ask: what the model can do, what is sent and to whom |
 | `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
-| `scripts/truth.py`, `scripts/hard.py`, `scripts/plan.py` | The accuracy tests |
+| `scripts/truth.py`, `scripts/hard.py`, `scripts/broad.py`, `scripts/plan.py` | The accuracy tests |
 | `apps/web/test/monkey.mjs` | Clicks at random and looks for errors |
 
 ```sh

@@ -41,7 +41,7 @@ pub fn call(engine: &mut Engine, op: &str, params: &Value, _data: &[u8]) -> Opti
 
 // Small sums ------------------------------------------------------------
 
-fn middle(v: &mut [f64]) -> f64 {
+pub(crate) fn middle(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
@@ -80,7 +80,7 @@ pub fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
 
 /// Everything wider than `half` points on either side: the lowest of each point and the middle
 /// between its neighbours, from far to near (SNIP, Ryan 1988).
-fn ground(y: &[f64], half: usize) -> Vec<f64> {
+pub(crate) fn ground(y: &[f64], half: usize) -> Vec<f64> {
     let (mut b, n) = (y.to_vec(), y.len());
     let mut next = b.clone();
     for p in (1..=half.min(n.saturating_sub(1) / 2)).rev() {
@@ -143,17 +143,17 @@ fn fourier(v: &mut [(f32, f32)], turn: &[(f32, f32)]) {
 
 /// From a run's own time to the common one: `at + by * time`.
 #[derive(Clone, Copy, Debug)]
-struct Move {
-    at: f64,
-    by: f64,
+pub(crate) struct Move {
+    pub(crate) at: f64,
+    pub(crate) by: f64,
 }
 
 impl Move {
-    const NONE: Move = Move { at: 0.0, by: 1.0 };
-    fn go(self, t: f64) -> f64 {
+    pub(crate) const NONE: Move = Move { at: 0.0, by: 1.0 };
+    pub(crate) fn go(self, t: f64) -> f64 {
         self.at + self.by * t
     }
-    fn back(self, t: f64) -> f64 {
+    pub(crate) fn back(self, t: f64) -> f64 {
         (t - self.at) / self.by
     }
     /// First `self`, then `next`.
@@ -164,7 +164,7 @@ impl Move {
 
 /// The mean of a trace around every point of an even grid, so nothing narrow falls between two.
 /// Points where the run has nothing are not numbers.
-fn sample(s: &Signal, m: Move, low: f64, step: f64, n: usize) -> Vec<f64> {
+pub(crate) fn sample(s: &Signal, m: Move, low: f64, step: f64, n: usize) -> Vec<f64> {
     let count = s.values.len();
     let mut sum = Vec::with_capacity(count);
     let mut total = 0.0;
@@ -605,7 +605,7 @@ fn usual(seen: &[&Seen], noise: f64, half: usize, wide: usize) -> Usual {
 }
 
 /// The same with every missing point as high as the one before it.
-fn filled(v: &[f64]) -> Vec<f64> {
+pub(crate) fn filled(v: &[f64]) -> Vec<f64> {
     let mut last = v.iter().copied().find(|x| x.is_finite()).unwrap_or(0.0);
     v.iter().map(|x| { if x.is_finite() { last = *x; } last }).collect()
 }

@@ -16,6 +16,7 @@ mod spectra;
 mod table;
 mod tools;
 mod together;
+mod two;
 mod words;
 
 use cli::{command, Command, Takes, COMMANDS};
@@ -200,6 +201,8 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "folder" => shown(folder::read(&mut s, &json!({ "folder": f, "most": 5000 }))?, &words::folder),
         "together" if words.is_empty() && o["demo"] != true => usage("together needs files or a folder: isocratic together data/"),
         "together" => { let t = together::command(words, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else if o["table"] == true { words::safe(&t) } else { words::folded(&words::safe(&t)) }, 0) }
+        "diff" if words.len() == 1 && o["injections"].is_null() => usage("diff takes two runs, the reference first: isocratic diff before.cdf after.cdf"),
+        "diff" => { let t = two::command(words, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else { words::safe(&t) }, 0) }
         "explain" => { let t = explain::command(f, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else { words::folded(&words::safe(&t)) }, 0) }
         "process" | "demo" => {
             let f = if name == "demo" { "demo" } else { f };

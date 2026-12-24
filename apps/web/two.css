@@ -1,0 +1,9 @@
+.tw-picture { position: relative; margin: 2px 0 18px; } .tw-picture canvas { display: block; width: 100%; height: clamp(320px, calc(100vh - 470px), 560px); touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+.tw-pick { display: flex; align-items: center; gap: 6px; } .tw-pick select { max-width: 220px; } .tw-pick span { color: var(--soft); font-size: 12px; }
+.tw-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; } .tw-tools h2 { font-size: 15px; font-weight: 600; margin-right: auto; }
+.tw-scroll { overflow-x: auto; } .tw-scroll td, .tw-scroll th { white-space: nowrap; } .tw-scroll td.tw-why { white-space: normal; min-width: 220px; color: var(--soft); text-align: left; }
+.tw-kind { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; } .tw-kind::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--grid); }
+.tw-kind.up::before { background: #AB5809; } .tw-kind.down::before { background: #0859AC; } [data-theme="dark"] .tw-kind.up::before { background: #FE9C54; } [data-theme="dark"] .tw-kind.down::before { background: #6FADFD; }
+.tw-kind.unsure::before { background: none; box-shadow: inset 0 0 0 2px var(--soft); } .tw-kind.even { font-weight: 400; color: var(--soft); }
+.tw-scroll tr[aria-selected="true"] td { background: var(--focus-wash); } .tw-scroll tbody tr { cursor: pointer; }
+@media (max-width: 720px) { .tw-pick { flex-wrap: wrap; } .tw-pick select { max-width: 40vw; } .tw-picture canvas { height: 340px; } }

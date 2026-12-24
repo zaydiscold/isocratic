@@ -31,7 +31,7 @@ fn time<'a>(v: &'a Value, k: &str) -> &'a Value {
 }
 
 /// Long text in lines that fit. The first starts after `first`, the others under it.
-fn wrap(first: &str, words: &str, out: &mut String) {
+pub fn wrap(first: &str, words: &str, out: &mut String) {
     let gap = cells(first);
     let (mut line, mut used) = (first.to_string(), gap);
     for w in words.split_whitespace() {
@@ -48,7 +48,7 @@ fn wrap(first: &str, words: &str, out: &mut String) {
 }
 
 /// Cuts a name that is too long in the middle, where names differ least.
-fn fit(s: &str, most: usize) -> String {
+pub fn fit(s: &str, most: usize) -> String {
     if cells(s) <= most { return s.into() }
     let part = |from: &mut dyn Iterator<Item = char>, room: usize| -> Vec<char> { let mut used = 0; from.take_while(|c| { used += cells(c.encode_utf8(&mut [0; 4])); used <= room }).collect() };
     let end = most / 3;
@@ -58,7 +58,7 @@ fn fit(s: &str, most: usize) -> String {
 
 /// A table. The first `keys` columns name the row. When the others do not fit beside each other they
 /// go on below, with the names again. A column with nothing in it is left out.
-fn table(heads: &[&str], keys: usize, rows: &[Vec<String>], out: &mut String) {
+pub fn table(heads: &[&str], keys: usize, rows: &[Vec<String>], out: &mut String) {
     let used: Vec<usize> = (0..heads.len()).filter(|&i| i < 1 || rows.iter().any(|r| !r[i].is_empty())).collect();
     let number = |i: usize| rows.iter().all(|r| r[i].is_empty() || r[i] == "none" || r[i].trim_end_matches('*').parse::<f64>().is_ok());
     let size: Vec<usize> = (0..heads.len()).map(|i| rows.iter().map(|r| cells(&r[i])).max().unwrap_or(0).max(cells(heads[i]))).collect();
@@ -183,7 +183,10 @@ pub fn sequence(v: &Value, unit: &str, name: &str) -> String {
             }
             row
         }).collect();
-        let short_names: Vec<String> = names.iter().map(|n| fit(n, 16)).collect();
+        // Two long names can differ only in the part that was cut out, so then they get more room.
+        let widest = names.iter().map(|n| cells(n)).max().unwrap_or(16);
+        let room = (16..=widest.max(16)).find(|w| { let short: std::collections::BTreeSet<String> = names.iter().map(|n| fit(n, *w)).collect(); short.len() == names.iter().collect::<std::collections::BTreeSet<_>>().len() }).unwrap_or(widest);
+        let short_names: Vec<String> = names.iter().map(|n| fit(n, room)).collect();
         let mut heads = vec!["run", "sample"];
         heads.extend(short_names.iter().map(String::as_str));
         table(&heads, 2, &rows, &mut out);
@@ -224,7 +227,11 @@ pub fn sequence(v: &Value, unit: &str, name: &str) -> String {
     }
     if v["uniformity"].is_object() {
         let u = &v["uniformity"];
-        wrap("\n", &format!("Content uniformity of {}: acceptance value {}, {}.", text(&u["compound"]), digits(&u["acceptance_value"], 4), match u["pass"].as_bool() { Some(true) => "passed", Some(false) => "failed", None => "not judged" }), &mut out);
+        if let Some(p) = u["problem"].as_str() {
+            wrap("\n", &format!("Content uniformity of {}: {}. {p}.", text(&u["compound"]), if u["pass"] == false { "failed" } else { "not judged" }), &mut out);
+        } else {
+            wrap("\n", &format!("Content uniformity of {}: acceptance value {}, {}.", text(&u["compound"]), digits(&u["acceptance_value"], 4), match u["pass"].as_bool() { Some(true) => "passed", Some(false) => "failed", None => "not judged" }), &mut out);
+        }
     }
     for e in list(v, "edits") {
         wrap("\n", &format!("Hand edit {} of run {}: {}.", e["edit"], e["run"], text(&e["did"])), &mut out);

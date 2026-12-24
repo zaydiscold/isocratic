@@ -123,7 +123,7 @@ export const UNIFORM = { pass: ['Passes', 'yes'], fail: ['Fails', 'no'], 'test 2
 export function uniformityPart() {
   const u = S.out.uniformity, list = u.runs;
   return [el('p', { className: 'lead' }, `Content uniformity of ${u.compound}, after USP ⟨905⟩ and Ph. Eur. 2.9.40. The acceptance value is how far the mean lies from the reference value, plus k times the standard deviation. It may be 15 at most.`),
-    u.problem ? el('p', { className: 'note wide' }, `${u.problem}. A unit is a sample with a label claim and a volume, and without a weight of its own.`)
+    u.problem ? el('p', { className: 'note wide' }, `${u.problem}.${u.without ? '' : ' A unit is a sample with a label claim and a volume, and without a weight of its own.'}`)
       : el('div', { className: 'tiles' }, tile('Acceptance value', fixed(u.acceptance_value, 2), el('span', { className: UNIFORM[u.verdict][1] }, UNIFORM[u.verdict][0])), tile('Mean', `${fixed(u.mean, 2)}%`, `of label, ${u.units} units`), tile('Standard deviation', fixed(u.deviation, 3), `k is ${fixed(u.k, 1)}`), tile('Reference value', `${fixed(u.reference, 2)}%`, u.outside ? `${u.outside} outside 75 to 125% of it` : 'every unit within 75 to 125% of it')),
     list.length > 0 && el('table', { className: 'fit' }, heads([['Unit', 'l'], '% of label', ['How', 'l']]), el('tbody', {}, list.map((x) => { const r = runBy(x.run); return el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', {}, fixed(x.percent_of_label, 2)), el('td', { className: 'l soft why' }, result(r).amounts.find((a) => a.compound === u.compound)?.prepared?.sum ?? '')); })))];
 }

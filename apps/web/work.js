@@ -270,6 +270,19 @@ export async function openThirty() {
   S.dirty = false; render();
 }
 
+/** Two made-up runs with planted differences, for the page that sets one against the other. */
+export async function openTwo(name) {
+  if (!(await settled())) return;
+  clear();
+  const d = call('two_demo', { name });
+  S.runs = d.runs.map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
+  S.method = merge(blank(), { compounds: d.compounds });
+  S.name = `${d.name} (made up)`; S.at = S.runs[1].id; S.tab = 'Compare';
+  log('Open demo', 'Synthetic data, two runs with planted differences');
+  compute(); home();
+  S.dirty = false; render();
+}
+
 /** Three made-up scouting runs of one mixture, ready to plan the next gradient from. */
 export async function openScouting() {
   if (!(await settled())) return;

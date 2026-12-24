@@ -2,6 +2,9 @@
 
 ## 0.2.0, December 2026
 
+- **Compare,** a new page that sets one run against another, peak by peak: what is new, what is gone, what is larger or smaller, and the purity in both. It lines the runs up first and takes out a larger injection. A peak that could be hidden is called "not sure", not "gone". Made-up peptide, antibody, oligonucleotide, methamphetamine and nicotine runs to try it on. `isocratic diff` in a terminal, `compare_two_runs` for agents. [Details](docs/two.md)
+- **Broad peaks,** such as proteins that take a minute to come out, are found. Of 100 made-up runs with one broad peak in noise, 41 used to come back empty without a word. Now none do.
+- **Checks that no longer pass by mistake.** A tablet without a result fails content uniformity, where it used to be left out. One injection loaded under two names is named, and no longer counts as a repeat or a second tablet. A dip is no longer given an amount where the standards give a peak. The internal standard is no longer counted as an impurity. Checks that scatter, a clipped peak and merged peaks that could not be told apart now mark the sample.
 - **One verdict for every amount.** Review, Results, Checks and the report give the same answer and the same cause. A limit that many runs miss is one sentence with one picture, and a button to change the limit.
 - **Easier to read:** units in every heading, words in place of BB and VV, the reason where a field is empty, and a warning sign only where a number in use is in doubt. The rest is said beside the peak.
 - **Ask,** a panel where a language model of your choice answers questions about the open runs from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, is never sent your files, and cannot change a result. It has been tried with one small model on a Mac, which made mistakes, and with stand-ins for the companies. [What it sees and sends](docs/assistant.md)
@@ -20,6 +23,7 @@
 - **Fixed:** an Excel workbook with a one-point calibration counted a standard of 0. A failed check was easy to miss on a phone, and now stands above the list of runs.
 - **Changed for scripts:**
   - The tables of amounts and peaks (`table`, `export_table`) have their units in the headings, `Area (mAU x s)` where it said `Area`, and two new columns, `Verdict` and `Why`. Read columns by name, not by place. `export` to `.csv` is as it was.
+  - `related.peaks[].peak` counts from 1 as well.
   - `amounts[].peak` counts from 1, like every other peak number. It counted from 0.
 
 **Numbers can differ from 0.1.0** for small peaks on a tail, on a solvent step or on a baseline that moves. On our 1,021 peaks on steep steps, 965 now come out within 5%, where it was 920. A few real files came out further from the instrument's own areas than before: [which ones](docs/accuracy.md). A saved project keeps its hand edits but is measured again when it opens, so compare before you mix results of the two versions.

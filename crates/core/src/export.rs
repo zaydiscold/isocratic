@@ -623,6 +623,7 @@ fn sheets(engine: &Engine, m: &Method, out: &Value, results: &[Value], asked: &[
             let last = rows.len();
             rows.push(vec!["Total, of what is reported".into(), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty, t["total"].as_f64().map_or(Cell::Empty, |v| Cell::Formula(format!("SUMIF(H{first}:H{last},\"yes\",F{first}:F{last})"), Some(v), Style::Three)), full(&t["total_rounded"]), Cell::Empty, full(&t["total_limit"])]);
             rows.push(vec![format!("Reported above {}%, compared {}", exact(q.threshold_percent), if q.round_first { "after rounding" } else { "before rounding" }).into()]);
+            rows.push(vec!["Rounded, reported and ignored were decided when this was saved. They do not follow a number changed here".into()]);
             rows.extend(list(&t["notes"]).iter().map(|t| vec![words(t)]));
             rows.push(vec![]);
         }

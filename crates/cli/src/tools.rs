@@ -1,7 +1,7 @@
 //! Every tool an agent can call: its name, what it is for, what it takes and what runs it. One more
 //! entry in `TOOLS` adds a tool. `run` gets arguments that already fit the schema. A field called
 //! `picture` in its answer holds a PNG as base64 and is sent as an image.
-use crate::{brief, changes, explain, export, folder, live, look, plan, schema::*, spectra, together, session::{may_write, outward, write_new, Session}, table};
+use crate::{brief, changes, explain, export, folder, live, look, plan, schema::*, spectra, together, two, session::{may_write, outward, write_new, Session}, table};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "save_project", about: "Write a sequence to a new .isocratic file with every source file inside and a sealed audit trail, for a person to open, check and correct in the app. The trail says that an agent made it.", takes: || with(json!({ "save_as": to_file("ending in .isocratic"), "for_person": { "type": "string", "maxLength": 100, "description": "Who asked for it. Written beside your name, never in place of it" }, "changes": same_changes() }), &[]), needs: &["save_as"], acts: true, run: save_project },
     Tool { name: "explain_result", about: explain::ABOUT, takes: || with(explain::takes(), &[]), needs: &[], acts: false, run: explain::tool },
     Tool { name: "compare_runs", about: "Many runs of one method side by side: lined up, peaks matched without names, and which runs differ from the rest, and where. A run that agrees shows no difference, which does not prove it is the same sample. Nothing is judged by fewer than five reference runs.", takes: together::takes, needs: &["files"], acts: false, run: together::compare_runs },
+    Tool { name: "compare_two_runs", about: two::ABOUT, takes: two::takes, needs: &["reference", "run"], acts: false, run: two::tool },
     Tool { name: "plan_gradient", about: plan::ABOUT, takes: plan::takes, needs: &["dead_min", "dwell_min", "runs"], acts: false, run: plan::tool },
     Tool { name: "compare_with_instrument", about: "Our peaks beside the peak table the instrument software saved with the run. on_their_baseline_percent near zero means the arithmetic agrees, and any other difference is where the baseline goes.", takes: compare_takes, needs: &["file"], acts: false, run: |s, a| { let v = s.compare(word(a, "file"), a)?; Ok(brief::instrument(&v)) } },
     Tool { name: "verify_project", about: "Was a saved project or a file in it changed outside Isocratic? Checks the audit trail, method, amounts, edits and every file's fingerprint.", takes: || json!({ "project_file": text("Path to a saved .isocratic file") }), needs: &["project_file"], acts: false, run: |s, a| s.verify_file(word(a, "project_file")) },

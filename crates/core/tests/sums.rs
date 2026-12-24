@@ -476,6 +476,80 @@ fn ten_tablets_through_the_whole_program() {
     assert_eq!(out["uniformity"]["pass"], true);
 }
 
+#[test]
+fn a_tablet_without_a_result_is_not_left_out_of_the_test() {
+    let method = json!({ "compounds": drug(), "calibration": { "curve": "one_point" }, "uniformity": { "compound": "Drug" } });
+    let good = [(4.0, 1500.0)];
+    let mut runs: Vec<(&str, &[(f64, f64)], Value)> = vec![("std", &good, json!({ "role": "standard", "amount": 0.5 }))];
+    let unit = json!({ "prep": { "volumes": [100], "label_claim": 50 } });
+    runs.extend((0..10).map(|_| ("tablet", &good[..], unit.clone())));
+    assert_eq!(go(method.clone(), &runs)["uniformity"]["pass"], true);
+    // Twenty more in which nothing was found. Ten good ones must not speak for thirty.
+    runs.extend((0..20).map(|_| ("empty", &[(8.0, 900.0)][..], unit.clone())));
+    let out = go(method, &runs);
+    assert_eq!(out["uniformity"]["pass"], false);
+    assert_eq!(out["uniformity"]["without"].as_array().unwrap().len(), 20);
+    assert!(says(&out["uniformity"]["problem"], "20 of 30 units") && failed(&out) > 0, "{}", out["uniformity"]);
+}
+
+#[test]
+fn one_injection_under_two_names_is_one_measurement() {
+    let mut e = Engine::default();
+    let mut add = |name: &str, area: f64, say: Value| { let mut r = say; r["id"] = e.call("open", json!({ "name": format!("{name}.csv") }), text(&[(4.0, area)], |_| 0.0).as_bytes()).unwrap()["id"].clone(); r };
+    let unit = json!({ "sample": "Tablet", "prep": { "volumes": [100], "label_claim": 50 } });
+    let mut runs = vec![add("std", 1501.0, json!({ "role": "standard", "amount": 0.5 }))];
+    runs.extend((0..10).map(|k| add(&format!("tablet{k}"), 1500.0, unit.clone())));
+    let out = e.call("process", json!({ "method": { "compounds": drug(), "calibration": { "curve": "one_point" }, "uniformity": { "compound": "Drug" }, "limits": { "max_rsd_percent": 2 } }, "runs": runs }), &[]).unwrap();
+    assert!(says(&out["uniformity"]["problem"], "9 of 10 units") && out["uniformity"]["pass"] == false, "{}", out["uniformity"]);
+    assert!(out["repeats"][0]["pass"] == false && says(&out["repeats"][0]["notes"], "copy"), "{}", out["repeats"]);
+    assert_eq!(out["runs"][1]["verdict"]["state"], "look");
+    assert_eq!(out["runs"][1]["verdict"]["reasons"].as_array().unwrap().len(), 1, "said once, not nine times");
+}
+
+#[test]
+fn a_dip_is_not_the_compound_when_the_standards_give_a_peak() {
+    let mut runs = levels();
+    runs.push(("dip", &[(4.0, -600.0), (7.0, 500.0)], json!({})));
+    runs.push(("peak", &[(4.0, 600.0)], json!({})));
+    let out = go(json!({ "compounds": drug(), "integration": { "dips": true } }), &runs);
+    let (dip, peak) = (&out["runs"][4], &out["runs"][5]);
+    assert!(dip["amounts"][0]["amount"].is_null() && says(&dip["amounts"][0]["note"], "other way"), "{}", dip["amounts"]);
+    assert_eq!(dip["verdict"]["state"], "not usable");
+    near(&peak["amounts"][0]["amount"], 20.0, 0.01);
+    // Where the standards are dips too, a dip is what one looks for.
+    let down: Vec<[(f64, f64); 1]> = [5.0, 10.0, 20.0, 40.0].iter().map(|a| [(4.0, -30.0 * a)]).collect();
+    let mut runs: Vec<(&str, &[(f64, f64)], Value)> = down.iter().zip([5.0, 10.0, 20.0, 40.0]).map(|(p, a)| ("std", &p[..], json!({ "role": "standard", "amount": a }))).collect();
+    runs.push(("dip", &[(4.0, -600.0)], json!({})));
+    let out = go(json!({ "compounds": drug(), "integration": { "dips": true } }), &runs);
+    near(&out["runs"][4]["amounts"][0]["amount"], 20.0, 0.01);
+}
+
+#[test]
+fn the_internal_standard_is_no_impurity() {
+    let mut method = with_internal();
+    method["related"] = json!({ "main": "Drug", "against": "main", "limit_percent": 0.5, "limit_total_percent": 1 });
+    let out = go(method, &[("std", &[(4.0, 3000.0), (7.0, 300.0)], json!({ "role": "standard", "amount": 100 })), ("pure", &[(4.0, 3000.0), (7.0, 300.0)], json!({})), ("dirty", &[(4.0, 3000.0), (5.5, 60.0), (7.0, 300.0)], json!({}))]);
+    assert!(out["runs"][1]["related"]["pass"] == true && out["runs"][1]["related"]["peaks"][1]["ignored"] == "internal standard", "{}", out["runs"][1]["related"]);
+    near(&out["runs"][1]["related"]["total"], 0.0, 1e-9);
+    assert_eq!(out["runs"][2]["related"]["pass"], false);
+    near(&out["runs"][2]["related"]["total"], 2.0, 0.01);
+}
+
+#[test]
+fn checks_that_scatter_and_peaks_that_are_cut_off_mark_the_sample() {
+    let mut runs = levels();
+    runs.extend([("check", &[(4.0, 555.0)][..], json!({ "role": "check", "amount": 20 })), ("check", &[(4.0, 645.0)][..], json!({ "role": "check", "amount": 20 })), ("sample", &[(4.0, 600.0)][..], json!({}))]);
+    let out = go(json!({ "compounds": drug(), "limits": { "max_rsd_percent": 2 } }), &runs);
+    assert!(out["runs"][6]["verdict"]["state"] == "look" && says(&out["runs"][6]["verdict"]["reasons"], "Checks: repeats of Drug spread"), "{}", out["runs"][6]["verdict"]);
+    // The detector stops at a height, and the amount is too low by nobody knows how much.
+    let (mut e, mut p) = batch(json!({ "compounds": drug() }), &levels());
+    let flat = text(&[(4.0, 900.0)], |_| 0.0).lines().map(|l| l.split_once(',').and_then(|(t, y)| Some(format!("{t},{}", y.parse::<f64>().ok()?.min(90.0)))).unwrap_or(l.into())).collect::<Vec<_>>().join("\n");
+    let id = e.call("open", json!({ "name": "flat.csv" }), flat.as_bytes()).unwrap()["id"].clone();
+    p["runs"].as_array_mut().unwrap().push(json!({ "id": id }));
+    let out = e.call("process", p, &[]).unwrap();
+    assert!(says(&out["runs"][4]["verdict"]["reasons"], "cut off at the limit of the detector"), "{}", out["runs"][4]["verdict"]);
+}
+
 // ---- Peaks: noise, hand edits, what lies below zero ----
 
 #[test]

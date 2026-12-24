@@ -83,6 +83,7 @@ fn area_unit(signal: &Value) -> String {
 pub fn outward(v: &mut Value) {
     let peaks = |r: &Value| r["peaks"].is_array();
     for r in v.get_mut("runs").and_then(Value::as_array_mut).into_iter().flatten().filter(|r| peaks(r)) {
+        r.get_mut("related").and_then(|t| t.get_mut("peaks")).and_then(Value::as_array_mut).into_iter().flatten().for_each(|p| if let Some(k) = p["peak"].as_u64() { p["peak"] = json!(k + 1) });
         r["peaks"].as_array_mut().into_iter().flatten().enumerate().for_each(|(k, p)| p["peak"] = json!(k + 1));
         for a in r.get_mut("amounts").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(k) = a["peak"].as_u64() { a["peak"] = json!(k + 1) }

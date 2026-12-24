@@ -40,6 +40,7 @@ args = ["mcp"]
 | `save_project` | One sealed file for a person to open, check and correct in the app |
 | `explain_result` | One result taken apart: every step from the trace to the amount, how steady it is, what other choices would give, and whether a standard seems wrongly labelled |
 | `compare_with_instrument` | Our peaks beside the instrument software's |
+| `compare_two_runs` | One run against a reference, peak by peak: new, gone, larger, smaller. See [two.md](two.md) |
 | `compare_runs` | Many runs side by side: which agree, and what stands out in the others |
 | `verify_project` | Was the project or a source file changed outside Isocratic? |
 | `run_demo` | The built-in sequence, to learn the shape of an answer |
@@ -98,7 +99,7 @@ Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sam
 - `run`: every peak of one run. Give `run` too.
 - `full`: everything the engine returns. Add `save_as` to put it in a file.
 
-A sequence of 14 runs and 3 compounds takes about 850 tokens as a summary, and one result taken apart about 900. The list of all 22 tools is 35,000 characters long, roughly 9,000 tokens. An answer above 100,000 characters is refused with a word on how to ask for less.
+A sequence of 14 runs and 3 compounds takes about 850 tokens as a summary, and one result taken apart about 900. The list of all 23 tools is 37,000 characters long, roughly 9,000 tokens. An answer above 100,000 characters is refused with a word on how to ask for less.
 
 ## Long calls
 

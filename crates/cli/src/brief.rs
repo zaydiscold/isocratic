@@ -100,7 +100,7 @@ pub fn failed_checks(v: &Value) -> Vec<Value> {
         out.push(json!({ "compound": d["compound"], "check": "Drift of the standards, %", "value": sig(&d["percent"]), "limit": format!("at most {}", sig(&d["limit"])) }));
     }
     if v["uniformity"]["pass"] == false {
-        out.push(json!({ "compound": v["uniformity"]["compound"], "check": "Content uniformity", "value": sig(&v["uniformity"]["acceptance_value"]), "limit": "at most 15" }));
+        out.push(json!({ "compound": v["uniformity"]["compound"], "check": "Content uniformity", "value": if v["uniformity"]["problem"].is_string() { v["uniformity"]["problem"].clone() } else { sig(&v["uniformity"]["acceptance_value"]) }, "limit": if v["uniformity"]["problem"].is_string() { Value::Null } else { json!("at most 15") } }));
     }
     for p in list(v, "problems") {
         out.push(json!({ "run": p["run"], "check": if word(&p["problem"]).starts_with("measured in ") { "Fits the method" } else if word(&p["problem"]).starts_with("holds exactly") { "Data of its own" } else { "Same signal as the standards" }, "value": p["problem"] }));
@@ -420,6 +420,8 @@ pub fn run(v: &Value, n: usize) -> Result<Value, String> {
     for k in ["verdict", "prepared", "related"] {
         o[k] = r[k].clone();
     }
+    // Counted from 1, like the peaks above.
+    o["related"].get_mut("peaks").and_then(Value::as_array_mut).into_iter().flatten().for_each(|p| if let Some(k) = p["peak"].as_u64() { p["peak"] = json!(k + 1) });
     let content: Vec<Value> = list(r, "amounts").filter(|a| a["prepared"].is_object()).map(|a| { let mut p = a["prepared"].clone(); p["compound"] = a["compound"].clone(); p }).collect();
     o["content"] = json!(content);
     o["checks"] = json!({ "columns": ["compound", "check", "value", "limit", "pass"], "rows": list(r, "checks").map(|c| json!([c["compound"], c["check"], if c["value"].is_null() { json!("could not be measured") } else { sig(&c["value"]) }, format!("{} {}", if c["at_least"] == true { "at least" } else { "at most" }, sig(&c["limit"])), c["pass"]])).collect::<Vec<_>>() });

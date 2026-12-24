@@ -9,6 +9,7 @@ import { agentCheck, agentSwitch, joinAgents } from './agent.js';
 import { askButton, openAsk, staysHere } from './assistant.js';
 import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
+import { openPair, pairMenu, pairNames, twoPage } from './two.js';
 import { openPlanDemo, planPage } from './plan.js';
 import { amountPart, markSoon, ringKey, steadyPart, wordMark } from './steady.js';
 import { figure } from './figure.js';
@@ -21,6 +22,7 @@ import { takeAway, takeWays } from './take.js';
 const PAGES = [
   { name: 'Review', body: review, runs: true, side: inspector },
   { name: 'Spectra', body: spectraPage, runs: true, side: spectraSide, only: () => S.runs.some((r) => r.run.spectra) },
+  { name: 'Compare', body: twoPage, only: () => S.runs.length > 1 },
   { name: 'Together', body: togetherPage, only: () => S.runs.length > 2 },
   { name: 'Plan', body: planPage, only: () => S.method?.plan || (S.runs.length > 1 && methodIn() === 'min') },
   { name: 'Sequence', body: sequence, first: true },
@@ -344,7 +346,7 @@ function checks() {
   return [el('div', { className: 'bar' }, el('h1', {}, 'System suitability'), !tested ? el('span', { className: 'soft' }, 'Nothing tested yet') : el('span', { className: S.out.failed ? 'no' : 'yes' }, S.out.failed ? `${S.out.failed} failed${S.out.failed > troubleCount() ? `, for ${troubleCount() === 1 ? 'one reason' : `${troubleCount()} reasons`}` : ''}` : S.out.not_tested ? 'What was tested passes' : 'Everything passes'), tested > 0 && el('span', { className: 'soft' }, `${S.out.passed} passed`)),
     el('div', { className: 'page' }, S.out.problems.map((x) => el('p', { className: 'note bad wide' }, `${nameOf(S.runs.find((r) => r.id === x.run))}: ${x.problem}`)), curves.map((c) => el('p', { className: 'note bad wide' }, curveFault(c))), (S.out.drift ?? []).filter((d) => d.pass === false).map((d) => el('p', { className: 'note bad wide' }, `${d.compound}: the standards drift by ${signed(d.percent, 2)}%, above the limit of ${plain(d.limit)}%`)),
       spread.map((g) => el('p', { className: 'note bad wide' }, `${g.compound} in ${[...new Set(g.runs.map((id) => nameOf(S.runs.find((r) => r.id === id))))].join(', ')}: ${g.rsd_percent == null || g.missing ? g.notes[0] : `repeats spread by ${fixed(g.rsd_percent)}%, above the limit of ${plain(S.method.limits.max_rsd_percent)}%`}`)),
-      S.out.uniformity?.pass === false && el('p', { className: 'note bad wide' }, `Content uniformity of ${S.out.uniformity.compound}: the acceptance value is ${fixed(S.out.uniformity.acceptance_value, 2)}, and 15 is the most`), S.out.not_tested > 0 && el('p', { className: 'note wide' }, untestedText()),
+      S.out.uniformity?.pass === false && el('p', { className: 'note bad wide' }, S.out.uniformity.problem ? `Content uniformity of ${S.out.uniformity.compound}: ${S.out.uniformity.problem}` : `Content uniformity of ${S.out.uniformity.compound}: the acceptance value is ${fixed(S.out.uniformity.acceptance_value, 2)}, and 15 is the most`), S.out.not_tested > 0 && el('p', { className: 'note wide' }, untestedText()),
       faults().length > 0 && el('div', { className: 'faults' }, faultCards()),
       rows.length ? el('div', {}, el('h2', { className: 'part' }, 'All standards and check samples'), table(rows)) : el('p', { className: 'lead', style: 'margin-top:14px' }, 'Standards and check samples are tested here against the limits in Method, once a compound has a name. Set the types under Sequence.'))];
 }
@@ -387,7 +389,7 @@ export function sketch(art) {
 }
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare two runs', pairMenu, { 'aria-haspopup': 'menu', title: 'Made-up pairs: a peptide, an antibody, a seized drug, an oligonucleotide, an e-liquid' }), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
     el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Waters MassLynx (.raw folders), Chromeleon (.cmbx), Cytiva UNICORN (.zip), DataApex Clarity (.prm), AIA/ANDI (.cdf) from any vendor, Excel (.xlsx), and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Your files stay on this computer.')));
 }
 
@@ -416,7 +418,7 @@ function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'], S.runs.length > 0 && ['Ask a question', openAsk],
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ...pairNames().map((d) => [`Open two made-up runs: ${d.name}`, () => openPair(d.name)]), ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'], S.runs.length > 0 && ['Ask a question', openAsk],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Make a figure for a journal', figure], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);

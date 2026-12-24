@@ -27,6 +27,7 @@ jobs:
           python3 scripts/truth.py 300 --fit --check
           python3 scripts/truth.py 300 --other --check
           python3 scripts/hard.py --check
+          python3 scripts/broad.py --check
           python3 scripts/plan.py 240 5000 --check
       - name: Licences of everything built in
         if: ${{ !cancelled() }}

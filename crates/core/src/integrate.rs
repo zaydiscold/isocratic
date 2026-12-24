@@ -2965,6 +2965,25 @@ fn widths(sig: &Signal) -> Widths {
     let sigma = noise(&sig.values);
     let mut width = plain_width(sig);
     let mut seen = vec![];
+    // A window made for narrow peaks sees only noise where a protein takes a minute to come out. When
+    // it finds nothing at all, wider ones are tried, and a peak has to stand well out of the noise.
+    let nothing = |width: f64, least: f64| !integrate(sig, &set, width, 0.0).peaks.iter().any(|p| p.height > least);
+    if nothing(width, 0.0) {
+        // Noise that wanders slowly looks like a broad peak. How far the means of short stretches lie
+        // apart shows how much of it there is.
+        let slow = |width: f64| {
+            let means: Vec<f64> = sig.values.chunks_exact(((width / sig.step_min / 4.0) as usize).max(1)).map(|c| c.iter().sum::<f64>() / c.len() as f64).collect();
+            noise_of(means.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).collect())
+        };
+        let mut wider = 2.0 * width;
+        while wider < 0.125 * sig.step_min * sig.values.len() as f64 {
+            if !nothing(wider, 10.0 * sigma.max(slow(wider))) {
+                width = wider;
+                break;
+            }
+            wider *= 2.0;
+        }
+    }
     for _ in 0..5 {
         let found = integrate(sig, &set, width, 0.0);
         let mut w: Vec<(f64, f64)> = found.peaks.iter().filter(|p| p.height > 30.0 * sigma).map(|p| (p.retention_min, width_of(p))).filter(|w| w.1 >= 3.0 * sig.step_min).collect();

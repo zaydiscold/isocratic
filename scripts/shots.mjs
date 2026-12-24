@@ -29,6 +29,10 @@ await tab('Review'); await page.locator('.run').nth(10).click();
 await page.locator('.table tbody tr').filter({ hasText: 'Fit' }).first().click();
 await page.keyboard.press('z'); await part('merged-peaks', 1440);
 await open('dark'); await page.getByRole('button', { name: 'Stacked' }).click(); await part('stacked-dark', 1440);
+// A stressed peptide against a fresh one.
+await page.goto('about:blank'); await page.goto(`file://${at('dist/isocratic.html')}`); await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+await page.getByRole('button', { name: 'Compare two runs' }).click(); await page.getByRole('menuitem', { name: 'Peptide, heat stress' }).click(); await page.waitForSelector('#two'); await page.waitForTimeout(150);
+{ const m = await page.locator('main').boundingBox(); await shot('compare', { x: m.x, y: m.y, width: m.width, height: 588 }); }
 // The plan for the next gradient, from its own made-up runs.
 await open('light'); await page.keyboard.press('ControlOrMeta+k'); await page.keyboard.type('scouting'); await page.keyboard.press('Enter'); await page.waitForSelector('#plan-map');
 { const m = await page.locator('main').boundingBox(); await shot('plan', { x: m.x, y: m.y + 46, width: m.width, height: 560 }); }
