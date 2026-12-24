@@ -169,3 +169,10 @@ check('a spike does not push the table apart, and an empty tailing gives its tru
   assert.equal(await page.locator('.table').evaluate((t) => t.scrollWidth - t.clientWidth), 0);
   for (const r of rows.slice(0, 2)) if (/^[a-z]/.test(r.text[7])) { assert.equal(r.text[7], 'cut off'); assert.match(r.why[7], /a neighbour/); }
 });
+
+check('the chosen peak is brought into view and no row is half behind the headings', '#demo', async (page) => {
+  const cut = () => page.locator('.table').evaluate((b) => { const head = b.querySelector('thead').getBoundingClientRect().bottom, on = b.querySelector('tr[aria-selected="true"]').getBoundingClientRect(), box = b.getBoundingClientRect(); return { half: [...b.querySelectorAll('tbody tr')].some((t) => { const q = t.getBoundingClientRect(); return q.top < head - 1.5 && q.bottom > head + 1.5; }), seen: on.top >= head - 1.5 && on.bottom <= box.bottom + 1.5 }; });
+  assert.deepEqual(await cut(), { half: false, seen: true }, 'as it opens');
+  await page.locator('.table').evaluate((b) => { b.scrollTop = 0; }); await page.locator('#chart').focus();
+  for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft']) { await page.keyboard.press(key); assert.equal((await cut()).seen, true, key); }
+});

@@ -260,7 +260,7 @@ export function drawMany(ctx, w, h, o) {
   list.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r)).forEach(({ r, i }) => {
     const on = rank(r) > 0;
     ctx.beginPath(); tracePath(ctx, f, r.signal, view.x0, view.x1, y(r, i));
-    ctx.strokeStyle = tint(r); ctx.globalAlpha = few || on || stacked ? 1 : 0.5; ctx.lineWidth = on ? 1.8 : 1.2; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = tint(r); ctx.globalAlpha = few || on || stacked ? 1 : 0.7; ctx.lineWidth = on ? 1.8 : 1.2; ctx.stroke(); ctx.globalAlpha = 1;
   });
   if (draft) { ctx.fillStyle = c.focus; ctx.globalAlpha = 0.12; ctx.fillRect(f.x(Math.min(draft.a, draft.b)), f.pad.t, Math.abs(f.x(draft.b) - f.x(draft.a)), f.ih); ctx.globalAlpha = 1; }
   ctx.restore();
@@ -279,7 +279,7 @@ export function drawMany(ctx, w, h, o) {
     list.forEach((r, i) => {
       const at = f.pad.t + 12 + i * 17, text = cut(r.name, 34); ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
       const x = f.pad.l + f.iw - 10 - Math.max(...list.map((q) => ctx.measureText(cut(q.name, 34)).width)) - 6;
-      ctx.fillStyle = tint(r); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.fillStyle = r.id === current ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
+      ctx.fillStyle = tint(r); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeText(text, x, at); ctx.fillStyle = r.id === current ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
     });
   }
   cross(ctx, f, c, view, hover);

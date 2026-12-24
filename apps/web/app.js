@@ -401,8 +401,9 @@ export function render() {
   const row = $('.table tr[aria-selected="true"]'), box = $('.table');
   if (row) {
     // The chosen peak is brought into view, and no row is left half behind the headings.
-    const head = $('.table thead').offsetHeight, half = row.offsetTop - (box.clientHeight + head) / 2;
-    if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight || row.offsetTop < box.scrollTop + head) box.scrollTop = half <= 0 ? 0 : [...row.parentElement.rows].find((r) => r.offsetTop - head >= half).offsetTop - head;
+    const head = $('.table thead').offsetHeight, tops = [...row.parentElement.rows].map((r) => r.offsetTop - head), end = box.scrollHeight - box.clientHeight, low = row.offsetTop + row.offsetHeight - box.clientHeight;
+    if (row.offsetTop - head < box.scrollTop) box.scrollTop = row.offsetTop - head;
+    else if (low > box.scrollTop) box.scrollTop = tops.find((t) => t >= low + row.offsetHeight && t <= end) ?? tops.find((t) => t >= low) ?? low;
   }
   if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} ${now().signal.axis ?? 'minutes'}${doubts(now(), S.peak).length ? ', with a warning' : ''}` : ''); }
   $('.tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
