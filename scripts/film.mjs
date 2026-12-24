@@ -137,6 +137,10 @@ const PROMO = {
     await t.say('Fresh peptide above, heated below. Same?', 'Example runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(700, 480); await t.hold(1.0);
     await t.press(button(page, 'Small peaks'), 0.5); await page.waitForTimeout(150); await t.say('No. It names what changed, and by how much.', 'Example runs'); await t.hold(2.1);
   },
+  async seized(t) {
+    await t.say('Two seized bags of meth. Same source?', 'Example runs'); await t.place(820, 600); await t.hold(1.4);
+    await t.say('The impurities match. One was cut with caffeine.', 'Example runs'); await t.hold(2.2);
+  },
   async together(t) { await t.say('Thirty runs. It picks out the four odd ones.', 'Example tablet lots'); await t.place(1000, 560); await t.hold(1.0); await t.glide(400, 438, 0.5); await t.click(); await t.page.waitForTimeout(250); await t.hold(1.3); },
   async spectra(t, page) {
     await t.say('Every wavelength at once.', 'Diode array spectra'); await t.tab('Spectra').click(); await page.waitForSelector('#spectra'); await page.waitForTimeout(300);

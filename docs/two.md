@@ -10,7 +10,7 @@ says against what is in the bottle. It is there as soon as two runs are open.
 - **Small peaks** lets the main peak run out of the picture, so that the small ones can be seen.
 - Click a peak or a row, or walk with the arrow keys. Drag to look closer. Escape shows everything again.
 - **Compare two runs** on the start screen opens example pairs: a stressed peptide, an antibody after freezing
-  and thawing, two seized samples of methamphetamine, two syntheses of an oligonucleotide, a nicotine liquid.
+  and thawing, two seized samples of methamphetamine, two batches of ecstasy tablets, two syntheses of an oligonucleotide, a nicotine liquid.
 
 From a terminal it is `isocratic diff fresh.cdf stressed.cdf`, and for agents the tool `compare_two_runs`.
 For five or more runs of one method, [Together](together.md) says which of them differ from the rest.

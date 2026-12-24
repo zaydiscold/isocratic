@@ -12,7 +12,7 @@ Isocratic has one tab for looking at runs, one for each kind of calculation, and
 
 ## Peptides and oligos
 
-1. Open the reference run and the stressed or later run in the app, or run `isocratic diff fresh.cdf stressed.cdf`. On the start screen, **Compare two runs** opens example pairs for a peptide, an antibody, a seized drug, an oligonucleotide and a nicotine liquid.
+1. Open the reference run and the stressed or later run in the app, or run `isocratic diff fresh.cdf stressed.cdf`. On the start screen, **Compare two runs** opens example pairs for a peptide, an antibody, seized methamphetamine, ecstasy tablets, an oligonucleotide and a nicotine liquid.
 2. Open the **Compare** tab. Orange marks new or larger peaks, blue marks gone or smaller peaks. Check the "Not sure" rows, and untick **Take out injection size** if a weaker injection should not be divided out.
 3. If the files carry diode array spectra, open the **Spectra** tab. Check whether each impurity peak is Even, Uneven or Mixed, and drag the wavelength line or choose **Measure at** to measure another wavelength.
 4. For three or more runs, open the **Together** tab to see which runs differ from the rest, or run `isocratic together data/`. Use **Reference runs** to choose what is usual.
