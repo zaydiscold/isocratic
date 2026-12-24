@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const read = (f) => readFileSync(new URL(`../apps/web/${f}`, import.meta.url), 'utf8');
 const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export (async function|function|const|let|class)/gm, '$1');
-const code = ['engine', 'names', 'view', 'files', 'plot', 'work', 'chart', 'report', 'spectra', 'together', 'two', 'plan', 'steady', 'figure', 'sums', 'why', 'take', 'agent', 'wire', 'assistant', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
+const code = ['engine', 'names', 'view', 'files', 'plot', 'work', 'chart', 'report', 'spectra', 'together', 'two', 'plan', 'steady', 'figure', 'sums', 'why', 'take', 'agent', 'wire', 'assistant', 'tour', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
 const engine = readFileSync(new URL('../apps/web/isocratic.wasm', import.meta.url)).toString('base64');
 // The page may run this one script and nothing else, and may talk to these few places and no other: the
 // companies a person can choose under Ask, programs on this computer, and the Mac app around the page.
