@@ -23,7 +23,7 @@ const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** Every line of the picture for one size. They are worked out once, and a frame only shows more of them. */
 function shapeOf(w, h) {
   if (ART.shape?.w === w && ART.shape.h === h) return ART.shape;
-  const base = h - 8, high = base - 10, x0 = Math.round(0.02 * w), wide = w - x0 - 7, x = (t) => x0 + t * wide, t = (px) => (px - x0) / wide;
+  const base = h - Math.max(8, Math.ceil(0.04 * h)), high = base - 10, x0 = Math.round(0.02 * w), wide = w - x0 - 7, x = (t) => x0 + t * wide, t = (px) => (px - x0) / wide;
   const fills = BANDS.map((b) => { const p = new Path2D(); p.moveTo(0, base); for (let px = 0; px <= w; px++) p.lineTo(px, base - high * elution(t(px), b)); p.lineTo(w, base); p.closePath(); return p; });
   const trace = new Path2D(), at = (px) => base - high * (BANDS.reduce((v, b) => v + elution(t(px), b), 0) + deadTime(t(px))) - breath(px);
   for (let px = 0; px <= w; px += 0.5) trace.lineTo(px, at(px));
