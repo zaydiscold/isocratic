@@ -55,9 +55,9 @@ const icon = (path) => { const s = document.createElementNS('http://www.w3.org/2
 const logo = () => icon(LOGO);
 function top() {
   const some = S.runs.length > 0;
-  return el('header', { className: 'top' }, el('div', { className: 'brand' }, logo(), 'Isocratic'),
+  return el('header', { className: 'top', 'data-tauri-drag-region': native ? '' : null }, el('div', { className: 'brand', 'data-tauri-drag-region': native ? '' : null }, logo(), 'Isocratic'),
     some && el('nav', { className: 'tabs', 'aria-label': 'Pages' }, shownPages().map((p) => { const n = p.count?.() ?? 0; return el('button', { type: 'button', className: p.first ? 'first' : '', 'aria-current': S.tab === p.name ? 'page' : null, onclick: () => go(p.name) }, p.name, n > 0 && el('span', { className: 'count', title: `${S.out.failed} checks failed, for ${n} reason${n > 1 ? 's' : ''}` }, String(n))); })),
-    el('div', { className: 'grow' }),
+    el('div', { className: 'grow', 'data-tauri-drag-region': native ? '' : null }),
     some && button([el('span', { className: 'wordy' }, 'Find a command '), el('kbd', {}, '⌘K')], palette, { className: 'btn quiet find', title: 'Find a command or a run' }),
     some && askButton(), button('Open', chooseFiles), some && button('Save', () => saveProject()), some && button('Report', () => report(), { className: 'btn solid' }));
 }
@@ -111,7 +111,7 @@ function review() {
       button('Undo', undo, { className: 'btn quiet', disabled: !S.past.length, title: 'Undo (⌘Z)' }), button('Redo', redo, { className: 'btn quiet', disabled: !S.next.length, title: 'Redo (⇧⌘Z)' })),
     n > 1 && el('div', { className: 'map' }, el('canvas', { id: 'map', style: `height:${height}px`, title: 'Every run, darker where more was detected. Click a row to open it', onclick: (e) => mapRow && pick(S.runs[mapRow(e.offsetY)].id) })),
     el('div', { className: 'chart' }, el('canvas', { id: 'chart', tabIndex: 0, role: 'img', 'aria-label': `Chromatogram of ${nameOf(now())}, ${res.peaks.length} peaks. The table below holds the same numbers` }),
-      el('div', { className: 'read', id: 'read' }),
+      el('div', { className: 'read', id: 'read' }), el('div', { className: 'tip', id: 'tip', hidden: true, 'aria-hidden': 'true' }),
       el('div', { className: 'corner' },
         hasTheirs && button('Instrument’s baseline', () => { S.theirs = !S.theirs; render(); }, { className: 'btn quiet', 'aria-pressed': String(S.theirs), title: 'Dashed: where the instrument software drew its baselines' }),
         near && el('span', { className: 'zoom' }, `${fixed(S.view.x0, 2)} to ${fixed(S.view.x1, 2)} ${countsIn()}`),
@@ -284,11 +284,13 @@ const noCompounds = (what) => el('div', { className: 'empty' }, el('p', { classN
 
 // Results ---------------------------------------------------------------
 
+/** The tables of the page as they stand, one below the other. */
+const shownRows = () => [...document.querySelectorAll('.page table')].flatMap((t, k) => [...(k ? [[]] : []), ...[...t.rows].map((r) => [...r.cells].flatMap((c) => [c.innerText.trim().replace(/\s+/g, ' '), ...Array(c.colSpan - 1).fill('')]))]);
 function results() {
   const C = S.method.compounds, theirs = S.runs.filter((r) => r.run.signals.some((s) => s.vendor?.length)), parts = [['Amounts', 'Amounts'], S.method.related && ['Impurities', 'Impurities'], S.out.uniformity && ['Uniformity', 'Uniformity'], S.out.repeats.length && ['Repeats', 'Repeats'], theirs.length && ['Instrument', 'Against the instrument']].filter(Boolean);
   const part = parts.some(([v]) => v === S.part) ? S.part : 'Amounts', body = { Amounts: amounts, Impurities: relatedPart, Uniformity: uniformityPart, Repeats: repeats, Instrument: () => instrument(theirs) }[part]();
   return [el('div', { className: 'bar' }, el('h1', {}, 'Results'), parts.length > 1 && segments('Part', parts, part, (v) => { S.part = v; render(); }), el('div', { className: 'grow' }),
-    C.length > 0 && button('Copy table', () => copyTable(amountRows())), button('Export', (e) => menu(e.currentTarget, [C.length > 0 && ['Amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Copy every peak', () => copyTable(peakRows())], ...takeWays()].filter(Boolean)), { 'aria-haspopup': 'menu' })),
+    C.length > 0 && button('Copy table', () => copyTable(part === 'Amounts' ? amountRows() : shownRows()), { title: part === 'Amounts' ? 'Every amount, with its unit' : 'What stands on this page' }), button('Export', (e) => menu(e.currentTarget, [C.length > 0 && ['Amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Copy every peak', () => copyTable(peakRows())], ...takeWays()].filter(Boolean)), { 'aria-haspopup': 'menu' })),
   el('div', { className: 'page' }, body)];
 }
 function amounts() {
@@ -469,7 +471,8 @@ addEventListener('drop', async (e) => {
 // Inside the desktop app: open projects handed over by the system, and ask before losing work.
 async function joinDesktop() {
   const take = async () => { for (const [place, text] of await native.core.invoke('waiting_projects')) if (await settled()) openProject(JSON.parse(text), place.name, place); };
-  const win = native.window.getCurrentWindow();
+  const win = native.window.getCurrentWindow(), full = async () => document.documentElement.classList.toggle('wide', await win.isFullscreen());
+  addEventListener('resize', full); full();
   await win.onCloseRequested(async (e) => { if (!(await settled())) e.preventDefault(); });
   await native.event.listen('projects-waiting', take);
   await native.event.listen('menu', ({ payload }) => { if ($('.veil')) return; if (payload === 'open') chooseFiles(); else if (S.runs.length) ({ save: () => saveProject(), 'save-as': () => saveProject(true), report: () => report() })[payload]?.(); });
@@ -477,5 +480,6 @@ async function joinDesktop() {
   await take();
 }
 
+if (native && /Mac/.test(navigator.userAgent)) document.documentElement.classList.add('mac');
 document.documentElement.dataset.theme = localStorage.getItem('isocratic-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 start().then(() => { S.version = call('version').version; render(); if (location.hash === '#demo') openDemo(); return native && joinDesktop(); }).catch((e) => $('#app').replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));

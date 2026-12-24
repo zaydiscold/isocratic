@@ -1,11 +1,29 @@
 // The chromatogram: what part of it is in view, how it is painted, and what the pointer does to it.
 import { $, all, choose, toast } from './view.js';
 import { SvgPen, besideStack, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
-import { S, areaHead, change, compared, compoundAt, compute, countsIn, heightHead, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
-import { fixed } from './names.js';
-import { pick, render } from './app.js';
+import { S, areaHead, change, compared, compoundAt, compute, countsIn, heightHead, keep, methodIn, nameOf, now, restore, result, saveText, snapshot, unit } from './work.js';
+import { fixed, short } from './names.js';
+import { pick, render, sentence } from './app.js';
 import { sketch } from './start.js';
 import { trialNow } from './steady.js';
+
+/** What the peak under the pointer comes to, beside the pointer. The table holds the same numbers, so nothing is read out twice. */
+function showTip(at) {
+  const box = $('#tip'); if (!box) return;
+  const res = at && result(), k = res ? res.peaks.findIndex((p) => at.t >= p.start_min && at.t <= p.end_min) : -1;
+  box.hidden = k < 0; if (k < 0) return;
+  const p = res.peaks[k], c = compoundAt(res, k), a = res.amounts[c], u = countsIn();
+  if (box.dataset.peak !== `${now().id} ${k}` || !box.childElementCount) {
+    const line = (text, value) => value && el('div', {}, el('span', {}, text), el('b', {}, value));
+    box.dataset.peak = `${now().id} ${k}`;
+    box.replaceChildren(...[el('strong', {}, c >= 0 ? S.method.compounds[c].name : `Peak ${k + 1}`),
+      line('Amount', a?.amount != null && `${short(a.amount)}${unit()}`), line(u === 'min' ? 'Retention' : 'Elutes at', `${fixed(p.retention_min, 3)} ${u}`), line('Area', p.area_percent != null && `${fixed(p.area_percent, 2)}%`),
+      line('Width at half height', p.width_half_min > 0 && `${fixed(p.width_half_min, 3)} ${u}`), line('Resolution', p.resolution != null && fixed(p.resolution, 2)), line('Signal to noise', p.signal_to_noise > 0 && short(p.signal_to_noise)),
+      p.warnings?.length > 0 && el('p', {}, sentence(p.warnings[0]))].filter(Boolean));
+  }
+  const { offsetWidth: w, offsetHeight: h } = box;
+  box.style.transform = `translate(${Math.round(at.px + 18 + w > at.w ? Math.max(4, at.px - 18 - w) : at.px + 18)}px, ${Math.round(Math.max(4, Math.min(at.py - h / 2, at.h - h - 4)))}px)`;
+}
 
 const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);
 
@@ -125,6 +143,7 @@ export function bindChart(canvas) {
     nearest = S.mode === 'One' || drag ? null : geometry.near(at.px, at.py);
     const r = S.runs.find((x) => x.id === nearest) ?? now(), s = r.signal, out = $('#read');
     if (out) out.textContent = t < s.start_min || t > endOf(s) ? '' : `${t.toFixed(3)} ${countsIn()}   ${fixed(valueAt(s, t), 3)} ${s.units}${S.mode === 'One' ? '' : `   ${nameOf(r)}`}`;
+    showTip(!drag && !S.tool && e.pointerType !== 'touch' && S.mode === 'One' ? { t, ...at, w: canvas.clientWidth, h: canvas.clientHeight } : null);
     repaint();
   });
   canvas.addEventListener('pointerup', (e) => {
@@ -148,7 +167,7 @@ export function bindChart(canvas) {
     render();
   });
   canvas.addEventListener('pointercancel', () => { if (drag?.moved) { restore(drag.before); compute(); } drag = null; S.draft = null; render(); });
-  canvas.addEventListener('pointerleave', () => { S.hover = nearest = null; const out = $('#read'); if (out) out.textContent = ''; repaint(); });
+  canvas.addEventListener('pointerleave', () => { S.hover = nearest = null; const out = $('#read'); if (out) out.textContent = ''; showTip(null); repaint(); });
   canvas.addEventListener('dblclick', (e) => { const p = S.mode === 'One' && !zoomed() && result().peaks[S.peak], t = geometry.t(spot(e).px); if (p && t >= p.start_min && t <= p.end_min) zoomTo(p); else home(); render(); });
   canvas.addEventListener('wheel', (e) => {
     if (!geometry || !S.view) return;

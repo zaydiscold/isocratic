@@ -1,5 +1,27 @@
 # What changed
 
+## 1.0.0, December 2026
+
+The first version meant for everybody.
+
+- **Finding your way.** "What do you work on?" on the opening page starts you with an example from your kind of lab: drug assay, peptides, proteins, GC, food and water, or teaching. "Show me around" is a tour of seven stops. "Start from a usual method" fills in the limits of USP, ICH Q3A and Q3B or ICH M10 and names the source of each. [Start here](docs/start.md)
+- **New logo, and an opening.** One dark band parts into colours, and each runs in a straight line to its peak. It takes under two seconds, and any click or key goes straight past it.
+- **Faster.** A run of 1.5 million points took 4.4 seconds and takes 0.4, and its areas are closer to the truth. Large text tables open faster.
+- **Compare:** runs in AU and mAU are converted. A peak that is cut off, stands at the edge or has a gap in it is called "not sure". The size of the injection is told even when many peaks changed.
+- **Never mixed:** a standard of another channel or another unit no longer enters a curve, and a blank of another unit is no longer taken off. Both are named.
+- **Verdicts that were too kind.** An impurity over its limit, a fault in the internal standard, an amount below the lowest standard and a negative amount now mark the sample. Content uniformity is not judged on amounts that cannot be used. Each bracket is judged by its own curve.
+- **Impurities** are shown with as many decimals as their limits have. A sample stays in the list when it is no longer the reference.
+- **Report:** says why content uniformity could not be judged, and gives the state of every sample that is not simply usable.
+- **Calibration** says what a change of the curve did to the slope and to an amount. When it did nothing, it says that.
+- **Reading:** times below zero are read right. A channel given by its number or its name opens the same one everywhere.
+- **Peaks:** dips beside a peak keep their area, and a ladder of many even peaks is no longer taken for ripple.
+- **Together:** a run that lost its largest peak is lined up with the others, so what it lost can be named.
+- **Copy table** on Impurities, Uniformity, Repeats and Against the instrument copies the table you are looking at. It copied the amounts.
+
+**Numbers can differ from 0.2.0** for very long runs, for dips, and for sequences that mixed channels or units. A saved project is measured again when it opens.
+
+What we know is still wrong or weak: [known issues](docs/known-issues.md). It is not validated for regulated work, and it does not control instruments.
+
 ## 0.2.0, December 2026
 
 - **Compare,** a new page that sets one run against another, peak by peak: what is new, what is gone, what is larger or smaller, and the purity in both. It lines the runs up first and takes out a larger injection. A peak that could be hidden is called "not sure", not "gone". Made-up peptide, antibody, oligonucleotide, methamphetamine and nicotine runs to try it on. `isocratic diff` in a terminal, `compare_two_runs` for agents. [Details](docs/two.md)
@@ -16,7 +38,7 @@
 - **For agents:** a folder and a method are enough for a sequence. Answers name the peaks that no check looks at, and point to the tool that finds a wrongly labelled standard. A long call says how far it is and can be stopped. The tool list and the longest answers are shorter.
 - **Never mixed:** runs in AU and runs in mAU, or in any two units, no longer share a curve. They get no amount and a failed check. A copy of a standard no longer passes as an independent check.
 - **Damaged and hostile files** are refused in a sentence. Small files built to fill the memory no longer do. If the engine stops, your open work stays.
-- **New logo, and an opening.** One dark band parts into colours, and each runs in a straight line to its peak. It takes under two seconds and any click or key goes straight past it.
+- **New icon.**
 - **Names** in Polish, Czech, Turkish, Greek, Russian or Vietnamese are drawn in pictures. For Chinese, Japanese, Korean and Arabic a PNG says so in their place, and an SVG shows them.
 - **Fixed:** on a narrow screen the name of a small peak could stand over its neighbour. A name now stays nearest to its own peak, or a thin line joins them. The list of runs in Overlay keeps off the peaks.
 - **Fixed:** in text tables with a gap and rounded times, very narrow peaks after the gap came out up to 9% too low. Their areas were right. `spectra --nm` with a `--width` found no peaks. Runs side by side stand in the order of their numbers, 2 before 10, which the search for drift needs. Blanks and standards no longer count as what is usual.

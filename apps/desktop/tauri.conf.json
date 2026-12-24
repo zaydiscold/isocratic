@@ -6,7 +6,7 @@
   "build": { "frontendDist": "./ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Isocratic", "width": 1440, "height": 920, "minWidth": 720, "minHeight": 520, "dragDropEnabled": false }],
+    "windows": [{ "title": "Isocratic", "width": 1440, "height": 920, "minWidth": 720, "minHeight": 520, "dragDropEnabled": false, "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 16, "y": 25 } }],
     "security": { "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:*",
                   "dangerousDisableAssetCspModification": ["style-src"] }
   },

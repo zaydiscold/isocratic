@@ -169,7 +169,7 @@ export function drawRun(ctx, w, h, o) {
       shape = []; for (let i = i0; i <= i1; i++) shape.push([signal.start_min + i * signal.step_min, signal.values[i]]);
       shape = [base[0], ...shape, ...[...base].reverse()];
     }
-    line(shape); ctx.closePath(); ctx.fillStyle = col; ctx.globalAlpha = on ? 0.5 : colour(k) ? 0.3 : 0.18; ctx.fill(); ctx.globalAlpha = 1;
+    line(shape); ctx.closePath(); ctx.fillStyle = col; ctx.globalAlpha = (on ? 0.5 : colour(k) ? 0.3 : 0.18) + (!forPaper && hover >= p.start_min && hover <= p.end_min && hover != null ? 0.16 : 0); ctx.fill(); ctx.globalAlpha = 1;
     ctx.strokeStyle = col; ctx.lineWidth = on ? 2 : 1.2;
     line(p.outline ?? base); ctx.stroke();
     if (p.outline) return;
