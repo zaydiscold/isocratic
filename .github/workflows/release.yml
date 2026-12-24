@@ -35,7 +35,10 @@ jobs:
       - run: ./scripts/build-desktop.sh ${{ matrix.args }}
       - name: The Mac app must carry a whole signature, or a downloaded copy is called damaged
         if: matrix.name == 'macos'
-        run: codesign --verify --deep --strict "$(find apps/desktop/target -path '*/bundle/macos/Isocratic.app' | head -1)"
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$(find apps/desktop/target -path '*/bundle/dmg/Isocratic_*.dmg' | head -1)"
+          codesign --verify --deep --strict --verbose "$RUNNER_TEMP/dmg/Isocratic.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
       - run: cargo build --release -p isocratic
       - name: Gather
         run: |
