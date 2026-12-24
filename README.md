@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://zaydiscold.github.io/isocratic/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
-    <a href="#start"><strong>Desktop app</strong></a> &nbsp;·&nbsp;
+    <a href="https://github.com/zaydiscold/isocratic/releases/latest"><strong>Download</strong></a> &nbsp;·&nbsp;
     <a href="docs/agents.md"><strong>Command line and agents</strong></a> &nbsp;·&nbsp;
     <a href="docs/accuracy.md"><strong>How accurate is it?</strong></a> &nbsp;·&nbsp;
     <a href="docs/compare.md"><strong>What else is there?</strong></a>
@@ -78,9 +78,9 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 **Browser.** Open [the web version](https://zaydiscold.github.io/isocratic/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it.
 
-**Desktop.** There is no download yet: that comes with the first release. Until then `npm run desktop` builds the app for your own computer. It needs [Rust](https://rustup.rs) and [Node](https://nodejs.org). The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. The browser version does the same work.
+**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
 
-**Command line.** Needs [Rust](https://rustup.rs).
+**Command line.** Ready to run from [Releases](https://github.com/zaydiscold/isocratic/releases/latest) (`isocratic-cli-…`), or built from the source with [Rust](https://rustup.rs).
 
 ```sh
 cargo install --git https://github.com/zaydiscold/isocratic isocratic
