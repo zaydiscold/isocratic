@@ -31,14 +31,16 @@ check('a weighed standard gives the assay of a tablet, typed cell by cell', '', 
 
 check('standards on both sides take out drift, and without that the samples say so', '', async (page) => {
   await open(page, drift()); await tab(page, 'Results');
-  assert.deepEqual((await line(page, 'Sample 1')).slice(1, 3), ['Sample Look', '102.1']);
+  assert.deepEqual((await line(page, 'Sample 1')).slice(1, 3), ['Sample', '102.1']);
+  // Every sample has the same trouble, so it stands once, in the heading of the column.
+  assert.match(await page.locator('.page thead').first().innerText(), /drift/);
   assert.match(await main(page), /drift by -6\.0% and nothing takes it out/);
   await tab(page, 'Calibration'); await page.getByLabel('Bracketing').selectOption('each');
   assert.match(await main(page), /from first to last set: −6\.00%/); assert.match(await main(page), /Standard 1, Standard 2/);
   await tab(page, 'Results');
   for (const n of [1, 2, 3]) assert.deepEqual((await line(page, `Sample ${n}`)).slice(1, 3), ['Sample Nothing against it', '100.0']);
   await tab(page, 'Method'); await type(page.getByLabel('Drift between standards at most (%)'), '5');
-  await tab(page, 'Results'); assert.equal((await line(page, 'Sample 1'))[1], 'Sample Not usable');
+  await tab(page, 'Results'); assert.deepEqual((await line(page, 'Sample 1')).slice(1, 3), ['Sample', '100.0 not usable']);
   await tab(page, 'Checks'); assert.match(await main(page), /drift by −6\.00%, above the limit of 5%/);
 });
 
@@ -53,7 +55,7 @@ check('impurities beside a diluted standard, set up by hand', '', async (page) =
   assert.deepEqual((await line(page, '2.000')).slice(0, 7), ['A', '0.12', '', '2.000', '0.50', '0.5', '60.00']);
   assert.match((await line(page, '3.000')).join(' '), /at or below the threshold/);
   assert.match((await line(page, '5.240')).join(' '), /Peak 5 0\.05 +5\.240 1\.31 1 54\.00/);
-  await tab(page, 'Checks'); assert.match(await main(page), /Batch 1: all impurities together are 0\.31%, above the limit of 0\.2%/);
+  await tab(page, 'Checks'); assert.match(await main(page), /All impurities together are above the limit in both samples\.\s+0\.21 to 0\.31%\. The limit is 0\.2%/);
 });
 
 check('ten tablets give their acceptance value', '', async (page) => {

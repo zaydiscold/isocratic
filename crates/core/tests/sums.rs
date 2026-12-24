@@ -200,6 +200,8 @@ fn a_failed_check_marks_the_samples_beside_it() {
     let state = |n: usize| out["runs"][n]["verdict"]["state"].as_str().unwrap();
     assert_eq!([state(5), state(7), state(9)], ["usable", "not usable", "not usable"]);
     assert!(says(&out["runs"][7]["verdict"], "Check c3: Drug, too far from the stated amount"), "{}", out["runs"][7]["verdict"]);
+    let cause = &out["runs"][7]["causes"][0];
+    assert_eq!((&cause["hard"], &cause["compounds"], &cause["check"], &cause["place"]), (&json!(true), &json!(["Drug"]), &json!("Error %"), &json!(9)), "{cause}");
     assert!(out["runs"][4].get("verdict").is_none(), "only samples get one");
 }
 
@@ -211,6 +213,7 @@ fn a_blank_that_holds_the_drug_marks_the_sample() {
     runs.push(("tea", &[(4.0, 150.0)], json!({})));
     let out = go(json!({ "compounds": drug() }), &runs);
     assert_eq!(out["runs"][5]["verdict"], json!({ "state": "look", "reasons": ["A blank holds 2% as much Drug as this sample"] }));
+    assert_eq!(out["runs"][5]["causes"], json!([{ "text": "A blank holds 2% as much Drug as this sample", "hard": false, "compounds": ["Drug"] }]));
     assert_eq!(out["not_tested"], 4, "a computed trace has no noise to test, and that is said");
 }
 

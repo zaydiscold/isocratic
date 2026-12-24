@@ -6,7 +6,7 @@ import { call } from './engine.js';
 import { fixed, short, signed } from './names.js';
 import { $, button, choose, el, heads, say, toast } from './view.js';
 import { colourAt, drawCurve, drawRun, fitCanvas, ink, under } from './plot.js';
-import { heightFor, home, png, single, zoomTo } from './chart.js';
+import { curveNames, heightFor, home, png, single, zoomTo } from './chart.js';
 import { S, change, compoundAt, compute, countsIn, log, methodIn, nameOf, native, now, restore, result, snapshot, toBase64, unit } from './work.js';
 import { go, pick, render, shownPages } from './app.js';
 
@@ -211,7 +211,7 @@ export function agentTry(changes) {
     const r = runOf(), s = r.signal, end = s.start_min + s.step_min * (s.values.length - 1), same = (p, l) => l.some((q) => q.start_min === p.start_min && q.end_min === p.end_min && q.area === p.area), odd = [...was[n].peaks.filter((p) => !same(p, is[n].peaks)), ...is[n].peaks.filter((p) => !same(p, was[n].peaks))];
     const lo = Math.min(...odd.map((p) => p.start_min)), hi = Math.max(...odd.map((p) => p.end_min)), pad = (hi - lo) * 0.35, near = odd.length && odd.length < 6, x0 = near ? Math.max(s.start_min, lo - pad) : s.start_min, x1 = near ? Math.min(end, hi + pad) : end;
     const [h0, h1] = [heightFor(s, x0, x1, was[n]), heightFor(s, x0, x1, is[n])], view = { x0, x1, y0: Math.min(h0.y0, h1.y0), y1: Math.max(h0.y1, h1.y1) };
-    const c = !odd.length && moved ? curves.findIndex((x, i) => JSON.stringify(x.fit) !== JSON.stringify(S.out.curves[i].fit)) : -1, curve = (x) => ({ curve: x, colour: colourAt(c), unit: S.method.calibration.unit, unknowns: [] });
+    const c = !odd.length && moved ? curves.findIndex((x, i) => JSON.stringify(x.fit) !== JSON.stringify(S.out.curves[i].fit)) : -1, curve = (x) => ({ curve: x, colour: colourAt(c), names: curveNames(x), unknowns: [] });
     Object.assign(picture, c >= 0 ? { kind: 'curve', of: S.out.curves[c].compound, before: curve(curves[c]), after: curve(S.out.curves[c]) } : { kind: 'run', of: nameOf(r), before: { ...picture.before, view }, after: lone(r, view) });
     // A line drawn by hand that leaves the old baseline by much of the height cuts through a peak.
     const cuts = S.runs.flatMap((x, i) => is[i].peaks.filter((p) => p.manual && !same(p, was[i].peaks)).flatMap((p) => ['start', 'end'].map((side, e) => {

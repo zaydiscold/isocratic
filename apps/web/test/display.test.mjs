@@ -1,7 +1,8 @@
 // What the page shows: scales that hold, one verdict per amount, and marks only where they mean something.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { check, command, download, open, out, pick, press, tab, trace } from './page.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { check, command, download, open, out, pick, press, tab, trace, type } from './page.mjs';
 
 /** Every line and every text in a picture, with their places. */
 const drawn = (svg) => ({
@@ -40,3 +41,106 @@ check('the report shows all runs together with the same scale bar', '#demo', asy
   const svg = await page.locator('#report .curve.wide svg').first().evaluate((s) => s.outerHTML), b = bar(drawn(svg));
   assert.equal(b.units, 'mAU'); assert.ok(b.high > 15 && b.value > 0);
 });
+
+/** What Review says about the amount of one compound in one run: its word and its causes. */
+const inReview = async (page, run, compound) => {
+  await page.locator('.run', { hasText: run }).first().click(); await tab(page, 'Review');
+  await page.locator('.table tbody tr', { hasText: compound }).first().click();
+  const box = page.locator('#verdict'); return (await box.count()) ? { word: await box.locator('b').innerText(), text: await box.innerText(), red: await page.locator('#amount.no').count() === 1 } : null;
+};
+check('Review and Results say the same about every amount', '#demo', async (page) => {
+  await tab(page, 'Results');
+  const heads = await page.locator('.page thead th').allInnerTexts(), rows = page.locator('.page tbody tr'), seen = [];
+  for (let i = 0; i < await rows.count(); i++) {
+    const cells = await rows.nth(i).locator('td').allInnerTexts(); if (!/^Sample/.test(cells[1])) continue;
+    cells.slice(2).forEach((text, c) => { if (!/none/.test(text)) seen.push({ run: cells[0], compound: heads[c + 2].split(' (')[0], off: /not usable/.test(text) }); });
+  }
+  // The last check of the demo reads caffeine low, and nothing else: five samples, one compound.
+  assert.deepEqual([...new Set(seen.filter((x) => x.off).map((x) => x.compound))], ['Caffeine']); assert.equal(seen.filter((x) => x.off).length, 5); assert.ok(seen.length > 12);
+  for (const x of seen) {
+    const said = await inReview(page, x.run, x.compound);
+    assert.equal(said.word, x.off ? 'Not usable' : 'Nothing against it', `${x.compound} in ${x.run}`); assert.equal(said.red, x.off);
+  }
+  // One cause, in the same words on all three pages, and one click from the amount to the check.
+  const cause = 'Check 10 mg per L (run 14) read Caffeine 16.2% too low'; assert.ok((await inReview(page, 'Filter coffee', 'Caffeine')).text.includes(cause));
+  await tab(page, 'Results'); assert.ok((await page.locator('.why-not').innerText()).includes(cause)); assert.match(heads.at(-1), /run 14\) read 16\.2% too low/);
+  await tab(page, 'Review'); await page.getByRole('button', { name: 'See the check' }).click();
+  assert.equal(await page.locator('.fault h2').innerText(), `${cause}.`); assert.equal(await page.evaluate(() => document.activeElement.className), 'fault hard');
+});
+
+/** Ten standards and checks and six samples of two compounds. The first peak is wide: too few plates in every run. */
+function wide() {
+  const n = 2400, run = (name, amount) => { let text = 'Time (min),Signal (mAU)\n'; for (let i = 0; i <= n; i++) { const t = i / 200, g = (c, s) => Math.exp(-0.5 * ((t - c) / s) ** 2); text += `${t},${(amount * (2 * g(3, 0.08) + 4 * g(8, 0.09)) + Math.sin(i * 1.7) * 0.004).toFixed(5)}\n`; } const file = join(out, `${name}.csv`); writeFileSync(file, text); return file; };
+  return [...[1, 2, 5, 10, 20, 50].map((a, i) => run(`${String(i + 1).padStart(2, '0')} Standard ${a} mg per L`, a)), ...[7, 8, 9].map((i) => run(`${String(i).padStart(2, '0')} Lot ${i}`, i * 2)), run('10 Check 10 mg per L', 10)];
+}
+const nameTwo = async (page) => { await page.locator('.run', { hasText: 'Standard 50' }).click(); for (const [i, n] of ['Early', 'Late'].entries()) { await page.locator('.table tbody tr').nth(i).click(); await press(page, 'Name this peak'); await page.keyboard.type(n); await page.keyboard.press('Enter'); await page.locator('.table tbody tr', { hasText: n }).waitFor(); } };
+check('one missed limit is one sentence, one picture and one way to change it', '', async (page) => {
+  await open(page, wide()); await page.waitForSelector('#chart'); await nameTwo(page);
+  // 5.545 (3 / 0.1884)^2 = 1,406 plates in a bell of that width, against the usual limit of 2,000.
+  await tab(page, 'Checks'); assert.equal(await page.locator('.fault').count(), 1);
+  assert.equal(await page.locator('.fault h2').innerText(), 'Early has fewer plates than the limit in all 7 standards and checks.');
+  assert.match(await page.locator('.fault p').innerText(), /^1,\d{3}( to 1,\d{3})?\. The limit is 2,000\. It is the one Isocratic starts with/);
+  assert.equal(await page.locator('.against i.v.out').count(), 7); assert.match(await page.locator('.against').getAttribute('aria-label'), /7 of 7 values miss the limit of 2,?000/);
+  // No row is filled, no run in the list is coloured, and the tab counts one thing to look at.
+  assert.equal(await page.locator('td.fail').count(), 0); assert.equal(await page.locator('td.no').count(), 7);
+  assert.equal(await page.locator('.dot.bad, .dot.look').count(), 0); assert.equal(await page.locator('.count').innerText(), '1');
+  assert.equal(await page.locator('.every').innerText(), 'Few plates of Early in the standards and checks');
+  // Results says it once, over the compound it is about.
+  await tab(page, 'Results'); assert.match(await page.locator('.page thead').innerText(), /Early \(mg\/L\)\s+Few plates in the standards and checks/); assert.doesNotMatch(await page.locator('.page tbody').innerText(), /plates|Look/);
+  // The limit is one click away, and the change is on record.
+  await page.locator('.every').click(); await press(page, 'Change the limit'); await page.keyboard.type('1000'); await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.fault, .every, .count').count(), 0); assert.match(await page.locator('.bar').innerText(), /Everything passes|What was tested passes/);
+  await tab(page, 'Audit'); assert.match(await page.locator('.page tbody tr').first().innerText(), /Change method\s+Plates at least: 1,?000/);
+  await tab(page, 'Method'); await type(page.getByLabel('Plates at least'), '1500'); await tab(page, 'Checks');
+  assert.match(await page.locator('.fault p').innerText(), /The limit is 1,?500\.$/, 'a limit somebody set is theirs');
+});
+
+/** A run of bells on a flat line, written as a spreadsheet would. */
+function bells(name, list, end = 10) {
+  let text = 'Time (min),Signal (mAU)\n'; const n = Math.round(end * 200);
+  for (let i = 0; i <= n; i++) { const t = i / 200; text += `${t},${(list.reduce((v, [c, h, s = 0.08]) => v + h * Math.exp(-0.5 * ((t - c) / s) ** 2), 0) + Math.sin(i * 1.7) * 0.004).toFixed(5)}\n`; }
+  const file = join(out, `${name}.csv`); writeFileSync(file, text); return file;
+}
+check('a warning sign stands only where somebody would use the number', '', async (page) => {
+  // A tall peak, two traces of 0.4% each that share a valley, and a tall peak that the end of the run cuts off.
+  await open(page, bells('Lot 12', [[3, 100], [5, 0.6], [5.3, 0.6], [9.95, 40]])); await page.waitForSelector('#chart');
+  await tab(page, 'Method'); await press(page, 'Drop line'); await tab(page, 'Review');
+  const signs = () => page.locator('.table tbody tr').evaluateAll((l) => l.map((t) => [t.cells[1].textContent, t.querySelector('.care[role=img]')?.title ?? ''])), rows = await signs();
+  assert.deepEqual(rows.map((r) => (+r[0]).toFixed(1)), ['3.0', '5.0', '5.3', '9.9']);
+  assert.deepEqual(rows.map((r) => !!r[1]), [false, false, false, true]); assert.match(rows[3][1], /^Cut off: the run ends on this peak/);
+  // What was left off the table is still said beside the peak.
+  await page.locator('.table tbody tr').nth(1).click(); assert.match(await page.locator('.info').innerText(), /Cut at a valley that is \d+% of its height/);
+  // Once the trace has a name its amount is in use, and the sign comes.
+  await press(page, 'Name this peak'); await page.keyboard.type('Residue'); await page.keyboard.press('Enter'); await page.locator('.table tbody tr', { hasText: 'Residue' }).waitFor();
+  const named = await signs(); assert.match(named[1][1], /^Cut at a valley/); assert.equal(named[3][1], '', 'with names given, a peak without one is not in use');
+});
+
+check('every column says its unit, and an empty field says why', '', async (page) => {
+  await open(page, bells('Lot 12', [[3, 100], [5, 50], [5.25, 40], [8, 30]])); await page.waitForSelector('#chart');
+  const text = async (sel) => (await page.locator(sel).innerText()).replace(/\s+/g, ' ').trim();
+  assert.match(await text('.table thead'), /^Peak Retention \(min\) Amount Area \(mAU × s\) Area % Height \(mAU\) Resolution Tailing Plates S\/N Type$/);
+  const body = await page.locator('.table tbody tr').evaluateAll((l) => l.map((t) => [...t.cells].map((c) => c.textContent)));
+  assert.equal(body[0][2], 'Name a peak'); assert.equal(body[0][6], 'first peak');
+  assert.ok(body.flat().every((t, i) => t || i % 11 === 2), 'nothing else is left empty');
+  assert.equal(body[0].at(-1), 'to baseline'); assert.ok(!body.flat().some((t) => /^(BB|BV|VB|VV|Fit)$/.test(t)));
+  assert.match(await page.locator('.table tbody td.kind').first().getAttribute('title'), /Other software writes BB/);
+  // Naming starts from the empty amount.
+  await page.locator('.table').getByRole('button', { name: 'Name a peak' }).click(); await page.keyboard.type('Drug'); await page.keyboard.press('Enter');
+  assert.match(await page.locator('.table tbody tr').first().innerText(), /Drug/); assert.equal(await page.locator('.table').getByRole('button', { name: 'Name a peak' }).count(), 0);
+  // One run cannot be compared, and the button says what is missing.
+  const over = page.getByRole('button', { name: 'Overlay' }); assert.ok(await over.isDisabled()); assert.equal(await over.getAttribute('title'), 'Open a second run to compare');
+});
+
+check('a sequence opens on its first sample, and a calibration plot names its axes', '', async (page) => {
+  await open(page, [bells('01 Blank', []), bells('02 Standard 5 mg per L', [[3, 50]]), bells('03 Standard 10 mg per L', [[3, 100]]), bells('04 Lot 7', [[3, 70]])]); await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.bar h1').innerText(), '04 Lot 7');
+  await page.locator('.table tbody tr').first().click(); await press(page, 'Name this peak'); await page.keyboard.type('Drug'); await page.keyboard.press('Enter');
+  await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue');
+  const words = await page.locator('#report svg text').allTextContents(); assert.ok(words.includes('Amount (mg/L)'), words.join()); assert.ok(words.includes('Area (mAU × s)'));
+});
+
+check('on a phone the name of the peak stays while the numbers are moved along', '#demo', async (page) => {
+  const box = page.locator('.table'), left = () => page.locator('.table tbody td').first().evaluate((c) => Math.round(c.getBoundingClientRect().left - c.closest('.table').getBoundingClientRect().left));
+  await box.evaluate((b) => { b.scrollLeft = 200; }); assert.ok(await box.evaluate((b) => b.scrollLeft) > 20, 'the table is wider than a phone');
+  assert.equal(await left(), 0);
+}, { width: 390, height: 844 });

@@ -29,6 +29,10 @@ export const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.
 // Most runs count in minutes. Protein purification counts in millilitres, and areas follow: signal times ml.
 export const countsIn = (r = now()) => r?.signal.axis ?? 'min';
 export const methodIn = () => S.out?.axis ?? 'min';
+/** What the numbers in a column of areas and of heights are, for its heading. Not every file names its unit. */
+const signalUnit = (r) => (/^units?$/i.test(r.signal.units ?? '') ? '' : r.signal.units ?? '');
+export const areaHead = (r = now()) => { const u = signalUnit(r), t = countsIn(r) === 'min' ? 's' : countsIn(r); return u ? ` (${u} × ${t})` : t === 's' ? '' : ` (${t})`; };
+export const heightHead = (r = now()) => (signalUnit(r) ? ` (${signalUnit(r)})` : '');
 export const areaIn = (r = now()) => (countsIn(r) === 'min' ? '' : ` (${r.signal.units ? `${r.signal.units} × ` : ''}${countsIn(r)})`);
 /** The runs drawn over each other: the chosen ones, or all. Only those counted in the same unit share an axis. */
 export const compared = () => { const some = S.runs.filter((r) => S.chosen.has(r.id)), alike = (list) => list.filter((r) => countsIn(r) === countsIn()); const list = alike(some); return list.length ? list : alike(S.runs); };
@@ -225,7 +229,7 @@ function add(fresh, reports, bad) {
     if (amount != null) read++;
     S.runs.push(record(run, { bytes, also, reported: !!reported, role, amount, dilution: role === 'unknown' ? run.hints?.dilution ?? null : null }));
   }
-  if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; S.at = S.runs[0].id; S.tab = 'Review'; }
+  if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; S.at = (S.runs.find((r) => r.role === 'unknown') ?? S.runs.find((r) => r.role !== 'blank') ?? S.runs[0]).id; S.tab = 'Review'; }
   compute();
   const text = fresh.map(({ run }) => [run, ...run.also].map((x) => `${x.file}${numbered(x)} (${x.sha256.slice(0, 12)})`).join(', ')).join(', ');
   if (before && !first) keep(before, 'Open files', text); else log('Open files', text);

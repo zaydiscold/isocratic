@@ -1,7 +1,7 @@
 // The chromatogram: what part of it is in view, how it is painted, and what the pointer does to it.
 import { $, all, choose, toast } from './view.js';
 import { SvgPen, besideStack, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
-import { S, change, compared, compoundAt, compute, countsIn, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
+import { S, areaHead, change, compared, compoundAt, compute, countsIn, heightHead, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
 import { fixed } from './names.js';
 import { pick, render, sketch } from './app.js';
 import { trialNow } from './steady.js';
@@ -56,8 +56,13 @@ export function paint() {
   if (chart) { const { ctx, w, h } = fitCanvas(chart); geometry = S.mode === 'One' ? drawRun(ctx, w, h, single()) : drawMany(ctx, w, h, many()); }
   if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, other: countsIn(r) !== countsIn() ? countsIn(r) : null, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? besideStack(map.clientWidth) : undefined, current: now().id, marks: (countsIn() === methodIn() ? S.method.compounds : []).map((c, i) => ({ t: c.retention_min, colour: colourAt(i) })) }).row;
   const c = mini ? compoundAt(result(), S.peak) : -1;
-  if (c >= 0) { const { ctx, w, h } = fitCanvas(mini); drawCurve(ctx, w, h / 0.72, { curve: S.out.curves[c], colour: colourAt(c), unit: S.method.calibration.unit, unknowns: unknownsFor(c, now().id).filter((u) => u.on) }); }
-  for (const box of all('canvas[data-curve]')) { const i = +box.dataset.curve, { ctx, w, h } = fitCanvas(box); box.spots = drawCurve(ctx, w, h, { curve: S.out.curves[i], colour: colourAt(i), unit: S.method.calibration.unit, unknowns: unknownsFor(i) }); }
+  if (c >= 0) { const { ctx, w, h } = fitCanvas(mini); drawCurve(ctx, w, h / 0.76, { curve: S.out.curves[c], colour: colourAt(c), names: curveNames(S.out.curves[c]), unknowns: unknownsFor(c, now().id).filter((u) => u.on) }); }
+  for (const box of all('canvas[data-curve]')) { const i = +box.dataset.curve, { ctx, w, h } = fitCanvas(box); box.spots = drawCurve(ctx, w, h, { curve: S.out.curves[i], colour: colourAt(i), names: curveNames(S.out.curves[i]), unknowns: unknownsFor(i) }); }
+}
+/** What a calibration plot counts across and up. */
+export function curveNames(curve) {
+  const K = S.method.calibration, r = S.runs.find((x) => x.id === curve.points[0]?.run) ?? now(), word = K.height ? 'Height' : 'Area';
+  return [`Amount${K.unit ? ` (${K.unit})` : ''}`, K.internal ? `${word}, divided by ${K.internal}` : `${word}${K.height ? heightHead(r) : areaHead(r)}`];
 }
 export const single = (forPaper = false, r = now(), view = S.view) => {
   const res = result(r), I = countsIn(r) === methodIn() ? S.method.integration : {}, live = !forPaper && r === now();
@@ -65,16 +70,18 @@ export const single = (forPaper = false, r = now(), view = S.view) => {
     colour: (k) => { const c = compoundAt(res, k); return c < 0 ? null : colourAt(c, forPaper); }, names: (k) => res.amounts[compoundAt(res, k)]?.compound };
 };
 const several = (list, view, more) => ({ list: list.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: nameOf(r) })), view, units: [...new Set(list.map((r) => r.signal.units).filter(Boolean))].join(', '), ...more });
-const many = (forPaper = false) => several(compared(), S.view, { stacked: S.mode === 'Stacked', current: now().id, forPaper, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });
+const many = (forPaper = false) => several(compared(), S.view, { stacked: S.mode === 'Stacked', current: now().id, forPaper, near: forPaper ? null : nearest, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });
 /** The whole of some runs, one above the other, for paper. */
 export const stackOf = (list) => several(list, wholeOf(list), { stacked: true, forPaper: true });
 /** Where the samples lie on a curve. A curve is read before the dilution is worked in, so that is taken out again. */
 export const unknownsFor = (c, id) => S.runs.filter((r) => r.role === 'unknown' || r.role === 'check').map((r) => ({ x: result(r).amounts[c]?.amount / (r.dilution ?? 1), on: r.id === id })).filter((u) => u.x > 0);
 
 // At most once per frame: 1 paints the charts, 2 brings the whole page up to date.
-let queued = 0;
+let queued = 0, nearest = null;
 const later = (much) => { const was = queued; queued = Math.max(queued, much); if (!was) requestAnimationFrame(() => { const q = queued; queued = 0; if (q > 1) render(); else paint(); }); };
 export const repaint = () => later(1);
+/** Several runs are drawn, and one of them is pointed at in the list. */
+export const pointAt = (id) => { if (S.mode !== 'One' && S.tab === 'Review' && nearest !== id) { nearest = id; repaint(); } };
 const soon = () => later(2);
 
 // Pointer ---------------------------------------------------------------
@@ -113,8 +120,10 @@ export function bindChart(canvas) {
       compute(); S.peak = inside(drag.apex, span); soon();
     } else if (drag.kind === 'draw') S.draft = { a: drag.a, b: inRun(t), line: true };
     else if (Math.abs(at.px - drag.px) > 3) S.draft = { a: drag.t, b: t, ...(S.mode === 'One' && Math.abs(at.py - drag.py) > 40 ? { v0: drag.v, v1: geometry.v(at.py) } : {}) };
-    const s = now().signal, out = $('#read');
-    if (out) out.textContent = t < s.start_min || t > endOf(s) ? '' : `${t.toFixed(3)} ${countsIn()}   ${fixed(valueAt(s, t), 3)} ${s.units}`;
+    // Over several runs, the trace under the pointer says whose it is.
+    nearest = S.mode === 'One' || drag ? null : geometry.near(at.px, at.py);
+    const r = S.runs.find((x) => x.id === nearest) ?? now(), s = r.signal, out = $('#read');
+    if (out) out.textContent = t < s.start_min || t > endOf(s) ? '' : `${t.toFixed(3)} ${countsIn()}   ${fixed(valueAt(s, t), 3)} ${s.units}${S.mode === 'One' ? '' : `   ${nameOf(r)}`}`;
     repaint();
   });
   canvas.addEventListener('pointerup', (e) => {
@@ -138,7 +147,7 @@ export function bindChart(canvas) {
     render();
   });
   canvas.addEventListener('pointercancel', () => { if (drag?.moved) { restore(drag.before); compute(); } drag = null; S.draft = null; render(); });
-  canvas.addEventListener('pointerleave', () => { S.hover = null; const out = $('#read'); if (out) out.textContent = ''; repaint(); });
+  canvas.addEventListener('pointerleave', () => { S.hover = nearest = null; const out = $('#read'); if (out) out.textContent = ''; repaint(); });
   canvas.addEventListener('dblclick', (e) => { const p = S.mode === 'One' && !zoomed() && result().peaks[S.peak], t = geometry.t(spot(e).px); if (p && t >= p.start_min && t <= p.end_min) zoomTo(p); else home(); render(); });
   canvas.addEventListener('wheel', (e) => {
     if (!geometry || !S.view) return;

@@ -61,7 +61,7 @@ check('a removed peak stays away when the settings change', '#demo', async (page
 });
 
 check('merged peaks can be cut or fitted, and one hand edit stays quick', '#demo', async (page) => {
-  const fits = () => page.locator('.table tbody').getByText('Fit', { exact: true }).count();
+  const fits = () => page.locator('.table tbody').getByText('fitted curve', { exact: true }).count();
   await tab(page, 'Method'); await press(page, 'Drop line'); await tab(page, 'Review');
   assert.equal(await fits(), 0);
   await tab(page, 'Method'); await press(page, 'Curve fit'); await tab(page, 'Review');
@@ -195,7 +195,7 @@ check('screen, spreadsheet and command line give the same number', '#demo', asyn
   const run = JSON.parse(cli('process', project, '--json')).runs[8];
   assert.equal(+caffeine['Amount (mg/L)'], run.amounts[3].amount);
   assert.equal(+caffeine.Area, run.peaks[run.amounts[3].peak - 1].area);
-  assert.equal((await amounts(page, 'Filter coffee'))[5], run.amounts[3].amount.toFixed(2));
+  assert.deepEqual((await amounts(page, 'Filter coffee'))[5].split('\n'), [run.amounts[3].amount.toFixed(2), 'not usable']);
   assert.match(cli('verify', project), /intact|unbroken|sound/i);
 });
 
@@ -208,7 +208,14 @@ check('a name that looks like a formula leaves as text', '#demo', async (page) =
 check('chosen runs are drawn over each other and told apart', '#demo', async (page) => {
   await page.locator('.run').nth(10).click({ modifiers: ['ControlOrMeta'] }); await page.locator('.run').nth(11).click({ modifiers: ['ControlOrMeta'] });
   assert.match(await page.locator('.bar h1').innerText(), /3 runs/);
-  assert.equal(new Set(await page.locator('.run .chip').evaluateAll((c) => c.map((x) => x.style.background))).size, 3);
+  assert.equal(await page.locator('.run.picked').count(), 3);
+  // One run is in ink and the others in grey. The one that is pointed at, in the list or in the chart, turns blue and is named.
+  const blue = () => page.locator('#chart').evaluate((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && d[i] < 60 && d[i + 1] < 110 && d[i + 2] > 190) n++; return n; });
+  await page.mouse.move(5, 5); await page.waitForTimeout(60); assert.equal(await blue(), 0);
+  await page.locator('.run').nth(10).hover(); await page.waitForTimeout(60); assert.ok(await blue() > 300, 'its trace is blue');
+  await page.mouse.move(5, 5); const b = await page.locator('#chart').boundingBox(); let named = new Set();
+  for (let y = 0.1; y < 0.95; y += 0.05) { await page.mouse.move(b.x + b.width * 0.7, b.y + b.height * y); named.add((await page.locator('#read').innerText()).split(/mAU\s+/)[1]); }
+  assert.ok(named.has('Black tea') && named.has('Filter coffee'), [...named].join());
   await page.getByText('3 chosen, clear').click();
   assert.match(await page.locator('.bar h1').innerText(), /All runs/);
 });
@@ -325,7 +332,7 @@ check('the figure and the report are drawn', '#demo', async (page) => {
   assert.ok(await page.evaluate(() => window.printed));
   const text = await page.locator('#report').textContent();
   for (const part of ['163 checks passed, 1 failed', 'Checks that failed', 'below lowest standard', 'Straight line, weighted 1/x', 'Chromatograms', 'Method']) assert.ok(text.includes(part), part);
-  assert.equal(await page.locator('#report svg').count(), 4 + 14);
+  assert.equal(await page.locator('#report svg').count(), 4 + 1 + 14); // Curves, all runs together, every run by itself.
 });
 
 // Looks -----------------------------------------------------------------
@@ -345,6 +352,10 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768]]) check(`no
     }
   }
 }, { width, height });
+
+for (const width of [1440, 1280, 1024]) check(`every tab is in sight at ${width}`, '#demo', async (page) => {
+  assert.equal(await page.locator('.tabs').evaluate((t) => t.scrollWidth - t.clientWidth), 0);
+}, { width, height: 768 });
 
 check('on a small screen the whole chart and the peak table can be seen', '#demo', async (page) => {
   const low = (sel) => page.locator(sel).evaluate((e) => Math.round(e.getBoundingClientRect().bottom)), end = () => low('.main');

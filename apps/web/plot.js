@@ -248,18 +248,19 @@ function cross(ctx, f, c, view, hover) {
 
 export function drawMany(ctx, w, h, o) {
   const { list, view, stacked, current, forPaper, hover, draft } = o, n = list.length, room = besideStack(w), onTop = stacked && room < 100;
-  // A handful of runs get a colour each. With more, the one being looked at stands out from the rest.
+  // The run being looked at is in ink and the others stand back in grey. Colours belong to compounds.
   const few = n <= 8, c = colours(forPaper), f = frame(w, h, view, { ...PAD, r: stacked ? room : PAD.r });
-  const tint = (r, i) => (few ? colourAt(i, forPaper) : r.id === current ? c.focus : c.ink);
+  const alone = !list.some((r) => r.id === current), near = o.near === current ? null : o.near;
+  const tint = (r) => (r.id === near ? c.focus : alone || r.id === current ? c.ink : c.plain), rank = (r) => (r.id === current ? 2 : r.id === near ? 1 : 0);
   axes(ctx, f, view, c, o.units, list[0]?.signal.axis, stacked);
   // In a stack every run stands on its own line and all have one scale. The more runs, the more they overlap.
   const share = Math.max(0.34, 1 / Math.max(1, n)), perUnit = (f.ih / (view.y1 - view.y0)) * (stacked ? share : 1), apart = stacked && n > 1 ? (f.ih * (1 - share)) / (n - 1) : 0;
   const line = (i) => f.pad.t + f.ih - 3 - apart * (n - 1 - i), y = (r, i) => (stacked ? (v) => line(i) - (v - r.floor) * perUnit : (v) => f.y(v - r.floor));
   ctx.save(); ctx.beginPath(); ctx.rect(f.pad.l, 4, f.iw, f.pad.t + f.ih - 4); ctx.clip();
-  list.map((r, i) => ({ r, i })).sort((a, b) => (a.r.id === current) - (b.r.id === current)).forEach(({ r, i }) => {
-    const on = r.id === current;
+  list.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r) - rank(b.r)).forEach(({ r, i }) => {
+    const on = rank(r) > 0;
     ctx.beginPath(); tracePath(ctx, f, r.signal, view.x0, view.x1, y(r, i));
-    ctx.strokeStyle = tint(r, i); ctx.globalAlpha = few || on ? 1 : stacked ? 0.72 : 0.32; ctx.lineWidth = on ? 2 : few ? 1.35 : 1.1; ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.strokeStyle = tint(r); ctx.globalAlpha = few || on || stacked ? 1 : 0.5; ctx.lineWidth = on ? 1.8 : 1.2; ctx.stroke(); ctx.globalAlpha = 1;
   });
   if (draft) { ctx.fillStyle = c.focus; ctx.globalAlpha = 0.12; ctx.fillRect(f.x(Math.min(draft.a, draft.b)), f.pad.t, Math.abs(f.x(draft.b) - f.x(draft.a)), f.ih); ctx.globalAlpha = 1; }
   ctx.restore();
@@ -269,17 +270,16 @@ export function drawMany(ctx, w, h, o) {
   if (stacked) {
     const every = Math.max(1, Math.ceil(13 / (apart || 13)));
     list.forEach((r, i) => {
-      if (i % every && r.id !== current) return;
+      if (i % every && r.id !== current && r.id !== near) return;
       const on = r.id === current, at = onTop ? line(i) - 7 : line(i), x = onTop ? f.pad.l + 4 : f.pad.l + f.iw + 8; ctx.font = `${on ? 600 : 400} 11px ${FONT}`;
-      if (few && !onTop) { ctx.fillStyle = tint(r, i); ctx.fillRect(x, at - 4, 8, 8); }
       const text = cut(r.name, few ? 19 : 21); if (onTop) { ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeText(text, x, at); }
-      ctx.fillStyle = on ? c.ink : c.soft; ctx.fillText(text, x + (few && !onTop ? 13 : 0), at);
+      ctx.fillStyle = on ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
     });
   } else if (few) {
     list.forEach((r, i) => {
       const at = f.pad.t + 12 + i * 17, text = cut(r.name, 34); ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
       const x = f.pad.l + f.iw - 10 - Math.max(...list.map((q) => ctx.measureText(cut(q.name, 34)).width)) - 6;
-      ctx.fillStyle = tint(r, i); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.fillStyle = r.id === current ? c.ink : c.soft; ctx.fillText(text, x, at);
+      ctx.fillStyle = tint(r); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.fillStyle = r.id === current ? c.ink : r.id === near ? c.focus : c.soft; ctx.fillText(text, x, at);
     });
   }
   cross(ctx, f, c, view, hover);
@@ -328,19 +328,22 @@ export function drawMap(canvas, o) {
 }
 
 export function drawCurve(ctx, w, h, o) {
-  const { curve, colour, unit, unknowns, forPaper } = o, c = colours(forPaper), pts = curve.points;
+  const { curve, colour, unknowns, forPaper, names = [] } = o, c = colours(forPaper), pts = curve.points;
   if (!pts.length) return null;
-  const fit = curve.fit, split = h * 0.72, out = (p) => p.skipped || p.zero;
+  const fit = curve.fit, split = h * (names[0] ? 0.76 : 0.72), out = (p) => p.skipped || p.zero;
   const xm = Math.max(...pts.map((p) => p.amount), ...unknowns.map((u) => u.x)) * 1.07 || 1;
   const at = (x) => (fit ? fit.coefficients[0] + fit.coefficients[1] * x + fit.coefficients[2] * x * x : 0);
   const ym = Math.max(...pts.map((p) => p.response), at(xm)) * 1.05 || 1;
-  const pad = { l: 58, r: 12, t: 12, b: 20 }, f = frame(w, split, { x0: 0, x1: xm, y0: 0, y1: ym }, pad);
+  const pad = { l: 58, r: 12, t: names[1] ? 24 : 12, b: names[0] ? 36 : 20 }, f = frame(w, split, { x0: 0, x1: xm, y0: 0, y1: ym }, pad);
   ctx.font = `10.5px ${FONT}`; ctx.lineWidth = 1;
   const yt = ticks(0, ym, 4), xt = ticks(0, xm, Math.max(3, Math.min(5, f.iw / 60)));
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   axisText(yt).forEach((t, i) => { const y = f.y(yt[i]); ctx.strokeStyle = c.grid; ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(pad.l + f.iw, y); ctx.stroke(); ctx.fillStyle = c.soft; ctx.fillText(t, pad.l - 7, y); });
   ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = c.soft;
-  axisText(xt).forEach((t, i) => ctx.fillText(t + (i === xt.length - 1 && unit ? ` ${unit}` : ''), Math.min(f.x(xt[i]), w - 6 - ctx.measureText(`${t} ${unit}`).width / 2), pad.t + f.ih + 5));
+  axisText(xt).forEach((t, i) => ctx.fillText(t, Math.min(f.x(xt[i]), w - 4 - ctx.measureText(t).width / 2), pad.t + f.ih + 5));
+  // What the axes count, in words: across at the end of its axis, up above it.
+  if (names[0]) { ctx.textAlign = 'right'; ctx.fillText(names[0], pad.l + f.iw, pad.t + f.ih + 20); }
+  if (names[1]) { ctx.textAlign = 'left'; ctx.fillText(names[1], 4, 4); }
   if (fit) {
     ctx.beginPath(); for (let i = 0; i <= 60; i++) { const x = (xm * i) / 60; if (i) ctx.lineTo(f.x(x), f.y(at(x))); else ctx.moveTo(f.x(x), f.y(at(x))); }
     ctx.strokeStyle = colour; ctx.lineWidth = 2; ctx.stroke();

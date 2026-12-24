@@ -4,6 +4,7 @@ import { call } from './engine.js';
 import { $, button, el, heads, morph, overlay, toast } from './view.js';
 import { fixed, plain, short, signed } from './names.js';
 import { repaint } from './chart.js';
+import { against } from './why.js';
 import { S, asked, compoundAt, log, nameOf, native, now, result, unit } from './work.js';
 
 export const STEADY = { steady: 'Steady', moves: 'Moves a little', hangs: 'Hangs on choices' };
@@ -78,10 +79,10 @@ export function amountPart() {
   }
   if (text[cut - 1] === '.') cut--;
   const loose = text.slice(cut);
-  return el('div', { className: 'big', id: 'amount', title: loose ? 'The lighter digits change with the choices listed below' : null }, text.slice(0, cut), loose && el('span', { className: 'loose' }, loose), el('small', {}, S.method.calibration.unit));
+  return el('div', { className: `big${against(now(), a.compound)?.state === 'not usable' ? ' no' : ''}`, id: 'amount', title: loose ? 'The lighter digits change with the choices listed below' : null }, text.slice(0, cut), loose && el('span', { className: 'loose' }, loose), el('small', {}, S.method.calibration.unit));
 }
 
-const unitOf = (v) => (v.unit ? ` ${v.unit}` : '');
+const unitOf = (v) => (v.unit ? ` ${v.unit.replace('·', ' × ')}` : '');
 const shiftText = (v) => (v == null ? 'not found' : Math.abs(v) < 0.005 ? '0%' : `${signed(v, Math.abs(v) < 10 ? 2 : 0)}%`);
 /** Two ends of a range with as many digits as it takes to tell them apart. */
 function range(a, b) {
@@ -101,11 +102,11 @@ function strip(v) {
 /** Sections for the panel beside the chart, about the selected peak. */
 export function steadyPart() {
   const v = explained();
-  if (!v) { askSoon(); return el('section', { id: 'steady' }, el('h2', {}, 'How steady it is'), el('p', { className: 'soft', 'aria-live': 'polite' }, 'Measuring it in other ways'), el('div', { className: 'wait' })); }
-  if (v.failed) return el('section', { id: 'steady' }, el('h2', {}, 'How steady it is'), el('p', { className: 'soft' }, `This could not be worked out: ${v.failed}.`));
+  if (!v) { askSoon(); return el('section', { id: 'steady' }, el('h2', {}, 'How steady the peak is'), el('p', { className: 'soft', 'aria-live': 'polite' }, 'Measuring it in other ways'), el('div', { className: 'wait' })); }
+  if (v.failed) return el('section', { id: 'steady' }, el('h2', {}, 'How steady the peak is'), el('p', { className: 'soft' }, `This could not be worked out: ${v.failed}.`));
   const s = v.steadiness, ways = v.moves.ways, shown = allWays ? ways : ways.slice(0, 4);
   return el('section', { id: 'steady' },
-    el('h2', {}, 'How steady it is', el('button', { type: 'button', className: 'link right', onclick: sums, title: 'Every step from the trace to this number' }, 'Show the sums')),
+    el('h2', {}, 'How steady the peak is', el('button', { type: 'button', className: 'link right', onclick: sums, title: 'Every step from the trace to this number' }, 'Show the sums')),
     v.label && el('div', { className: 'note' }, el('b', {}, 'Look at a standard first. '), v.label.text),
     el('p', { className: `word ${s.steady}` }, el('span', { 'aria-hidden': 'true' }, MARKS[s.steady]), ` ${STEADY[s.steady]}`),
     el('p', { className: 'soft', title: v.limits_of_this }, s.why, v.curve_moves && !v.label && ` ${v.curve_moves}`),
