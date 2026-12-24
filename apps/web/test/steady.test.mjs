@@ -67,8 +67,9 @@ check('a standard that holds less than its label says is named, and stays in', '
 
 check('ordinary clicks do not wait for it', '#demo', async (page) => {
   await ready(page);
-  await page.locator('.table tbody tr', { hasText: 'Catechin' }).click();
-  assert.match(await page.locator('#steady').innerText(), /Measuring it in other ways/);
+  // Read in the same moment as the click, so that a busy or a quick computer makes no difference.
+  const said = await page.locator('.table tbody tr', { hasText: 'Catechin' }).evaluate((row) => { row.click(); return [document.querySelector('.info h2').innerText, document.querySelector('#steady').innerText]; });
+  assert.match(said[0], /Catechin/); assert.match(said[1], /Measuring it in other ways/);
   // Walking through the peaks quickly asks only about the last one.
   for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight');
   await ready(page); assert.equal(await page.locator('#steady .wait').count(), 0);
