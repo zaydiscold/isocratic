@@ -74,7 +74,8 @@ impl Spectra {
         self.at.get(i).copied().unwrap_or(self.start_min + i as f64 * self.step_min)
     }
     pub fn nm(&self, j: usize) -> f64 {
-        self.nms.get(j).copied().unwrap_or(self.start_nm + j as f64 * self.step_nm)
+        // 210.21 and 73 make 283.21, and not 283.21000000000004.
+        self.nms.get(j).copied().unwrap_or_else(|| ((self.start_nm + j as f64 * self.step_nm) * 1e6).round() / 1e6)
     }
     /// Where a wavelength falls among the columns, counted from 0. Between two of them it is a fraction.
     pub fn column(&self, nm: f64) -> f64 {

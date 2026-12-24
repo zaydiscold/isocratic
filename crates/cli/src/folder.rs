@@ -118,7 +118,7 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
     if !home.is_dir() {
         return Err(if home.exists() { format!("{}: this is a file. Use read_run", tidy(folder)) } else { format!("{}: there is no such folder", tidy(folder)) });
     }
-    if home.extension().is_some_and(|x| x.eq_ignore_ascii_case("d")) {
+    if home.extension().is_some_and(|x| x.eq_ignore_ascii_case("d") || x.eq_ignore_ascii_case("raw")) {
         return Err(format!("{}: this folder is one run. Use read_run", tidy(folder)));
     }
     let most = a["most"].as_f64().unwrap_or(100.0) as usize;

@@ -1,5 +1,5 @@
 //! Files as instrument software writes them, made up here so that every number is known.
-use isocratic_core::{engine::Engine, io::table::read_table, model::Run};
+use isocratic_core::{engine::Engine, io::{masslynx, table::read_table}, model::Run};
 use serde_json::{json, Value};
 
 fn bell(t: f64) -> f64 {
@@ -112,6 +112,7 @@ fn a_cut_agilent_file_is_refused() {
 const UNICORN: &[u8] = include_bytes!("fixtures/unicorn.zip");
 const LCD: &[u8] = include_bytes!("fixtures/labsolutions.lcd");
 const DIODES: &[u8] = include_bytes!("fixtures/diodes.lcd");
+const WATERS: &[u8] = include_bytes!("fixtures/masslynx.zip");
 const CMBX: &[u8] = include_bytes!("fixtures/chromeleon.cmbx");
 /// Trapezoids over all points of UV 1_280 in the file, in mAU ml.
 const WHOLE: f64 = 3.7624172;
@@ -263,6 +264,118 @@ fn a_labsolutions_file_with_only_spectra_opens_on_a_trace_of_them() {
     (0..60).for_each(|i| close(r.signals[0].values[i], mean(i), 1e-4));
 }
 
+/// The trace files of a made-up MassLynx run: their list, then one file for each. The layout is the one
+/// of real runs, which samples.rs checks.
+fn waters(channels: &[(u32, &str, &str)], y: impl Fn(usize, usize) -> f32) -> Vec<(String, Vec<u8>)> {
+    let head = |size: u16, names: [&str; 2]| {
+        let mut h: Vec<u8> = [128u16, 1, size, 2].iter().flat_map(|v| v.to_le_bytes()).collect();
+        h.resize(32, 0);
+        for n in names {
+            let at = h.len();
+            h.extend([0; 6]);
+            h.extend(n.as_bytes());
+            h.resize(at + 48, 0);
+        }
+        h
+    };
+    let mut list = head(85, ["Flags", "Description"]);
+    let mut out = vec![];
+    for (k, (kind, name, more)) in channels.iter().enumerate() {
+        let at = list.len();
+        list.extend(kind.to_le_bytes());
+        list.extend(name.bytes());
+        list.push(0);
+        list.extend(more.bytes());
+        list.resize(at + 85, 0);
+        let mut b = head(8, ["Time", "Intensity"]);
+        (0..600).for_each(|i| b.extend([i as f32 / 300.0, y(k, i)].iter().flat_map(|v| v.to_le_bytes())));
+        out.push((format!("_CHRO{:03}.DAT", k + 1), b));
+    }
+    out.push(("_CHROMS.INF".into(), list));
+    out
+}
+
+/// What the page and the terminal do with a folder: ask which files matter, then pack those.
+fn folder(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let names: Vec<(String, usize)> = files.iter().map(|f| (f.0.clone(), f.1.len())).collect();
+    let functions = files.iter().find(|f| f.0.ends_with("_FUNCTNS.INF")).map_or(vec![], |f| f.1.clone());
+    masslynx::pack(masslynx::wanted(&names, &functions).into_iter().map(|i| files[i].clone()).collect()).unwrap()
+}
+
+#[test]
+fn a_masslynx_run_gives_absorbance_first_and_says_what_it_leaves_out() {
+    let peak = |i: usize| (-0.5 * ((i as f32 - 300.0) / 10.0).powi(2)).exp();
+    let mut files = waters(&[(4, "System Pressure", "$CC$,1.000000,3,0,0,psi"), (1, "(2) ELSD Signal", "$CC$,999.999939,3,0,0,LSU"), (1, "(3) PDA Ch1 254nm@4.8nm", "$CC$,1000000.000000,3,0,1,AU"), (1, "Channel 4", "")], |k, i| [6000.0, 800.0 * peak(i), 250_000.0 * peak(i), 3.0 + peak(i)][k]);
+    files.push(("_HEADER.TXT".into(), b"$$ Acquired Name: Blend 7\r\n$$ Acquired Date: 06-Aug-2021\r\n$$ Acquired Time: 10:52:20\r\n$$ User Name: \r\n$$ Inlet Method: C:\\Data\\Fast_5min\r\n".to_vec()));
+    // Two functions: a mass spectrum and a diode array. The first is never even asked for.
+    let mut functions = vec![0u8; 832];
+    functions[416] = 0x0C;
+    functions[417] = 0x24;
+    files.extend([("_FUNCTNS.INF".to_string(), functions), ("_FUNC001.IDX".into(), vec![1; 220]), ("_FUNC001.DAT".into(), vec![1; 9999])]);
+    let packed = folder(&files);
+    assert!(!String::from_utf8_lossy(&packed).contains("_FUNC001"));
+    let r = open("Blend 7.raw", &packed, json!({})).unwrap();
+    assert_eq!((r.format.as_str(), r.sample.as_str(), r.acquired.as_str(), r.method.as_str()), ("Waters MassLynx", "Blend 7", "2021-08-06 10:52:20", "Fast_5min"));
+    let seen: Vec<_> = r.signals.iter().map(|s| (s.name.as_str(), s.units.as_str(), s.values[300].round())).collect();
+    assert_eq!(seen, [("PDA Ch1 254nm@4.8nm", "mAU", 250.0), ("ELSD Signal", "LSU", 800.0), ("Channel 4", "units", 4.0)]);
+    close(r.signals[0].step_min, 1.0 / 300.0, 1e-8);
+    for part in ["gives a scale of 1000 for ELSD Signal", "holds mass spectra", "holds System Pressure, which tells about the instrument"] {
+        assert!(r.notes.iter().any(|n| n.contains(part)), "{part}: {:?}", r.notes);
+    }
+    // The same files in another order, with folders before them, are the same run.
+    files.reverse();
+    files.iter_mut().for_each(|f| f.0 = format!("somewhere/Blend 7.raw/{}", f.0));
+    assert_eq!(folder(&files), packed);
+    // Nothing but the pump: refused, and it says what is there.
+    let e = open("b.raw", &folder(&waters(&[(4, "System Pressure", "$CC$,1.0,3,0,0,psi")], |_, _| 6000.0)), json!({})).unwrap_err();
+    assert!(e.contains("holds traces of the instrument itself, and no trace of another detector"), "{e}");
+    // One file of a run by itself.
+    let e = open("_CHRO001.DAT", &waters(&[(1, "A", "")], |_, _| 1.0)[0].1, json!({})).unwrap_err();
+    assert!(e.contains("Open the whole folder"), "{e}");
+}
+
+#[test]
+fn a_masslynx_folder_that_was_zipped_opens_too() {
+    let mut e = Engine::default();
+    assert!(e.call("inside", json!({}), WATERS).unwrap()["injections"].is_null());
+    let answer = e.call("open", json!({ "name": "masslynx.zip" }), WATERS).unwrap();
+    let id = answer["id"].clone();
+    let r: Run = serde_json::from_value(answer).unwrap();
+    let s = r.spectra.as_ref().unwrap();
+    assert_eq!((s.times, s.wavelengths, s.start_nm, s.step_nm, s.units.as_str(), s.nms.len()), (60, 191, 210.21, 1.0, "mAU", 0));
+    let row = |e: &mut Engine, t: f64| -> Vec<f64> { serde_json::from_value(e.call("spectrum", json!({ "run": id, "at_min": t }), &[]).unwrap()["values"].clone()).unwrap() };
+    // Three values and the tallest one, read from the original by a script of its own (docs/readers.md).
+    assert_eq!(row(&mut e, 0.9875)[..3], [-201.248, -183.648, -165.632]);
+    let top = e.call("highest", json!({ "run": id }), &[]).unwrap();
+    assert_eq!((top["highest"].as_f64(), top["highest_nm"].as_f64()), (Some(1207.36), Some(283.21)));
+    close(top["highest_at_min"].as_f64().unwrap(), 1.00003, 1e-5);
+    // Two folders in one archive are two runs.
+    let named = |dir: &str| waters(&[(1, "UV", "$CC$,1000000.0,3,0,1,AU")], |_, i| i as f32).into_iter().map(|(n, b)| (format!("{dir}/{n}"), b)).collect::<Vec<_>>();
+    let both = isocratic_core::io::zip::pack(&[named("day/one.raw"), named("day/two.raw")].concat(), true).unwrap();
+    assert_eq!(e.call("inside", json!({}), &both).unwrap()["injections"], json!([{ "number": 1, "name": "one.raw", "empty": false }, { "number": 2, "name": "two.raw", "empty": false }]));
+    assert_eq!(open("day.zip", &both, json!({ "injection": 2 })).unwrap().signals.len(), 1);
+}
+
+/// The checksums of a zip catch most damage. So here the files inside are damaged before they are packed.
+#[test]
+fn damaged_masslynx_files_get_an_answer() {
+    let z = isocratic_core::io::zip::Zip::read(WATERS).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = z.parts.iter().map(|p| (p.base().to_string(), p.unpack(&mut (1 << 30)).unwrap())).collect();
+    files.extend(waters(&[(1, "UV", "$CC$,1000000.0,3,0,1,AU"), (1, "B", "$CC$,,,")], |_, i| i as f32));
+    let (mut seed, n) = (11u64, files.len());
+    let mut next = |below: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % below };
+    for _ in 0..300 {
+        let mut some = files.clone();
+        for _ in 0..1 + next(4) {
+            let f = &mut some[next(n)].1;
+            // Most of what steers the reader stands at the front.
+            let at = if next(2) == 0 { next(f.len().min(220)) } else { next(f.len()) };
+            match next(3) { 0 => f.truncate(at.max(1)), 1 => f[at] = next(256) as u8, _ => f[at..].iter_mut().take(4).for_each(|b| *b = 0xFF) }
+        }
+        let _ = open("a.raw", &folder(&some), json!({}));
+    }
+}
+
 #[test]
 fn a_chromeleon_archive_lists_its_injections_and_opens_the_one_asked_for() {
     let mut e = Engine::default();
@@ -362,7 +475,7 @@ fn a_table_with_the_signal_before_the_time_opens() {
 
 #[test]
 fn broken_files_are_answered_and_never_crash() {
-    for (name, b) in [("a.zip", UNICORN), ("a.lcd", LCD), ("b.lcd", DIODES), ("a.cmbx", CMBX), ("a.asc", EZCHROM)] {
+    for (name, b) in [("a.zip", UNICORN), ("a.lcd", LCD), ("b.lcd", DIODES), ("c.raw", WATERS), ("a.cmbx", CMBX), ("a.asc", EZCHROM)] {
         endures(name, b);
     }
     for head in [&b"PK\x03\x04"[..], &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], b"Version:\t3\nMaxchannels:\t99999999999\n"] {

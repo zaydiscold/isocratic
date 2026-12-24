@@ -1,6 +1,7 @@
 // What to do with the files of a drop: which to read, which belong to another, and which injections of an archive to open.
 import { call } from './engine.js';
 import { choose, el } from './view.js';
+import { fromBase64 } from './work.js';
 
 /** The .D folder a file lies in. An instrument writes one for every run. */
 export const folderOf = (path) => path.match(/(.*\.d)\//i)?.[1];
@@ -19,9 +20,18 @@ export function sortedOut(paths) {
     if (/\.(rslt|sirslt)\//i.test(path)) return !/\.dx$/i.test(path) || base(path).startsWith('.');
     return paths.length > 1 && ASIDE.test(path);
   };
-  // Waters MassLynx keeps a run in a folder too, with a dozen files. One word for all of them.
+  // Waters MassLynx keeps a run in a folder too, whose files only make sense together.
   const waters = [...new Set(paths.map(rawOf).filter(Boolean))];
   return { skip, waters, beside: (dir) => paths.filter((p) => folderOf(p) === dir && !/\.(ch|uv)$/i.test(p)).map(base) };
+}
+
+/** The files of a Waters folder as the one file the engine reads. Mass spectra, which can be gigabytes, are not touched. */
+export async function packedRun(files) {
+  const list = files.map((f) => [f.name, f.size]), read = async (f) => new Uint8Array(await f.arrayBuffer()), about = files.find((f) => /^_functns\.inf$/i.test(f.name));
+  const need = call('raw_files', { files: list }, about ? await read(about) : undefined).take, all = new Uint8Array(need.reduce((n, i) => n + files[i].size, 0));
+  let at = 0;
+  for (const i of need) { all.set(await read(files[i]), at); at += files[i].size; }
+  return fromBase64(call('raw_pack', { files: need.map((i) => list[i]) }, all).data);
 }
 
 /** The injections in a file that holds a sequence. Null for a file that is one run. */

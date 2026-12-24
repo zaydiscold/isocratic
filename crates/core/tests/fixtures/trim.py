@@ -174,4 +174,13 @@ def openlab():
     pack("openlab.dx", [("injection.acmd", z.read("injection.acmd")), (trace, z.read(trace)), (spectra, b"")])
 
 
-unicorn(), chromeleon(), shimadzu(), diodes(), openlab()
+def masslynx():
+    """Sixty scans of a diode array around its tallest moment, counted from the start of the file again."""
+    idx, dat = ((given / f"_FUNC001.{e}").read_bytes() for e in ("IDX", "DAT"))
+    size, out = 191 * 6, bytearray(idx[2370 * 22 : 2430 * 22])
+    for i in range(60):
+        struct.pack_into("<I", out, i * 22, i * size)
+    pack("masslynx.zip", [("masslynx.raw/_FUNC001.DAT", dat[2370 * size : 2430 * size]), ("masslynx.raw/_FUNC001.IDX", bytes(out))])
+
+
+unicorn(), chromeleon(), shimadzu(), diodes(), openlab(), masslynx()

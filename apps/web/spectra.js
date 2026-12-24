@@ -26,7 +26,7 @@ export function fitBands(r) {
 }
 const ownSignals = (r) => r.run.signals.length - (r.bands?.length ?? 0);
 /** The wavelength of a column. Some detectors have their diodes at uneven steps and list each one. */
-const nmOf = (s, j) => s.nms?.[j] ?? s.start_nm + s.step_nm * j;
+const nmOf = (s, j) => s.nms?.[j] ?? Math.round((s.start_nm + s.step_nm * j) * 1e6) / 1e6;
 /** The column nearest to a wavelength. */
 const columnOf = (s, nm) => { const n = s.wavelengths ?? s.values.length; let j = within(Math.round((nm - s.start_nm) / s.step_nm), 0, n - 1); if (s.nms) { while (j > 0 && Math.abs(s.nms[j - 1] - nm) < Math.abs(s.nms[j] - nm)) j--; while (j < n - 1 && Math.abs(s.nms[j + 1] - nm) < Math.abs(s.nms[j] - nm)) j++; } return j; };
 const spanOf = (r) => { const s = r.run.spectra; return [s.start_nm, nmOf(s, s.wavelengths - 1)]; };

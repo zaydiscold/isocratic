@@ -153,6 +153,9 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0x11, 0x47, 0x11, 0x47]) {
         return Some("This is a result of UNICORN 3 to 5 (.res), which this version does not read. In UNICORN, export its curves as text and open that");
     }
+    if b.starts_with(&[0x80, 0, 1, 0, 8, 0, 2, 0]) || b.starts_with(&[0x80, 0, 1, 0, 0x55, 0, 2, 0]) {
+        return Some("This is one piece of a Waters MassLynx run. Open the whole folder, the one whose name ends in .raw");
+    }
     if b.starts_with(b"%PDF") {
         return Some("This is a PDF: a printed report, without the trace behind it. Open the run itself, or export it from the instrument software as AIA/ANDI (.cdf) or text");
     }
@@ -185,6 +188,10 @@ fn sequence(z: &io::zip::Zip) -> Result<Option<Vec<(String, bool)>>, String> {
     if io::chromeleon::is_archive(z) {
         return io::chromeleon::injections(z).map(|l| Some(l.into_iter().map(|i| { let empty = i.empty(); (i.name, empty) }).collect())).map_err(|e| e.to_string());
     }
+    let runs = io::masslynx::runs(z);
+    if runs.len() > 1 {
+        return Ok(Some(runs.iter().map(|r| (r.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string(), false)).collect()));
+    }
     let runs = io::openlab::runs(z);
     Ok((!runs.is_empty()).then(|| runs.iter().map(|p| (p.base()[..p.base().len() - 3].to_string(), false)).collect()))
 }
@@ -194,6 +201,9 @@ fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
     let z = io::zip::Zip::read(b).map_err(|e| e.to_string())?;
     if io::unicorn::is_result(&z) {
         return io::unicorn::read_zip(&z).map(|r| (r, None)).map_err(|e| e.to_string());
+    }
+    if io::masslynx::runs(&z).len() == 1 {
+        return io::masslynx::read(&z, 0).map(|r| (r, None)).map_err(|e| e.to_string());
     }
     let Some(list) = sequence(&z)? else { return io::openlab::read_dx(&z).map(|r| (r, None)).map_err(|e| e.to_string()) };
     let full: Vec<usize> = (0..list.len()).filter(|i| !list[*i].1).collect();
@@ -213,6 +223,9 @@ fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
     if io::chromeleon::is_archive(&z) {
         let all = io::chromeleon::injections(&z).map_err(|e| e.to_string())?;
         return io::chromeleon::read(&z, &all[k]).map(|r| (r, Some(k + 1))).map_err(|e| e.to_string());
+    }
+    if !io::masslynx::runs(&z).is_empty() {
+        return io::masslynx::read(&z, k).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0));
     }
     let run = io::openlab::runs(&z)[k].unpack(&mut (256 << 20)).map_err(|e| e.to_string())?;
     io::zip::Zip::read(&run).and_then(|z| io::openlab::read_dx(&z)).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0))
@@ -249,6 +262,17 @@ impl Engine {
                     Some(to) => self.join(to as u32, id),
                     None => Ok(json!(self.runs[&id])),
                 }
+            }
+            // A run of Waters MassLynx is a folder. First which of its files are needed, then those packed
+            // into one, with the bytes given one after the other.
+            "raw_files" => {
+                let files: Vec<(String, usize)> = read(params["files"].clone())?;
+                Ok(json!({ "take": io::masslynx::wanted(&files, data) }))
+            }
+            "raw_pack" => {
+                let (files, mut at): (Vec<(String, usize)>, usize) = (read(params["files"].clone())?, 0);
+                let parts: Option<Vec<(String, &[u8])>> = files.into_iter().map(|(name, n)| { let part = data.get(at..at.checked_add(n)?)?; at += n; Some((name, part)) }).collect();
+                Ok(json!({ "data": crate::export::base64(&io::masslynx::pack(parts.ok_or("the folder changed while it was read")?)?) }))
             }
             "inside" => inside(data).map(|l| json!({ "injections": l })),
             "demo" => Ok(self.demo()),

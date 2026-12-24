@@ -5,6 +5,7 @@ pub mod chemstation_report;
 pub mod chromeleon;
 pub mod ezchrom;
 pub mod lzma;
+pub mod masslynx;
 pub mod netcdf;
 pub mod ole;
 pub mod openlab;

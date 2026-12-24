@@ -53,8 +53,8 @@ const HELP: &str = "isocratic: review and process chromatography data
   isocratic help project            A project.json to start from
 
 A file is AIA/ANDI .cdf, Agilent .ch, .uv, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
-Shimadzu .lcd or .gcd, Chromeleon .cmbx, a UNICORN result .zip, or text from LabSolutions,
-Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
+Shimadzu .lcd or .gcd, a Waters MassLynx .raw folder, Chromeleon .cmbx, a UNICORN result .zip, or
+text from LabSolutions, Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
 
 A run from UNICORN is measured in millilitres. Everything about it is then in ml, options too, and
 its areas are signal times ml.

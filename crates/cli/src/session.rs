@@ -1,5 +1,5 @@
 //! What the terminal commands and the agent tools have in common.
-use isocratic_core::engine::Engine;
+use isocratic_core::{engine::Engine, io::masslynx};
 pub use isocratic_core::export::base64 as to_base64;
 use crate::{brief, changes, schema};
 use serde_json::{json, Value};
@@ -20,7 +20,7 @@ pub struct Session {
 
 /// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
 pub const RUNS: [&str; 11] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "csv", "txt", "asc", "zip"];
-pub const RUN_FOLDERS: [&str; 3] = ["d", "rslt", "sirslt"];
+pub const RUN_FOLDERS: [&str; 4] = ["d", "raw", "rslt", "sirslt"];
 
 /// The files that make up one run.
 struct Parts {
@@ -81,7 +81,19 @@ pub struct Agent {
 /// Larger files than this are not chromatograms, and would fill the memory.
 const LARGEST: u64 = 500_000_000;
 
+/// The files of a folder that is a run of Waters MassLynx. Nothing for any other folder.
+fn masslynx_files(path: &Path) -> Vec<(String, usize)> {
+    let all: Vec<(String, usize)> = fs::read_dir(path).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok().filter(|m| m.is_file())?.len() as usize))).collect();
+    if masslynx::is_run(all.iter().map(|f| f.0.as_str())) { all } else { vec![] }
+}
+
 fn load(path: &Path) -> Result<Vec<u8>, String> {
+    if path.is_dir() {
+        let files = masslynx_files(path);
+        let functions = files.iter().find(|f| f.0.eq_ignore_ascii_case("_FUNCTNS.INF")).map(|f| load(&path.join(&f.0))).transpose()?.unwrap_or_default();
+        let parts = masslynx::wanted(&files, &functions).into_iter().map(|i| Ok((files[i].0.clone(), load(&path.join(&files[i].0))?))).collect::<Result<Vec<_>, String>>()?;
+        return masslynx::pack(parts).map_err(|e| format!("{}: {e}", path.display()));
+    }
     // Asked before opening: a pipe or a device could keep us waiting for ever.
     let about = fs::metadata(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => match path.is_relative().then(std::env::current_dir) {
@@ -213,6 +225,10 @@ impl Session {
         if !file.is_dir() {
             return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
         }
+        // Several files, but opened as one.
+        if !masslynx_files(file).is_empty() {
+            return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
+        }
         let mut all: Vec<PathBuf> = fs::read_dir(file).map_err(|e| format!("{}: {e}", file.display()))?.flatten().map(|e| e.path()).collect();
         all.sort();
         // Traces before spectra, so that a run keeps its name and fingerprint from its first trace.
@@ -231,7 +247,7 @@ impl Session {
                 None if runs.is_empty() => {
                     let run = file.extension().is_some_and(|x| RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
                     let waters = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("raw"));
-                    Err(format!("{}: {}", file.display(), if waters { "this is a run of Waters MassLynx, which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that" } else if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
+                    Err(format!("{}: {}", file.display(), if waters { "no trace of Waters MassLynx inside. A whole run has files such as _CHRO001.DAT and _FUNC001.IDX" } else if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
                 }
                 None => Err(format!("{}: this folder holds {} runs. Choose one with its number or name: {}", file.display(), runs.len(), runs.iter().enumerate().map(|(i, p)| format!("{} ({})", i + 1, name(p))).collect::<Vec<_>>().join(", "))),
             };
@@ -580,7 +596,7 @@ impl Session {
                     let run = self.raw_in(&file.to_string_lossy(), &Value::Null, &Value::Null)?;
                     r["vendor"] = run["signals"].as_array().into_iter().flatten().map(|s| s.get("vendor").cloned().unwrap_or(json!([]))).collect();
                 }
-                let folder = file.is_dir().then(|| file.file_name().map(|n| format!("{}/", n.to_string_lossy()))).flatten().unwrap_or_default();
+                let folder = (file.is_dir() && traces[0] != file).then(|| file.file_name().map(|n| format!("{}/", n.to_string_lossy()))).flatten().unwrap_or_default();
                 let mut parts = vec![];
                 for t in &traces {
                     let (name, bytes) = (format!("{folder}{}", t.file_name().unwrap_or_default().to_string_lossy()), load(t)?);

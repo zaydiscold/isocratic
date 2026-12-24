@@ -3,7 +3,7 @@
 //!
 //! The numbers come from the instrument software's own exports, or from a second reader written on
 //! its own in Python.
-use isocratic_core::{engine::Engine, model::Run};
+use isocratic_core::{engine::Engine, io::masslynx, model::Run};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -66,6 +66,68 @@ fn unicorn_text() {
     // Printed in minutes, so it stays in minutes.
     assert_eq!((uv.name.as_str(), uv.axis.as_ref(), uv.values.len(), run.marks.len()), ("UV 1_280", None, 3001, 6));
     close(uv.time(3000), 60.0, 1e-6);
+}
+
+/// A folder of a Waters run, as the page and the terminal pack it.
+fn waters(name: &str) -> Option<Vec<u8>> {
+    let home = PathBuf::from(std::env::var_os("ISOCRATIC_SAMPLES")?).join(name);
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&home).unwrap_or_else(|e| panic!("{name}: {e}")).flatten().map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect();
+    files.sort();
+    let names: Vec<(String, usize)> = files.iter().map(|f| (f.0.clone(), f.1.len())).collect();
+    let functions = files.iter().find(|f| f.0.eq_ignore_ascii_case("_FUNCTNS.INF")).map_or(vec![], |f| f.1.clone());
+    Some(masslynx::pack(masslynx::wanted(&names, &functions).into_iter().map(|i| files[i].clone()).collect()).unwrap())
+}
+
+#[test]
+fn waters_masslynx_runs() {
+    let Some(b) = waters("reference/waters-raw/violet.raw") else { return };
+    let mut e = Engine::default();
+    let answer = e.call("open", json!({ "name": "violet.raw" }), &b).unwrap();
+    let id = answer["id"].clone();
+    let run: Run = serde_json::from_value(answer).unwrap();
+    let s = run.spectra.as_ref().unwrap();
+    assert_eq!((s.times, s.wavelengths, s.start_nm), (24_001, 190, 210.02));
+    // MassLynx recorded three wavelengths beside the spectra, each the mean over 4.8 nm. The spectra
+    // must give them back, or their wavelengths or their scale are wrong.
+    for (k, (name, nm, most)) in [("PDA Ch1 220nm@4.8nm", 220.0, 1333.7125), ("PDA Ch2 254nm@4.8nm", 254.0, 54.428), ("PDA Ch3 280nm@4.8nm", 280.0, 212.0092)].into_iter().enumerate() {
+        assert_eq!((run.signals[k].name.as_str(), run.signals[k].units.as_str()), (name, "mAU"));
+        let (theirs, at) = top(&run, name);
+        close(theirs, most, 1e-4);
+        close(at, 1.6154, 1e-4);
+        let made = e.call("bands", json!({ "run": id, "bands": [{ "nm": nm, "width": 4.8 }] }), &[]).unwrap();
+        let ours: Vec<f64> = serde_json::from_value(made["signals"][0]["values"].clone()).unwrap();
+        close(ours.iter().cloned().fold(0.0, f64::max) / theirs, 1.0, 0.0015);
+    }
+    assert!(run.notes.iter().any(|n| n.contains("scale of 1000 for ELSD Signal")));
+
+    // Every number as another reader printed it: rainbow, by its authors, for their own tests.
+    let b = waters("reference/waters-raw/blue.raw").unwrap();
+    let answer = e.call("open", json!({ "name": "blue.raw" }), &b).unwrap();
+    let id = answer["id"].clone();
+    let run: Run = serde_json::from_value(answer).unwrap();
+    assert_eq!((run.signals.len(), run.signals[0].name.as_str(), run.signals[0].units.as_str(), run.signals[0].values.len()), (1, "CAD", "mV", 765));
+    let table = String::from_utf8(file("reference/waters-raw/expected/blue_FUNC002.csv").unwrap()).unwrap();
+    let mut same = 0;
+    for l in table.lines().skip(1) {
+        let theirs: Vec<f64> = l.split(',').map(|v| v.parse().unwrap()).collect();
+        let v = e.call("spectrum", json!({ "run": id, "at_min": theirs[0] }), &[]).unwrap();
+        close(v["at_min"].as_f64().unwrap(), theirs[0], 1e-4);
+        let ours: Vec<f64> = serde_json::from_value(v["values"].clone()).unwrap();
+        assert!(theirs[1..].iter().zip(&ours).all(|(a, b)| (a / 1000.0 - b).abs() <= 5.1e-6 * b.abs() + 1e-9), "{}", theirs[0]);
+        same += ours.len();
+    }
+    assert_eq!(same, 570_190);
+
+    let r = |name: &str| open_bytes(name, &waters(name).unwrap());
+    let run = r("open/waters-raw-pda-mit").unwrap();
+    assert_eq!(run.spectra.map(|s| (s.times, s.wavelengths)), Some((4801, 191)));
+    let run = r("reference/waters-raw/indigo.raw").unwrap();
+    assert_eq!(run.signals.iter().map(|s| (s.name.as_str(), s.values.len())).collect::<Vec<_>>(), [("Channel 1", 3120), ("Channel 2", 3120)]);
+    assert!(r("reference/waters-raw/turquoise.raw").unwrap_err().contains("holds mass spectra, and no trace of another detector"));
+}
+
+fn open_bytes(name: &str, b: &[u8]) -> Result<Run, String> {
+    Engine::default().call("open", json!({ "name": name }), b).map(|v| serde_json::from_value(v).unwrap())
 }
 
 #[test]

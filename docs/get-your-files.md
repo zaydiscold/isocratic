@@ -11,6 +11,7 @@ In most labs the data sit on one computer, in a program with one licence. You ne
 | Agilent ChemStation, MassHunter GC | The whole `.D` folder of the run, not just the `.ch` inside. The folder also holds the spectra and ChemStation's own peak table |
 | Agilent OpenLab CDS | The result set: a `.rslt` or `.sirslt` folder. Or a single `.dx` |
 | Shimadzu LabSolutions | The `.lcd` (LC) or `.gcd` (GC) file |
+| Waters MassLynx | The whole `.raw` folder of the run. Thermo's `.raw` is something else: a single file, which we do not read |
 | Thermo Chromeleon 7 | A `.cmbx`, Chromeleon's own archive, if somebody has made one. If not, see below |
 
 Then drop the files, or the whole folder, on Isocratic.

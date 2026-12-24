@@ -7,6 +7,8 @@ const LIMIT: usize = 256 << 20;
 
 pub struct Part<'a> {
     pub name: String,
+    /// How long it is unpacked, as the archive says.
+    pub size: usize,
     packed: &'a [u8],
     method: usize,
     check: u32,
@@ -67,6 +69,44 @@ impl<'a> Zip<'a> {
     }
 }
 
+/// Packs files into one. Every member gets the same date, so the same files always give the same bytes.
+/// Without `squeeze` they are stored as they are: what is in the archive then depends on nothing but them.
+pub fn pack<B: AsRef<[u8]>>(parts: &[(String, B)], squeeze: bool) -> Result<Vec<u8>, String> {
+    let (mut out, mut list) = (vec![], vec![]);
+    let small = |n: usize| u32::try_from(n).map_err(|_| "this would be too large for one file".to_string());
+    for (name, body) in parts {
+        let body = body.as_ref();
+        let squeezed = squeeze.then(|| miniz_oxide::deflate::compress_to_vec(body, 6));
+        let packed = squeezed.as_deref().unwrap_or(body);
+        let at = small(out.len())?;
+        // Version, flags, method, midnight on 1 January 1980, checksum, sizes, length of the name.
+        let mut common = vec![20, 0, 0, 0, if squeeze { 8 } else { 0 }, 0, 0, 0, 0x21, 0];
+        for v in [crc(body), small(packed.len())?, small(body.len())?] {
+            common.extend(v.to_le_bytes());
+        }
+        common.extend((name.len() as u16).to_le_bytes());
+        common.extend([0, 0]);
+        out.extend(b"PK\x03\x04");
+        out.extend(&common);
+        out.extend(name.as_bytes());
+        out.extend(packed);
+        list.extend(b"PK\x01\x02\x14\0");
+        list.extend(&common);
+        list.extend([0; 10]);
+        list.extend(at.to_le_bytes());
+        list.extend(name.as_bytes());
+    }
+    let (from, len, n) = (small(out.len())?, small(list.len())?, parts.len() as u16);
+    out.extend(list);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(n.to_le_bytes());
+    out.extend(n.to_le_bytes());
+    out.extend(len.to_le_bytes());
+    out.extend(from.to_le_bytes());
+    out.extend([0, 0]);
+    Ok(out)
+}
+
 /// The members, from the list at the end of the archive.
 fn list(b: &[u8]) -> Option<Vec<Part<'_>>> {
     let end = (b.len().saturating_sub(65_557)..b.len().saturating_sub(21)).rev().find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
@@ -103,8 +143,14 @@ fn list(b: &[u8]) -> Option<Vec<Part<'_>>> {
             more = &more[4 + len..];
         }
         let from = head.checked_add(30)?.checked_add(le(b, head.checked_add(26)?, 2)?)?.checked_add(le(b, head.checked_add(28)?, 2)?)?;
-        out.push(Part { name: String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned(), check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
+        out.push(Part { name: String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned(), size, check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
         at += 46 + name + extra + note;
     }
     Some(out)
+}
+
+#[test]
+fn the_checksum_is_the_usual_one() {
+    // The check value of CRC-32, from its specification.
+    assert_eq!(crc(b"123456789"), 0xCBF4_3926);
 }

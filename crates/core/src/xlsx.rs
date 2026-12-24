@@ -1,4 +1,5 @@
 //! A small writer for Excel workbooks: a zip of XML parts, with formulas that carry their results.
+use crate::io::zip::pack;
 use std::fmt::Write;
 
 /// What a workbook may hold at most, by its own rules.
@@ -172,50 +173,7 @@ pub fn workbook(sheets: &[Sheet]) -> Result<Vec<u8>, String> {
     for (i, s) in sheets.iter().enumerate() {
         parts.push((format!("xl/worksheets/sheet{}.xml", i + 1), sheet(s)?));
     }
-    zip(&parts)
-}
-
-fn crc32(b: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        *t = (0..8).fold(i as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 });
-    }
-    !b.iter().fold(!0u32, |c, v| table[((c ^ *v as u32) & 255) as usize] ^ c >> 8)
-}
-
-/// A zip archive. Every part gets the same date, so the same project always gives the same bytes.
-fn zip(parts: &[(String, String)]) -> Result<Vec<u8>, String> {
-    let (mut out, mut list) = (vec![], vec![]);
-    let small = |n: usize| u32::try_from(n).map_err(|_| "the workbook would be too large".to_string());
-    for (name, body) in parts {
-        let packed = miniz_oxide::deflate::compress_to_vec(body.as_bytes(), 6);
-        let at = small(out.len())?;
-        // Version, flags, deflate, midnight on 1 January 1980, checksum, sizes, length of the name.
-        let mut common = vec![20, 0, 0, 0, 8, 0, 0, 0, 0x21, 0];
-        for v in [crc32(body.as_bytes()), small(packed.len())?, small(body.len())?] {
-            common.extend(v.to_le_bytes());
-        }
-        common.extend((name.len() as u16).to_le_bytes());
-        common.extend([0, 0]);
-        out.extend(b"PK\x03\x04");
-        out.extend(&common);
-        out.extend(name.as_bytes());
-        out.extend(packed);
-        list.extend(b"PK\x01\x02\x14\0");
-        list.extend(&common);
-        list.extend([0; 10]);
-        list.extend(at.to_le_bytes());
-        list.extend(name.as_bytes());
-    }
-    let (from, len, n) = (small(out.len())?, small(list.len())?, parts.len() as u16);
-    out.extend(list);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    out.extend(n.to_le_bytes());
-    out.extend(n.to_le_bytes());
-    out.extend(len.to_le_bytes());
-    out.extend(from.to_le_bytes());
-    out.extend([0, 0]);
-    Ok(out)
+    pack(&parts, true)
 }
 
 #[cfg(test)]
@@ -224,8 +182,6 @@ mod tests {
 
     #[test]
     fn known_values() {
-        // The check value of CRC-32, from its specification.
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!([0, 25, 26, 51, 52, 701, 702].map(column), ["A", "Z", "AA", "AZ", "BA", "ZZ", "AAA"]);
         assert_eq!(escaped("a<b>&\"\u{1}\u{FFFF}_x0041_ _x"), "a&lt;b&gt;&amp;&quot;_x005F_x0041_ _x");
         assert_eq!(escaped(&"é".repeat(40_000)).chars().count(), TEXT);

@@ -1742,11 +1742,11 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     let cut_start = s[half] - s[0] > slide || spans.first().is_some_and(|p| p.start <= 2 && falls(p, 0));
     let cut_end = s[n - 1 - half] - s[n - 1] > slide || spans.last().is_some_and(|p| p.end + 3 >= n && falls(p, n - 1));
     if s[n - 1] - s[n - 1 - half] > slide && spans.last().is_some_and(|p| p.apex + 3 >= n && s[p.apex] - s[p.start] >= min_height) {
-        notes.push(format!("The trace is still rising where it ends, at {:.3} {}. The peak there is cut off and was left out", sig.time(n - 1), sig.along()));
+        notes.push(format!("The trace is still rising where it ends, at {:.3} {}. If a peak begins there, it is cut off and was left out", sig.time(n - 1), sig.along()));
         spans.pop();
     }
     if s[0] - s[half] > slide && s[0] - s[..n.min(20 * half)].iter().cloned().fold(f64::MAX, f64::min) >= min_height && set.from_min.is_some() {
-        notes.push(format!("The trace is already falling where it starts, at {:.3} {}. The peak there is cut off and was left out", sig.time(0), sig.along()));
+        notes.push(format!("The trace is already falling where it starts, at {:.3} {}. If a peak ends there, it is cut off and was left out", sig.time(0), sig.along()));
     }
 
     let bend = 6.0 * sigma / squares(half).sqrt();

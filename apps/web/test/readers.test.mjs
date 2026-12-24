@@ -1,5 +1,6 @@
 // Files as they come off instruments: opened by picker and by drop, and named in their own units.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { at, big, check, cli, download, open, out, pick, press, rows, save, tab, toast, trace } from './page.mjs';
@@ -145,11 +146,33 @@ check('what was refused stays on the page until it was read', '', async (page) =
   assert.equal(await page.locator('.toast').count(), 0);
 });
 
-check('a Waters folder gets one word, not one for every file in it', '', async (page) => {
+check('a Waters folder is one run, with its spectra, and its mass spectra are not even read', '', async (page) => {
+  execFileSync('unzip', ['-qo', file('masslynx.zip'), '-d', out]);
+  const home = join(out, 'masslynx.raw'), of = (name) => join(home, name), masses = join(out, 'masses.dat'), functions = join(out, 'functions.inf');
+  // Function 1 is the diode array, function 2 says that it is a mass spectrometer.
+  writeFileSync(functions, Uint8Array.from({ length: 832 }, (_, i) => (i === 0 ? 0x0c : 0))); writeFileSync(masses, new Uint8Array(5000).fill(7));
+  await page.evaluate(() => { const read = File.prototype.arrayBuffer; window.seen = []; File.prototype.arrayBuffer = function () { window.seen.push(this.name); return read.call(this); }; });
+  await drop(page, { 'day/tea.raw/_FUNC001.DAT': of('_FUNC001.DAT'), 'day/tea.raw/_FUNC001.IDX': of('_FUNC001.IDX'), 'day/tea.raw/_FUNCTNS.INF': functions, 'day/tea.raw/_FUNC002.DAT': masses, 'day/tea.raw/_FUNC002.IDX': masses, 'day/tea.raw/_extern.inf': masses });
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 1);
+  assert.match(await page.locator('.info').innerText(), /also holds mass spectra, which are not shown/);
+  assert.deepEqual([...new Set(await page.evaluate(() => window.seen))].sort(), ['_FUNC001.DAT', '_FUNC001.IDX', '_FUNCTNS.INF']);
+  await tab(page, 'Spectra'); await page.locator('#wave-box').fill('283'); await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#wave').getAttribute('aria-valuenow'), '283.21');
+  const project = await save(page, 'waters.isocratic');
+  assert.match(cli('verify', project), /intact: yes/);
+  // The page and the terminal give the same folder the same fingerprint.
+  cpSync(functions, of('_FUNCTNS.INF'));
+  assert.equal(JSON.parse(readFileSync(project)).runs[0].sha256, JSON.parse(cli('read', home, '--json')).sha256);
+  await page.reload(); await page.waitForSelector('.start'); await open(page, project); await page.waitForSelector('#chart');
+  assert.match(await page.locator('.run').innerText(), /tea/);
+});
+
+check('a Waters folder with nothing to show gets one word, not one for every file in it', '', async (page) => {
   const csv = file('chemstation/REPORT01.CSV');
   await drop(page, { 'day/tea.raw/_CHRO001.DAT': csv, 'day/tea.raw/_HEADER.TXT': csv, 'day/tea.raw/_FUNC001.DAT': csv, 'day/tea.raw/_extern.inf': csv });
   await page.waitForSelector('.toast');
-  assert.match(await toast(page), /^tea\.raw is a run of Waters MassLynx[^.]*\. Export its trace/);
+  assert.match(await toast(page), /^tea\.raw: damaged file: nothing in this run can be read: Channel 1 \(it is not laid out as expected\)/);
 });
 
 check('ninety runs leave room for the chart, and a click finds the right one', '', async (page) => {

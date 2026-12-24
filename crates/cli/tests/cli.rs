@@ -309,6 +309,39 @@ fn a_project_whose_trail_was_taken_out_says_so_and_goes_on_saying_so() {
 }
 
 #[test]
+fn a_waters_folder_is_one_run_from_reading_to_saving() {
+    let dir = Folder::new("waters");
+    let raw = dir.at("day/tea.raw");
+    fs::create_dir_all(&raw).unwrap();
+    let zip = fs::read(format!("{FILES}masslynx.zip")).unwrap();
+    for p in isocratic_core::io::zip::Zip::read(&zip).unwrap().parts {
+        fs::write(format!("{raw}/{}", p.base()), p.unpack(&mut (1 << 30)).unwrap()).unwrap();
+    }
+    let read: Value = serde_json::from_str(&run(&["read", &raw, "--json"]).1).unwrap();
+    assert_eq!((&read["file"], &read["format"], read["spectra"]["times"].as_u64()), (&json!("tea.raw"), &json!("Waters MassLynx"), Some(60)));
+    let list: Value = serde_json::from_str(&run(&["folder", &dir.at("day"), "--json"]).1).unwrap();
+    assert_eq!((&list["runs"], &list["rows"][0][0]), (&json!(1), &json!("tea.raw")), "{list}");
+    assert!(both(&["folder", &raw]).1.contains("this folder is one run"));
+    // Saved, the project holds all it needs. The folder can go, and the project still vouches.
+    fs::write(dir.at("p.json"), json!({ "runs": [{ "file": "day/tea.raw", "sha256": read["sha256"] }] }).to_string()).unwrap();
+    let (code, said) = both(&["save", &dir.at("p.json"), &dir.at("a.isocratic")]);
+    assert_eq!(code, 0, "{said}");
+    // One byte less in the folder, and a project that points at it notices.
+    let dat = format!("{raw}/_FUNC001.DAT");
+    let mut b = fs::read(&dat).unwrap();
+    b[3000] ^= 1;
+    fs::write(&dat, b).unwrap();
+    assert!(both(&["process", &dir.at("p.json")]).1.contains("changed since the project was saved"));
+    fs::remove_dir_all(&raw).unwrap();
+    assert_eq!(run(&["verify", &dir.at("a.isocratic")]).0, 0);
+    let out: Value = serde_json::from_str(&run(&["process", &dir.at("a.isocratic"), "--json"]).1).unwrap();
+    assert_eq!(out["runs"][0]["file"], "tea.raw");
+    // A folder that only has the name.
+    fs::create_dir_all(dir.at("empty.raw")).unwrap();
+    assert!(both(&["read", &dir.at("empty.raw")]).1.contains("no trace of Waters MassLynx inside"));
+}
+
+#[test]
 fn an_openlab_result_folder_opens_the_runs_inside() {
     let dir = Folder::new("sirslt");
     let folder = dir.at("day.sirslt");

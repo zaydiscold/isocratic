@@ -100,6 +100,7 @@ A project that fails is still opened, with a warning, and the problem goes into 
 | Agilent ChemStation `.D` | Every `.ch` inside and the spectra in `.uv`, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra: see [spectra.md](spectra.md) |
 | Agilent OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace inside, and the spectra | See [spectra.md](spectra.md). A note names mass spectra and instrument traces that are not read |
 | Shimadzu LabSolutions `.lcd`, `.gcd` | Every chromatogram, the spectra of a diode array, sample details | See [spectra.md](spectra.md). Mass spectra are named in a note |
+| Waters MassLynx `.raw` folder | Every detector trace, the spectra of a diode array, sample details | Absorbance in mAU. Mass spectra and instrument traces are named in a note |
 | Chromeleon 7 `.cmbx` | Every signal of the injection you choose | The unit of a signal is not read |
 | UNICORN 6 and 7 result `.zip` and text | Every curve, fractions, injection, UNICORN's own peaks | Counted in ml from the injection |
 | LabSolutions, Chromeleon, Empower and EZChrom text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |

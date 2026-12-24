@@ -11,6 +11,7 @@ Two rules hold for all of them. A file that cannot be read with certainty is ref
 | UNICORN 6 and 7 result, `.zip` | Every curve, in ml from the injection. UV at 280 nm first. Fractions, injection, UNICORN's own peaks | Column data, evaluations |
 | UNICORN text, `.csv` or `.txt` | The same curves, in ml, CV or minutes, as the file says | UNICORN's peaks |
 | LabSolutions `.lcd`, `.gcd` | Every chromatogram, diode array spectra, sample, time, operator | Mass spectra, LabSolutions' own peaks |
+| MassLynx `.raw` folder, or a zip of one or more | Every detector trace, diode array spectra, sample, time, operator | Mass spectra. Pressure, solvent, flow and temperature are named in a note |
 | Chromeleon 7 `.cmbx` | Every signal of every injection | The unit of a signal, Chromeleon's own peaks, sequence details |
 | OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace of every run, and diode array spectra | Pressure and temperature, results |
 | ChemStation `.D`, `.uv` | Every `.ch` trace, diode array spectra (`.uv`), and the peaks in its text or XML report | Mass spectra |
@@ -41,6 +42,8 @@ The numbers on the right come from the instrument's own software or from a separ
 | `.lcd`, 3 detectors, 3,359 points each | LabSolutions' text export of the same file | 0.0005 mV, the rounding of the text |
 | `.lcd` with a diode array, one analogue trace | LabSolutions' text export | 0.0005 mV |
 | `.lcd`, 4,689 spectra of 328 wavelengths | LabSolutions' own table of them, 1,537,992 numbers | none |
+| MassLynx, 3 traces of 24,001 points and the spectra they were taken from | Each other: the mean of our spectra over 4.8 nm against the trace MassLynx recorded there. This fixes both the wavelengths and the unit | 0.12% at the top of the tallest peak |
+| MassLynx, 3,001 spectra of 190 wavelengths | The table another reader, [rainbow](https://github.com/evanyeyeye/rainbow), publishes for that file, 570,190 numbers | none |
 | `.gcd`, 66,255 points | Count, first and highest value from the separate script | none |
 | `.cmbx`, 9,241 points | Chromeleon's text export of the same injection | 0.000001 |
 | `.cmbx` packed another way, 3,601 points | Chromeleon's AIA export of the same run | 0.0000005 |
@@ -57,15 +60,17 @@ The `.cmbx` with 97 injections has one that never ran and one damaged pressure t
 
 - **UNICORN result.** A zip with 64-bit sizes. `Chrom.1.Xml` lists the curves. Each curve is a zip of its own, followed by padding, with volumes and values as 32-bit floats. When a curve promises more points than it holds, that curve is left out and named.
 - **`.lcd` and `.gcd`.** A compound file, the container old Office documents used. Each channel stores differences between neighbouring points in one to a few bytes, or plain numbers in a `.gcd`. The factor that turns counts into mV stands in two places. When they disagree the channel is refused. Diode array spectra are packed the same way, one record for each, with a table of wavelengths beside them. The diodes do not stand at even steps, so each keeps its own wavelength. The time zone in the file ignores summer time, so times are given in UTC.
+- **MassLynx.** A folder. `_CHRO001.DAT` and so on hold pairs of time and value, and `_CHROMS.INF` names them. Absorbance counts in millionths and is shown in mAU. `_FUNC001.DAT` holds the scans of a detector, six bytes for each pair of wavelength and absorbance, `_FUNC001.IDX` says where each scan starts, and `_FUNCTNS.INF` whether it is a diode array or a mass spectrometer. The files that matter are packed into one, always in the same order, and that is what gets the fingerprint and goes into a project. Mass spectra are not even read.
 - **`.cmbx`.** A zip with `header.xml` and one member per signal. Points are stored at even steps, as pairs, or packed with LZMA2, for which we wrote our own unpacker.
 - **ChemStation tables.** `REPORT01.CSV` is a list of peaks and looks like a trace: time and a number. It is recognised by its columns and refused, with a hint to the `.ch` file beside it.
 - **Diode-array text from LabSolutions.** Some versions write these wavelengths a thousand times too large for the unit they give. When a value is above 10,000 mAU, which no detector reaches, all of them are divided by 1,000 and a note says so. When the numbers are smaller but all whole, a note asks you to check.
 
 ## What it cannot do
 
-- **Read masses, or the spectra inside a `.cmbx`.** They are named in a note. The spectra of Agilent and Shimadzu open, see [spectra.md](spectra.md).
-- **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Waters `.raw`, Clarity `.prm`. Those are refused with the way to export them. [rainbow](https://github.com/evanyeyeye/rainbow), a Python library, opens Waters `.raw` and Clarity `.prm`.
+- **Read masses, or the spectra inside a `.cmbx`.** They are named in a note. The spectra of Agilent, Shimadzu and Waters MassLynx open, see [spectra.md](spectra.md).
+- **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Thermo Xcalibur `.raw`, Clarity `.prm`. Those are refused with the way to export them. [rainbow](https://github.com/evanyeyeye/rainbow), a Python library, opens Clarity `.prm`.
 - **Take a trace out of a picture or a PDF.** Both are refused in words.
+- **Say how high a light scattering peak from MassLynx is.** Beside such a trace the file gives a scale of 1,000, and we have nothing to check it against. The numbers are shown as they stand, with a note. Amounts from a calibration do not depend on it.
 - **Tell the unit of a Chromeleon archive.** Heights are given in plain "units". The text and AIA exports do have it.
-- **Vouch for every version.** The `.cmbx` reader was checked on files of two versions of Chromeleon 7, the `.lcd` and `.gcd` reader on four files, the UNICORN archive on three results of versions 6 and 7. If yours is refused or looks wrong, that is worth an issue.
+- **Vouch for every version.** The `.cmbx` reader was checked on files of two versions of Chromeleon 7, the `.lcd` and `.gcd` reader on four files, the MassLynx reader on six runs, the UNICORN archive on three results of versions 6 and 7. If yours is refused or looks wrong, that is worth an issue.
 - **Judge a volume trace as well as a time trace.** The peak finder was tuned on runs in minutes. A very smooth protein trace can bring many tiny peaks far below 0.1% of the area. When there are many of them, those under three times the noise are left out and a note says how many. For the rest, set a smallest height under Method when they are in the way.

@@ -5,7 +5,7 @@ import { $, choose, el, toast, trouble } from './view.js';
 import { home } from './chart.js';
 import { fitBands } from './spectra.js';
 import { render } from './app.js';
-import { folderOf, inOneArchive, rawOf, sortedOut, whichToOpen } from './files.js';
+import { folderOf, inOneArchive, packedRun, rawOf, sortedOut, whichToOpen } from './files.js';
 import { allWords, wordText, wordFor } from './steady.js';
 
 // Present only inside the desktop app.
@@ -172,7 +172,10 @@ export async function openFiles(files) {
   const bad = [], fresh = [], empty = new Set(), reports = new Map();
   const { skip, beside, waters } = sortedOut(files.map(pathOf));
   $('.toast')?.remove();
-  for (const w of waters) bad.push(`${w.split('/').pop()} is a run of Waters MassLynx, which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that`);
+  for (const w of waters) {
+    const own = files.filter((f) => rawOf(pathOf(f)) === w);
+    files = [...files.filter((f) => !own.includes(f)), { name: w.split('/').pop(), arrayBuffer: () => packedRun(own) }];
+  }
   let shown = performance.now();
   for (const [i, f] of files.entries()) {
     const path = pathOf(f), dir = folderOf(path);
@@ -188,7 +191,6 @@ export async function openFiles(files) {
       }
       // The instrument software's own results. Its Result.xml also tells where the baselines ran.
       if (/^(report\.txt|result\.xml)$/i.test(f.name) && dir) { if (/xml$/i.test(f.name) || !reports.has(dir)) reports.set(dir, bytes); continue; }
-      if (rawOf(path)) continue;
       if (skip(path)) { if (dir) empty.add(dir); continue; }
       const twin = dir && fresh.find((x) => x.dir === dir), name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
       const list = inOneArchive(bytes);
