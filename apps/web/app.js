@@ -11,6 +11,7 @@ import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
 import { openPair, pairMenu, pairNames, twoPage } from './two.js';
 import { openPlanDemo, planPage } from './plan.js';
+import { kitCards, kitCurveChange, kitCurveNote, kitTemplates } from './kits.js';
 import { amountPart, markSoon, ringKey, steadyPart, wordMark } from './steady.js';
 import { figure } from './figure.js';
 import { bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictOn, verdictText, verdictWords } from './sums.js';
@@ -258,7 +259,7 @@ export const equation = (f) => { const [b0, b1, b2] = f.coefficients, part = (v,
 function toggleStandard(name, r) { const on = r.skip.includes(name); change(on ? 'Include standard' : 'Leave out standard', `${name}, ${r.run.file}`, () => { r.skip = on ? r.skip.filter((n) => n !== name) : [...r.skip, name]; }); }
 function calibration() {
   const C = S.method.calibration, comps = S.method.compounds;
-  const choose = (text, key, options) => segments(text, options, C[key], (v, t) => change('Change calibration', `${text}: ${t}`, () => { C[key] = v; }));
+  const choose = (text, key, options) => segments(text, options, C[key], (v, t) => kitCurveChange(key, text, t, v, () => change('Change calibration', `${text}: ${t}`, () => { C[key] = v; })));
   const runOf = (id) => S.runs.find((r) => r.id === id), base = C.height ? 'height' : 'area';
   const card = (c, i) => {
     const f = c.fit, head = (right) => el('header', {}, el('h2', {}, el('span', { className: 'chip', style: `background:${colourAt(i)}` }), c.compound), right);
@@ -275,7 +276,7 @@ function calibration() {
   };
   return [el('div', { className: 'bar' }, el('h1', {}, 'Calibration'), choose('Curve', 'curve', [['linear', 'Line'], ['linear_zero', 'Through zero'], ['quadratic', 'Quadratic'], ['one_point', 'One point']]), C.curve !== 'one_point' && choose('Weighting', 'weight', [['none', 'No weighting'], ['1/x', '1/x'], ['1/x2', '1/x²']]), choose('Response', 'height', [[false, 'Area'], [true, 'Height']]), bracketChoice(),
     comps.length > 1 && select('Internal standard', [['', 'No internal standard'], ...comps.map((c) => [c.name, `Internal standard: ${c.name}`])], C.internal ?? '', (v) => change('Change internal standard', v || 'none', () => { C.internal = v || null; }), { className: 'auto', title: 'A compound added to every run in a known amount' })),
-  el('div', { className: 'page' }, !comps.length && noCompounds('Curves'), el('div', { className: 'cards' }, S.out.curves.map(card)))];
+  kitCurveNote(), el('div', { className: 'page' }, !comps.length && noCompounds('Curves'), el('div', { className: 'cards' }, S.out.curves.map(card)))];
 }
 const noCompounds = (what) => el('div', { className: 'empty' }, el('p', { className: 'lead' }, `${what} appear here once a compound has a name. Open a run, select its peak and choose Name this peak. Every other run then finds the same compound at that time.`), button('Go to Review', () => go('Review'), { className: 'btn solid' }));
 
@@ -356,7 +357,7 @@ function checks() {
 function method() {
   const M = S.method, I = M.integration, L = M.limits, auto = (v) => (v ? `automatic, ${short(v, 3)}` : 'automatic');
   const f = (o, key, text, more) => field(text, o[key], (v) => change('Change method', `${text}: ${plain(v) || 'automatic'}`, () => { o[key] = v; }), more), off = { placeholder: 'not tested' };
-  return [el('div', { className: 'bar' }, el('h1', {}, 'Method'), el('div', { className: 'grow' }), button('Load method', chooseFiles), button('Save method', saveMethod)), el('div', { className: 'page' }, el('div', { className: 'cards' },
+  return [el('div', { className: 'bar' }, el('h1', {}, 'Method'), el('div', { className: 'grow' }), button('Load method', chooseFiles), button('Save method', saveMethod)), el('div', { className: 'page' }, el('div', { className: 'cards' }, kitTemplates(),
     el('article', { className: 'card' }, el('h2', {}, 'Finding peaks'), el('p', { className: 'soft small' }, 'Whatever is empty is measured from the runs. Leave it so unless a result looks wrong.'),
       f(I, 'peak_width_min', `Narrowest peak, width at half height (${methodIn()})`, { placeholder: auto(S.out.peak_width_min) }), f(I, 'widening', `Widening per ${methodIn() === 'min' ? 'minute' : methodIn()}`, { placeholder: S.out.widening === 0 ? 'automatic, none' : auto(S.out.widening), title: 'How much wider peaks get with time. 0 under a solvent gradient' }), f(I, 'slope', 'Slope that starts a peak', { placeholder: 'automatic' }), f(I, 'min_height', 'Smallest height', { placeholder: 'automatic' }), f(I, 'from_min', `Start integrating at (${methodIn()})`, { placeholder: 'start of run' }), f(I, 'to_min', `Stop integrating at (${methodIn()})`, { placeholder: 'end of run' }), f(M, 'void_min', methodIn() === 'min' ? 'Void time (min)' : `Void volume (${methodIn()})`, { placeholder: 'not set', title: 'For retention factors' }),
       el('div', { className: 'stack' }, el('span', { className: 'soft' }, 'Merged peaks'), segments('Merged peaks', [['auto', 'Automatic', 'Fits a curve to each peak where a cut would misplace area, and cuts elsewhere'], ['drop', 'Drop line', 'Always cuts at the lowest point between them, as most software does'], ['fit', 'Curve fit', 'Fits wherever the curves describe the trace']], I.overlap, (v, t) => change('Change method', `Merged peaks: ${t}`, () => { I.overlap = v; }))),
@@ -390,6 +391,7 @@ export function sketch(art) {
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
     el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare two runs', pairMenu, { 'aria-haspopup': 'menu', title: 'Made-up pairs: a peptide, an antibody, a seized drug, an oligonucleotide, an e-liquid' }), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
+    kitCards(),
     el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Waters MassLynx (.raw folders), Chromeleon (.cmbx), Cytiva UNICORN (.zip), DataApex Clarity (.prm), AIA/ANDI (.cdf) from any vendor, Excel (.xlsx), and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Your files stay on this computer.')));
 }
 

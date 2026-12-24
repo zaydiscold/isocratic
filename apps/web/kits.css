@@ -1,0 +1,30 @@
+/* Starting points on the opening page, usual methods, and what a change did. */
+.start > div:has(.kits) { width: min(820px, 100%); }
+.start .kits { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.start .kits h2 { font-size: 13px; font-weight: 600; color: var(--soft); margin-bottom: 8px; letter-spacing: .01em; }
+.kit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.kit-card { display: grid; gap: 2px; text-align: left; padding: 8px 11px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.kit-card:hover { background: var(--wash); border-color: var(--axis); }
+.kit-card b { font-size: 13px; font-weight: 600; }
+.kit-card .soft { font-size: 11.5px; }
+.kit-card small { font-size: 11.5px; color: var(--faint); line-height: 1.3; }
+
+.kit-methods { grid-column: 1 / -1; }
+.kit-tpls { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 8px; margin-top: 10px; }
+.kit-tpl { display: grid; gap: 2px; text-align: left; padding: 9px 11px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); }
+.kit-tpl:hover:not(:disabled) { background: var(--wash); border-color: var(--axis); }
+.kit-tpl:disabled { opacity: .45; cursor: default; }
+.kit-tpl b { font-size: 12.5px; font-weight: 600; }
+.kit-tpl small { font-size: 11px; }
+.kit-tpl span { line-height: 1.35; }
+
+.kit-note { flex: none; padding: 6px 20px; border-bottom: 1px solid var(--line); background: var(--wash); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 720px) {
+  .kit-grid { grid-template-columns: 1fr; }
+  .start .kits { margin-top: 18px; }
+  .kit-note { padding: 6px 12px; }
+}
+@media (max-width: 900px) and (min-width: 721px) {
+  .kit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
