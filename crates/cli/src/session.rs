@@ -682,7 +682,8 @@ impl Session {
         for ((r, done), id) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()).zip(ids) {
             let mut r = r.clone();
             // What the file said and the sums used has to be in the project too.
-            if !done["dilution"].is_null() {
+            // A dilution the project already gave is not the file speaking.
+            if r["dilution"].is_null() && done["dilution"].as_f64().is_some_and(|d| d != 1.0) {
                 r["dilution"] = done["dilution"].clone();
                 add(self, "Set dilution", format!("{}: {} times, as the file says", done["file"].as_str().unwrap_or(""), done["dilution"]), Value::Null)?;
             }

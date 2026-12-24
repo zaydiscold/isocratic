@@ -85,7 +85,7 @@ pub fn method() -> Value {
         "limits": object(json!({ "min_resolution": limit, "min_tailing": limit, "max_tailing": limit, "min_plates": limit, "min_signal_to_noise": limit, "min_r2": limit, "max_error_percent": limit, "max_rsd_percent": limit, "max_drift_percent": limit, "internal_range_percent": { "type": "array", "minItems": 2, "maxItems": 2, "items": limit }, "max_blank_percent": limit }), &[]),
         "related": object(json!({
             "main": text("Compound the impurities are measured against"), "against": one_of(&["total", "main", "reference"], "Whole area, the main peak, or a diluted reference"),
-            "reference": object(json!({ "sample": { "type": "string" }, "percent": above_zero("What it stands for") }), &["sample", "percent"]), "threshold_percent": { "type": "number", "minimum": 0 }, "round_first": { "type": "boolean" },
+            "reference": object(json!({ "sample": { "type": "string" }, "percent": above_zero("What it stands for") }), &["sample", "percent"]), "threshold_percent": { "type": "number", "minimum": 0 }, "decimals": { "type": "integer", "minimum": 0, "maximum": 6, "description": "Places below 1%. Not given: as many as the threshold and limits have, at least 2" }, "round_first": { "type": "boolean" },
             "ignore_before_min": { "type": "number" }, "limit_percent": { "type": "number", "minimum": 0 }, "limit_total_percent": { "type": "number", "minimum": 0 },
         }), &["main"]),
         "uniformity": object(json!({ "compound": { "type": "string" }, "target_percent": above_zero("Default 100") }), &["compound"]),

@@ -389,10 +389,13 @@ fn line_up(lanes: &mut [Lane], list: &[Pair], low: f64, high: f64, tolerance: f6
     // where a sound run has one, it belongs there all the same, and what it lost can be named.
     let short = |p: &Pair| {
         let (few, full, slide) = if fit[p.b] { (p.a, p.b, -p.slide) } else { (p.b, p.a, p.slide) };
+        if fit[p.a] == fit[p.b] || lanes[p.a].signal.axis != lanes[p.b].signal.axis {
+            return false;
+        }
         let span = high - low;
         let (x, y) = (tall(&lanes[few].peaks, Move { at: slide, by: 1.0 }, low - span, high + span, 30), tall(&lanes[full].peaks, Move::NONE, low - span, high + span, 30));
         let met = match_peaks(&two(&x), &two(&y), tolerance).len();
-        fit[p.a] != fit[p.b] && met >= if slide.abs() <= tolerance { 2 } else { 3 } && met == x.len() && 2 * met >= y.len()
+        met >= if slide.abs() <= tolerance { 2 } else { 3 } && met == x.len() && 2 * met >= y.len()
     };
     let mut edges: Vec<&Pair> = list.iter().filter(|p| p.alike >= ALIKE && fit[p.a] && fit[p.b] || short(p)).collect();
     edges.sort_by(|a, b| b.alike.total_cmp(&a.alike).then(a.a.cmp(&b.a)).then(a.b.cmp(&b.b)));

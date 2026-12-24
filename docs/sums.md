@@ -44,7 +44,8 @@ Name the main compound under Method. Each other peak becomes a percentage of all
 
 - Only peaks **above** the reporting threshold are reported and added up. The threshold is compared with the unrounded value, as EDQM does [2]. `round_first` compares the rounded one, as ICH Q3B does [3].
 - The total is added up unrounded and rounded once.
-- Below 1% a value is shown with as many places as the threshold, from there on with one [3]. Halves go up.
+- Below 1% a value is shown and judged with as many places as the threshold and the limits have, and at least two, from there on with one [3]. Halves go up. `decimals` sets the places by hand: 1 for a threshold of 0.1% read the way ICH Q3B reads it.
+- A blank counts only for samples recorded on the same channel in the same unit. Where there is no such blank, the sample is marked.
 - A peak that also stands in a blank with at least half its area does not count, and the table says which blank. A smaller blank peak gives a note.
 - Where a peak at the threshold would stand less than 10 times above the noise, the table says that small impurities may be missing.
 

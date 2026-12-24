@@ -25,7 +25,9 @@ of them, unless the two patterns are very alike. Where nothing fits, the runs ar
 were recorded, and the page says so.
 
 **The size of the injection.** When at least three peaks can be measured well and two thirds of them changed by
-one factor, that factor is taken out first and named. A weaker sample looks exactly like a smaller injection,
+one factor, that factor is taken out first and named. Where many peaks changed, the largest group that shares a
+factor decides, if it holds at least four peaks and no other group comes near it. Peaks that are cut off at the
+limit of the detector have no say. When nothing settles it, the page says so and takes nothing out. A weaker sample looks exactly like a smaller injection,
 so where the amount matters, untick **Take out injection size** or give `--keep-size`.
 
 **What counts as a difference.** A change above 5%, or the limit you set, that is also four times what noise
@@ -33,14 +35,18 @@ can do to that area. A smaller peak that changed by more than the limit, but not
 called the same, with the reason beside it.
 
 **Gone, or only out of sight.** A peak is new or gone only where the other run leaves no room for it. If noise
-could hide it, if a larger peak stands at that time, or if the other run was not recorded there, it is called
-**Not sure**.
+could hide it, if a larger peak stands at that time, if the other trace rises there without a clear peak, if
+readings are missing, or if the other run was not recorded there, it is called **Not sure**. So is a peak that is
+cut off at the limit of the detector, unless even what is left of it is the larger one.
+
+**A window.** `--from` and `--to` are times of the reference. In a run that comes out later, the window moves along.
 
 **Purity.** When the largest peak makes up at least half of all peak area, its share in both runs is given. It
 is a share of the area of all peaks found, not of the weight, and a peak hidden under it counts as part of it.
 
-**Units.** Runs in mAU and in AU cannot be set against each other. Each peak is then compared as a part of its
-own run.
+**Units.** A run in AU beside one in mAU is counted in the unit of the reference, and so are mV and V, or µS/cm and
+mS/cm. Units that do not count the same thing cannot be set against each other. Then the factor that most peaks
+share is taken out, or where there is none each peak is compared as a part of its own run.
 
 ## What it cannot see
 

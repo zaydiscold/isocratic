@@ -17,5 +17,5 @@ Start with `read_folder` or `read_run`, then `process_sequence`, which can take 
 - [Ask](docs/assistant.md): the optional panel where a language model answers from the engine's numbers, what it can do and what is sent
 - [Which files open](docs/readers.md), and [how to get them off the instrument computer](docs/get-your-files.md)
 - [What else is there](docs/compare.md): other free and paid programs, and when to use them instead
-- [What changed](CHANGELOG.md): version 0.2.0, with what to change in scripts
+- [What changed](CHANGELOG.md): version 1.0.0, with what to change in scripts
 - [README](README.md): overview and limits

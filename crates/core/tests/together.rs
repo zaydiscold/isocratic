@@ -271,11 +271,12 @@ fn the_built_in_demo_gets_no_false_verdict() {
     let d = e.call("demo", json!({}), &[]).unwrap();
     let runs: Vec<Value> = d["runs"].as_array().unwrap().iter().map(|r| json!({ "id": r["run"]["id"], "role": r["role"] })).collect();
     let v = e.call("together", json!({ "runs": runs }), &[]).unwrap();
+    for r in v["runs"].as_array().unwrap() { eprintln!("{} {} {} {} {}", r["file"], r["role"], r["lined_up"], r["alike"], r["notes"]); }
     // Four drinks and two checks: too different to say what is usual, and that is what it says.
     assert_eq!(v["judged"], false);
     assert_eq!((v["of"].as_u64(), v["blanks"].as_u64(), v["standards"].as_u64()), (Some(7), Some(1), Some(6)));
     let rows = v["runs"].as_array().unwrap();
-    assert!(rows.iter().filter(|r| r["role"] == "standard").all(|r| r["lined_up"] == true && r["notes"] == json!([])));
+    assert!(rows.iter().filter(|r| r["role"] == "standard").all(|r| r["lined_up"] == true && r["notes"] == json!([])), "{:?}", odd(&v));
     // Judged by the six standards, both checks are as usual.
     let chosen: Vec<&Value> = runs.iter().filter(|r| r["role"] == "standard").map(|r| &r["id"]).collect();
     let v = e.call("together", json!({ "runs": runs, "reference": chosen }), &[]).unwrap();

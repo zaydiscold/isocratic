@@ -7,7 +7,7 @@ authors:
   - family-names: Khan
     given-names: Zayd
 license: MIT
-version: 0.2.0
+version: 1.0.0
 repository-code: https://github.com/zaydiscold/isocratic
 url: https://zaydiscold.github.io/isocratic/
 keywords:

@@ -96,9 +96,13 @@ fn a_larger_injection_is_not_seven_differences() {
 
 #[test]
 fn units_that_do_not_compare_are_said_and_not_called_a_change() {
+    let v = pair(&trace(&USUAL, 0.02, 1, "mAU", 1.0), &trace(&USUAL, 0.02, 2, "pA", 0.001), json!({})).unwrap();
+    assert_eq!(told(&v), vec![], "{}", v["verdict"]);
+    assert!(v["notes"].to_string().contains("pA") && v["peaks"][0]["change_percent"].is_null(), "{}", v["notes"]);
+    // AU and mAU are the same thing, a thousand apart.
     let v = pair(&trace(&USUAL, 0.02, 1, "mAU", 1.0), &trace(&USUAL, 0.02, 2, "AU", 0.001), json!({})).unwrap();
     assert_eq!(told(&v), vec![], "{}", v["verdict"]);
-    assert!(v["notes"][0].as_str().unwrap().contains("AU") && v["peaks"][0]["change_percent"].is_null());
+    assert!(num(&v["peaks"][3]["change_percent"]).abs() < 1.0, "{}", v["peaks"][3]);
 }
 
 #[test]
