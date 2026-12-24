@@ -39,6 +39,10 @@ pub struct Related {
     /// Compares the rounded percentage with the threshold, as ICH Q3B does. EDQM compares it unrounded.
     #[serde(default)]
     pub round_first: bool,
+    /// Places behind the point below 1%. Not given: as many as the threshold and the limits have, and
+    /// at least two, because a number typed as 0.10 comes here as 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<i32>,
     /// Peaks before this time are not counted: solvent and salts.
     #[serde(default)]
     pub ignore_before_min: Option<f64>,
@@ -67,10 +71,14 @@ pub fn round(v: f64, places: i32) -> f64 {
 }
 
 impl Related {
-    /// Below 1% as many places as the threshold has, from there on one (ICH Q3B, section 4).
+    /// Places behind the point that a percentage below 1% is given with.
+    pub fn places(&self) -> i32 {
+        self.decimals.unwrap_or_else(|| [Some(self.threshold_percent), self.limit_percent, self.limit_total_percent].into_iter().flatten().filter(|v| *v < 1.0).map(places).fold(2, i32::max))
+    }
+
+    /// Below 1% with those places, from there on with one (ICH Q3A, Q3B).
     pub fn rounded(&self, percent: f64) -> f64 {
-        let fine = if self.threshold_percent > 0.0 { places(self.threshold_percent) } else { 2 };
-        if percent < 1.0 { round(percent, fine) } else { round(percent, 1) }
+        round(percent, if percent < 1.0 { self.places() } else { 1 })
     }
 
     pub fn sound(&self, compounds: &[Compound]) -> Result<(), String> {
@@ -79,6 +87,9 @@ impl Related {
         }
         if !(self.threshold_percent >= 0.0) || self.limit_percent.iter().chain(&self.limit_total_percent).any(|l| !(*l >= 0.0)) {
             return Err("Related substances: a percentage cannot be below zero".into());
+        }
+        if self.decimals.is_some_and(|d| !(0..=6).contains(&d)) {
+            return Err("Related substances: decimals goes from 0 to 6".into());
         }
         if self.reference.as_ref().is_some_and(|r| !(r.percent > 0.0)) {
             return Err("Related substances: the reference solution must stand for more than 0%".into());
@@ -180,5 +191,5 @@ pub fn table(r: &Related, compounds: &[Compound], s: &Sample) -> Value {
     if r.against != Against::Reference && top.warnings.iter().any(|w| w.starts_with("Flat top")) {
         notes.push("The main peak is cut off at the detector's limit, so every percentage is too high".into());
     }
-    json!({ "problem": null, "compared_with": full, "stands_for_percent": stands_for, "peaks": rows, "total": total, "total_rounded": rounded, "total_limit": r.limit_total_percent, "total_pass": total_pass, "threshold_signal_to_noise": at_threshold, "pass": good, "notes": notes })
+    json!({ "problem": null, "compared_with": full, "stands_for_percent": stands_for, "places": r.places(), "peaks": rows, "total": total, "total_rounded": rounded, "total_limit": r.limit_total_percent, "total_pass": total_pass, "threshold_signal_to_noise": at_threshold, "pass": good, "notes": notes })
 }

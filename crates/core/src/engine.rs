@@ -541,8 +541,14 @@ impl Engine {
 
     /// The peaks of every run in a sequence, hand edits included: name, role, trace and peaks.
     pub(crate) fn peaks_of<'a>(&'a self, batch: &'a Batch) -> Result<Vec<(String, &'a str, &'a Signal, Vec<Peak>)>, String> {
+        Ok(self.peaks_and_notes(batch)?.into_iter().map(|r| (r.0, r.1, r.2, r.3)).collect())
+    }
+
+    /// The same, with what was said while the peaks were looked for.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn peaks_and_notes<'a>(&'a self, batch: &'a Batch) -> Result<Vec<(String, &'a str, &'a Signal, Vec<Peak>, Vec<String>)>, String> {
         let (rows, _) = self.measure(batch)?;
-        Ok(rows.into_iter().map(|r| (r.name().to_string(), r.role, &r.run.signals[r.signal], r.peaks)).collect())
+        Ok(rows.into_iter().map(|r| (r.name().to_string(), r.role, &r.run.signals[r.signal], r.peaks, r.notes)).collect())
     }
 
     /// Finds and measures the peaks of every run, with the settings that were used.
@@ -583,22 +589,26 @@ impl Engine {
                 (set.peak_width_min, set.widening) = (Some(w.narrowest), Some(w.widening));
             }
         }
-        let own = Settings { overlap: set.overlap, ..Settings::default() };
+        // A trace in another unit is searched with its own idea of what is high. Times stay times.
+        let own = |r: &Row| {
+            let same = r.run.signals[r.signal].axis == axis;
+            Settings { overlap: set.overlap, dips: set.dips, from_min: set.from_min.filter(|_| same), to_min: set.to_min.filter(|_| same), ..Settings::default() }
+        };
         let settings = |s: &Settings| serde_json::to_string(s).map_err(|e| e.to_string());
-        let (ours, others) = (settings(&set)?, settings(&own)?);
+        let wanted: Vec<(Settings, String)> = rows.iter().map(|r| { let s = if same(r) { set.clone() } else { own(r) }; let text = settings(&s)?; Ok((s, text)) }).collect::<Result<_, String>>()?;
         // The search is the slow part. A run searched before with the same settings is not searched again.
         let (mut memory, open) = (self.found.borrow_mut(), &self.runs);
-        let mut missing: Vec<(u32, usize, bool)> = rows.iter().map(|r| (r.item.id, r.signal, same(r))).filter(|k| memory.get(&(k.0, k.1)).is_none_or(|m| m.0 != *if k.2 { &ours } else { &others })).collect();
+        let mut missing: Vec<(u32, usize, usize)> = rows.iter().enumerate().map(|(n, r)| (r.item.id, r.signal, n)).filter(|k| memory.get(&(k.0, k.1)).is_none_or(|m| m.0 != wanted[k.2].1)).collect();
         missing.sort_unstable();
-        missing.dedup();
-        for (key, found) in missing.iter().zip(side_by_side(&missing, |(id, s, same)| find(&open[id].signals[*s], if *same { &set } else { &own }))) {
-            memory.insert((key.0, key.1), (if key.2 { ours.clone() } else { others.clone() }, found));
+        missing.dedup_by_key(|k| (k.0, k.1));
+        for (key, found) in missing.iter().zip(side_by_side(&missing, |(id, s, n)| find(&open[id].signals[*s], &wanted[*n].0))) {
+            memory.insert((key.0, key.1), (wanted[key.2].1.clone(), found));
         }
-        for r in &mut rows {
+        for (r, (own, _)) in rows.iter_mut().zip(&wanted) {
             let sig = &r.run.signals[r.signal];
             let last = &memory[&(r.item.id, r.signal)];
             let same = lead.is_none_or(|l| sums::comparable(l, sig));
-            let Found { peaks, notes, done, .. } = complete(sig, if same { &set } else { &own }, last.1.clone(), &r.item.edits, m.void_min.filter(|_| same));
+            let Found { peaks, notes, done, .. } = complete(sig, own, last.1.clone(), &r.item.edits, m.void_min.filter(|_| sig.axis == axis));
             r.matches = if same { identify(&m.compounds, &peaks, m.fixed_windows) } else { Matches { peaks: vec![None; m.compounds.len()], at: vec![0.0; m.compounds.len()], follows: false } };
             (r.peaks, r.done) = (peaks, done);
             r.notes.extend(notes);

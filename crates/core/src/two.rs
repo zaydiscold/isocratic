@@ -5,7 +5,7 @@
 //! that the peaks both share lie on each other. It is never bent. A peak that has no partner is only
 //! called new or gone where the other trace leaves no room for it: a peak lost in noise, or under a
 //! larger neighbour, is said to be uncertain.
-use crate::{engine::{side_by_side, Batch, Compound, Engine}, integrate::{noise, Peak}, model::Signal, sums::comparable, together::{match_peaks, middle, sample, Move}};
+use crate::{engine::{side_by_side, Batch, Compound, Engine}, integrate::{noise, Peak}, model::Signal, sums::{comparable, in_units_of}, together::{match_peaks, middle, sample, Move}};
 use serde_json::{json, Value};
 
 /// How far the second run may be moved, as a part of the time compared, and how much it may be stretched.
@@ -79,13 +79,13 @@ fn through(pairs: &[(f64, f64)], span: f64, tolerance: f64) -> Move {
     if (by - 1.0).abs() <= STRETCH && left(bent) < 0.7 * left(still) && left(still) > 0.03 * tolerance { bent } else { still }
 }
 
-/// Where the second run belongs on the time of the first, how alike the two then are, and through how
-/// many peaks it was found.
-fn line_up(x: &[(f64, f64)], y: &[(f64, f64)], span: f64, tolerance: f64) -> (Move, f64, usize) {
+/// Where the second run belongs on the time of the first, how alike the two then are, through how many
+/// peaks it was found, and another place where it fits as well, if there is one.
+fn line_up(x: &[(f64, f64)], y: &[(f64, f64)], span: f64, tolerance: f64) -> (Move, f64, usize, Option<f64>) {
     if x.is_empty() || y.is_empty() {
-        return (Move::NONE, 0.0, 0);
+        return (Move::NONE, 0.0, 0, None);
     }
-    let reach = REACH * span;
+    let reach = REACH * span + 1e-9;
     let mut tries = vec![Move::NONE];
     for a in x {
         tries.extend(y.iter().filter(|b| (a.0 - b.0).abs() <= reach).map(|b| Move { at: a.0 - b.0, by: 1.0 }));
@@ -117,27 +117,41 @@ fn line_up(x: &[(f64, f64)], y: &[(f64, f64)], span: f64, tolerance: f64) -> (Mo
         best = next;
     }
     let (score, pairs) = alike(x, y, best, tolerance);
+    let rival = tries.iter().zip(&scores).filter(|(m, _)| (m.go(mid) - best.go(mid)).abs() > 2.0 * tolerance).max_by(|a, b| a.1.total_cmp(b.1)).map(|(m, s)| (m.back(mid) - mid, s + cost(*m))).filter(|r| r.1 > score - 0.03 && x.len().min(y.len()) > 1);
     // Two or three peaks out of many fall on each other by chance, wherever they are.
     if score < ALIKE || score < SURE && pairs.len() < 3.max(x.len().min(y.len()) / 3) {
-        return (Move::NONE, score, 0);
+        return (Move::NONE, score, 0, None);
     }
-    (best, score, pairs.len())
+    (best, score, pairs.len(), rival.map(|r| r.0))
 }
 
 // Comparing -------------------------------------------------------------
 
-struct Side<'a> {
+struct Side {
     id: u32,
     name: String,
-    signal: &'a Signal,
+    signal: Signal,
     peaks: Vec<Peak>,
     noise: f64,
+    /// The stretch in which peaks were looked for.
+    seen: (f64, f64),
+    /// What was said about a wave that was taken out of this run.
+    waves: Vec<String>,
 }
 
-impl Side<'_> {
+/// A flat top or a cut side: there is more of this peak than its area says.
+fn cut(p: &Peak) -> bool {
+    p.warnings.iter().any(|w| w.starts_with("Flat top") || w.starts_with("Cut off"))
+}
+
+impl Side {
+    /// Whether the detector was read at this time, and a little to both sides of it.
+    fn read(&self, t: f64, half: f64) -> bool {
+        t - half >= self.seen.0 - self.signal.step_min && t + half <= self.seen.1 + self.signal.step_min && !self.signal.gaps.iter().any(|g| t + half > g[0] && t - half < g[1])
+    }
     /// What noise and a baseline that is a little off can add to the area of a peak.
     fn doubt(&self, p: &Peak) -> f64 {
-        let s = self.signal;
+        let s = &self.signal;
         let points = ((p.end_min - p.start_min) / s.step_min).max(1.0);
         // Scatter of the sum of the points, and of the line drawn between the two ends.
         self.noise * s.step_min * s.area_factor() * (points + points * points / 12.0).sqrt()
@@ -145,7 +159,7 @@ impl Side<'_> {
     /// How high the trace stands here above the baseline of the peak that covers it, if one does.
     fn room(&self, t: f64) -> Option<(usize, f64)> {
         let i = self.peaks.iter().position(|p| t > p.start_min && t < p.end_min)?;
-        let (p, s) = (&self.peaks[i], self.signal);
+        let (p, s) = (&self.peaks[i], &self.signal);
         let x = ((t - s.start_min) / s.step_min).clamp(0.0, s.values.len() as f64 - 1.0);
         let level = p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / (p.end_min - p.start_min).max(1e-12);
         Some((i, s.values[x.round() as usize] - level))
@@ -220,46 +234,93 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     // Neither run is a standard here, whatever it is elsewhere. The first says how both are measured.
     let mut runs = batch.runs;
     runs.iter_mut().for_each(|r| r.role = String::new());
-    let batch = Batch { method, runs, saved: true };
-    let mut sides: Vec<Side> = engine.peaks_of(&batch)?.into_iter().zip(&batch.runs).map(|((name, _, signal, peaks), item)| Side { id: item.id, name, signal, peaks: peaks.into_iter().filter(|p| p.area > 0.0 && p.height > 0.0 && !p.dip).collect(), noise: noise(&signal.values) }).collect();
-    let b = sides.pop().ok_or("two runs are needed")?;
+    let ends = |s: &Signal| (s.start_min, s.time(s.values.len().max(1) - 1));
+    let measured = |method: crate::engine::Method| -> Result<Vec<Side>, String> {
+        let window = (method.integration.from_min.unwrap_or(f64::MIN), method.integration.to_min.unwrap_or(f64::MAX));
+        let batch = Batch { method, runs: runs.clone(), saved: true };
+        let found = engine.peaks_and_notes(&batch)?;
+        Ok(found.into_iter().zip(&batch.runs).map(|((name, _, signal, peaks, notes), item)| {
+            let (first, last) = ends(signal);
+            Side {
+                id: item.id, name, noise: noise(&signal.values), signal: signal.clone(), seen: (first.max(window.0), last.min(window.1)),
+                peaks: peaks.into_iter().filter(|p| p.area > 0.0 && p.height > 0.0 && !p.dip).collect(),
+                waves: notes.into_iter().filter(|n| n.starts_with("A regular ripple") || n.starts_with("The baseline swings")).collect(),
+            }
+        }).collect())
+    };
+    let mut sides = measured(method.clone())?;
+    let mut b = sides.pop().ok_or("two runs are needed")?;
     let a = sides.pop().ok_or("two runs are needed")?;
     let sound = |s: &Signal| s.values.len() > 3 && s.step_min > 0.0 && s.step_min.is_finite() && s.start_min.is_finite();
     for s in [&a, &b] {
-        if !sound(s.signal) { return Err(format!("{} holds too few points to compare", s.name)) }
+        if !sound(&s.signal) { return Err(format!("{} holds too few points to compare", s.name)) }
         if s.peaks.len() > MOST { return Err(format!("{} has {} peaks. More than {MOST} are noise, or no chromatogram", s.name, s.peaks.len())) }
     }
     if a.signal.axis != b.signal.axis {
         return Err(format!("{} is measured in {} and {} in {}. The two have no scale in common", a.name, a.signal.along(), b.name, b.signal.along()));
     }
     let along = a.signal.along().to_string();
+    // Two sizes of one unit are one unit: what was read in AU is counted here in the mAU of the other.
+    let (own_unit, turned) = (b.signal.units.clone(), in_units_of(&a.signal, &b.signal).filter(|k| *k != 1.0));
+    let convert = |b: &mut Side| if let Some(k) = turned {
+        b.signal.values.iter_mut().for_each(|v| *v *= k);
+        b.signal.units.clone_from(&a.signal.units);
+        b.noise *= k;
+        for p in &mut b.peaks {
+            (p.area, p.height) = (p.area * k, p.height * k);
+            p.baseline.iter_mut().for_each(|v| *v *= k);
+        }
+    };
+    convert(&mut b);
     // Areas in units that cannot be set against each other still have shares of the whole.
-    let same_unit = comparable(a.signal, b.signal);
-    let ends = |s: &Signal| (s.start_min, s.time(s.values.len() - 1));
-    let ((a0, a1), (b0, b1)) = (ends(a.signal), ends(b.signal));
-    let (low, high) = (from.unwrap_or(f64::MIN).max(a0), to.unwrap_or(f64::MAX).min(a1));
-    let span = high - low;
-    if !(span > 0.0) || b1.min(high) - b0.max(low) <= 0.0 {
+    let same_unit = comparable(&a.signal, &b.signal);
+    if b.seen.1.min(a.seen.1) - b.seen.0.max(a.seen.0) <= 0.0 {
         return Err("The runs have no stretch of time in common".into());
     }
+    for s in [&a, &b] {
+        let held = ((s.seen.1 - s.seen.0) / s.signal.step_min).round() + 1.0;
+        if held < 10.0 {
+            return Err(format!("{} holds only {held} readings in the stretch to compare. Give a wider one", s.name));
+        }
+    }
+    let span = (a.seen.1 - a.seen.0).max(b.seen.1 - b.seen.0);
 
     let mut widths: Vec<f64> = a.peaks.iter().chain(&b.peaks).filter_map(|p| p.width_half_min).filter(|w| *w > 0.0).collect();
-    let width = if widths.is_empty() { span / 100.0 } else { middle(&mut widths) }.clamp(a.signal.step_min, span / 4.0);
-    let tolerance = (0.9 * width).max(2.0 * a.signal.step_min);
-    let (x, y) = (tall(&a.peaks, TALL), tall(&b.peaks, TALL));
+    let step = a.signal.step_min.max(b.signal.step_min);
+    let width = if widths.is_empty() { span / 100.0 } else { middle(&mut widths) }.min(span / 4.0).max(step);
+    let tolerance = (0.9 * width).max(2.0 * step);
+    let x = tall(&a.peaks, TALL);
     let wanted = params["line_up"].as_bool().unwrap_or(true);
-    let (to_a, likeness, held) = if wanted { line_up(&x, &y, span, tolerance) } else { (Move::NONE, alike(&x, &y, Move::NONE, tolerance).0, 0) };
+    let lay = |b: &Side| { let y = tall(&b.peaks, TALL); if wanted { line_up(&x, &y, span, tolerance) } else { (Move::NONE, alike(&x, &y, Move::NONE, tolerance).0, 0, None) } };
+    let (mut to_a, mut likeness, mut held, mut rival) = lay(&b);
+    // A window says which peaks are meant, and in a run that comes later they come later.
+    if held > 0 && (from.is_some() || to.is_some()) && [from, to].iter().flatten().any(|t| (to_a.back(*t) - t).abs() > 0.1 * width) {
+        let mut moved = method.clone();
+        moved.integration.from_min = from.map(|t| to_a.back(t));
+        moved.integration.to_min = to.map(|t| to_a.back(t));
+        let again = measured(moved)?.pop().ok_or("two runs are needed")?;
+        if again.seen.1 > again.seen.0 {
+            b = again;
+            convert(&mut b);
+            (to_a, likeness, held, rival) = lay(&b);
+        }
+    }
+    let b = b;
+    // The picture shows all that either run holds.
+    let (low, high) = (a.seen.0.min(to_a.go(b.seen.0)), a.seen.1.max(to_a.go(b.seen.1)));
+    let shown = high - low;
     let lined = wanted && held > 0;
 
     // Partners, with every peak at hand and each allowed its own width.
     let all = |s: &Side, m: Move| s.peaks.iter().map(|p| (m.go(p.retention_min), p.height)).collect::<Vec<_>>();
     let (xs, ys) = (all(&a, Move::NONE), all(&b, to_a));
     let widest = |p: &Peak| p.width_half_min.unwrap_or(width);
-    let pairs: Vec<(usize, usize)> = match_peaks(&xs, &ys, tolerance).into_iter().filter(|(i, j)| (xs[*i].0 - ys[*j].0).abs() <= 0.9 * widest(&a.peaks[*i]).max(widest(&b.peaks[*j])).max(2.0 * a.signal.step_min)).collect();
+    let pairs: Vec<(usize, usize)> = match_peaks(&xs, &ys, tolerance).into_iter().filter(|(i, j)| (xs[*i].0 - ys[*j].0).abs() <= 0.9 * widest(&a.peaks[*i]).max(widest(&b.peaks[*j])).max(2.0 * step)).collect();
 
     // Does everything differ by one factor? Then it is the injection, and not the sample.
     let ratio = |(i, j): &(usize, usize)| b.peaks[*j].area / a.peaks[*i].area;
-    let mut ratios: Vec<f64> = pairs.iter().filter(|(i, j)| a.doubt(&a.peaks[*i]) < 0.05 * a.peaks[*i].area && b.doubt(&b.peaks[*j]) < 0.05 * b.peaks[*j].area).map(ratio).collect();
+    // A peak that is cut off says nothing about how much was injected.
+    let mut ratios: Vec<f64> = pairs.iter().filter(|(i, j)| !cut(&a.peaks[*i]) && !cut(&b.peaks[*j]) && a.doubt(&a.peaks[*i]) < 0.05 * a.peaks[*i].area && b.doubt(&b.peaks[*j]) < 0.05 * b.peaks[*j].area).map(ratio).collect();
     let good = ratios.len();
     let common = if good >= 3 { middle(&mut ratios) } else { 1.0 };
     let agree = ratios.iter().filter(|r| (*r / common - 1.0).abs() < 0.03).count();
@@ -282,8 +343,13 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
         let far = sized.abs() > over;
         let clear = (q.area / size - p.area).abs() > CLEAR * (a.doubt(p).powi(2) + (b.doubt(q) / size).powi(2)).sqrt();
         let merged = |p: &Peak| p.resolution.is_some_and(|r| r < 1.0) || !p.shoulders.is_empty();
-        let kind = if !far || !clear { "same" } else if sized > 0.0 { "more" } else { "less" };
+        // A peak that is cut off is larger than it says. Only that it is the larger one all the same is sure.
+        let blind = match (cut(p), cut(q)) { (true, true) => true, (true, false) => sized > -over, (false, true) => sized < over, _ => false };
+        let torn = !a.read(p.retention_min, 0.5 * widest(p)) || !b.read(q.retention_min, 0.5 * widest(q));
+        let kind = if blind || torn && far { "uncertain" } else if !far || !clear { "same" } else if sized > 0.0 { "more" } else { "less" };
         let mut why = match kind {
+            "uncertain" if blind => format!("It is cut off in {}, so how large it really is there is not known", if cut(p) && cut(q) { "both runs".to_string() } else if cut(p) { a.name.clone() } else { b.name.clone() }),
+            "uncertain" => "Readings are missing under it, or it stands at the edge of what is compared".to_string(),
             "same" if far => format!("{} {}, which noise alone can do to a peak this small", percent(sized), if sized > 0.0 { "larger" } else { "smaller" }),
             "more" | "less" => format!("{} {}{}", percent(sized), if sized > 0.0 { "larger" } else { "smaller" }, if taken_out { " once the size of the whole run is taken out" } else { "" }),
             _ => String::new(),
@@ -298,10 +364,13 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
         let p = &own.peaks[k];
         let (word, sum) = if new { ("new", sum_b) } else { ("gone", sum_a) };
         let need = p.height * scale;
-        let (e0, e1) = ends(other.signal);
         let half = 0.5 * widest(p);
-        let (kind, why) = if there < e0 + half || there > e1 - half {
-            ("uncertain", format!("{} was not recorded at that time", other.name))
+        let (kind, why) = if !other.read(there, half) {
+            let gone = ends(&other.signal);
+            let past = there - half < gone.0 || there + half > gone.1 || (there > other.seen.0 && there < other.seen.1);
+            ("uncertain", if past { format!("{} was not recorded at that time", other.name) } else { format!("In {} it would stand outside the stretch that is compared", other.name) })
+        } else if !other.waves.is_empty() {
+            ("uncertain", format!("A regular wave was taken out of {}, and this peak may have gone with it", other.name))
         } else if own.peaks[k].area < CLEAR * own.doubt(p) || need < SEEN * other.noise {
             ("uncertain", "Too small to be sure that the other run does not hold it too".to_string())
         } else if let Some((i, height)) = other.room(there).filter(|(_, h)| *h >= 0.8 * need) {
@@ -317,10 +386,10 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     };
     // Heights in the one, as large as the other would show them.
     let height_scale = size;
-    for i in (0..a.peaks.len()).filter(|i| (low..=high).contains(&xs[*i].0) && !pairs.iter().any(|p| p.0 == *i)) {
+    for i in (0..a.peaks.len()).filter(|i| !pairs.iter().any(|p| p.0 == *i)) {
         alone(&a, &b, i, xs[i].0, to_a.back(xs[i].0), height_scale, false);
     }
-    for j in (0..b.peaks.len()).filter(|j| (low..=high).contains(&ys[*j].0) && !pairs.iter().any(|p| p.1 == *j)) {
+    for j in (0..b.peaks.len()).filter(|j| !pairs.iter().any(|p| p.1 == *j)) {
         alone(&b, &a, j, ys[j].0, ys[j].0, 1.0 / height_scale, true);
     }
     rows.sort_by(|p, q| p.0.total_cmp(&q.0));
@@ -359,14 +428,33 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     if let Some((r, p, q)) = rows.iter().filter(|r| r["reference"].is_object() && r["run"].is_object()).map(|r| (r, part(r, "reference"), part(r, "run"))).max_by(|x, y| x.1.total_cmp(&y.1)).filter(|(_, p, q)| *p >= 50.0 && (p - q).abs() >= 0.05) {
         facts.push(format!("{} makes up {p:.2}% of all peak area in {} and {q:.2}% in {}", capital(&title(r)), a.name, b.name));
     }
+    if turned.is_some() {
+        notes.push(format!("{} is recorded in {own_unit} and {} in {}. Its areas are given in {} here", b.name, a.name, a.signal.units, a.signal.units));
+    }
+    let clipped = pairs.iter().filter(|(i, j)| cut(&a.peaks[*i]) || cut(&b.peaks[*j])).count();
+    if clipped > 0 {
+        notes.push(format!("{clipped} of the shared peaks {} cut off, at the limit of the detector or the end of the run. {} true size is not known, and {} left out where the size of the injection is worked out", if clipped == 1 { "is" } else { "are" }, if clipped == 1 { "Its" } else { "Their" }, if clipped == 1 { "it is" } else { "they are" }));
+    }
+    for s in [&a, &b] {
+        notes.extend(s.waves.iter().map(|w| format!("{}: {w}", s.name)));
+        if let Some(g) = s.signal.gaps.first() {
+            notes.push(format!("{}: readings are missing from {:.2} to {:.2} {along}{}", s.name, g[0], g[1], if s.signal.gaps.len() > 1 { format!(", and in {} more places", s.signal.gaps.len() - 1) } else { String::new() }));
+        }
+    }
+    let swayed: Vec<String> = rows.iter().filter(|r| r["kind"] == "same" && r["sized_percent"].as_f64().is_some_and(|v| v.abs() > over)).take(3).map(|r| format!("{} by {}", title(r), percent(r["sized_percent"].as_f64().unwrap_or(0.0)))).collect();
+    if !swayed.is_empty() {
+        facts.push(format!("Counted as the same, because noise alone can do this: {}", listed(&swayed)));
+    }
     if !same_unit {
-        notes.push(format!("{} is recorded in {} and {} in {}. Areas in one cannot be set against areas in the other, so each peak is compared as a part of its own run", a.name, a.signal.units, b.name, b.signal.units));
+        notes.push(format!("{} is recorded in {} and {} in {}. Areas in one cannot be set against areas in the other, so {}", a.name, a.signal.units, b.name, b.signal.units, if factor { "the runs are compared by the factor that most of their peaks share" } else { "each peak is compared as a part of its own run" }));
     } else if factor {
         facts.push(format!("Nearly every peak is about {} {}, like a {} injection or a {} sample. {}", percent(100.0 * (common - 1.0)), if common > 1.0 { "larger" } else { "smaller" }, if common > 1.0 { "larger" } else { "smaller" }, if common > 1.0 { "stronger" } else { "weaker" }, if taken_out { "That is taken out before the peaks are compared" } else { "It is left in, as you asked" }));
     }
     if !a.peaks.is_empty() && !b.peaks.is_empty() {
         if wanted && !lined {
             notes.push("The two patterns of peaks are too unlike to be laid on each other. They are compared at the times they were recorded, so a peak that only moved counts as gone and new".into());
+        } else if let (true, Some(late)) = (lined, rival) {
+            notes.push(format!("The runs can be laid on each other in another way that fits as well, with the second {:.2} {along} {}. Check that the right peaks stand beside each other, or compare without moving them", late.abs(), if late > 0.0 { "later" } else { "earlier" }));
         } else if lined && held < 3 {
             notes.push(format!("Only {held} peak{} hold the two together, so the times of the rest rest on little", if held == 1 { "" } else { "s" }));
         }
@@ -376,14 +464,14 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
         "verdict": format!("{}.", said.join(". ")), "differ": differ, "uncertain": unsure.len(), "peaks": rows, "notes": notes.iter().map(|n| format!("{n}.")).collect::<Vec<_>>(), "facts": facts.iter().map(|n| format!("{n}.")).collect::<Vec<_>>(),
         "reference": { "id": a.id, "name": a.name, "units": a.signal.units, "area": sum_a, "count": a.peaks.len(), "noise": a.noise },
         "run": { "id": b.id, "name": b.name, "units": b.signal.units, "area": sum_b, "count": b.peaks.len(), "noise": b.noise },
-        "lined_up": lined, "alike": likeness, "held_by": held, "late_min": late, "stretch_percent": 100.0 * (1.0 / to_a.by - 1.0), "at": to_a.at, "by": to_a.by,
+        "lined_up": lined, "other_way_min": rival.filter(|_| lined), "alike": likeness, "held_by": held, "late_min": late, "stretch_percent": 100.0 * (1.0 / to_a.by - 1.0), "at": to_a.at, "by": to_a.by,
         "size": size, "size_taken_out": taken_out, "over_percent": over, "measured_in": along, "from_min": low, "to_min": high,
     });
     if params["traces"] == true {
-        let n = POINTS.min((span / a.signal.step_min.min(b.signal.step_min)) as usize + 1).max(8);
-        let step = span / (n - 1) as f64;
+        let n = POINTS.min((shown / a.signal.step_min.min(b.signal.step_min)) as usize + 1).max(8);
+        let step = shown / (n - 1) as f64;
         let clean = |s: &Side, m: Move, by: f64| -> Vec<Option<f64>> {
-            let y = sample(s.signal, m, low, step, n);
+            let y = sample(&s.signal, m, low, step, n);
             let g = level(&y, &s.peaks.iter().map(|p| ((m.go(p.start_min) - low) / step, (m.go(p.end_min) - low) / step)).collect::<Vec<_>>());
             y.iter().zip(g).map(|(v, g)| v.is_finite().then(|| ((v - g) / by * 1e4).round() / 1e4)).collect()
         };

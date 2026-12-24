@@ -451,10 +451,19 @@ fn fold(sig: &Signal, set: &Settings, half: Option<usize>) -> Found {
         if feet - sig.values[index(sig, t)] < 0.5 * d.height || up.iter().any(|p| t > p.start_min && t < p.end_min && d.height < p.height || t >= p.start_min && t <= p.end_min && above(p) && !in_dip(sig, p, fast)) {
             continue;
         }
-        for i in index(sig, d.start_min).max(last)..=index(sig, d.end_min) {
-            values[i] = -2.0 * drawn(&d, sig.time(i)) - sig.values[i];
-            last = i + 1;
+        let (a, b) = (index(sig, d.start_min).max(last), index(sig, d.end_min));
+        let high = |i: usize| sig.values[i] + drawn(&d, sig.time(i));
+        let mut i = a;
+        while i <= b {
+            // A peak that stands beside the dip, above its baseline, stays the way up it is.
+            let end = (i..=b).find(|k| high(*k) <= 0.0).unwrap_or(b + 1);
+            let stands = end - i > 3 && (i..end).map(high).fold(0.0, f64::max) > (5.0 * fast).max(0.01 * d.height);
+            for k in i..end.max(i + 1) {
+                if !stands { values[k] = -2.0 * drawn(&d, sig.time(k)) - sig.values[k] }
+            }
+            i = end.max(i + 1);
         }
+        last = last.max(b + 1);
     }
     let mut found = find_in(&Signal { values: values.clone(), ..sig.clone() }, set);
     found.folded = Some(values);
@@ -1086,6 +1095,14 @@ fn ripple(sig: &Signal, found: &mut Found) {
     }
     let steps: Vec<f64> = alike.windows(2).map(|w| w[1].retention_min - w[0].retention_min).collect();
     let every = middle(steps.clone());
+    // A wave is as high at its last crest as at its first, and never rests. Where the trace lies still
+    // for half of the way from top to top, those are peaks: a ladder of sizes, or fractions.
+    let from = index(sig, alike[0].retention_min);
+    let to = index(sig, alike[alike.len() - 1].retention_min);
+    let still = (from..=to).filter(|i| { let t = sig.time(*i); alike.iter().find(|p| t >= p.start_min && t <= p.end_min).is_none_or(|p| sig.values[*i] - drawn(p, t) < 0.1 * p.height) }).count();
+    if 10 * still > 4 * (to - from + 1) {
+        return;
+    }
     // A crest or two can be hidden under a peak.
     let even = steps.iter().filter(|s| { let k = (*s / every).round().max(1.0); (*s / every - k).abs() < 0.2 }).count();
     let wide = middle(alike.iter().filter_map(|p| p.width_half_min).chain([0.0]).collect());

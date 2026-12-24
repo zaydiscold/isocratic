@@ -191,7 +191,7 @@ fn blocks(lines: &[&str], sep: char, point: char, at: usize) -> Vec<Block> {
             (o, None) => o,
             // A few lines without a time do not end a table whose time goes on after them. Time that
             // starts over is the next run in the same file.
-            (Some((from, to, last, lost)), Some(t)) if t >= last / 2.0 && (i == to || i - to <= 3 && t > last && i - from >= 10) => Some((from, i + 1, t, lost + i - to)),
+            (Some((from, to, last, lost)), Some(t)) if t >= last - last.abs() / 2.0 && (i == to || i - to <= 3 && t > last && i - from >= 10) => Some((from, i + 1, t, lost + i - to)),
             (o, Some(t)) => {
                 close(o);
                 Some((i, i + 1, t, 0))
