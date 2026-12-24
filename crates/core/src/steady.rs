@@ -700,7 +700,7 @@ fn close(a: f64, b: f64, part: f64) -> bool {
 /// The standards behind an amount, with what the curve makes of each.
 fn standards(now: &Value, curve: Option<&Value>, around: Option<Vec<Value>>) -> Vec<Value> {
     curve.and_then(|c| c["points"].as_array()).into_iter().flatten().map(|q| {
-        let why = if q["skipped"] == true { Some("left out by hand") } else if q["zero"] == true { Some("amount 0 cannot be weighted") } else if around.as_ref().is_some_and(|a| !a.contains(&q["run"])) { Some("not next to this run") } else { None };
+        let why = if q["skipped"] == true { Some("left out by hand") } else if q["zero"] == true { Some("this calculation divides by the amount, which is 0") } else if around.as_ref().is_some_and(|a| !a.contains(&q["run"])) { Some("not next to this run") } else { None };
         json!({ "run": q["run"], "sample": name(now, &q["run"]), "amount": q["amount"], "response": q["response"], "back": q["back"], "error_percent": q["error_percent"], "used": why.is_none(), "why_not": why })
     }).collect()
 }

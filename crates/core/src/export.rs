@@ -58,10 +58,11 @@ pub fn base64(b: &[u8]) -> String {
     out
 }
 
-/// A file name without its folder and ending.
+/// A file name without its folder and ending. "Standard 2.5 mg per L" has a point and no ending.
 fn stem(name: &str) -> &str {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    name.rsplit_once('.').map_or(name, |n| n.0)
+    let ending = |e: &str| (1..=6).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphabetic());
+    name.rsplit_once('.').map_or(name, |(a, e)| if ending(e) { a } else { name })
 }
 
 // ---- AIA/ANDI ----

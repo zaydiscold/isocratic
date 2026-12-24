@@ -445,3 +445,97 @@ fn a_stray_reading_is_named_in_full_and_only_inside_the_chosen_window() {
     assert!(says(notes(None, None)) && says(notes(Some(1.0), Some(6.0))));
     assert!(notes(Some(3.0), Some(6.0)).is_empty());
 }
+
+/// A shifted log-normal, the tail of real columns: it dies away ever more slowly.
+fn tailed(t: f64, area: f64, c: f64, s: f64, k: f64) -> f64 {
+    let u = 1.0 + k * (t - c) / s + (k * k / 2.0).exp_m1();
+    if u <= 0.0 { 0.0 } else { area / s / (2.0 * std::f64::consts::PI).sqrt() / u * (-0.5 * (u.ln() / k).powi(2)).exp() }
+}
+
+/// Peaks D2 and D3 of Enmark and others, J. Pharm. Biomed. Anal. 2026, 10.1016/j.jpba.2026.117740. A
+/// cut at the valley makes the small one 3.5 times too large.
+#[test]
+fn a_small_peak_on_a_tail_is_measured_from_the_tail() {
+    let sig = run(6.0, 0.13, |t| 1000.0 * tailed(t, 1.2, 2.0, 0.15, 0.6) + bell(t, 3.0, 15.96, 0.05));
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 2, "{:?}", f.peaks);
+    near(at(&f, 3.0), area(15.96, 0.05), 0.03);
+    near(&f.peaks[0], 1000.0 * 1.2 * 60.0, 0.005);
+    assert_eq!(at(&f, 3.0).kind, "TT");
+    assert!(f.notes.iter().any(|n| n.contains("rides on the tail of a larger one")), "{:?}", f.notes);
+    // What the small one has and what the large one has is all there is, and nothing twice.
+    assert_eq!(f.peaks[0].riders, at(&f, 3.0).area);
+    let all: f64 = sig.values.iter().sum::<f64>() * sig.step_min * 60.0;
+    assert!(((f.peaks[0].area + at(&f, 3.0).area) / all - 1.0).abs() < 0.005);
+    // Whoever wants the cut can have it.
+    let drop = Settings { overlap: Overlap::Drop, ..Settings::default() };
+    let cut = complete(&sig, &drop, find(&sig, &drop), &[], None);
+    assert!(at(&cut, 3.0).area > 2.5 * area(15.96, 0.05), "{:?}", cut.peaks);
+}
+
+/// Chromatogram F of the same paper: five needles in a row on one tail, down to a fiftieth of a
+/// percent of the large peak. Two programs that labs pay for are off by up to 700% there.
+#[test]
+fn a_row_of_needles_on_one_tail() {
+    let needles = [(2.3, 40.0, 0.01), (2.4, 20.0, 0.01), (2.5, 4.0, 0.006), (2.6, 30.0, 0.01), (2.7, 4.0, 0.006)];
+    // Twenty points a second, as in the paper.
+    let fine = Signal { step_min: 1.0 / 1200.0, values: { let noise = run(24.0, 0.81, |_| 0.0).values; (0..7200).map(|i| { let t = i as f64 / 1200.0; noise[i] + 1000.0 * tailed(t, 1.91, 2.0, 0.15, 0.6) + needles.iter().map(|&(c, a, s)| bell(t, c, a / s / (2.0 * std::f64::consts::PI).sqrt(), s)).sum::<f64>() }).collect() }, ..run(1.0, 0.0, |_| 0.0) };
+    let f = auto(&fine);
+    assert_eq!(f.peaks.len(), 6, "{:?}", f.peaks.iter().map(|p| p.retention_min).collect::<Vec<_>>());
+    for (c, a, _) in needles {
+        near(f.peaks.iter().find(|p| (p.retention_min - c).abs() < 0.01).unwrap(), a * 60.0, 0.06);
+    }
+    near(&f.peaks[0], 1910.0 * 60.0, 0.01);
+}
+
+/// Refractive index and indirect UV give dips. They are named, and counted when the method says so.
+/// Next to one, no ghost comes up out of it, and the real peak starts on the ground.
+#[test]
+fn a_dip_is_named_or_counted_and_leaves_no_ghost() {
+    let sig = run(12.0, 0.02, |t| 100.0 + bell(t, 3.0, 50.0, 0.06) - bell(t, 6.0, 30.0, 0.06) + bell(t, 6.4, 40.0, 0.06) - bell(t, 9.0, 8.0, 0.06));
+    let f = auto(&sig);
+    assert_eq!(f.peaks.len(), 2, "{:?}", f.peaks);
+    near(at(&f, 3.0), area(50.0, 0.06), 0.01);
+    near(at(&f, 6.4), area(40.0, 0.06), 0.02);
+    assert!(f.notes.iter().any(|n| n.contains("Dips below the baseline at 6.00 and 9.00 min")), "{:?}", f.notes);
+    let set = Settings { dips: true, ..Settings::default() };
+    let f = complete(&sig, &set, find(&sig, &set), &[], None);
+    assert_eq!(f.peaks.iter().map(|p| p.dip).collect::<Vec<_>>(), [false, true, false, true]);
+    for (t, h) in [(3.0, 50.0), (6.0, 30.0), (6.4, 40.0), (9.0, 8.0)] {
+        near(at(&f, t), area(h, 0.06), 0.02);
+    }
+}
+
+/// A valley between two tall peaks is no dip, and what the setting does not concern stays as it was.
+#[test]
+fn counting_dips_changes_no_peak_that_goes_up() {
+    let sig = run(20.0, 0.02, |t| 5.0 + 0.1 * t + bell(t, 8.0, 80.0, 0.2) + bell(t, 9.4, 117.0, 0.2) + bell(t, 14.0, 5.0, 0.12));
+    let (plain, set) = (auto(&sig), Settings { dips: true, ..Settings::default() });
+    let f = complete(&sig, &set, find(&sig, &set), &[], None);
+    assert_eq!(plain.peaks.len(), 3);
+    assert_eq!(f.peaks.len(), 3, "{:?}", f.peaks);
+    assert!(f.peaks.iter().zip(&plain.peaks).all(|(p, q)| !p.dip && (p.area / q.area - 1.0).abs() < 1e-6));
+}
+
+/// Two forms that turn into each other on the column leave a level bridge between their peaks.
+#[test]
+fn a_plateau_between_two_peaks_is_shared_and_named() {
+    let bridge = |t: f64| 8.0 / (1.0 + ((5.0 - t) / 0.03).exp()) / (1.0 + ((t - 6.0) / 0.03).exp());
+    let f = auto(&run(12.0, 0.02, |t| bell(t, 5.0, 100.0, 0.06) + bell(t, 6.0, 80.0, 0.06) + bridge(t)));
+    assert_eq!(f.peaks.len(), 2, "{:?}", f.peaks);
+    let all = area(100.0, 0.06) + area(80.0, 0.06) + 8.0 * 60.0;
+    assert!(((f.peaks[0].area + f.peaks[1].area) / all - 1.0).abs() < 0.02, "{:?}", f.peaks);
+    f.peaks.iter().for_each(|p| says(p, "Two forms that turn into each other"));
+}
+
+/// A room that warms and cools sways the baseline by more than a small peak is high.
+#[test]
+fn a_slow_wave_is_no_row_of_peaks() {
+    let wave = |t: f64| 4.0 * (t * std::f64::consts::TAU / 6.0).sin();
+    let f = auto(&run(40.0, 0.02, |t| 10.0 + wave(t) + bell(t, 11.0, 30.0, 0.08) + bell(t, 21.0, 6.0, 0.08) + bell(t, 31.0, 90.0, 0.08)));
+    assert_eq!(f.peaks.len(), 3, "{:?}", f.peaks.iter().map(|p| (p.retention_min, p.area)).collect::<Vec<_>>());
+    for (t, h) in [(11.0, 30.0), (21.0, 6.0), (31.0, 90.0)] {
+        near(at(&f, t), area(h, 0.08), 0.05);
+    }
+    assert!(f.notes.iter().any(|n| n.contains("a room") || n.contains("A room")), "{:?}", f.notes);
+}

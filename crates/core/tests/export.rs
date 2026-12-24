@@ -167,3 +167,50 @@ fn what_cannot_be_exported_is_refused() {
         }
     }
 }
+
+fn one_point_sequence(e: &mut Engine) -> Value {
+    let mut runs: Vec<_> = [(0, 3.0), (2, 18.0), (2, 22.0)].iter().enumerate().map(|(i, &(x, area))| {
+        let id = open(e, &format!("s{i}.csv"), text(&[(4.0, area)]).as_bytes())["id"].clone();
+        json!({ "id": id, "role": "standard", "amount": x })
+    }).collect();
+    runs.push(json!({ "id": open(e, "sample.csv", text(&[(4.0, 30.0)]).as_bytes())["id"] }));
+    json!({ "method": { "compounds": [{ "name": "A", "retention_min": 4.0, "window_min": 0.2 }],
+        "calibration": { "curve": "one_point", "weight": "none" } }, "runs": runs })
+}
+
+#[test]
+fn a_one_point_workbook_uses_only_positive_amounts() {
+    let mut e = Engine::default();
+    let mut p = one_point_sequence(&mut e);
+    for weight in ["none", "1/x", "1/x2"] {
+        p["method"]["calibration"]["weight"] = json!(weight);
+        let out = e.call("process", p.clone(), &[]).unwrap();
+        // (18/2 + 22/2)/2 = 10, so a response of 30 gives 3.
+        assert!((out["curves"][0]["fit"]["coefficients"][1].as_f64().unwrap() - 10.0).abs() < 1e-5);
+        assert!((out["runs"][3]["amounts"][0]["amount"].as_f64().unwrap() - 3.0).abs() < 1e-5);
+        let entries = parts(&files(&mut e, "xlsx", &p)[0].1);
+        let sheet = &entries.iter().find(|part| part.0 == "xl/worksheets/sheet3.xml").unwrap().1;
+        assert!(sheet.contains("SUMPRODUCT(C3:C4/B3:B4)/COUNT(B3:B4)"), "weight {weight}");
+        assert!(sheet.contains("no, the amount is 0"));
+        assert_eq!(out["curves"][0]["points"][0]["zero"], true);
+    }
+}
+
+#[test]
+fn all_zero_one_point_curves_keep_their_verdict() {
+    let mut e = Engine::default();
+    let mut p = one_point_sequence(&mut e);
+    for run in p["runs"].as_array_mut().unwrap().iter_mut().take(3) {
+        run["amount"] = json!(0);
+    }
+    for weight in ["none", "1/x", "1/x2"] {
+        p["method"]["calibration"]["weight"] = json!(weight);
+        let out = e.call("process", p.clone(), &[]).unwrap();
+        let curve = &out["curves"][0];
+        assert!(curve["fit"].is_null());
+        // Weighted zero rows were already excluded and did not add a failed check.
+        let expected = (weight == "none").then_some(json!(false));
+        assert_eq!(curve.get("pass"), expected.as_ref(), "weight {weight}");
+        assert_eq!(out["failed"], u32::from(weight == "none"), "weight {weight}");
+    }
+}

@@ -11,7 +11,7 @@ fn the_terminal_names_the_odd_runs() {
     let (code, out, _) = run(&["--demo"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("26 of 30 runs agree."), "{out}");
-    for word in ["09 Tablet", "0.24 min late", "13 Tablet", "Baseline raised", "17 Tablet", "24 Tablet", "New peak at 6.1", "earlier with every run"] {
+    for word in ["09 Tablet", "0.24 min late", "13 Tablet", "Baseline raised", "17 Tablet", "24 Tablet", "New peak at 6.09", "earlier with every run"] {
         assert!(out.contains(word), "{word}: {out}");
     }
     let (_, table, _) = run(&["--demo", "--table"]);

@@ -60,7 +60,7 @@ struct Point {
     response: f64,
     /// Left out by hand.
     skipped: bool,
-    /// Left out because weighting divides by the amount.
+    /// Left out because the calculation divides by the amount.
     zero: bool,
 }
 
@@ -209,8 +209,10 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             own.push(BTreeMap::new());
             continue;
         }
+        let one_point = m.calibration.curve == Curve::OnePoint;
+        let divides_by_amount = one_point || m.calibration.weight != Weight::None;
         let points: Vec<Point> = rows.iter().enumerate().filter(|(_, r)| r.is("standard"))
-            .filter_map(|(n, r)| given(r, c).zip(response(r, c)).map(|(x, y)| Point { row: n, amount: x, response: y, skipped: r.item.skip.contains(&q.name), zero: x == 0.0 && m.calibration.weight != Weight::None }))
+            .filter_map(|(n, r)| given(r, c).zip(response(r, c)).map(|(x, y)| Point { row: n, amount: x, response: y, skipped: r.item.skip.contains(&q.name), zero: x == 0.0 && divides_by_amount }))
             .collect();
         let through = |keep: &dyn Fn(&Point) -> bool| -> Curved {
             let used: Vec<(f64, f64)> = points.iter().filter(|p| p.used() && keep(p)).map(|p| (p.amount, p.response)).collect();
@@ -227,7 +229,10 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         if points.is_empty() && stated && expected {
             all.problem = Some(if rows.iter().any(|r| r.is("standard") && r.matches.peaks[c].is_some()) { "No standard has a response that can be used".into() } else { format!("{} was not found in any standard", q.name) });
             pass = Some(false);
-        } else if points.iter().any(|p| p.used()) && all.fit.is_none() {
+        } else if all.fit.is_none() && points.iter().any(|p| {
+            // Excluding zero from an unweighted one-point fit must not hide its failure.
+            p.used() || (one_point && m.calibration.weight == Weight::None && !p.skipped)
+        }) {
             pass = Some(false);
         }
         let mut brackets = BTreeMap::new();
@@ -243,7 +248,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         // About the detection limit alone. No amount is the worse for it, so it is no warning.
         let rough = all.fit.as_ref().filter(|f| f.lod.is_some_and(|l| f.low > 5.0 * l)).map(|_| "This detection limit is a rough estimate, because even the lowest standard lies far above it");
         if points.iter().any(|p| p.zero) {
-            notes.push("The standard with amount 0 is not on this curve, because weighting divides by the amount".into());
+            notes.push("A standard with amount 0 is left out because this calculation divides by the amount".into());
         }
         if let Some(f) = &all.fit {
             notes.extend(f.bend().map(String::from));
