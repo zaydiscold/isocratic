@@ -33,11 +33,14 @@ jobs:
       - if: matrix.name == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: ./scripts/build-desktop.sh ${{ matrix.args }}
+      - name: The Mac app must carry a whole signature, or a downloaded copy is called damaged
+        if: matrix.name == 'macos'
+        run: codesign --verify --deep --strict "$(find apps/desktop/target -path '*/bundle/macos/Isocratic.app' | head -1)"
       - run: cargo build --release -p isocratic
       - name: Gather
         run: |
           mkdir out
-          find apps/desktop/target -path '*/bundle/*' \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          find apps/desktop/target -path '*/bundle/*' -name 'Isocratic_*' \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
           cd target/release && if [ -f isocratic.exe ]; then 7z a "../../out/isocratic-cli-${{ matrix.name }}.zip" isocratic.exe; else tar czf "../../out/isocratic-cli-${{ matrix.name }}-$(uname -m).tar.gz" isocratic; fi
       - uses: actions/upload-artifact@v7
         with:
