@@ -39,7 +39,7 @@ def main():
             bare.append(f"{name}: {licence}. {p['repository'] or ''}")
     if bound:
         sys.exit("These would bind the whole program:\n" + "\n".join(bound))
-    print("Isocratic is MIT licensed, copyright 2026 Zayd Khan. It is built with the libraries below.\n")
+    print("Isocratic is copyright 2026 Zayd Khan and free under the GNU General Public License, version 3 or later. Its source is at https://github.com/zaydiscold/isocratic. It is built with the libraries below.\n")
     if bare:
         print("Without a licence file of their own:\n" + "\n".join(f"  {b}" for b in bare))
     for text, names in sorted(texts.items(), key=lambda t: (-len(set(t[1])), t[1])):

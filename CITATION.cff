@@ -6,7 +6,7 @@ abstract: Free chromatography software. Reads the files of common instrument pro
 authors:
   - family-names: Khan
     given-names: Zayd
-license: MIT
+license: GPL-3.0-or-later
 version: 1.0.0
 repository-code: https://github.com/zaydiscold/isocratic
 url: https://isocratic.zayd.wtf/

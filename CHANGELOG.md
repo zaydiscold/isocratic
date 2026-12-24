@@ -1,5 +1,9 @@
 # What changed
 
+## After 1.0.0
+
+- **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
+
 ## 1.0.0, December 2026
 
 The first version meant for everybody.

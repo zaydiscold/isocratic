@@ -2,7 +2,7 @@
   "name": "isocratic",
   "private": true,
   "type": "module",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "scripts": {
     "build": "./scripts/build-web.sh",
     "desktop": "./scripts/build-desktop.sh",

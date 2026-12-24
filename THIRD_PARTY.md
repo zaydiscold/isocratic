@@ -1,6 +1,6 @@
 # What this is built with
 
-Isocratic is under the [MIT licence](LICENSE). So is, or something as free, everything it is made of. Nothing in it is under the GPL.
+Isocratic is under the [GPL, version 3 or later](LICENSE). Everything it is made of is under the MIT licence or something as free, and keeps its own licence.
 
 | Part | Built from |
 |---|---|
