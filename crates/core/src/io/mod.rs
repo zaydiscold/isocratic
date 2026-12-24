@@ -144,6 +144,14 @@ pub fn along(x: &[f64], y: Vec<f64>) -> Result<(Signal, bool), ReadError> {
 /// evenly spaced points. Values that are missing, and rows that are missing altogether, are bridged
 /// with a straight line and listed in `gaps`. `per` is how many units of time make a minute.
 pub fn trace(time: &[f64], y: &[Option<f64>], per: f64) -> Result<Signal, ReadError> {
+    drawn(time, &y.iter().map(|v| v.unwrap_or(f64::NAN)).collect::<Vec<_>>(), per)
+}
+
+/// The most points that may be drawn into the gaps of one trace.
+const BRIDGED: f64 = 5e6;
+
+/// The same, where a missing value is not a number.
+pub fn drawn(time: &[f64], y: &[f64], per: f64) -> Result<Signal, ReadError> {
     if time.len() != y.len() || time.iter().any(|t| !t.is_finite()) {
         return Err(ReadError::Damaged("the times and the signal do not match".into()));
     }
@@ -153,12 +161,19 @@ pub fn trace(time: &[f64], y: &[Option<f64>], per: f64) -> Result<Signal, ReadEr
     let mut steps: Vec<f64> = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
     let mid = steps.len() / 2;
     let usual = *steps.select_nth_unstable_by(mid, f64::total_cmp).1;
+    // One row missing here and there is a step of twice the usual length. Where many steps are that
+    // long, the detector took its time instead.
+    let twice = |i: usize| {
+        let step = |i: usize| (time[i] - time[i - 1]) / usual;
+        i > 1 && i + 1 < time.len() && (1.8..2.5).contains(&step(i)) && (0.8..1.2).contains(&step(i - 1)) && (0.8..1.2).contains(&step(i + 1))
+    };
+    let single = (2..time.len()).filter(|i| twice(*i)).count() * 200 <= time.len();
     let (mut t, mut v, mut gaps) = (Vec::with_capacity(time.len()), Vec::with_capacity(time.len()), vec![]);
-    let mut last: Option<usize> = None;
-    for i in (0..time.len()).filter(|i| y[*i].is_some_and(f64::is_finite)) {
-        let now = y[i].unwrap_or(0.0);
+    let (mut last, mut bridged): (Option<usize>, f64) = (None, 0.0);
+    for i in (0..time.len()).filter(|i| y[*i].is_finite()) {
+        let now = y[i];
         if let Some(k) = last {
-            let (t0, v0) = (time[k], y[k].unwrap_or(0.0));
+            let (t0, v0) = (time[k], y[k]);
             let across = |x: f64| if time[i] > t0 { v0 + (now - v0) * (x - t0) / (time[i] - t0) } else { now };
             if i > k + 1 {
                 // The times are there, their values are not.
@@ -173,7 +188,8 @@ pub fn trace(time: &[f64], y: &[Option<f64>], per: f64) -> Result<Signal, ReadEr
                 let step = time[i] - t0;
                 let beside = [k.checked_sub(1).map(|p| t0 - time[p]), time.get(i + 1).map(|n| n - time[i])];
                 let extra = (step / usual).round();
-                if step > 2.5 * usual && beside.iter().flatten().all(|b| step > 2.5 * b) && extra < 1e6 {
+                if (step > 2.5 * usual && beside.iter().flatten().all(|b| step > 2.5 * b) || single && twice(i)) && extra < 1e6 && bridged + extra < BRIDGED {
+                    bridged += extra;
                     gaps.push([t0 / per, time[i] / per]);
                     for m in 1..extra as usize {
                         let x = t0 + step * m as f64 / extra;

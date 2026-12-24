@@ -58,7 +58,7 @@ fn missing_rows_are_bridged_and_named() {
 #[test]
 fn a_peak_table_alone_is_refused_and_so_is_an_unclear_comma() {
     let table = "RT,Area\n1.2,100\n2.3,200\n3.1,50\n4.4,70\n5.0,80\n5.5,10\n6.0,3\n6.6,9\n7.0,1\n7.7,2\n8.0,3\n8.5,5\n";
-    assert!(read_table(table.as_bytes(), None).is_err_and(|e| e.to_string().contains("too few")));
+    assert!(read_table(table.as_bytes(), None).is_err_and(|e| e.to_string().contains("table of peaks")));
     // "1,234" with nothing to tell a thousand from a little over one.
     let text = format!("Time\tSignal\n{}", (0..200).map(|i| format!("{i}\t{},{:03}\n", 1 + i % 9, 100 + i)).collect::<String>());
     assert!(read_table(text.as_bytes(), None).is_err_and(|e| e.to_string().contains("could mean")));
@@ -534,4 +534,253 @@ fn miniz_zeros() -> Vec<u8> {
     put(0, 7);
     put(0, 8);
     out
+}
+
+// One run, written in the ways people and programs write it -------------------------------------
+
+/// The run behind all of these: 1,201 points, one a second, a peak of 1,500.25 at 6 min and one of
+/// 310.5 at 9 min on a level of -2.75.
+fn known(i: usize) -> f64 {
+    let (t, bell) = (i as f64 / 60.0, |t: f64, at: f64, width: f64| (-0.5 * ((t - at) / width).powi(2)).exp());
+    1500.25 * bell(t, 6.0, 0.08) + 310.5 * bell(t, 9.0, 0.1) - 2.75
+}
+
+fn lines(line: impl Fn(usize) -> String) -> String {
+    (0..1201).map(|i| line(i) + "\n").collect()
+}
+
+/// Opens the text and compares every point of a signal with the run it was written from.
+fn is_known(what: &str, b: &[u8], signal: usize, name: &str, units: &str) -> Run {
+    let r = open("run.txt", b, json!({})).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let s = &r.signals[signal];
+    assert_eq!((s.name.as_str(), s.units.as_str(), s.values.len()), (name, units, 1201), "{what}");
+    assert!(s.start_min.abs() < 0.001 && (s.step_min - 1.0 / 60.0).abs() < 1e-5, "{what}: {} {}", s.start_min, s.step_min);
+    let worst = s.values.iter().enumerate().map(|(i, v)| (v - known(i)).abs()).fold(0.0, f64::max);
+    assert!(worst < 0.001, "{what}: off by {worst}");
+    r
+}
+
+/// A number with a sign between its thousands and one before its decimals.
+fn grouped(v: f64, group: &str, point: &str) -> String {
+    let s = format!("{:.4}", v.abs());
+    let (whole, rest) = s.split_once('.').unwrap();
+    let whole = if whole.len() > 3 { format!("{}{group}{}", &whole[..whole.len() - 3], &whole[whole.len() - 3..]) } else { whole.into() };
+    format!("{}{whole}{point}{rest}", if v < 0.0 { "-" } else { "" })
+}
+
+#[test]
+fn numbers_are_read_however_they_are_written() {
+    let comma = |s: String| s.replace('.', ",");
+    let minute = |i: usize| i as f64 / 60.0;
+    let head = "Time (min);Signal (mAU)\n";
+    // A plain space between thousands used to cut the top off a peak.
+    for (what, group) in [("space", " "), ("narrow space", "\u{202f}"), ("full stop", ".")] {
+        is_known(what, format!("{head}{}", lines(|i| format!("{};{}", comma(format!("{:.5}", minute(i))), grouped(known(i), group, ",")))).as_bytes(), 0, "Signal", "mAU");
+    }
+    for (what, group) in [("apostrophe", "'"), ("comma", ",")] {
+        is_known(what, format!("{head}{}", lines(|i| format!("{:.5};{}", minute(i), grouped(known(i), group, ".")))).as_bytes(), 0, "Signal", "mAU");
+    }
+    is_known("exponents with a comma", format!("{head}{}", lines(|i| comma(format!("{:.7E};{:.7E}", minute(i), known(i))))).as_bytes(), 0, "Signal", "mAU");
+    is_known("a typographic minus", format!("{head}{}", lines(|i| format!("{:.5};{:.4}", minute(i), known(i)).replace('-', "\u{2212}"))).as_bytes(), 0, "Signal", "mAU");
+    // Commas for both cannot be told apart, and used to open as three signals of nonsense.
+    let both = format!("Time (min),Signal (mAU)\n{}", lines(|i| comma(format!("{:.5}", minute(i))) + "," + &comma(format!("{:.4}", known(i)))));
+    assert!(open("a.csv", both.as_bytes(), json!({})).unwrap_err().contains("comma stands both"));
+}
+
+#[test]
+fn text_is_read_in_any_encoding_and_with_any_line_end() {
+    let text = format!("Time (min)\tSignal (mAU)\r\n{}", lines(|i| format!("{:.5}\t{:.4}", i as f64 / 60.0, known(i))).replace('\n', "\r\n"));
+    let two = |high_first: bool| -> Vec<u8> { text.encode_utf16().flat_map(|u| if high_first { u.to_be_bytes() } else { u.to_le_bytes() }).collect() };
+    let marked = |mark: &[u8], b: Vec<u8>| [mark.to_vec(), b].concat();
+    for (what, b) in [
+        ("UTF-8", text.clone().into_bytes()), ("UTF-8 with a mark", marked(b"\xEF\xBB\xBF", text.clone().into_bytes())),
+        ("UTF-16", two(false)), ("UTF-16, high byte first", two(true)), ("UTF-16 with a mark", marked(b"\xFF\xFE", two(false))), ("the other mark", marked(b"\xFE\xFF", two(true))),
+        ("old Mac line ends", text.replace("\r\n", "\r").into_bytes()), ("Unix line ends", text.replace("\r\n", "\n").into_bytes()),
+    ] {
+        is_known(what, &b, 0, "Signal", "mAU");
+    }
+    // One byte a letter, as older programs write "µ".
+    let old: Vec<u8> = text.replace("mAU", "\u{b5}V").chars().map(|c| c as u8).collect();
+    is_known("Latin-1", &old, 0, "Signal", "\u{b5}V");
+}
+
+#[test]
+fn headings_are_understood_on_one_line_or_three_and_in_other_languages() {
+    let plain = |head: &str, sep: &str| format!("{head}\n{}", lines(|i| format!("{:.5}{sep}{:.4}", i as f64 / 60.0, known(i))));
+    for (what, head, sep, name) in [
+        ("units on their own line", "Time;Signal\n[min];[mAU]", ";", "Signal"), ("nothing but units", "min;mAU", ";", "Signal"),
+        ("Origin", "Time\tAbsorbance\nmin\tmAU\n\tMix 0.5 mM", "\t", "Mix 0.5 mM"), ("a heading Excel broke in two", "\"Time\n(min)\",\"Signal\n(mAU)\"", ",", "Signal"),
+        ("an inch in a name", "Column 5\" C18,batch 2\nTime (min),Signal (mAU)", ",", "Signal"), ("a line for Excel", "sep=;\nTime (min);Signal (mAU)", ";", "Signal"),
+        ("German", "Retentionszeit (Minuten);Signal (mAU)", ";", "Signal"), ("French", "Temps (minutes);Signal (mAU)", ";", "Signal"), ("Spanish", "Tiempo (minutos);Se\u{f1}al (mAU)", ";", "Se\u{f1}al"),
+        ("Japanese", "\u{6642}\u{9593} (\u{5206});\u{5f37}\u{5ea6} (mAU)", ";", "\u{5f37}\u{5ea6}"), ("Chinese", "\u{65f6}\u{95f4} (\u{5206}\u{949f});\u{4fe1}\u{53f7} (mAU)", ";", "\u{4fe1}\u{53f7}"),
+    ] {
+        let r = is_known(what, plain(head, sep).as_bytes(), 0, name, "mAU");
+        assert!(r.notes.is_empty(), "{what}: {:?}", r.notes);
+    }
+    // The time need not come first, and saying it twice makes no second signal.
+    let other = |head: &str, line: &dyn Fn(usize) -> String| format!("{head}\n{}", lines(line));
+    let at = |i: usize| i as f64 / 60.0;
+    is_known("text first", other("Sample;Time (min);Signal (mAU)", &|i| format!("Tablet;{:.5};{:.4}", at(i), known(i))).as_bytes(), 0, "Signal", "mAU");
+    is_known("time in the middle", other("UV (mAU);Time (min);FLD (LU)", &|i| format!("{:.4};{:.5};{i}", known(i), at(i))).as_bytes(), 0, "UV", "mAU");
+    let r = is_known("minutes and seconds", other("Time (min),Time (s),Signal (mAU)", &|i| format!("{:.5},{i},{:.4}", at(i), known(i))).as_bytes(), 0, "Signal", "mAU");
+    assert_eq!(r.signals.len(), 1);
+    let r = open("a.csv", other("ml,min,UV (mAU)", &|i| format!("{:.5},{:.5},{:.4}", at(i), 2.0 * at(i), known(i))).as_bytes(), json!({})).unwrap();
+    assert_eq!((r.signals.len(), r.signals[0].axis.as_deref(), r.signals[0].name.as_str()), (1, Some("ml"), "UV"));
+    // A second or a tenth of one is no tenth of a minute: 1,200 minutes would be a day of running.
+    let r = open("a.csv", format!("Time,Signal\n{}", (0..12001).map(|i| format!("{:.1},{}\n", i as f64 / 10.0, i % 7)).collect::<String>()).as_bytes(), json!({})).unwrap();
+    assert!((r.signals[0].step_min * 12000.0 - 20.0).abs() < 1e-6 && r.notes[0].contains("as seconds"));
+}
+
+/// As Origin and many a spreadsheet hold them: every trace with its own times beside it.
+#[test]
+fn traces_side_by_side_keep_their_own_times() {
+    let (long, short) = (|i: usize| format!("{:.5}\t{:.4}", i as f64 / 60.0, known(i)), |i: usize| if i < 900 { format!("{:.5}\t{:.4}", i as f64 / 60.0 + 0.004, 90.0 - i as f64 / 10.0) } else { "\t".into() });
+    let check = |r: &Run, long: usize| {
+        let (a, b) = (&r.signals[long], &r.signals[1 - long]);
+        assert_eq!((r.signals.len(), a.values.len(), b.values.len()), (2, 1201, 900));
+        assert!(a.values.iter().enumerate().all(|(i, v)| (v - known(i)).abs() < 0.001));
+        assert!((b.start_min - 0.004).abs() < 1e-6 && (b.values[899] - 0.1).abs() < 1e-3, "{} {}", b.start_min, b.values[899]);
+    };
+    let head = "Time\tAbs\tTime\tAbs\nmin\tmAU\tmin\tmAU\n\tFirst\t\tSecond\n";
+    let r = is_known("side by side", format!("{head}{}", lines(|i| format!("{}\t{}", long(i), short(i)))).as_bytes(), 0, "First", "mAU");
+    check(&r, 0);
+    assert!(r.notes.is_empty() && r.signals[1].name == "Second", "{:?}", r.notes);
+    // The first one ends early. The second must not end with it.
+    let r = is_known("the shorter one first", format!("{head}{}", lines(|i| format!("{}\t{}", short(i), long(i)))).as_bytes(), 1, "Second", "mAU");
+    check(&r, 1);
+    check(&is_known("without a heading", lines(|i| format!("{}\t{}", long(i), short(i))).as_bytes(), 0, "Signal 1", "units"), 0);
+}
+
+#[test]
+fn a_column_for_every_wavelength_becomes_spectra() {
+    let nm: Vec<f64> = (0..51).map(|j| 200.0 + 4.0 * j as f64 + 0.6 * (j as f64).sin()).collect();
+    let head = |first: &str| format!("{first}\t{}\n", nm.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join("\t"));
+    let body = lines(|i| format!("{:.5}\t{}", i as f64 / 60.0, (0..51).map(|j| format!("{:.4}", known(i) * j as f64 / 50.0)).collect::<Vec<_>>().join("\t")));
+    // Diodes do not stand at even steps, and Waters writes "Time" on a line of its own.
+    for text in [head("Time (min)") + &body, format!("\"Channel Id\"\t\"Channel Description\"\t\"Det. Units\"\n12\t\"2998 (200-400)nm\"\t\"AU\"\n{}Time\n{body}", head("Wavelength"))] {
+        // Asked of the reader, as the engine keeps the many numbers to itself.
+        let r = read_table(text.as_bytes(), None).unwrap();
+        let s = r.spectra.as_ref().expect("spectra");
+        assert_eq!((s.times, s.wavelengths), (1201, 51));
+        assert!((s.nm(17) - nm[17]).abs() < 0.001 && (s.row(360)[50] as f64 - known(360)).abs() < 0.01);
+    }
+}
+
+#[test]
+fn what_is_no_trace_is_refused_with_a_reason() {
+    let at = |i: usize| i as f64 / 60.0;
+    let peaks: String = (0..45).map(|i| format!("{:.3};{};{}\n", 1.0 + i as f64 * 0.4, 100 + 7 * i, 5 + i)).collect();
+    for (what, text, says) in [
+        ("a peak table", format!("Time;Area;Height\n{peaks}"), "table of peaks"), ("one in German", format!("Zeit;Fl\u{e4}che;H\u{f6}he\n{peaks}"), "table of peaks"),
+        ("a spectrum", format!("Wavelength (nm),Abs\n{}", (200..800).map(|i| format!("{i},{}\n", i % 9)).collect::<String>()), "a wavelength, not a time"),
+        ("one column", lines(|i| format!("{:.4}", known(i))), "no times"), ("nothing", String::new(), "empty"), ("blank lines", " \n;;;\n".into(), "empty"),
+        ("backwards", lines(|i| format!("{:.5},{:.4}", at(1200 - i), known(i))), "backwards"),
+        ("one step back", lines(|i| format!("{:.5},{:.4}", at(if i == 700 { 690 } else { i }), known(i))), "goes back from"),
+        ("two samples in one column", format!("Time (min),Sample,Signal\n{}", lines(|i| format!("{0:.5},S1,{1:.4}\n{0:.5},S2,5", at(i), known(i)))), "told apart by the column \"Sample\""),
+    ] {
+        let e = open("a.txt", text.as_bytes(), json!({})).err().unwrap_or_else(|| panic!("{what} opened"));
+        assert!(e.contains(says), "{what}: {e}");
+    }
+}
+
+/// Agilent writes the number of spectra when a run ends. A run that was broken off has none, and all
+/// it recorded until then.
+#[test]
+fn an_agilent_run_that_was_broken_off_keeps_its_spectra() {
+    let make = |finished: bool| {
+        let mut b = vec![0u8; 4096];
+        b[..4].copy_from_slice(b"\x03131");
+        let ends = |n: usize| 4096 + n * (22 + 2 * 21);
+        b[0x108..0x10C].copy_from_slice(&9u32.to_be_bytes());
+        b[0xC0D..0xC15].copy_from_slice(&0.5f64.to_be_bytes());
+        if finished {
+            b[0x104..0x108].copy_from_slice(&(ends(100) as u32).to_be_bytes());
+            b[0x116..0x11A].copy_from_slice(&100u32.to_be_bytes());
+        }
+        for i in 0..100u32 {
+            // Kind, length, time in ms, first and last wavelength and step in twentieths of a nm.
+            b.extend([67u16.to_le_bytes(), 64u16.to_le_bytes()].concat());
+            b.extend((i * 400).to_le_bytes());
+            b.extend([4000u16, 4800, 40].iter().flat_map(|v| v.to_le_bytes()));
+            b.extend([0; 8]);
+            (0..21).for_each(|j| b.extend((if j == 0 { 10 * i as i16 } else { 2 }).to_le_bytes()));
+        }
+        b
+    };
+    let whole = open("DAD1.UV", &make(true), json!({})).unwrap();
+    let mut cut = make(false);
+    // In the middle of the last spectrum.
+    cut.truncate(cut.len() - 30);
+    let r = open("DAD1.UV", &cut, json!({})).unwrap();
+    assert_eq!((whole.spectra.unwrap().times, r.spectra.as_ref().unwrap().times), (100, 99));
+    assert!(r.notes[0].contains("never finished") && r.notes[0].contains("All 99"), "{:?}", r.notes);
+    // The strongest is the last, 240 nm, taken together with 238: (500 + 38) / 2 and (500 + 40) / 2.
+    assert_eq!((r.signals[0].band.unwrap().nm, r.signals[0].values[50]), (240.0, 269.5));
+    endures("DAD1.UV", &cut);
+}
+
+/// A German Excel turns 5.01 into a day in January. The table goes on after such a cell.
+#[test]
+fn a_cell_that_became_a_date_costs_one_point_and_not_the_run() {
+    for column in [0, 1] {
+        let text = format!("Time (min);Signal (mAU)\n{}", lines(|i| {
+            let mut c = [format!("{:.5}", i as f64 / 60.0), format!("{:.4}", known(i))];
+            if i == 1000 {
+                c[column] = "05. Jan".into();
+            }
+            c.join(";")
+        }));
+        let r = is_known("a date", text.as_bytes(), 0, "Signal", "mAU");
+        let g = &r.signals[0].gaps;
+        assert!(g.len() == 1 && (g[0][0] - 999.0 / 60.0).abs() < 1e-4 && (g[0][1] - 1001.0 / 60.0).abs() < 1e-4, "{g:?}");
+    }
+}
+
+// AIA files -------------------------------------------------------------------------------------
+
+/// A classic netCDF file of growing variables, with the number of records it claims.
+fn cdf(claims: u32, about: &[(&str, &[u8])], vars: &[(&str, &str, Vec<f64>)]) -> Vec<u8> {
+    let word = |v: u32| v.to_be_bytes().to_vec();
+    let padded = |b: &[u8]| { let mut v = word(b.len() as u32); v.extend(b); v.resize(v.len().next_multiple_of(4), 0); v };
+    let mut head = [b"CDF\x01".to_vec(), word(claims), word(10), word(1), padded(b"points"), word(0), word(if about.is_empty() { 0 } else { 12 }), word(about.len() as u32)].concat();
+    for (k, v) in about {
+        head.extend([padded(k.as_bytes()), word(2), padded(v)].concat());
+    }
+    head.extend([word(11), word(vars.len() as u32)].concat());
+    let own = |unit: &str| if unit.is_empty() { [word(0), word(0)].concat() } else { [word(12), word(1), padded(b"units"), word(2), padded(unit.as_bytes())].concat() };
+    let whole = head.len() + vars.iter().map(|(n, u, _)| padded(n.as_bytes()).len() + 8 + own(u).len() + 12).sum::<usize>();
+    for (k, (name, unit, _)) in vars.iter().enumerate() {
+        head.extend([padded(name.as_bytes()), word(1), word(0), own(unit), word(6), word(8), word((whole + 8 * k) as u32)].concat());
+    }
+    for i in 0..vars[0].2.len() {
+        vars.iter().for_each(|v| head.extend(v.2[i].to_be_bytes()));
+    }
+    head
+}
+
+#[test]
+fn an_aia_file_written_as_it_was_measured_has_no_count_of_points() {
+    let vars = [("ordinate_values", "mAU", (0..1201).map(known).collect()), ("raw_data_retention", "", (0..1201).map(|i| i as f64).collect())];
+    // "µV" in one byte a letter, as Windows programs write it.
+    let about: [(&str, &[u8]); 2] = [("detector_name", b"Kanal \xB5"), ("sample_name", b"Tablet")];
+    let counted = cdf(1201, &about, &vars);
+    for claims in [1201, u32::MAX] {
+        let r = is_known("AIA", &cdf(claims, &about, &vars), 0, "Kanal \u{b5}", "mAU");
+        assert_eq!(r.sample, "Tablet");
+    }
+    // A count that is only wrong still means that the end is missing.
+    assert!(open("a.cdf", &cdf(1300, &about, &vars), json!({})).unwrap_err().contains("ends too early"));
+    endures("a.cdf", &counted);
+    endures("a.cdf", &cdf(u32::MAX, &about, &vars));
+}
+
+#[test]
+fn a_mass_spectrometers_aia_file_opens_on_its_total_ion_current() {
+    let time: Vec<f64> = (0..1201).map(|i| i as f64).collect();
+    let b = cdf(1201, &[("experiment_title", b"Blank 3")], &[("total_intensity", "Arbitrary Intensity Units", (0..1201).map(known).collect()), ("scan_acquisition_time", "", time.clone())]);
+    let r = is_known("ANDI/MS", &b, 0, "TIC", "counts");
+    assert!(r.sample == "Blank 3" && r.notes[0].contains("total ion current"), "{:?}", r.notes);
+    // The standard's word for "not known" is no time and no signal.
+    let b = cdf(1201, &[], &[("total_intensity", "", vec![-9999.0; 1201]), ("scan_acquisition_time", "", time)]);
+    assert!(open("a.cdf", &b, json!({})).unwrap_err().contains("without their times"));
 }

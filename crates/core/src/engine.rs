@@ -165,7 +165,7 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if b.get(2..18) == Some(b"F\0i\0n\0n\0i\0g\0a\0n\0") {
         return Some("This is a run of Thermo Xcalibur (.raw), which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that");
     }
-    if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || !b.iter().take(2000).any(|c| *c == 0) {
+    if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || io::chemstation_report::wide(b).is_some() || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }
     Some("This file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV")
@@ -352,7 +352,7 @@ impl Engine {
             run.method = get("detection_method_name");
             // Clarity calls every run a control, so that word says nothing here.
             run.hints.role = io::table::role(&get("sample_type")).filter(|r| r != "check");
-            run.signals = vec![f.signal];
+            (run.signals, run.notes) = (vec![f.signal], f.notes);
         } else if io::agilent_uv::version(b).is_some() {
             run.take(io::agilent_uv::read_uv(b, 1.0).map_err(|e| e.to_string())?);
         } else if io::chemstation::version(b).is_some() {

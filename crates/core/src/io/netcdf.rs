@@ -7,11 +7,17 @@ use std::collections::HashMap;
 pub struct Andi {
     pub text: HashMap<String, String>,
     pub signal: Signal,
+    pub notes: Vec<String>,
 }
 
 struct Cursor<'a> {
     b: &'a [u8],
     at: usize,
+}
+
+/// Text of older programs is not UTF-8, so a "µV" there takes one byte a letter.
+fn words(b: &[u8]) -> String {
+    std::str::from_utf8(b).map_or_else(|_| b.iter().map(|c| *c as char).collect(), String::from)
 }
 
 fn cut() -> ReadError {
@@ -29,7 +35,7 @@ impl<'a> Cursor<'a> {
     }
     fn name(&mut self) -> Result<String, ReadError> {
         let n = self.u32()?;
-        let s = String::from_utf8_lossy(self.take(n)?).into_owned();
+        let s = words(self.take(n)?);
         self.take((4 - n % 4) % 4)?;
         Ok(s)
     }
@@ -51,7 +57,7 @@ impl<'a> Cursor<'a> {
             let raw = self.take(len)?;
             self.take((4 - len % 4) % 4)?;
             let value = if kind == 2 {
-                String::from_utf8_lossy(raw).trim_end_matches('\0').trim().to_string()
+                words(raw).trim_end_matches('\0').trim().to_string()
             } else {
                 numbers(raw, kind).first().map(f64::to_string).unwrap_or_default()
             };
@@ -90,7 +96,7 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         _ => return Err(ReadError::NotThisFormat("expected a classic netCDF file".into())),
     };
     let mut c = Cursor { b, at: 4 };
-    let records = c.u32()?;
+    let mut records = c.u32()?;
     let mut dims = vec![];
     for _ in 0..c.list(10)? {
         c.name()?;
@@ -116,7 +122,12 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
     // Records are interleaved. Each part is padded to four bytes unless it is the only one.
     let growing: Vec<usize> = heads.iter().filter(|h| h.5).map(|h| h.6).collect();
     let stride = if growing.len() == 1 { growing[0] } else { growing.iter().try_fold(0usize, |n, l| n.checked_add(l.next_multiple_of(4))).ok_or_else(cut)? };
-    let (mut vars, mut words) = (HashMap::new(), HashMap::new());
+    if records == 0xFFFF_FFFF {
+        // A program that wrote as it measured leaves the count open. The length of the file tells it.
+        let first = heads.iter().filter(|h| h.5).map(|h| h.4).min().unwrap_or(b.len());
+        records = b.len().saturating_sub(first).checked_div(stride).unwrap_or(0);
+    }
+    let (mut vars, mut texts) = (HashMap::new(), HashMap::new());
     for (name, shape, attrs, kind, begin, grows, len) in heads {
         let part = |at: usize| at.checked_add(len).and_then(|e| b.get(at..e)).ok_or_else(cut);
         let raw = if grows {
@@ -130,12 +141,12 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         };
         if kind == 2 {
             let width = shape.last().copied().filter(|w| *w > 0).unwrap_or(1);
-            words.insert(name, raw.chunks(width).map(|w| String::from_utf8_lossy(w).split('\0').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>());
+            texts.insert(name, raw.chunks(width).map(|w| words(w).split('\0').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>());
         } else {
             vars.insert(name, (numbers(&raw, kind), attrs));
         }
     }
-    let (values, attrs) = vars.remove("ordinate_values").ok_or_else(|| ReadError::NotThisFormat("no chromatogram inside".into()))?;
+    let Some((values, attrs)) = vars.remove("ordinate_values") else { return masses(vars, text) };
     // The standard says seconds. Some exporters write minutes and say so, for the file or for one value.
     let per = |n: &str| {
         let unit = vars.get(n).and_then(|v| v.1.get("units")).or_else(|| text.get("retention_unit"));
@@ -168,7 +179,7 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         .map(|i| VendorPeak {
             number: i as u32 + 1,
             retention_min: at("peak_retention_time", i) / per("peak_retention_time"),
-            kind: ["peak_start_detection_code", "peak_stop_detection_code"].iter().filter_map(|n| words.get(*n)?.get(i).cloned()).collect(),
+            kind: ["peak_start_detection_code", "peak_stop_detection_code"].iter().filter_map(|n| texts.get(*n)?.get(i).cloned()).collect(),
             width_min: at("peak_width", i) / per("peak_width"),
             area: at("peak_area", i),
             height: at("peak_height", i),
@@ -186,5 +197,29 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
             ..Signal::default()
         },
         text,
+        notes: vec![],
     })
+}
+
+/// A mass spectrometer's file (ANDI/MS, ASTM E2077) holds a spectrum for every moment and how much
+/// arrived in it altogether. That total over time is a chromatogram.
+fn masses(mut vars: HashMap<String, (Vec<f64>, HashMap<String, String>)>, mut text: HashMap<String, String>) -> Result<Andi, ReadError> {
+    let (Some((mut y, about)), Some((time, clock))) = (vars.remove("total_intensity"), vars.remove("scan_acquisition_time")) else {
+        return Err(ReadError::NotThisFormat("this netCDF file holds no chromatogram. Export the run again as AIA/ANDI chromatography".into()));
+    };
+    // The standard writes -9999 for whatever is not known.
+    if time.is_empty() || time.iter().chain(&y).any(|v| *v == -9999.0) {
+        return Err(ReadError::NotThisFormat("this file holds mass spectra without their times, so there is no trace to draw".into()));
+    }
+    let scale = about.get("scale_factor").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    y.iter_mut().for_each(|v| *v *= scale);
+    let per = if clock.get("units").is_some_and(|u| u.to_lowercase().starts_with("min")) { 1.0 } else { 60.0 };
+    let mut signal = super::drawn(&time, &y, per)?;
+    (signal.name, signal.units) = ("TIC".into(), "counts".into());
+    for (ours, theirs) in [("injection_date_time_stamp", "experiment_date_time_stamp"), ("sample_name", "experiment_title")] {
+        if let Some(v) = text.get(theirs).filter(|v| !v.is_empty()).cloned() {
+            text.entry(ours.into()).or_insert(v);
+        }
+    }
+    Ok(Andi { signal, text, notes: vec!["This run comes from a mass spectrometer. The trace is its total ion current, all masses together. The mass spectra are not shown.".into()] })
 }
