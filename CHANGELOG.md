@@ -10,6 +10,7 @@
 - **Command line:** `isocratic run.cdf` is enough. `peaks` takes whole folders, thousands of runs, and writes one table with `--csv`. `watch` measures each new run as it lands in a folder. `table` prints, a dash reads from a pipe, every command has its own help, and the Tab key can finish names. [Details](docs/agents.md)
 - **For agents:** a folder and a method are enough for a sequence. Answers name the peaks that no check looks at, and point to the tool that finds a wrongly labelled standard. A long call says how far it is and can be stopped. The tool list and the longest answers are shorter.
 - **Names** in Polish, Czech, Turkish, Greek, Russian or Vietnamese are drawn in pictures. For Chinese, Japanese, Korean and Arabic a PNG says so in their place, and an SVG shows them.
+- **Fixed:** on a narrow screen the name of a small peak could stand over its neighbour. A name now stays nearest to its own peak, or a thin line joins them. The list of runs in Overlay keeps off the peaks.
 - **Fixed:** in text tables with a gap and rounded times, very narrow peaks after the gap came out up to 9% too low. Their areas were right. `spectra --nm` with a `--width` found no peaks. Runs side by side stand in the order of their numbers, 2 before 10, which the search for drift needs. Blanks and standards no longer count as what is usual.
 - **Changed for scripts:** `amounts[].peak` counts from 1, like every other peak number. It counted from 0.
 

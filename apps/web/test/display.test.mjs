@@ -176,3 +176,55 @@ check('the chosen peak is brought into view and no row is half behind the headin
   await page.locator('.table').evaluate((b) => { b.scrollTop = 0; }); await page.locator('#chart').focus();
   for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft']) { await page.keyboard.press(key); assert.equal((await cut()).seen, true, key); }
 });
+
+/** Notes every text that is written on the chart, with its place in pixels. It runs in the page before the page's own script. */
+const note = () => {
+  window.written = []; const { fillText } = CanvasRenderingContext2D.prototype;
+  CanvasRenderingContext2D.prototype.fillText = function (text, x, y) { if (this.canvas.id === 'chart') window.written.push({ text, x, y, align: this.textAlign, base: this.textBaseline, wide: this.measureText(text).width }); return fillText.call(this, text, x, y); };
+  // Lines of two points too: how they start and where they end.
+  window.lines = []; const { moveTo, lineTo, stroke, beginPath } = CanvasRenderingContext2D.prototype, P = CanvasRenderingContext2D.prototype; let path = [];
+  P.beginPath = function () { path = []; return beginPath.call(this); }; P.moveTo = function (x, y) { path.push([x, y]); return moveTo.call(this, x, y); }; P.lineTo = function (x, y) { path.push([x, y]); return lineTo.call(this, x, y); };
+  P.stroke = function (...a) { if (this.canvas.id === 'chart' && path.length === 2) window.lines.push(path.flat()); return stroke.apply(this, a); };
+};
+/** What stands on the chart after one more drawing, and where a time lies on it, read off the numbers under the axis. */
+async function written(page, act) {
+  await page.evaluate(() => { window.written = []; }); await act(); await page.waitForTimeout(120); const all = await page.evaluate(() => window.written);
+  const from = all.findLastIndex((t) => t.text === 'minutes'), last = all.slice(0, from).findLastIndex((t) => t.text === 'minutes') + 1, texts = all.slice(last);
+  const under = texts.filter((t) => t.align === 'center' && t.base === 'top' && /^[\d.]+$/.test(t.text)).map((t) => ({ t: +t.text, x: t.x })), [a, b] = [under[0], under.at(-1)];
+  return { texts: all.slice(from + 1), at: (t) => a.x + ((t - a.t) / (b.t - a.t)) * (b.x - a.x) };
+}
+
+check('on a phone every name stands nearest to its own peak', '#demo', async (page) => {
+  let seen = 0; const count = await page.locator('.run').count(); assert.equal(count, 14);
+  for (let i = count - 1; i >= 0; i--) {
+    const { texts, at } = await written(page, () => page.locator('.run').nth(i).click());
+    const peaks = await page.locator('.table tbody tr').evaluateAll((l) => l.map((r) => ({ name: r.cells[0].textContent.trim(), x: parseFloat(r.cells[1].textContent) })));
+    for (const p of peaks.filter((q) => !/^Peak \d+$/.test(q.name))) {
+      const t = texts.find((q) => q.text === p.name); if (!t) continue; seen++;
+      const nearest = peaks.reduce((a, b) => (Math.abs(at(b.x) - t.x) < Math.abs(at(a.x) - t.x) ? b : a));
+      assert.equal(nearest.name, p.name, `run ${i + 1}: ${p.name} stands over the peak at ${nearest.x} min, its own is at ${p.x}`);
+    }
+  }
+  assert.ok(seen > 40, `${seen} names`);
+}, { width: 390, height: 844 }, note);
+
+check('the names in Overlay stand beside the peaks and not across them', '', async (page) => {
+  // Three runs of 10 min with one peak: first late, where the names usually stand, then early.
+  for (const [where, side] of [[8.5, 'left'], [2, 'right']]) {
+    if (side === 'right') { await page.reload(); await page.waitForSelector('.start'); }
+    await open(page, ['Lot 7 morning', 'Lot 7 noon', 'Lot 7 evening'].map((n, i) => bells(n, [[where, 60 + 20 * i]]))); await page.waitForSelector('#chart');
+    const { texts, at } = await written(page, () => press(page, 'Overlay')), names = texts.filter((t) => t.text.startsWith('Lot 7'));
+    assert.equal(names.length, 3); assert.equal(new Set(names.map((t) => t.x)).size, 1, 'one edge');
+    for (const t of names) assert.ok(side === 'left' ? t.x + t.wide < at(where - 0.2) : t.x - 14 > at(where + 0.2), `${t.text} at ${t.x} px, the peak at ${at(where)} px`);
+  }
+}, { width: 390, height: 844 }, note);
+
+check('a name that finds no place at its own peak is joined to it by a line', '', async (page) => {
+  // Two peaks in the last half minute of 10. On a phone a long name does not fit above the last one.
+  await open(page, bells('Lot 9', [[9.55, 80], [9.9, 50, 0.03]])); await page.waitForSelector('#chart');
+  for (const [i, n] of ['First impurity of two', 'Second impurity of two'].entries()) { await page.locator('.table tbody tr').nth(i).locator('td').first().click(); await press(page, 'Name this peak'); await page.keyboard.type(n); await page.keyboard.press('Enter'); }
+  await page.evaluate(() => { window.lines = []; }); const { texts, at } = await written(page, () => page.locator('.table tbody tr').first().locator('td').first().click()), name = texts.find((t) => t.text === 'Second impurity of two');
+  assert.ok(name, 'the name is there'); assert.ok(Math.abs(at(9.55) - name.x) < Math.abs(at(9.9) - name.x), 'it stands nearer to the first peak');
+  const lines = await page.evaluate(() => window.lines);
+  assert.ok(lines.some(([x0, , x1, y1]) => Math.abs(x0 - at(9.9)) < 1.5 && x1 > name.x - name.wide / 2 - 1 && x1 < name.x + name.wide / 2 + 1 && Math.abs(y1 - name.y) < 5), `a line from ${at(9.9)} to the name at ${name.x}: ${JSON.stringify(lines)}`);
+}, { width: 390, height: 844 }, note);
