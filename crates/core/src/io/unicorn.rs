@@ -169,7 +169,7 @@ pub fn read_zip(z: &Zip) -> Result<Read, ReadError> {
         }
     }
     if signals.is_empty() {
-        return Err(ReadError::Damaged(if bad.is_empty() { "this UNICORN result holds no curves".into() } else { format!("no curve in this UNICORN result can be read: {}", listed(&bad)) }));
+        return Err(if bad.is_empty() { ReadError::NotThisFormat("this UNICORN result holds no curves".into()) } else { super::none_read("no curve in this UNICORN result can be read", &bad, "In UNICORN, export its curves as text and open that") });
     }
     signals.sort_by_key(|s| s.0);
     match signals[0].0 {
@@ -236,7 +236,7 @@ fn columns(lines: &[&str], sep: char, at: usize) -> Result<Read, ReadError> {
             if pair[0].is_empty() {
                 continue;
             }
-            let x = number(pair[0], point).ok_or_else(|| ReadError::Damaged(format!("\"{}\" in line {} is not a number", pair[0].chars().take(40).collect::<String>(), at + 2 + i)))?;
+            let x = number(pair[0], point).ok_or_else(|| ReadError::NotThisFormat(format!("\"{}\" in line {} is not a number", pair[0].chars().take(40).collect::<String>(), at + 2 + i)))?;
             found[k].0.push(x);
             found[k].1.push(pair.get(1).copied().unwrap_or(""));
         }
@@ -274,7 +274,7 @@ fn columns(lines: &[&str], sep: char, at: usize) -> Result<Read, ReadError> {
         }
     }
     if signals.is_empty() {
-        return Err(ReadError::Damaged(if left.is_empty() { "this UNICORN table holds no curves".into() } else { format!("no curve in this UNICORN table can be read: {}", listed(&left)) }));
+        return Err(if left.is_empty() { ReadError::NotThisFormat("this UNICORN table holds no curves".into()) } else { super::none_read("no curve in this UNICORN table can be read", &left, "Export its curves from UNICORN again") });
     }
     signals.sort_by_key(|s| s.0);
     // One run has one axis. Curves on another are not mixed in.

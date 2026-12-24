@@ -44,7 +44,7 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
             return Err(ReadError::Damaged(format!("the spectrum at byte {at} makes no sense")));
         }
         if *grid.get_or_insert(now) != now {
-            return Err(ReadError::Damaged(format!("the wavelengths change at {time:.3} min")));
+            return Err(ReadError::NotThisFormat(format!("the wavelengths of these spectra change at {time:.3} min, which this version does not read. Export the run as AIA/ANDI (.cdf) or CSV")));
         }
         if times.last().is_some_and(|t| time <= *t) {
             return Err(damaged("the times do not keep increasing"));
@@ -68,7 +68,7 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
                     p += 8;
                     f64::from_le_bytes(bytes(b, p - 8)?)
                 }
-                _ => return Err(ReadError::Damaged(format!("unknown kind of spectrum, {kind}, at byte {at}"))),
+                _ => return Err(ReadError::NotThisFormat(format!("these spectra are of a kind this version does not read ({kind}, at byte {at}). Export the run as AIA/ANDI (.cdf) or CSV"))),
             };
             let v = (stored * scale) as f32;
             if p > next || !v.is_finite() {

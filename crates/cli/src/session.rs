@@ -26,7 +26,7 @@ pub struct Session {
 pub type Watch = Box<dyn FnMut(usize, usize) -> bool>;
 
 /// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
-pub const RUNS: [&str; 11] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "csv", "txt", "asc", "zip"];
+pub const RUNS: [&str; 14] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "prm", "csv", "tsv", "txt", "asc", "arw", "zip"];
 pub const RUN_FOLDERS: [&str; 4] = ["d", "raw", "rslt", "sirslt"];
 
 /// The files that make up one run.
@@ -931,6 +931,23 @@ mod tests {
         }
         assert_eq!(to_base64(b"Man"), "TWFu");
         assert_eq!(to_base64(b"M"), "TQ==");
+    }
+
+    /// The instrument is still writing. The numbers, and the file kept beside them, are one reading.
+    #[test]
+    fn a_file_that_changes_between_two_readings_is_not_saved() {
+        let home = std::env::temp_dir().join(format!("isocratic-changes-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let text = |high: f64| (0..600).map(|i| { let t = i as f64 / 100.0; format!("{t},{}\n", high * (-0.5 * ((t - 3.0) / 0.05).powi(2)).exp()) }).fold("Time (min),mAU\n".to_string(), |a, b| a + &b);
+        for f in ["a.csv", "b.csv"] { fs::write(home.join(f), text(50.0)).unwrap() }
+        let (to, first, p) = (home.join("x.isocratic"), home.join("a.csv"), json!({ "runs": [{ "file": "a.csv" }, { "file": "b.csv" }] }));
+        // The first run is written again just before the second one is read.
+        let mut s = Session { watch: Some(Box::new(move |done, _| { if done == 1 { fs::write(&first, text(60.0)).unwrap() } true })), ..Session::default() };
+        let said = s.save(&p, &home, &to.to_string_lossy(), None, &Value::Null).unwrap_err();
+        assert!(said.contains("a.csv changed while it was being read") && !to.exists(), "{said}");
+        Session::default().save(&p, &home, &to.to_string_lossy(), None, &Value::Null).unwrap();
+        assert!(to.exists());
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -198,7 +198,7 @@ pub fn read(z: &Zip, inj: &Injection) -> Result<Read, ReadError> {
         }
     }
     if out.signals.is_empty() {
-        return Err(ReadError::Damaged(format!("no signal of \"{}\" can be read{}. In Chromeleon, export it as text or as AIA and open that", inj.name, if bad.is_empty() { String::new() } else { format!(": {}", listed(&bad)) })));
+        return Err(if bad.is_empty() { ReadError::NotThisFormat(format!("\"{}\" holds no signal that can be shown. In Chromeleon, export it as text or as AIA and open that", inj.name)) } else { super::none_read(&format!("no signal of \"{}\" can be read", inj.name), &bad, "In Chromeleon, export it as text or as AIA and open that") });
     }
     // Pumps and ovens are listed among the detectors.
     let beside = |s: &Signal| ["press", "temp", "flow", "_total", "current", "%"].iter().any(|w| s.name.to_lowercase().contains(w));

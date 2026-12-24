@@ -264,6 +264,40 @@ fn a_labsolutions_file_with_only_spectra_opens_on_a_trace_of_them() {
     (0..60).for_each(|i| close(r.signals[0].values[i], mean(i), 1e-4));
 }
 
+/// The same bytes with some of them changed for others, as many times as they are there.
+fn swapped(b: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let (mut out, mut n) = (b.to_vec(), 0);
+    for i in 0..b.len() - from.len() {
+        if b[i..].starts_with(from) {
+            out[i..i + to.len()].copy_from_slice(to);
+            n += 1;
+        }
+    }
+    assert!(n > 0, "{} is not there", String::from_utf8_lossy(from));
+    out
+}
+
+/// Two real files that strangers posted were laid out like these, and were called damaged.
+#[test]
+fn spectra_from_a_greek_computer_and_from_an_older_labsolutions_open_too() {
+    let whole = include_bytes!("fixtures/diodes.lcd");
+    let read = |b: &[u8]| isocratic_core::io::shimadzu::read(b).unwrap().spectra.unwrap();
+    let right = read(whole);
+    // LabSolutions translates its units. The Greek letter for m looks like the sign for a millionth.
+    let greek = swapped(&swapped(whole, b"<Unit>mAU</Unit>", b"<Unit>\xECAU</Unit>"), b"<Unit>nm</Unit>", b"<Unit>\xED\xEC</Unit>");
+    // Older versions describe the spectra only as text within the text, and give the wavelengths no axis.
+    let older = swapped(&swapped(whole, b"<DII ", b"<DIX "), b"Axis ID=\"2\"", b"Axis ID=\"9\"");
+    for (what, b) in [("Greek", greek), ("older", older)] {
+        let s = read(&b);
+        assert_eq!((s.units.as_str(), s.times, s.wavelengths, s.step_min), ("mAU", right.times, right.wavelengths, right.step_min), "{what}");
+        assert!(s.values == right.values && s.nms == right.nms && s.nm(100) == right.nm(100), "{what}");
+    }
+    // A layout nobody has seen is refused, and nobody is told that the file is broken.
+    let e = open("a.lcd", &swapped(whole, b"<Rate>640</Rate>", b"<Rate>641</Rate>"), json!({})).unwrap_err();
+    assert!(e.contains("how far apart") && e.contains("Export Data") && !e.contains("damaged"), "{e}");
+}
+
 /// The trace files of a made-up MassLynx run: their list, then one file for each. The layout is the one
 /// of real runs, which samples.rs checks.
 fn waters(channels: &[(u32, &str, &str)], y: impl Fn(usize, usize) -> f32) -> Vec<(String, Vec<u8>)> {
@@ -613,6 +647,7 @@ fn headings_are_understood_on_one_line_or_three_and_in_other_languages() {
         ("an inch in a name", "Column 5\" C18,batch 2\nTime (min),Signal (mAU)", ",", "Signal"), ("a line for Excel", "sep=;\nTime (min);Signal (mAU)", ";", "Signal"),
         ("German", "Retentionszeit (Minuten);Signal (mAU)", ";", "Signal"), ("French", "Temps (minutes);Signal (mAU)", ";", "Signal"), ("Spanish", "Tiempo (minutos);Se\u{f1}al (mAU)", ";", "Se\u{f1}al"),
         ("Japanese", "\u{6642}\u{9593} (\u{5206});\u{5f37}\u{5ea6} (mAU)", ";", "\u{5f37}\u{5ea6}"), ("Chinese", "\u{65f6}\u{95f4} (\u{5206}\u{949f});\u{4fe1}\u{53f7} (mAU)", ";", "\u{4fe1}\u{53f7}"),
+        ("Italian", "Tempo (minuti);Segnale (mAU)", ";", "Segnale"), ("Portuguese", "Tempo (minutos);Sinal (mAU)", ";", "Sinal"), ("Dutch", "Tijd (minuten);Signaal (mAU)", ";", "Signaal"), ("Korean", "\u{c2dc}\u{ac04} (\u{bd84});\u{c2e0}\u{d638} (mAU)", ";", "\u{c2e0}\u{d638}"),
     ] {
         let r = is_known(what, plain(head, sep).as_bytes(), 0, name, "mAU");
         assert!(r.notes.is_empty(), "{what}: {:?}", r.notes);
@@ -750,6 +785,48 @@ fn a_break_in_a_run_with_rounded_times_leaves_every_value_alone() {
     close(s.step_min, pace, 1e-6);
 }
 
+/// OpenChrom's own CSV: milliseconds, minutes, a retention index that is mostly 0, then the signal.
+#[test]
+fn a_table_from_openchrom_opens_on_its_signal_and_not_on_the_retention_index() {
+    let table = |heads: &str, more: &dyn Fn(usize) -> String| format!("RT(milliseconds),RT(minutes) - NOT USED BY IMPORT,RI,{heads}\r\n{}", (0..1201).map(|i| format!("{},{},0.0,{}\r\n", i * 1000, i as f64 / 60.0, more(i))).collect::<String>());
+    for (heads, name) in [("1", "Signal"), ("300", "Signal"), ("TIC", "TIC")] {
+        let r = is_known(heads, table(heads, &|i| known(i).to_string()).as_bytes(), 0, name, "units");
+        assert_eq!((r.signals.len(), r.format.as_str(), r.notes.len()), (1, "OpenChrom text", 0), "{:?}", r.notes);
+    }
+    // One column for every mass. As wavelengths they would be nonsense, so they are only added up.
+    let heads: Vec<String> = (200..240).map(|m| m.to_string()).collect();
+    let r = is_known("masses", table(&heads.join(","), &|i| vec![(known(i) / 40.0).to_string(); 40].join(",")).as_bytes(), 0, "Signal", "units");
+    assert!(r.signals.len() == 1 && r.spectra.is_none() && r.notes.iter().any(|n| n.contains("40 columns") && n.contains("from 200 to 239")), "{:?}", r.notes);
+}
+
+/// A file we cannot read is not a broken one, and people throw broken files away.
+#[test]
+fn a_refusal_names_the_file_and_calls_nothing_damaged_that_is_whole() {
+    let text = |s: String| s.into_bytes();
+    let head = |at: usize, s: &[u8]| { let mut b = vec![0u8; 700]; b[at..at + s.len()].copy_from_slice(s); b };
+    for (what, b, says) in [
+        ("times that go back", text(format!("Time (min),mV\n{}", lines(|i| format!("{:.4},{i}", if i > 600 { i as f64 / 90.0 } else { i as f64 / 60.0 })))), "go"),
+        ("few rows", text(format!("Time (min),mV\n{}", (0..25).map(|i| format!("{i},5\n")).collect::<String>())), "too few for a trace"),
+        ("peaks as OpenChrom lists them", text(format!("RT(milliseconds)',RT(minutes) NOT USED BY IMPORT',RI'\r\n{}", (0..10).map(|i| format!("{},,6.{i}\r\n", 331_200 + 70_000 * i)).collect::<String>())), "too few for a trace"),
+        ("files nobody here can read", pack(&[("w/a.wiff".into(), b"x".to_vec()), ("w/a.wiff.scan".into(), b"x".to_vec())], true).unwrap(), "a.wiff and a.wiff.scan"),
+        ("headings alone", text("time,mz,intensity\r\n".into()), "no numbers"),
+        ("names of compounds", text(format!("Chromatogram Name,Target,Retention Time\n{}", (0..12).map(|i| format!("a,Alanine,{}.5\n", i)).collect::<String>())), "table of peaks"),
+        ("Hitachi", head(0, b"\x09\0D7000DAD\0\x01"), "Hitachi"), ("AKTA start", [&[0; 0x26][..], b"00000000000002002131Result05", &[0; 90]].concat(), "KTA start"),
+        ("its list", head(0, b"GEHCELLC"), "list of results"), ("TotalChrom", head(0, b"PENX\0\0\0\x01"), "TotalChrom"), ("Saturn", head(0, b"\x1C\0\x09\x03\0\0\x28\0SATURNWS"), "Saturn"),
+        ("Agilent masses", head(0, b"\x012\0\0\x11GC / MS Data File\0"), "mass spectra"), ("rar", head(0, b"Rar!\x1A\x07\x01\0"), "Unpack"), ("7z", head(0, b"7z\xBC\xAF\x27\x1C"), "Unpack"), ("gzip", head(0, &[0x1F, 0x8B, 8, 0]), "Unpack"),
+        ("GAML", text(format!("<?xml version=\"1.0\"?>\n<GAML version=\"1.00\">{}", "<x/>".repeat(200))), "GAML"), ("mzML", text(format!("<?xml version=\"1.0\"?><mzML id=\"a\">{}", "<x/>".repeat(200))), "mzML"),
+        ("Allotrope", text(format!("{{\"$asm.manifest\":\"http://purl.allotrope.org/manifests/x\",\"peak area\":[{}1]}}", "1,".repeat(300))), "Allotrope"), ("an older Clarity", head(0, &[0x5A, 0xA5, 0, 2]), "Clarity"),
+        ("masses in a folder", pack(&[("a.D/data.ms".into(), b"x".to_vec()), ("a.D/acqmeth.txt".into(), b"x".to_vec())], true).unwrap(), "only mass spectra"),
+    ] {
+        let e = open("a", &b, json!({})).err().unwrap_or_else(|| panic!("{what} opened"));
+        assert!(e.contains(says) && !e.contains("damaged"), "{what}: {e}");
+    }
+    // Cut short in the middle is another matter.
+    for (name, b) in [("a.prm", clarity(1)), ("a.zip", pack(&[("a.D/DAD1A.ch".into(), include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())], true).unwrap()), ("a.ch", include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())] {
+        assert!(open(name, &b[..b.len() / 2], json!({})).unwrap_err().contains("damaged"), "{name}");
+    }
+}
+
 // Excel workbooks -------------------------------------------------------------------------------
 
 /// One cell: its type, its style and what stands in it.
@@ -812,6 +889,7 @@ fn every_sheet_with_a_trace_is_a_run_and_hidden_ones_stay_hidden() {
     assert!(e.contains("Std 1"), "{e}");
     let r = open("a.xlsx", &b, json!({ "injection": 3 })).unwrap();
     assert_eq!((r.sample.as_str(), r.injection), ("Std 1", Some(3)));
+    assert!(r.notes.iter().any(|n| n.contains("hidden") && n.contains("Old")), "{:?}", r.notes);
     close(r.signals[0].values[360], known(360) + 3.0, 1e-9);
     // Only one sheet holds a trace: no question to ask.
     let one = workbook(&[("About", "visible", about.clone()), ("Trace", "visible", run(0.0))], &[]);
@@ -850,10 +928,119 @@ fn an_archive_of_run_folders_keeps_the_samples_apart() {
     // One folder, with what a Mac leaves beside every file.
     let one = pack(&[part("a_1.D/DAD1A.ch", &ch), part("__MACOSX/a_1.D/._DAD1A.ch", b"shadow")], true).unwrap();
     assert_eq!(open("one.zip", &one, json!({})).unwrap().signals.len(), 1);
-    for (names, says) in [(vec!["w/a.csv", "w/b.csv", "w/c.pdf"], "2 files that may be runs"), (vec!["a.cdf"], "open the file inside"), (vec!["a.pdb", "b.doc"], "holds no run")] {
+    for (names, says) in [(vec!["w/a.csv", "w/b.csv", "w/c.pdf"], "2 files that may be runs"), (vec!["a.cdf"], "open the file inside"), (vec!["a.pdb", "b.doc"], "no run in this archive")] {
         let e = open("a.zip", &pack(&names.iter().map(|n| part(n, b"x")).collect::<Vec<_>>(), true).unwrap(), json!({})).unwrap_err();
         assert!(e.contains(says), "{e}");
     }
+}
+
+// Clarity ----------------------------------------------------------------------------------------
+
+/// Text as Clarity stores it: a mark, a length that grows when it has to, then two bytes a letter.
+fn said(s: &str) -> Vec<u8> {
+    let wide: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let n = wide.len() / 2;
+    let len = if n < 0xFF { vec![n as u8] } else { [&[0xFF][..], &(n as u16).to_le_bytes()].concat() };
+    [&b"\xFF\xFE\xFF"[..], &len, &wide].concat()
+}
+
+/// Points packed as gzip packs them, here without making them any smaller.
+fn gz(v: &[f32]) -> Vec<u8> {
+    let raw: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut out = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 10];
+    for (i, c) in raw.chunks(60_000).enumerate() {
+        out.push(((i + 1) * 60_000 >= raw.len()) as u8);
+        out.extend((c.len() as u16).to_le_bytes());
+        out.extend((!(c.len() as u16)).to_le_bytes());
+        out.extend(c);
+    }
+    let crc = !raw.iter().fold(!0u32, |n, b| (0..8).fold(n ^ *b as u32, |n, _| if n & 1 == 1 { n >> 1 ^ 0xEDB8_8320 } else { n >> 1 }));
+    out.extend(crc.to_le_bytes());
+    out.extend((raw.len() as u32).to_le_bytes());
+    out
+}
+
+enum Leaf<'a> { Whole(i32), Number(f64), Text(&'a str), Points(&'a [f32]) }
+use Leaf::*;
+
+fn branch(name: &str, inside: &[Vec<u8>], values: &[(&str, Leaf)]) -> Vec<u8> {
+    let mut out = [said(name), (inside.len() as u32).to_le_bytes().into(), (values.len() as u32).to_le_bytes().into(), inside.concat()].concat();
+    for (name, v) in values {
+        out.push(name.len() as u8);
+        out.extend(name.as_bytes());
+        let (kind, body) = match v {
+            Whole(v) => (1, v.to_le_bytes().to_vec()), Number(v) => (2, v.to_le_bytes().to_vec()), Text(v) => (3, said(v)),
+            Points(v) => { let z = gz(v); (5, [&(z.len() as u32).to_le_bytes()[..], &z].concat()) }
+        };
+        out.push(kind);
+        out.extend(body);
+    }
+    out
+}
+
+/// A Clarity file with the known run on a diode array detector at 254 nm, and a converter beside it.
+fn clarity(step: i32) -> Vec<u8> {
+    let (run, other): (Vec<f32>, Vec<f32>) = ((0..1201).map(|i| known(i) as f32).collect(), (0..601).map(|i| i as f32 / 8.0).collect());
+    let spectra: Vec<f32> = (0..1201).flat_map(|i| (0..11).map(move |j| known(i) as f32 * j as f32 / 10.0)).collect();
+    let trace = |k: usize, name: &'static str, v: &[f32], per_min: f64| branch(&format!("Detector{k}"), &[], &[("RAWData6", Points(v)), ("RAWSize", Whole(v.len() as i32)), ("DStep", Whole(step)), ("MinTicks", Number(per_min)), ("DetName", Text(name))]);
+    let method = format!("&lt;Note&gt;{}&lt;/Note&gt;&lt;Signal&gt;&lt;ID&gt;SigA&lt;/ID&gt;&lt;Wavelength&gt;254&lt;/Wavelength&gt;", "long ".repeat(80));
+    let set = |k: usize, name: &'static str| {
+        let own = branch("Config 0", &[branch("m_Units", &[], &[("strBaseUnit", Text("V")), ("nCoefToBase", Number(0.001))])], &[("Name", Text(name))]);
+        branch(&format!("Detector{k}"), &[branch("NewConfig", &[own], &[("m_sMethodXML", Text(&method))])], &[])
+    };
+    let mut b = vec![0x5A, 0xA5, 0, 8, 15, 4, 0xEA, 0x47, 9, 59, 18, 0];
+    b.resize(256, 0);
+    b.extend(branch("Root", &[
+        branch("AcquisitionMethodFileInfo", &[], &[("MethodFileName", Text("C:\\Methods\\Purity - #3;   15/04/2026"))]),
+        branch("PDA", &[], &[("WaveFrom", Number(200.0)), ("WaveTo", Number(300.0)), ("SampleRate", Number(1.0)), ("SPoints", Whole(11)), ("TPoints", Whole(1201)), ("AbsorbanceMultiplier", Number(1.0)), ("DataFloat", Points(&spectra))]),
+        branch("Method", &[branch("Method0", &[branch("Method", &[branch("Instrument", &[set(1, "DAD: Signal A"), set(2, "Colibrick - 1")], &[])], &[])], &[])], &[]),
+        branch("Data", &[trace(1, "DAD: Signal A", &run, 60.0), trace(2, "Colibrick - 1", &other, 30.0)], &[("Detectors", Whole(2))]),
+    ], &[("Sample", Text("Čaj 1")), ("Analyst", Text("Eva"))]));
+    b.extend([0; 40]);
+    b
+}
+
+#[test]
+fn a_clarity_file_opens_with_its_units_wavelengths_and_spectra() {
+    let r = is_known("Clarity", &clarity(1), 0, "DAD: Signal A, 254 nm", "mAU");
+    assert_eq!((r.format.as_str(), r.sample.as_str(), r.operator.as_str(), r.method.as_str(), r.acquired.as_str()), ("DataApex Clarity", "Čaj 1", "Eva", "Purity - #3", "2026-04-15 18:59:09"));
+    let other = &r.signals[1];
+    assert_eq!((r.signals.len(), other.name.as_str(), other.units.as_str(), other.values.len(), other.values[600]), (2, "Colibrick - 1", "mV", 601, 75.0));
+    close(other.step_min, 1.0 / 30.0, 1e-12);
+    let s = isocratic_core::io::clarity::read(&clarity(1)).unwrap().spectra.unwrap();
+    assert_eq!((s.times, s.wavelengths, s.nm(5), s.nm(10)), (1201, 11, 250.0, 300.0));
+    close(s.row(360)[10] as f64, known(360), 1e-3);
+    // Points that stand for several each would come out at the wrong times.
+    let e = open("a.prm", &clarity(4), json!({})).unwrap_err();
+    assert!(e.contains("thinned out") && e.contains(".cdf"), "{e}");
+}
+
+#[test]
+fn damaged_clarity_files_get_an_answer() {
+    let b = clarity(1);
+    endures("a.prm", &b);
+    // A branch in a branch in a branch, without end.
+    let mut deep = b[..256].to_vec();
+    (0..200_000).for_each(|_| deep.extend(b"\xFF\xFE\xFF\x01a\0\x01\0\0\0\0\0\0\0"));
+    // A long name in front of a million short ones, which would fill the memory if all were kept.
+    let long = "x".repeat(60_000);
+    let many = [&b[..256], &branch("Root", &[branch(&long, &vec![branch("", &[], &[]); 1_000_000], &[])], &[])].concat();
+    // A kind of value that nobody has seen, as a later Clarity might bring.
+    let new = [&b[..256], &branch("Root", &[], &[("a", Whole(1))])[..22], b"\x07", &[0; 40]].concat();
+    for (what, b) in [("deep", deep), ("many", many), ("new", new)] {
+        let e = open("a.prm", &b, json!({})).unwrap_err();
+        assert!(e.contains("does not know") && e.contains("AIA") && !e.contains("damaged"), "{what}: {e}");
+    }
+    // Two traces that each say they are 400 MB: together that is more than one file may unpack to.
+    let huge = |k: usize| branch(&format!("Detector{k}"), &[], &[("RAWData6", Points(&[1.0; 50])), ("RAWSize", Whole(100_000_000)), ("MinTicks", Number(60.0))]);
+    let e = open("a.prm", &[&b[..256], &branch("Root", &[branch("Data", &[huge(1), huge(2)], &[("Detectors", Whole(2))])], &[])].concat(), json!({})).unwrap_err();
+    assert!(e.contains("100000000 points and has 50") && e.contains("larger than any trace"), "{e}");
+    // One bit turned over among the points.
+    let mut wrong = b.clone();
+    let at = b.windows(10).rposition(|w| w == b"\x08RAWData6\x05").unwrap() + 2000;
+    wrong[at] ^= 4;
+    let r = open("a.prm", &wrong, json!({})).unwrap();
+    assert!(r.signals.len() == 1 && r.notes.iter().any(|n| n.contains("Colibrick - 1") && n.contains("checksum")), "{:?}", r.notes);
 }
 
 // AIA files -------------------------------------------------------------------------------------

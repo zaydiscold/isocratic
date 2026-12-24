@@ -33,9 +33,16 @@ fn nothing(z: &Zip) -> String {
     if z.has("injection.acmd") || z.has(".acaml") {
         return if z.has(".bin") { "this OpenLab file holds only mass spectra, and no single-wavelength trace" } else { "no detector trace inside this archive" }.into();
     }
+    // An Agilent run folder with a mass spectrometer and no other detector.
+    if z.has("data.ms") {
+        return "this Agilent run holds only mass spectra, and no trace of another detector. In the Agilent software, export it as AIA/ANDI (.cdf) and open that".into();
+    }
     const RUNS: [&str; 16] = [".cdf", ".dx", ".lcd", ".gcd", ".cmbx", ".csv", ".txt", ".tsv", ".asc", ".arw", ".xlsx", ".xlsm", ".prm", ".mzml", ".zip", ".raw"];
     match z.parts.iter().filter(|p| RUNS.iter().any(|e| p.ends(e))).count() {
-        0 => "this archive holds no run that Isocratic can read".into(),
+        0 => {
+            let names: Vec<String> = z.parts.iter().filter(|p| !p.base().is_empty() && !p.base().starts_with('.')).map(|p| p.base().to_string()).collect();
+            if names.is_empty() { "this archive is empty".into() } else { format!("there is no run in this archive that Isocratic can read. It holds {}. Export the run from the instrument software as AIA/ANDI (.cdf) or text and open that", listed(&names)) }
+        }
         1 => "this is a packed folder. Unpack it and open the file inside".into(),
         n => format!("this is a packed folder with {n} files that may be runs. Unpack it and open the folder"),
     }

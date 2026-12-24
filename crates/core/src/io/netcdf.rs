@@ -164,9 +164,9 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         let s = super::trace(t, &values.iter().map(|v| Some(*v)).collect::<Vec<_>>(), per("raw_data_retention"))?;
         (s.start_min, s.step_min, s.values, s.gaps)
     } else if uneven {
-        return Err(ReadError::Damaged("the points are marked as unevenly spaced, but their times are missing".into()));
+        return Err(ReadError::NotThisFormat("this AIA file says that its points are unevenly spaced, and leaves out their times. Export the run again, or as text".into()));
     } else {
-        let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::Damaged("no sampling interval".into()))?;
+        let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::NotThisFormat("this AIA file does not say how far apart its points are. Export the run again, or as text".into()))?;
         (one("actual_delay_time").unwrap_or(0.0) / per("actual_delay_time"), step / per("actual_sampling_interval"), values, vec![])
     };
     if values.len() < 2 || values.iter().any(|v| !v.is_finite()) {

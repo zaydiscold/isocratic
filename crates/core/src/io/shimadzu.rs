@@ -3,7 +3,7 @@
 //! Every detector channel has a stream of its own. A .gcd holds plain 64-bit numbers. A .lcd holds
 //! differences of one to four bytes, in groups that start from an absolute value. Spectra are packed
 //! the same way, one record per moment, along the wavelengths.
-use super::{chemstation_report::decode, le, listed, ole::Ole, table::role, xml, Read, ReadError};
+use super::{chemstation_report::decode, le, listed, none_read, ole::Ole, table::role, xml, Read, ReadError};
 use crate::model::{Signal, Spectra};
 
 const RAW: &str = "LSS Raw Data";
@@ -29,7 +29,8 @@ fn coded(x: &str, tag: &str) -> Option<String> {
 }
 
 fn hex_double(x: &str, tag: &str) -> Option<f64> {
-    let t = xml::text(x, tag)?;
+    // Older versions write 00-00-F0-3F.
+    let t = xml::text(x, tag)?.replace('-', "");
     let raw: Option<Vec<u8>> = t.as_bytes().chunks_exact(2).map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok()).collect();
     double(&raw?, 0)
 }
@@ -88,7 +89,24 @@ fn counts(b: &[u8]) -> Result<(usize, Vec<f64>), &'static str> {
 fn shown(axis: &str) -> Option<(f64, String)> {
     let id = xml::attribute(axis, "DUS")?;
     let unit = xml::each(axis, "US").find(|u| xml::attribute(u, "ID").as_ref() == Some(&id))?;
-    Some((hex_double(unit, "VF").filter(|v| *v != 0.0)?, xml::text(unit, "Unit")?))
+    Some((hex_double(unit, "VF").filter(|v| *v != 0.0)?, named(axis, unit)?))
+}
+
+/// The name of a unit. LabSolutions translates it: on a Greek computer mAU is written with the Greek
+/// letter for m, which looks like the sign for a millionth. What it is worth beside the plain unit
+/// in the same list cannot be mistaken.
+fn named(axis: &str, unit: &str) -> Option<String> {
+    let name = xml::text(unit, "Unit")?;
+    if name.is_ascii() {
+        return Some(name);
+    }
+    let sure = xml::each(axis, "US").find_map(|u| {
+        let plain = xml::text(u, "Unit").filter(|n| n == "AU" || n == "V")?;
+        let times = hex_double(u, "VF")? / hex_double(unit, "VF").filter(|v| *v != 0.0)?;
+        let part = [(1.0, ""), (1e3, "m"), (1e6, "\u{b5}")].iter().find(|p| (times / p.0 - 1.0).abs() < 1e-9)?.1;
+        Some(format!("{part}{plain}"))
+    });
+    Some(sure.unwrap_or(name))
 }
 
 /// A whole spectrum for every moment. The file says how its counts become absorbance, how many
@@ -100,17 +118,21 @@ fn spectra(o: &Ole) -> Result<Option<Spectra>, &'static str> {
     let part = |name: &str| o.stream(&[HOME, name]).map_err(|_| "part of the file is missing");
     let (raw, table, status) = (part("3D Raw Data")?, part("Wavelength Table")?, part("Status")?);
     let about = document(&part("3D Data Item")?);
-    let item = xml::each(&about, "DII").next().ok_or("the file does not describe them")?;
+    // Older versions keep the description only as text within the text.
+    let inner = xml::text(&about, "DataItem").unwrap_or_default();
+    let item = xml::each(&about, "DII").next().or_else(|| xml::each(&inner, "DII").next()).ok_or("the file does not describe them")?;
     let axis = |id: &str| xml::each(item, "Axis").find(|a| xml::attribute(a, "ID").as_deref() == Some(id)).and_then(shown);
-    let ((unit, units), (nm, named)) = axis("0").zip(axis("2")).ok_or("the file does not say how its counts become a signal")?;
+    let (unit, units) = axis("0").ok_or("the file does not say how its counts become a signal")?;
+    // What one nm is worth stands beside the spectra, and in newer versions among the axes as well.
+    let nm = hex_double(&about, "WLS").filter(|v| *v > 0.0).ok_or("the file does not say where its wavelengths lie")?;
     let factor = hex_double(item, "CF").filter(|f| *f != 0.0).ok_or("the file does not say how its counts become a signal")?;
     let every = le(&status, 24, 4).filter(|e| (1..=60_000).contains(e) && xml::number(item, "Rate") == Some(*e as f64)).ok_or("the file does not say how far apart they are")?;
-    if named != "nm" || hex_double(item, "DLT").is_some_and(|d| d != 0.0) {
+    if axis("2").is_some_and(|a| a.0 != nm) || hex_double(item, "DLT").is_some_and(|d| d != 0.0) {
         return Err("they are stored in a way this version does not know");
     }
     let (times, n) = (le(&status, 4, 4).unwrap_or(0), le(&table, 0, 4).unwrap_or(0));
     let nms: Vec<f64> = (0..n.min(table.len() / 4)).map_while(|j| Some(le(&table, 4 + 4 * j, 4)? as f64 / nm)).collect();
-    if times < 2 || n < 2 || nms.len() != n || nms.windows(2).any(|w| w[1] <= w[0]) {
+    if times < 2 || n < 2 || nms.len() != n || nms.windows(2).any(|w| w[1] <= w[0]) || nms[0] < 100.0 || nms[n - 1] > 2000.0 {
         return Err("their times or wavelengths make no sense");
     }
     let (mut values, mut at, mut rows) = (vec![], 0, 0);
@@ -156,6 +178,10 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
     if !o.has(&[RAW]) && !o.has(&[HOME]) {
         return Err(ReadError::NotThisFormat(if o.has(&["LC Raw Data"]) || o.has(&["GC Raw Data"]) {
             format!("this file comes from an older Shimadzu program, whose layout this version does not read. {EXPORT}")
+        } else if o.has(&["Detector Trace Handler"]) || o.has(&["Chrom Header"]) {
+            "this is a run of EZChrom or Agilent OpenLab EZChrom (.dat), whose layout this version does not read. In EZChrom, export the run as text (.asc) or AIA (.cdf) and open that".into()
+        } else if o.has(&["MethodSubtree"]) && o.has(&["SampleSubtree"]) {
+            "this is a run of a SCIEX mass spectrometer (.wiff), which this version does not read. Export the chromatogram as text, time and signal, and open that".into()
         } else if o.has(&["Workbook"]) {
             "this is an Excel workbook of the old kind (.xls). Save it as .xlsx or CSV and open that".into()
         } else {
@@ -211,7 +237,7 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
             if values.iter().any(|v| !v.is_finite()) {
                 return Err("it holds values that are not numbers");
             }
-            Ok(Signal { units: xml::text(units, "Unit").unwrap_or_else(|| "units".into()), start_min: (delay + step) as f64 / 60_000.0, step_min: step as f64 / 60_000.0, values, ..Signal::default() })
+            Ok(Signal { units: named(axis, units).unwrap_or_else(|| "units".into()), start_min: (delay + step) as f64 / 60_000.0, step_min: step as f64 / 60_000.0, values, ..Signal::default() })
         })();
         match made {
             Ok(s) => out.signals.push(Signal { name, ..s }),
@@ -225,7 +251,7 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
     let more = unread(&about);
     if out.signals.is_empty() && out.spectra.is_none() {
         return Err(if !bad.is_empty() {
-            ReadError::Damaged(format!("nothing in this file can be read: {}. {EXPORT}", listed(&bad)))
+            none_read("nothing in this file can be read", &bad, EXPORT)
         } else if !more.is_empty() {
             ReadError::NotThisFormat(format!("this file holds {}, and no single-wavelength trace. {EXPORT}", more.join(" and ")))
         } else {

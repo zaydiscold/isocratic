@@ -25,7 +25,7 @@
 A chromatograph draws a line. Turning that line into "41 mg of caffeine per litre" usually takes software that is sold with the instrument, licensed per seat, and gone when you leave the lab. Isocratic does that part for free, shows its working, and never sends your files anywhere.
 
 - **Nothing to set up.** Drop a folder in. Noise, peak width and baseline are measured from each run, and you only touch a setting to overrule it.
-- **Reads what you already have.** The files of seven instrument programs, text from two more, CSV, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
+- **Reads what you already have.** The files of eight instrument programs, text from two more, CSV, Excel, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
 - **Counts in the unit you ran in.** A protein purification is measured in millilitres. Its axis, widths and areas stay in millilitres, and it is never quietly mixed with runs in minutes.
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
@@ -120,7 +120,8 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 | Cytiva UNICORN 6 and 7 | exported result (`.zip`), text |
 | Waters MassLynx | `.raw` folders, also zipped |
 | Waters Empower | text |
-| Any other | AIA/ANDI `.cdf`, CSV |
+| DataApex Clarity | `.prm` |
+| Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
 
@@ -130,7 +131,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows casual changes. It is not an electronic signature.
-- It does not read the native files of Empower, Thermo Xcalibur `.raw`, Clarity `.prm`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
+- It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
 - It reads the diode array spectra of Agilent, Shimadzu and Waters MassLynx ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 

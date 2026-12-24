@@ -292,6 +292,14 @@ fn nothing(lines: &[&str]) -> &'static str {
     if heads_peaks(lines) {
         return PEAKS;
     }
+    let rows = lines.iter().filter(|l| l.contains(|c: char| c.is_ascii_digit())).count();
+    if rows == 0 && lines.len() < 5 {
+        return "this file holds headings and no numbers. The export was empty";
+    }
+    let short = lines.iter().filter(|l| SEPARATORS.iter().any(|s| cells(l, *s).iter().filter(|c| number(c, '.').or_else(|| number(c, ',')).is_some()).count() > 1)).count();
+    if (2..30).contains(&short) && 2 * short >= lines.len() {
+        return "this table is too short for a trace, which needs at least 30 rows. It may be a list of peaks. Export the chromatogram itself, as time and signal or as AIA/ANDI (.cdf)";
+    }
     let alone = |l: &&&str| ['.', ','].iter().any(|p| number(l, *p).is_some());
     if lines.len() >= 30 && lines.iter().filter(alone).count() * 10 >= lines.len() * 9 {
         return "this file holds one column of numbers and no times. Put the time in minutes in front of every value and open it again";
@@ -308,11 +316,16 @@ fn nothing(lines: &[&str]) -> &'static str {
 
 const PEAKS: &str = "this is a table of peaks, not a trace. Export the chromatogram itself, as time and signal or as AIA/ANDI (.cdf)";
 
-/// Whether a line here heads a table of peaks: a time beside an area.
+/// A heading over the names of compounds.
+fn is_who(label: &str) -> bool {
+    matches!(label.trim().to_lowercase().as_str(), "target" | "compound" | "compound name" | "peak name" | "component")
+}
+
+/// Whether a line here heads a table of peaks: a time beside an area or a name.
 fn heads_peaks(lines: &[&str]) -> bool {
     lines.iter().take(200).any(|l| SEPARATORS[..3].iter().any(|sep| {
         let c = cells(l, *sep);
-        c.len() > 1 && c.iter().any(|h| is_area(h)) && c.iter().any(|h| is_time(h) || h.eq_ignore_ascii_case("tr"))
+        c.len() > 1 && c.iter().any(|h| is_area(h) || is_who(h)) && c.iter().any(|h| is_time(h) || h.eq_ignore_ascii_case("tr"))
     }))
 }
 
@@ -481,8 +494,8 @@ fn spectra(lines: &[&str], sep: char, point: char, nm: Vec<f64>, per: f64, scale
         values.extend(row.iter().skip(1).take(nm.len()).map_while(|v| number(v, point)).map(|v| (v * scale) as f32));
         match t.filter(|_| values.len() == before + nm.len()) {
             Some(t) if times.last().is_none_or(|l| t > *l) => times.push(t),
-            Some(_) => return Err(ReadError::Damaged("the times do not keep increasing".into())),
-            None => return Err(ReadError::Damaged(format!("the spectrum on the line that starts with \"{}\" is incomplete", row.first().unwrap_or(&"")))),
+            Some(_) => return Err(ReadError::NotThisFormat("the times in this file do not keep increasing. Check its time column, or export the run again".into())),
+            None => return Err(ReadError::NotThisFormat(format!("a value is missing on the line that starts with \"{}\", so the wavelengths after it cannot be told apart. Export the run again", row.first().unwrap_or(&"")))),
         }
     }
     let step = (nm[nm.len() - 1] - nm[0]) / (nm.len() - 1) as f64;
@@ -514,7 +527,7 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
     let (sep, point, at) = layout(&lines)?;
     let mut found = blocks(&lines, sep, point, at);
     if found.is_empty() {
-        return Err(if heads_peaks(&lines) { ReadError::NotThisFormat(PEAKS.into()) } else { ReadError::Damaged("the time column does not keep increasing".into()) });
+        return Err(if heads_peaks(&lines) { ReadError::NotThisFormat(PEAKS.into()) } else { ReadError::NotThisFormat("the times in this file do not keep increasing. Check its time column, or export the run again".into()) });
     }
     let mut notes = vec![];
 
@@ -642,7 +655,7 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
         }
         let own = |c: usize| runs.iter().rev().find(|r| **r < c).copied().unwrap_or(first);
         if let Some(i) = grid.columns[first][..b.to - b.from].windows(2).position(|w| w[1] < w[0]) {
-            return Err(ReadError::Damaged(format!("the time column does not keep increasing. It goes back from {} to {}", grid.columns[first][i], grid.columns[first][i + 1])));
+            return Err(ReadError::NotThisFormat(format!("the times in this file do not keep increasing. After {} comes {}, which goes back from there. Check its time column, or export the run again", grid.columns[first][i], grid.columns[first][i + 1])));
         }
         if b.lost > 0 {
             notes.push(format!("{} in the middle of the table {} no time that can be read and {} left out.", if b.lost == 1 { "One line".into() } else { format!("{} lines", b.lost) }, if b.lost == 1 { "holds" } else { "hold" }, if b.lost == 1 { "was" } else { "were" }));
@@ -694,12 +707,29 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
                 !(named || gaps && y[1..].iter().any(|v| *v > 0.011))
             });
         }
+        // OpenChrom writes a retention index for every row, mostly 0, and then one column, or one for
+        // every mass or wavelength. It never says which of the two.
+        let openchrom = head.name(first).eq_ignore_ascii_case("RT(milliseconds)") && head.name(first + 2) == "RI";
+        if openchrom {
+            format = "OpenChrom text";
+            let traces: Vec<usize> = (first + 3..wide).collect();
+            if traces.is_empty() {
+                return Err(ReadError::NotThisFormat("this file of OpenChrom holds times and retention indices, and no signal. It may be a list of peaks. In OpenChrom, export the chromatogram itself as CSV".into()));
+            }
+            if traces.len() > 1 {
+                let all = (0..grid.columns[first].len()).map(|i| traces.iter().map(|c| grid.columns[*c][i]).sum()).collect();
+                columns = vec![(traces[0], grid.columns[first].clone(), all)];
+                notes.push(format!("OpenChrom wrote {} columns, one for every mass or wavelength from {} to {}, and does not say which of the two. The trace shown is all of them together.", traces.len(), head.name(traces[0]), head.name(wide - 1)));
+            } else {
+                columns.retain(|c| c.0 == traces[0]);
+            }
+        }
         let one = columns.len() == 1;
         let many = columns.len();
         for (k, (c, t, y)) in columns.into_iter().enumerate() {
             let (per, axis) = measures.get(&own(c)).copied().unwrap_or((1.0, None));
             // A name that is only a unit is one.
-            let title = Some(head.name(c)).filter(|h| !h.is_empty());
+            let title = Some(head.name(c)).filter(|h| !h.is_empty() && !(openchrom && number(h, '.').is_some()));
             let in_title = title.and_then(name_and_unit);
             let bare = title.filter(|t| is_unit(t));
             let units = in_title.map(|(_, u)| u).or(Some(head.unit(c)).filter(|u| !u.is_empty())).or(bare).map(String::from);
@@ -736,7 +766,7 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
         }
     }
     if signals.is_empty() && all_spectra.is_none() {
-        return Err(ReadError::Damaged("no signal column is complete".into()));
+        return Err(ReadError::NotThisFormat("no column beside the times holds enough numbers for a trace".into()));
     }
     let mut said = std::collections::HashSet::new();
     notes.retain(|n: &String| said.insert(n.clone()));

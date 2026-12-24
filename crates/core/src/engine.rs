@@ -165,6 +165,40 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if b.get(2..18) == Some(b"F\0i\0n\0n\0i\0g\0a\0n\0") {
         return Some("This is a run of Thermo Xcalibur (.raw), which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that");
     }
+    if b.starts_with(b"Rar!\x1A") || b.starts_with(b"7z\xBC\xAF") || b.starts_with(&[0x1F, 0x8B]) || b.get(257..262) == Some(b"ustar") {
+        return Some("This is a packed folder (.rar, .7z, .gz or .tar). Unpack it and open what is inside");
+    }
+    if b.get(1..4) == Some(b"2\0\0") && b.get(5..23) == Some(b"GC / MS Data File\0") {
+        return Some("These are the mass spectra of an Agilent instrument (.ms), which this version does not read. In the Agilent software, export the run as AIA/ANDI (.cdf) and open that");
+    }
+    if b.starts_with(b"PENX") {
+        return Some("This is a run of PerkinElmer TotalChrom (.raw), which this version does not read. In TotalChrom, save it as AIA/ANDI (.cdf) and open that");
+    }
+    if b.get(8..16) == Some(b"SATURNWS") {
+        return Some("This is a run of a Varian Saturn mass spectrometer (.SMS), which this version does not read. Export it as AIA/ANDI (.cdf) and open that");
+    }
+    if b.get(2..10) == Some(b"D7000DAD") {
+        return Some("These are the diode array data of a Hitachi D-7000. The name ends in .CSV, but it is no text. In the Hitachi software, export the chromatogram at one wavelength as text and open that");
+    }
+    if b.starts_with(b"GEHCELLC") {
+        return Some("This is only the list of results of an ÄKTA start, without any curves. In UNICORN start, export the curves of a result as text and open that");
+    }
+    if b.get(..0x26).is_some_and(|z| z.iter().all(|c| *c == 0)) && b.get(0x3A..0x40) == Some(b"Result") {
+        return Some("This is a result of an ÄKTA start (.res), which this version does not read. In UNICORN start, export its curves as text and open that");
+    }
+    if b.starts_with(&[0x5A, 0xA5]) {
+        return Some("This is a chromatogram of an older Clarity (.prm), which this version does not read. In Clarity, export it as AIA (.cdf) and open that");
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(600)]);
+    if head.contains("<GAML ") {
+        return Some("This is a GAML file, which this version does not read. Export the run as AIA/ANDI (.cdf) or as text, time and signal");
+    }
+    if head.contains("<mzML") || head.contains("<indexedmzML") || head.contains("<mzXML") {
+        return Some("This is a file of mass spectra (mzML or mzXML), which this version does not read. Export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal");
+    }
+    if head.trim_start().starts_with('{') && head.contains("allotrope") {
+        return Some("This is an Allotrope (ASM) file, which this version does not read. Export the run itself as AIA/ANDI (.cdf) or as text, time and signal");
+    }
     if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || io::chemstation_report::wide(b).is_some() || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }
@@ -377,6 +411,8 @@ impl Engine {
             let (read, chosen) = unzip(b, injection, time_unit)?;
             run.take(read);
             run.injection = chosen;
+        } else if io::clarity::is(b) {
+            run.take(io::clarity::read(b).map_err(|e| e.to_string())?);
         } else if io::ole::Ole::is(b) {
             run.take(io::shimadzu::read(b).map_err(|e| e.to_string())?);
         } else if let Some(what) = unreadable(b) {

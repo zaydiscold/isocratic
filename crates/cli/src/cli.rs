@@ -259,7 +259,8 @@ const FILES: &str = "Isocratic opens these files. The content decides, not the e
   Cytiva UNICORN 6 and 7               exported result (.zip), text
   Waters MassLynx                      .raw folder, also zipped
   Waters Empower                       text
-  Any other program                    AIA/ANDI .cdf, CSV
+  DataApex Clarity                     .prm
+  Any other program                    AIA/ANDI .cdf, CSV, Excel (.xlsx)
 
 A text table has the time in the first column and the signal in the second. If it does not say
 whether its times are minutes or seconds, a note says so. Settle it with --time-unit seconds.

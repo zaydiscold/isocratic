@@ -1,7 +1,7 @@
 //! Excel workbooks (.xlsx, .xlsm) that hold traces. Every sheet is written out as text, one line for
 //! each row, and read like any other table, so a workbook and the CSV saved from it give the same
 //! run. Several sheets with a trace are several runs.
-use super::{table::read_table, xml, zip::Zip, Read, ReadError};
+use super::{listed, table::read_table, xml, zip::Zip, Read, ReadError};
 use std::{borrow::Cow, fmt::Write};
 
 /// The most that all parts of one workbook may unpack to.
@@ -27,6 +27,8 @@ struct Book {
     strings: Vec<String>,
     /// For every style of cell, whether it shows its number as a time or a date.
     looks: Vec<Look>,
+    /// The sheets its author hid.
+    hidden: Vec<String>,
     room: usize,
 }
 
@@ -97,15 +99,17 @@ impl Book {
             Some((Sheet { name: xml::attribute(mark, "name").unwrap_or_default(), part: find(&path).filter(|_| !path.contains("chartsheets"))? }, hidden))
         }).collect();
         // What its author hid is not meant to be seen, unless there is nothing else.
+        let mut hidden = vec![];
         if sheets.iter().any(|s| !s.1) {
+            hidden = sheets.iter().filter(|s| s.1).map(|s| s.0.name.clone()).collect();
             sheets.retain(|s| !s.1);
         }
         let strings = part("xl/sharedStrings.xml")?.map(|x| strings(&x)).unwrap_or_default();
         let looks = part("xl/styles.xml")?.map(|x| looks(&x)).unwrap_or_default();
         if sheets.is_empty() {
-            return Err(ReadError::Damaged("this workbook names no sheet with cells".into()));
+            return Err(ReadError::NotThisFormat("this workbook names no sheet with cells".into()));
         }
-        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, room })
+        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, hidden, room })
     }
 
     /// The first rows of a sheet as text, or all of them.
@@ -266,6 +270,9 @@ pub fn read(z: &Zip, k: usize, unit: Option<&str>) -> Result<Read, ReadError> {
     run.format = "Excel workbook";
     if run.sample.is_empty() && book.sheets.len() > 1 {
         run.sample = book.sheets[k].name.clone();
+    }
+    if !book.hidden.is_empty() {
+        run.notes.push(format!("Not shown, because they are hidden in the workbook: {}.", listed(&book.hidden)));
     }
     Ok(run)
 }
