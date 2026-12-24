@@ -185,7 +185,7 @@ const shot = (page, name) => process.env.ISOCRATIC_SHOTS && page.screenshot({ pa
 const toolSaid = (body, name) => { const id = (body.messages.flatMap((m) => m.tool_calls ?? []).findLast((c) => c.function.name === name) ?? {}).id; return JSON.parse(body.messages.find((m) => m.tool_call_id === id).content); };
 const HANDS = [{ run: 9, edit: { kind: 'set', start_min: 8.2, end_min: 8.7 } }];
 const REASON = 'The baseline starts where the peak has not begun';
-const FAILED = 'One check failed: caffeine in run 14 is 16.18% below what was stated [run 14 Caffeine]. The limit is 15%.\n\n- The check in run 8 gives 10.20 mg/L [run 8 Caffeine].\n- **The other three compounds** in run 14 pass.';
+const FAILED = 'One check failed: theophylline in run 14 is 17.81% below what was stated [run 14 Theophylline]. The limit is 15%.\n\n- The check in run 8 gives 10.12 mg/L [run 8 Theophylline].\n- **The other three compounds** in run 14 pass.';
 
 describe('Ask', { concurrency: 3 }, () => {
 
@@ -220,15 +220,15 @@ ask('one run alone tells the unit of its amounts, and that a check failed elsewh
 });
 
 ask('a question is answered from the engine’s numbers, with marks that go there', async (page, out) => {
-  const s = await serve((body, n) => (n === 1 ? { text: 'I look at it.', calls: [['overview', {}], ['read_checks', {}]] } : n === 2 ? { calls: [['explain', { run: '14', compound: 'caffeine' }]] } : { text: FAILED }));
+  const s = await serve((body, n) => (n === 1 ? { text: 'I look at it.', calls: [['overview', {}], ['read_checks', {}]] } : n === 2 ? { calls: [['explain', { run: '14', compound: 'theophylline' }]] } : { text: FAILED }));
   await start(page, s); const turn = await inquire(page, 'Why did the check fail?'), body = s.asked().at(-1);
   // The numbers the model saw are those of the command line, which runs the engine by another way.
-  const seen = toolSaid(body, 'overview'), row = seen.amounts.rows[13], k = seen.amounts.columns.indexOf('Caffeine');
-  assert.ok(Math.abs(row[k] - of(14, 'Caffeine')) < 1e-4); for (let r = 1; r <= 14; r++) for (const c of ['Theobromine', 'Catechin']) { const v = of(r, c), got = seen.amounts.rows[r - 1][seen.amounts.columns.indexOf(c)]; if (v == null) assert.equal(typeof got, 'string'); else assert.ok(Math.abs(got / v - 1) < 1e-5, `${r} ${c}`); }
-  assert.ok(Math.abs(toolSaid(body, 'read_checks').failed_checks.rows[0][4] - demo.failed_checks[0].value) < 1e-3); assert.ok(Math.abs(toolSaid(body, 'explain').value - of(14, 'Caffeine')) < 1e-4);
-  assert.match(await turn.innerText(), /16\.18% below/); assert.equal(await turn.locator('.strange').count(), 0); assert.match(await turn.innerText(), /Looked at the overview, the checks and how Caffeine|Looked at the overview, the checks and how caffeine/);
-  await turn.getByRole('button', { name: 'Run 14, Caffeine' }).click();
-  assert.match(await page.locator('.bar h1').innerText(), /Check 10 mg per L/); assert.match(await page.locator('.table tr[aria-selected="true"]').innerText(), /Caffeine/); assert.equal(await page.locator('.run[aria-current="true"] .n').innerText(), '14');
+  const seen = toolSaid(body, 'overview'), row = seen.amounts.rows[13], k = seen.amounts.columns.indexOf('Theophylline');
+  assert.ok(Math.abs(row[k] - of(14, 'Theophylline')) < 1e-4); for (let r = 1; r <= 14; r++) for (const c of ['Theobromine', 'Catechin']) { const v = of(r, c), got = seen.amounts.rows[r - 1][seen.amounts.columns.indexOf(c)]; if (v == null) assert.equal(typeof got, 'string'); else assert.ok(Math.abs(got / v - 1) < 1e-5, `${r} ${c}`); }
+  assert.ok(Math.abs(toolSaid(body, 'read_checks').failed_checks.rows[0][4] - demo.failed_checks[0].value) < 1e-3); assert.ok(Math.abs(toolSaid(body, 'explain').value - of(14, 'Theophylline')) < 1e-4);
+  assert.match(await turn.innerText(), /17\.81% below/); assert.equal(await turn.locator('.strange').count(), 0); assert.match(await turn.innerText(), /Looked at the overview, the checks and how [Tt]heophylline/);
+  await turn.getByRole('button', { name: 'Run 14, Theophylline' }).click();
+  assert.match(await page.locator('.bar h1').innerText(), /Check 10 mg per L/); assert.match(await page.locator('.table tr[aria-selected="true"]').innerText(), /Theophylline/); assert.equal(await page.locator('.run[aria-current="true"] .n').innerText(), '14');
   assert.match(await panel(page).locator('footer').innerText(), /3,600 tokens read, 240 written/);
   assert.ok(out.every((u) => u.startsWith(s.at)), out.join());
   // The system text and the tools never change in a conversation, and what was said only grows.
@@ -245,7 +245,7 @@ ask('numbers that no tool gave are dotted, and correct roundings are not', async
 
 for (const [id, model] of [['anthropic', 'claude-new'], ['openai', 'gpt-newer'], ['openrouter', 'some/model']]) ask(`${HELPERS[id].name}: the whole way there and back, in its own format`, async (page, out) => {
   const c = await cloud(page, id, (body, n) => (n === 1 ? { text: 'Looking.', thought: 'Let me see', calls: [['overview', {}], ['read_run', { run: 14 }]] } : { text: FAILED, thought: 'Now I know' }));
-  await withKey(page, id, model); const turn = await inquire(page, 'Why did the check fail?'); assert.match(await turn.innerText(), /16\.18%/); assert.equal(await turn.locator('.strange').count(), 0);
+  await withKey(page, id, model); const turn = await inquire(page, 'Why did the check fail?'); assert.match(await turn.innerText(), /17\.81%/); assert.equal(await turn.locator('.strange').count(), 0);
   await inquire(page, 'And the others?');
   const [a, b, d] = c.asked(), posts = c.seen.filter((s) => s.method === 'POST'), text = JSON.stringify(a);
   for (const s of c.seen) { const h = s.headers; assert.equal(id === 'anthropic' ? h['x-api-key'] : h.authorization, id === 'anthropic' ? KEY : `Bearer ${KEY}`); assert.ok(!s.url.includes(KEY)); assert.equal(h.referer, undefined); if (id === 'anthropic') { assert.equal(h['anthropic-version'], '2026-10-21'); assert.equal(h['anthropic-dangerous-direct-browser-access'], 'true'); assert.equal(h.authorization, undefined); } }
@@ -496,14 +496,14 @@ ask('agents outside see nothing of the conversation and cannot touch its suggest
 }, { first: mac, userAgent: MAC });
 
 for (const [width, height] of [[390, 844], [600, 800], [834, 1112], [1081, 760], [1280, 800], [1440, 900]]) for (const dark of [false, true]) ask(`it fits ${width} pixels, ${dark ? 'dark' : 'light'}`, async (page) => {
-  const s = await serve((b, n) => (n === 1 ? { calls: [['overview', {}], ['propose', { changes: HANDS, reason: REASON }]] } : n === 2 ? { text: `${FAILED}\n\n| Compound | Run 8 | Run 14 | Stated | Limit | Verdict |\n|---|---|---|---|---|---|\n| Caffeine | 10.198 | 8.382 | 10 | 15 | failed |\n\nA_very_long_name_without_any_space_that_goes_on_and_on_and_on_and_on_and_on_and_on_and_on 17.77` } : { status: 503, body: { error: { message: 'loading model' } } }));
+  const s = await serve((b, n) => (n === 1 ? { calls: [['overview', {}], ['propose', { changes: HANDS, reason: REASON }]] } : n === 2 ? { text: `${FAILED}\n\n| Compound | Run 8 | Run 14 | Stated | Limit | Verdict |\n|---|---|---|---|---|---|\n| Theophylline | 10.12 | 8.219 | 10 | 15 | failed |\n\nA_very_long_name_without_any_space_that_goes_on_and_on_and_on_and_on_and_on_and_on_and_on 17.77` } : { status: 503, body: { error: { message: 'loading model' } } }));
   const fits = async (what) => { const wide = await page.evaluate(() => { const box = document.querySelector('#ask').getBoundingClientRect(), out = [...document.querySelectorAll('#ask *')].filter((n) => { const r = n.getBoundingClientRect(); return r.width && !n.closest('.scroll, select') && (r.right > box.right + 1 || r.left < box.left - 1); }).map((n) => n.className || n.tagName); return [document.documentElement.scrollWidth - innerWidth, out]; }); assert.ok(wide[0] <= 0, `${what}: the page is ${wide[0]} too wide`); assert.deepEqual(wide[1], [], what); };
   const name = `${width}${dark ? ' dark' : ''}`; await open(page); await fits('set-up'); await find(page, s.at); await panel(page).getByRole('button', { name: 'Start' }).waitFor(); await fits('models'); await shot(page, `set-up ${name}.png`); await panel(page).getByRole('button', { name: 'Start' }).click(); await fits('start'); await inquire(page, 'Why did the check fail?'); await fits('answer'); await shot(page, `card ${name}.png`);
   assert.equal(await page.evaluate(() => { const c = document.querySelector('#suggested').getBoundingClientRect(); return c.left >= 0 && c.right <= innerWidth && c.top >= 0 && c.bottom <= innerHeight; }), true); await page.locator('#suggested').getByRole('button', { name: 'Refuse' }).click(); await shot(page, `answer ${name}.png`);
   await inquire(page, 'And the curve?'); await fits('error'); await shot(page, `error ${name}.png`);
   // Words can be told from what is behind them: 4.5 to 1 at least, for every text in the panel.
   const pale = await page.evaluate(() => { const parse = (c) => { const m = c.match(/[\d.]+/g).map(Number); return m.length > 3 && m[3] === 0 ? null : m.slice(0, 3); }, lum = (c) => { const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }, behind = (n) => { for (; n; n = n.parentElement) { const c = parse(getComputedStyle(n).backgroundColor); if (c) return c; } return [255, 255, 255]; }; const w = document.createTreeWalker(document.querySelector('#ask'), NodeFilter.SHOW_TEXT), out = []; while (w.nextNode()) { const n = w.currentNode.parentElement; if (!w.currentNode.data.trim() || n.closest(':disabled')) continue; const [a, b] = [lum(parse(getComputedStyle(n).color)), lum(behind(n))].sort((x, y) => y - x), r = (a + 0.05) / (b + 0.05); if (r < 4.5) out.push(`${w.currentNode.data.slice(0, 30)} ${r.toFixed(2)}`); } return out; }); assert.deepEqual(pale, []);
-  if (width <= 720) { await panel(page).getByRole('button', { name: 'Run 14, Caffeine' }).first().click(); assert.equal(await panel(page).count(), 0); assert.equal(await page.locator('.bar h1').innerText(), 'Check 10 mg per L'); await page.locator('#ask-button').click(); assert.match(await panel(page).innerText(), /Why did the check fail\?/); }
+  if (width <= 720) { await panel(page).getByRole('button', { name: 'Run 14, Theophylline' }).first().click(); assert.equal(await panel(page).count(), 0); assert.equal(await page.locator('.bar h1').innerText(), 'Check 10 mg per L'); await page.locator('#ask-button').click(); assert.match(await panel(page).innerText(), /Why did the check fail\?/); }
 }, { viewport: { width, height }, dark });
 
 });

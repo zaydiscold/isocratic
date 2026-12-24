@@ -6,7 +6,7 @@
   It runs as one web page, as a Mac, Windows or Linux app, and on the command line. Free, open source, and your files stay on your computer.</p>
 
   <p>
-    <a href="https://zaydiscold.github.io/isocratic/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
+    <a href="https://isocratic.zayd.wtf/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
     <a href="https://github.com/zaydiscold/isocratic/releases/latest"><strong>Download</strong></a> &nbsp;·&nbsp;
     <a href="docs/start.md"><strong>Which page do I need?</strong></a> &nbsp;·&nbsp;
     <a href="docs/agents.md"><strong>Command line and agents</strong></a> &nbsp;·&nbsp;
@@ -17,7 +17,7 @@
   <p><strong>What it does.</strong> Isocratic reads a chromatogram saved by instrument software and turns the trace into peaks with areas, heights and system suitability measures. It builds calibration curves, reports amounts in the unit you ran in, checks standards and samples, and shows diode array spectra.</p>
   <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">23 tools, set up with one line</a>.</p>
   <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
-  <p><strong>Start in one minute.</strong> On the web, open <a href="https://zaydiscold.github.io/isocratic/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
+  <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
   <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
 
   <picture>
@@ -94,7 +94,7 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 ## Start
 
-**Browser.** Open [the web version](https://zaydiscold.github.io/isocratic/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it.
+**Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
 
 **Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
 

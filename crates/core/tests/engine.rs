@@ -103,9 +103,9 @@ fn the_demo_gives_back_the_amounts_it_was_made_with() {
     let d = e.call("demo", Value::Null, &[]).unwrap();
     let runs: Vec<Value> = d["runs"].as_array().unwrap().iter().map(|r| json!({ "id": r["run"]["id"], "role": r["role"], "amount": r["amount"] })).collect();
     let out = e.call("process", json!({ "method": d["method"], "runs": runs }), &[]).unwrap();
-    // The last check sample was made 18% low in caffeine, and only that should fail.
+    // The last check sample was made 18% low in theophylline, and only that should fail.
     let bad: Vec<&Value> = out["runs"].as_array().unwrap().iter().flat_map(|r| r["checks"].as_array().unwrap()).filter(|c| c["pass"] == false).collect();
-    assert!(bad.len() == 1 && bad[0]["compound"] == "Caffeine" && bad[0]["check"] == "Error %", "{bad:?}");
+    assert!(bad.len() == 1 && bad[0]["compound"] == "Theophylline" && bad[0]["check"] == "Error %", "{bad:?}");
     for c in 0..4 {
         assert!(out["curves"][c]["fit"]["r2"].as_f64().unwrap() > 0.998, "{}", out["curves"][c]);
     }

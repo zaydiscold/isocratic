@@ -34,8 +34,8 @@ pub fn runs() -> Vec<DemoRun> {
         run("11 Black tea", "unknown", [2.3, 0.35, 18.7, 21.9], 21),
         run("12 Green tea", "unknown", [1.2, 0.2, 38.4, 16.3], 22),
         run("13 Cocoa", "unknown", [44.6, 0.0, 22.5, 4.1], 23),
-        // Caffeine reads low here on purpose, to show a failed check.
-        DemoRun { file: "14 Check 10 mg per L", role: "check", amount: Some(10.0), amounts: [10.0, 10.0, 10.0, 8.2], seed: 24 },
+        // Theophylline reads low here on purpose, to show a failed check. The first amount anybody sees is caffeine, which is fine.
+        DemoRun { file: "14 Check 10 mg per L", role: "check", amount: Some(10.0), amounts: [10.0, 8.2, 10.0, 10.0], seed: 24 },
     ]
 }
 

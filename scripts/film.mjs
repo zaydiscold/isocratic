@@ -143,7 +143,7 @@ const PROMO = {
     await t.place(...await over(page, '#spectra', 0.2, 0.8)); await t.hold(0.4); await t.glide(...await over(page, '#spectra', 0.5, 0.7), 1.0); await t.hold(0.7);
   },
   async plan(t, page) {
-    await t.say('Try every gradient before you inject one.', 'Example runs. Not tried on a real mixture yet'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(0.6);
+    await t.say('Try every gradient before you inject one.', 'Example runs'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(0.6);
     const go = (fx, fy, s) => over(page, '#plan-map', fx, fy).then(([x, y]) => t.glide(x, y, s)); await page.mouse.down(); await go(0.5, 0.4, 1.0); await go(0.2, 0.55, 1.0); await page.mouse.up(); await t.press(button(page, 'Most room'), 0.4); await t.hold(1.0);
   },
   // Catalogue and contract prices for one licence, often with instrument control, which Isocratic does not do.

@@ -139,10 +139,10 @@ fn what_failed_stands_at_the_top_and_all_of_it_fits() {
     let p = Place::new("screen");
     let (code, out, _) = p.run(&["process", "demo"]);
     assert_eq!(code, 3);
-    assert!(out.starts_with("1 of 164 checks failed.") && out.lines().take(6).any(|l| l.contains("Run 14") && l.contains("Caffeine")), "{out}");
+    assert!(out.starts_with("1 of 164 checks failed.") && out.lines().take(6).any(|l| l.contains("Run 14") && l.contains("Theophylline")), "{out}");
     // What to type next works as it stands.
     let next: Vec<&str> = out.lines().find_map(|l| l.strip_prefix("To see why:")).unwrap().split_whitespace().skip(1).collect();
-    assert!(p.run(&next).1.starts_with("Caffeine in Check 10 mg per L"));
+    assert!(p.run(&next).1.starts_with("Theophylline in Check 10 mg per L"));
     assay(&p, "data");
     p.write("data/p.json", json!({ "method": method(), "runs": [{ "file": "02_STD1_5ugmL.csv", "role": "standard", "amount": 5 }, { "file": "05_STD4_50ugmL.csv", "role": "standard", "amount": 50 }, { "file": "08_Lot B.csv" }] }).to_string());
     let real = format!("{FILES}agilent_hplc.cdf");

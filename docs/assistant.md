@@ -105,7 +105,7 @@ To be sure for good, delete the key at the company's site.
 
 Language models make mistakes. They can misread a table, mix up two runs, or sound sure without reason. The numbers in Isocratic do not depend on them.
 
-- **Check each number against the page.** Marks such as *Run 14, Caffeine* take you there.
+- **Check each number against the page.** Marks such as *Run 14, Theophylline* take you there.
 - **Dotted numbers did not come from Isocratic.** The model worked them out or made them up. Whole numbers up to 20 are not dotted, because they mostly count things.
 - **No dots does not mean right.** The page checks that Isocratic gave such a number, not that it belongs to the run the sentence speaks of.
 - **A line under each answer** names what the model looked at, or says that it did not look at your results.
@@ -127,8 +127,8 @@ Open the demo and ask these. **The answers below are the right ones, worked out 
 
 | # | Question | Right answer |
 |---|---|---|
-| 1 | Why did the check fail? | Caffeine in run 14 reads 8.382 mg/L where 10 was stated: 16.18% too low, and the limit is 15%. The other 163 checks passed. The numbers do not say what caused it |
-| 2 | Which results does that touch? | Caffeine in the five samples, runs 9 to 13. They are *partly usable*. Theobromine, theophylline and catechin stand |
+| 1 | Why did the check fail? | Theophylline in run 14 reads 8.219 mg/L where 10 was stated: 17.81% too low, and the limit is 15%. The other 163 checks passed. The numbers do not say what caused it |
+| 2 | Which results does that touch? | Theophylline in the black and the green tea, runs 11 and 12, which was below the lowest standard already. No other sample holds any. Theobromine, catechin and caffeine stand |
 | 3 | How much caffeine is in the filter coffee, and how was it worked out? | 41.15 mg/L. Area 1129.6 mAU·s, on the line response = −0.3493 + 27.458 × amount |
 | 4 | Is the baseline under caffeine in run 9 sensible? | It runs straight from 7.976 to 8.920 min, from 2.225 to 2.281 mAU. The result is *steady*: 41.14 to 41.17 with other peak widths, 41.02 to 41.46 with all other choices. That does not prove it right |
 | 5 | What changes if merged peaks are cut, not fitted? | No amount. Only the ten peaks without a name near 1.9 and 2.3 min in runs 9 to 13 move, in run 9 from 172.0 to 169.7 and from 124.3 to 123.9 mAU·s. Still 1 of 164 checks fails |

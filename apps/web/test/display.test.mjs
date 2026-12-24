@@ -55,19 +55,19 @@ check('Review and Results say the same about every amount', '#demo', async (page
     const cells = await rows.nth(i).locator('td').allInnerTexts(); if (!/^Sample/.test(cells[1])) continue;
     cells.slice(2).forEach((text, c) => { if (!/none/.test(text)) seen.push({ run: cells[0], compound: heads[c + 2].split(' (')[0], off: /not usable/.test(text) }); });
   }
-  // The last check of the demo reads caffeine low, and nothing else: five samples, one compound.
-  assert.deepEqual([...new Set(seen.filter((x) => x.off).map((x) => x.compound))], ['Caffeine']); assert.equal(seen.filter((x) => x.off).length, 5); assert.ok(seen.length > 12);
+  // The last check of the demo reads theophylline low, and nothing else: only the two teas hold any.
+  assert.deepEqual([...new Set(seen.filter((x) => x.off).map((x) => x.compound))], ['Theophylline']); assert.equal(seen.filter((x) => x.off).length, 2); assert.ok(seen.length > 12);
   for (const x of seen) {
     const said = await inReview(page, x.run, x.compound);
     assert.ok(x.off ? said.word === 'Not usable' : ['No failed checks', 'Look'].includes(said.word), `${x.compound} in ${x.run}: ${said.word}`); assert.equal(said.red, x.off);
   }
   // One cause, in the same words on all three pages, and one click from the amount to the check.
-  const cause = 'Check 10 mg per L (run 14) read Caffeine 16.2% too low'; assert.ok((await inReview(page, 'Filter coffee', 'Caffeine')).text.includes(cause));
-  await tab(page, 'Results'); assert.ok((await page.locator('.why-not').innerText()).includes(cause)); assert.match(heads.at(-1), /run 14\) read 16\.2% too low/);
+  const cause = 'Check 10 mg per L (run 14) read Theophylline 17.8% too low'; assert.ok((await inReview(page, 'Black tea', 'Theophylline')).text.includes(cause));
+  await tab(page, 'Results'); assert.ok((await page.locator('.why-not').innerText()).includes(cause)); assert.match(heads.find((h) => h.startsWith('Theophylline')), /run 14\) read 17\.8% too low/);
   // On paper the failed check has its run, its value and its limit.
   await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue');
   const paper = await page.locator('#report table', { hasText: 'Limit' }).first().locator('tr').evaluateAll((l) => l.map((t) => [...t.cells].map((c) => c.textContent)));
-  assert.deepEqual(paper, [['Run', 'Compound', 'Check', 'Value', 'Limit'], ['Check 10 mg per L (run 14)', 'Caffeine', 'Error %', '−16.2%', 'at most 15']]);
+  assert.deepEqual(paper, [['Run', 'Compound', 'Check', 'Value', 'Limit'], ['Check 10 mg per L (run 14)', 'Theophylline', 'Error %', '−17.8%', 'at most 15']]);
   await tab(page, 'Review'); await page.getByRole('button', { name: 'See the check' }).click();
   assert.equal(await page.locator('.fault h2').innerText(), `${cause}.`); assert.equal(await page.evaluate(() => document.activeElement.className), 'fault hard');
 });
@@ -233,5 +233,5 @@ check('on a phone what failed can be seen, and opened, without scrolling', '#dem
   const failed = page.locator('.side .failed'); assert.equal(await failed.isVisible(), false);
   await page.setViewportSize({ width: 390, height: 844 }); assert.equal(await failed.innerText(), '1 failed check');
   const b = await failed.boundingBox(); assert.ok(b.y + b.height < 400 && b.x + b.width <= 390, JSON.stringify(b));
-  await failed.click(); assert.match(await page.locator('.fault h2').first().innerText(), /16\.2% too low/);
+  await failed.click(); assert.match(await page.locator('.fault h2').first().innerText(), /17\.8% too low/);
 });

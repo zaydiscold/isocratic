@@ -44,7 +44,7 @@ Isocratic has one tab for looking at runs, one for each kind of calculation, and
 
 ## Teaching
 
-1. Open [the web version](https://zaydiscold.github.io/isocratic/) and choose **Try the demo**, or run `isocratic demo`. The demo is an example sequence of 14 coffee and tea runs with one failed check on purpose.
+1. Open [the web version](https://isocratic.zayd.wtf/) and choose **Try the demo**, or run `isocratic demo`. The demo is an example sequence of 14 coffee and tea runs with one failed check on purpose.
 2. On the **Review** tab, switch **One**, **Overlay** and **Stacked**, drag a baseline, or use **Draw baseline** and **Split**. On the **Method** tab, compare **Merged peaks** set to Automatic, Drop line and Curve fit.
 3. Click a peak and read **How steady the peak is** and choose **Show the sums**. The word and the sums show what would move a number. See [steady.md](steady.md).
 4. Open the **Spectra** tab. The green tea's catechin peak is called Mixed because a second example substance is hidden under it.

@@ -195,7 +195,7 @@ check('screen, spreadsheet and command line give the same number', '#demo', asyn
   const run = JSON.parse(cli('process', project, '--json')).runs[8];
   assert.equal(+caffeine['Amount (mg/L)'], run.amounts[3].amount);
   assert.equal(+caffeine['Area (mAU × s)'], run.peaks[run.amounts[3].peak - 1].area);
-  assert.deepEqual((await amounts(page, 'Filter coffee'))[5].split('\n'), [run.amounts[3].amount.toFixed(2), 'not usable']);
+  assert.deepEqual((await amounts(page, 'Filter coffee'))[5].split('\n'), [run.amounts[3].amount.toFixed(2)]);
   assert.match(cli('verify', project), /intact|unbroken|sound/i);
 });
 
