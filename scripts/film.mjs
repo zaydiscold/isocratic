@@ -81,6 +81,18 @@ const SCENES = {
     for (let i = 1; i <= 54; i++) { const p = i / 54; await body.evaluate((b, v) => { b.scrollTop = v; }, far * (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2)); await t.frame(); }
     await t.hold(1.2);
   },
+  // At full height two runs look the same. What differs is small.
+  async compare(t, page) {
+    await t.say('Fresh peptide above, heated below. Same?', 'Made-up runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(900, 560); await t.hold(1.7);
+    await t.press(button(page, 'Small peaks'), 0.7); await page.waitForTimeout(150); await t.say('No. Four peaks differ, and purity fell from 98.1% to 94.6%.', 'Made-up runs'); await t.hold(2.6);
+    const [x, y] = await over(page, '#two', 0.562, 0.42); await t.glide(x, y, 0.8); await t.click(); await page.waitForTimeout(150); await t.hold(1.5);
+  },
+  async seized(t, page) {
+    await t.say('Two seized bags: same impurities, another cutting agent.', 'Made-up runs. Methamphetamine by GC'); await t.place(820, 600); await t.hold(3.0);
+  },
+  async antibody(t, page) {
+    await t.say('An antibody, frozen and thawed: it clumps.', 'Made-up runs. Size exclusion'); await t.place(900, 620); await t.hold(2.8);
+  },
   async together(t, page) {
     await t.say('Thirty runs at once, with the odd ones named.', 'Made-up tablet lots with four planted faults'); await t.place(1000, 560); await t.hold(2.0);
     // The strip of lot 713 and then that of lot 709, above it, so that the first choice does not move the second.
@@ -103,11 +115,12 @@ const SCENES = {
   async end(t, page) {
     await page.setContent(`<style>*{margin:0;box-sizing:border-box}body{height:100vh;background:#14181b;color:#fff;font:25px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;display:grid;place-content:center;justify-items:center;text-align:center}
       img{width:104px;margin-bottom:26px}h1{font-size:62px;letter-spacing:-.03em;line-height:1.1;margin-bottom:14px}p{color:#a3b0b6}b{color:#fff;font-weight:600;margin-top:30px;font-size:27px}</style>
-      <img src="data:image/svg+xml;base64,${readFileSync(at('docs/images/icon.svg')).toString('base64')}"><h1>Isocratic</h1><p>Free and open source. Your files stay on your computer.<br>Browser, desktop, command line, and 22 tools for agents.</p><b>github.com/zaydiscold/isocratic</b>`);
+      <img src="data:image/svg+xml;base64,${readFileSync(at('docs/images/icon.svg')).toString('base64')}"><h1>Isocratic</h1><p>Free and open source. Your files stay on your computer.<br>Browser, desktop, command line, and 23 tools for agents.</p><b>github.com/zaydiscold/isocratic</b>`);
     await page.waitForTimeout(150); await t.hold(3.2);
   },
 };
-const START = { open: '', plan: '', together: '', end: null };
+const PAIR = { compare: 'Peptide, heat stress', seized: 'Seized methamphetamine, two bags', antibody: 'Antibody, freeze and thaw' };
+const START = { open: '', compare: '', seized: '', antibody: '', plan: '', together: '', end: null };
 
 const wanted = process.argv.slice(2), names = Object.keys(SCENES).filter((n) => !wanted.length || wanted.includes(n)), browser = await chromium.launch();
 const takes = await Promise.all(names.map(async (name) => {
@@ -117,6 +130,7 @@ const takes = await Promise.all(names.map(async (name) => {
     await page.addInitScript(() => localStorage.setItem('isocratic-theme', 'light')); await page.addInitScript(dress, STRIP);
     await page.goto(`file://${at('dist/isocratic.html')}${hash}`); await page.waitForSelector(hash ? '#chart' : '.start');
     if (name === 'plan') { await button(page, 'Plan a gradient').click(); await page.waitForSelector('#plan-map'); }
+    if (PAIR[name]) { await button(page, 'Compare two runs').click(); await page.getByRole('menuitem', { name: PAIR[name] }).click(); await page.waitForSelector('#two'); await page.evaluate(() => document.querySelector('.toast')?.remove()); }
     if (name === 'together') { await button(page, 'Compare thirty runs').click(); await page.getByText('17 Tablet lot 717').first().waitFor(); }
     await page.waitForTimeout(250);
   }
