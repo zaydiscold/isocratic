@@ -6,6 +6,7 @@ import { bindChart, copyPng, home, mapRow, paint, refit, repaint, savePng, saveS
 import { ROLE, S, addCompound, amountRows, areaIn, change, compoundAt, copyTable, countsIn, leftOut, log, methodIn, loose, nameOf, native, now, openDemo, openFiles, openProject, openThirty, pasteCells, peakRows, readTimes, redo, removeCompound, removePeak, removeRuns, renameCompound, result, saveMethod, saveProject, saveTable, setTrace, settled, sortRuns, timesIn, traceNames, troubles, undo, unit, useTrace } from './work.js';
 import { report } from './report.js';
 import { agentCheck, agentSwitch, joinAgents } from './agent.js';
+import { askButton, openAsk, staysHere } from './assistant.js';
 import { spectraPage, spectraSide } from './spectra.js';
 import { togetherPage } from './together.js';
 import { openPlanDemo, planPage } from './plan.js';
@@ -51,11 +52,11 @@ function top() {
     some && el('nav', { className: 'tabs', 'aria-label': 'Pages' }, shownPages().map((p) => { const n = p.count?.() ?? 0; return el('button', { type: 'button', 'aria-current': S.tab === p.name ? 'page' : null, onclick: () => go(p.name) }, p.name, n > 0 && el('span', { className: 'count', title: `${n} failed` }, String(n))); })),
     el('div', { className: 'grow' }),
     some && button([el('span', { className: 'wordy' }, 'Find a command '), el('kbd', {}, '⌘K')], palette, { className: 'btn quiet find', title: 'Find a command or a run' }),
-    button('Open', chooseFiles), some && button('Save', () => saveProject()), some && button('Report', () => report(), { className: 'btn solid' }));
+    some && askButton(), button('Open', chooseFiles), some && button('Save', () => saveProject()), some && button('Report', () => report(), { className: 'btn solid' }));
 }
 function footer() {
   const o = S.out;
-  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, 'Files stay on this computer'), el('span', {}, `Isocratic ${S.version}`));
+  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, staysHere()), el('span', {}, `Isocratic ${S.version}`));
 }
 
 const status = (r) => { const { checks: c = [], verdict: v } = result(r) ?? {}; if (S.out.problems.some((x) => x.run === r.id) || c.some((x) => !x.pass)) return 'bad'; return v ? { look: 'look', 'partly usable': 'look', 'not usable': 'bad' }[v.state] ?? '' : c.length ? 'good' : ''; };
@@ -376,7 +377,7 @@ function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'],
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'], S.runs.length > 0 && ['Ask a question', openAsk],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Make a figure for a journal', figure], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);

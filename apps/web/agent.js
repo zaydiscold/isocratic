@@ -1,6 +1,7 @@
 // What an agent may do with an open window, once the person has let it in: ask what is open, turn
 // to a place, see what is shown and suggest changes. Only a person's own click can accept one.
 // The desktop app brings the questions here. The browser version has no way in, so it offers none.
+// The assistant inside the page (assistant.js) uses the same functions, and the same rule holds for it.
 import { call } from './engine.js';
 import { fixed, short, signed } from './names.js';
 import { $, button, choose, el, heads, say, toast } from './view.js';
@@ -27,7 +28,7 @@ async function agentsIn() {
 }
 async function agentsOut() {
   await native.core.invoke('let_agents_in', { on: false });
-  for (const p of A.list) if (p.status === 'waiting') settle(p, 'refused', 'The person shut agents out');
+  for (const p of A.list) if (p.status === 'waiting' && !p.inside) settle(p, 'refused', 'The person shut agents out');
   for (const [who, n] of A.moves) if (S.runs.length) log('Agent turned the view', `${who}, ${n} time${n > 1 ? 's' : ''}`);
   Object.assign(A, { on: false, last: null, back: null, offer: null }); A.moves.clear();
   agentBar(); render();
@@ -56,20 +57,20 @@ function agentBar() {
   if (!A.on) return;
   document.body.prepend(el('div', { id: 'agents', role: 'region', 'aria-label': 'Agents' }, el('span', { className: 'eye' }), el('span', {}, el('b', {}, A.last ?? 'Agents'), ' can see this window'),
     A.offer && button(`Show me ${A.offer.text}`, (e) => { if (!e.isTrusted) return; const { act } = A.offer; A.offer = null; act(); agentBar(); }, { className: 'btn' }),
-    A.back && button('Back to my view', () => { const { at, view, ...rest } = A.back; A.back = null; Object.assign(S, rest, { view }); if (S.runs.some((r) => r.id === at)) S.at = at; if (!view) home(); agentBar(); render(); }, { className: 'btn' }),
+    A.back && button('Back to my view', () => { const was = A.back; A.back = null; agentBar(); agentReturn(was); }, { className: 'btn' }),
     el('span', { className: 'grow' }), button('Stop', (e) => e.isTrusted && agentsOut(), { className: 'btn' })));
 }
 
 // Answers ---------------------------------------------------------------
 
 /** A short name for the state of the sequence. Any change to it gives another. */
-const agentState = () => call('seal', { method: S.method, runs: S.runs.map(({ id, trace, role, amount, amounts, dilution, sample, edits, skip }) => ({ sha256: S.all.get(id).run.sha256, trace, role, amount, amounts, dilution, sample, edits, skip })) }).contents.slice(0, 12);
-const needRuns = () => { if (!S.runs.length) throw new Error('nothing is open in this window. Ask the person to open files first'); };
-const verdict = (o = S.out) => (!o || !(o.passed + o.failed) ? 'nothing was tested' : o.failed ? `${o.failed} of ${o.passed + o.failed} checks failed` : `all ${o.passed} checks passed`);
-const six = (v) => (typeof v === 'number' && Number.isFinite(v) ? Number(v.toPrecision(6)) : v ?? null);
-const amountWord = (a) => (a.amount != null ? six(a.amount) : a.note || 'no amount');
+export const agentState = () => call('seal', { method: S.method, runs: S.runs.map(({ id, trace, role, amount, amounts, dilution, sample, edits, skip }) => ({ sha256: S.all.get(id).run.sha256, trace, role, amount, amounts, dilution, sample, edits, skip })) }).contents.slice(0, 12);
+export const needRuns = () => { if (!S.runs.length) throw new Error('nothing is open in this window. Ask the person to open files first'); };
+export const verdict = (o = S.out) => (!o || !(o.passed + o.failed) ? 'nothing was tested' : o.failed ? `${o.failed} of ${o.passed + o.failed} checks failed` : `all ${o.passed} checks passed`);
+export const six = (v) => (typeof v === 'number' && Number.isFinite(v) ? Number(v.toPrecision(6)) : v ?? null);
+export const amountWord = (a) => (a.amount != null ? six(a.amount) : a.note || 'no amount');
 
-function agentStatus() {
+export function agentStatus() {
   if (!S.runs.length) return { project: null, note: 'Nothing is open in this window' };
   const r = now(), res = result(), p = res.peaks[S.peak], failed = S.runs.flatMap((x, i) => result(x).checks.filter((c) => !c.pass).map((c) => [i + 1, nameOf(x), c.compound, c.check, c.check === 'Found' ? 'not found' : c.value == null ? 'could not be measured' : six(c.value)]));
   return {
@@ -79,11 +80,12 @@ function agentStatus() {
     verdict: verdict(), failed_checks: failed.length ? { columns: ['run', 'sample', 'compound', 'check', 'value'], rows: failed.slice(0, 30), more: failed.length > 30 ? failed.length - 30 : undefined } : undefined,
     problems: S.out.problems.length ? S.out.problems.map((x) => ({ run: S.runs.findIndex((q) => q.id === x.run) + 1, problem: x.problem })) : undefined,
     compounds: S.method.compounds.map((c) => c.name), runs: { columns: ['run', 'sample', 'role', 'hand edits'], rows: S.runs.slice(0, 200).map((x, i) => [i + 1, nameOf(x), x.role, x.edits.length]), more: S.runs.length > 200 ? S.runs.length - 200 : undefined },
-    suggestions_waiting: A.list.filter((x) => x.status === 'waiting').map((x) => x.id),
+    suggestions_waiting: A.list.filter((x) => x.status === 'waiting' && !x.inside).map((x) => x.id),
   };
 }
 
-function agentShow(args, who) {
+/** Finds a place by run, compound, peak, stretch or page: { text, turn, found }. Nothing moves until `turn` is called. */
+export function agentPlace(args) {
   needRuns();
   const { page, run, compound, peak, from, to } = args, r = run == null ? now() : S.runs[run - 1], zoom = compound != null || peak != null || from != null || to != null;
   if (!r) throw new Error(`there is no run ${run}. This window has ${S.runs.length}`);
@@ -97,9 +99,7 @@ function agentShow(args, who) {
   if (peak != null && !res.peaks[k]) throw new Error(`there is no peak ${peak}. Run ${S.runs.indexOf(r) + 1} has ${res.peaks.length}`);
   const s = r.signal, end = s.start_min + s.step_min * (s.values.length - 1), x0 = Math.max(s.start_min, from ?? s.start_min), x1 = Math.min(end, to ?? end);
   if (!(x1 - x0 > s.step_min * 12)) throw new Error(`that stretch is too short to show. The run goes from ${fixed(s.start_min, 2)} to ${fixed(end, 2)} ${countsIn(r)}`);
-  const act = () => {
-    A.back ??= { tab: S.tab, mode: S.mode, at: S.at, peak: S.peak, last: S.last, view: S.view && { ...S.view } };
-    A.moves.set(who.name, (A.moves.get(who.name) ?? 0) + 1);
+  const turn = () => {
     if (zoom && S.mode !== 'One') { S.mode = 'One'; home(); }
     if (run != null) pick(r.id);
     if (zoom || tab?.name === 'Review') S.tab = 'Review';
@@ -108,13 +108,20 @@ function agentShow(args, who) {
     if (k != null && res.peaks[k]) zoomTo(res.peaks[k]);
     else if (c >= 0) { const { retention_min: t, window_min: w } = S.method.compounds[c], a = Math.max(s.start_min, t - 4 * w), b = Math.min(end, t + 4 * w); if (b > a) S.view = { x0: a, x1: b, ...heightFor(s, a, b, res) }; } else if (zoom) S.view = { x0, x1, ...heightFor(s, x0, x1, res) };
     if (tab) go(tab.name); else render();
-    agentBar();
   };
   const text = [run != null && `run ${run}`, compound ?? (peak != null && `peak ${peak}`), (from != null || to != null) && `${fixed(x0, 2)} to ${fixed(x1, 2)} ${countsIn()}`, tab && !zoom && `the page ${tab.name}`].filter(Boolean).join(', ') || 'this run';
+  return { text, turn, missing: compound != null && k == null ? `${compound} was not found in this run. The view shows where it was looked for` : undefined };
+}
+/** Where the person is, to bring them back later. */
+export const agentHold = () => ({ tab: S.tab, mode: S.mode, at: S.at, peak: S.peak, last: S.last, view: S.view && { ...S.view } });
+export function agentReturn({ at, view, ...rest }) { Object.assign(S, rest, { view }); if (S.runs.some((r) => r.id === at)) S.at = at; if (!view) home(); render(); }
+
+function agentShow(args, who) {
+  const { text, turn, missing } = agentPlace(args), act = () => { A.back ??= agentHold(); A.moves.set(who.name, (A.moves.get(who.name) ?? 0) + 1); turn(); agentBar(); };
   // A person at work is never pulled away.
   if ($('.veil') || S.draft || S.tool || performance.now() - A.touched < 3000) { A.offer = { text, act }; agentBar(); return { shown: false, why: 'The person is working. A button to look was left at the top of the window' }; }
   act();
-  return { shown: true, page: S.tab.toLowerCase(), run: S.runs.indexOf(now()) + 1, not_found: compound != null && k == null ? `${compound} was not found in this run. The view shows where it was looked for` : undefined, view: S.view && S.tab === 'Review' ? { from: six(S.view.x0), to: six(S.view.x1) } : undefined };
+  return { shown: true, page: S.tab.toLowerCase(), run: S.runs.indexOf(now()) + 1, not_found: missing, view: S.view && S.tab === 'Review' ? { from: six(S.view.x0), to: six(S.view.x1) } : undefined };
 }
 
 async function agentLook() {
@@ -181,7 +188,7 @@ const SETTING = { fixed_windows: 'Fixed time windows', curve: 'Curve', weight: '
 const agentMarks = () => S.runs.flatMap((r, i) => { const res = result(r); return [...res.notes, ...res.amounts.flatMap((a) => a.flags.map((f) => `${a.compound}: ${f}`)), ...res.peaks.flatMap((p, k) => (compoundAt(res, k) < 0 ? p.warnings.map((w) => `peak at ${fixed(p.retention_min, 2)} min: ${w}`) : []))].map((t) => `Run ${i + 1}, ${t}`); });
 
 /** Works a suggestion through and puts everything back. The numbers are the engine's, never the agent's. */
-function agentTry(changes) {
+export function agentTry(changes) {
   const text = snapshot(), { at, peak, last, out } = S, sums = () => S.runs.map((r) => result(r)), lone = (r, v) => ({ ...single(false, r, v), selected: null, hover: null, draft: null, theirs: null });
   const was = sums(), marks = agentMarks(), curves = S.out.curves;
   const first = changes?.find?.((c) => c?.run != null), id = (S.runs[first?.run - 1] ?? now()).id, runOf = () => S.runs.find((r) => r.id === id), n = S.runs.findIndex((r) => r.id === id);
@@ -217,7 +224,7 @@ function agentTry(changes) {
   } finally { restore(text); compute(); Object.assign(S, { at, peak, last }); }
 }
 
-function agentPropose({ state, reason, changes }, who) {
+export function agentPropose({ state, reason, changes }, who, inside = false) {
   needRuns();
   if (typeof reason !== 'string' || !reason.trim()) throw new Error('reason is empty. The person needs to know why');
   if (S.draft || document.activeElement?.matches?.('.main input')) throw new Error('the person is in the middle of a change. Try again in a moment');
@@ -225,19 +232,22 @@ function agentPropose({ state, reason, changes }, who) {
   if (A.list.filter((p) => p.status === 'waiting').length >= MOST_OPEN) throw new Error(`${MOST_OPEN} suggestions are waiting already. Let the person answer them first`);
   const text = JSON.stringify(changes);
   if (A.list.some((p) => p.status === 'refused' && p.text === text && p.state === state)) throw new Error('the person has refused exactly this. Ask them before you suggest it again');
-  const found = agentTry(changes), p = { id: `s${++A.count}`, status: 'waiting', note: '', who, reason: reason.trim().slice(0, 300), changes: JSON.parse(text), text, state, found };
+  const found = agentTry(changes), p = { id: `s${++A.count}`, status: 'waiting', note: '', who, inside, reason: reason.trim().slice(0, 300), changes: JSON.parse(text), text, state, found };
   A.list.push(p); if (A.list.length > 60) A.list.shift();
   agentCard(); say(`${who.name} suggests a change`);
   return { proposal: p.id, status: 'waiting', ...agentFound(found), next: 'It is on the screen. Only the person can accept it. Ask app_proposal what became of it' };
 }
-const agentFound = ({ rows, other, was, is, fresh }) => ({ amounts: rows.length ? { columns: ['run', 'sample', 'compound', 'before', 'after', 'change_percent', 'area_before', 'area_after'], rows: rows.slice(0, 40).map((x) => [x.run, x.sample, x.compound, x.before, x.after, x.percent == null ? null : +x.percent.toFixed(2), ...x.area]), more: rows.length > 40 ? rows.length - 40 : undefined } : undefined, unnamed_peaks_differ_in_runs: other.length ? other : undefined, verdict_before: was, verdict_after: is, new_warnings: fresh.length ? fresh.slice(0, 20) : undefined, new_warnings_not_listed: fresh.length > 20 ? fresh.length - 20 : undefined });
+export const agentFound = ({ rows, other, was, is, fresh }) => ({ amounts: rows.length ? { columns: ['run', 'sample', 'compound', 'before', 'after', 'change_percent', 'area_before', 'area_after'], rows: rows.slice(0, 40).map((x) => [x.run, x.sample, x.compound, x.before, x.after, x.percent == null ? null : +x.percent.toFixed(2), ...x.area]), more: rows.length > 40 ? rows.length - 40 : undefined } : undefined, unnamed_peaks_differ_in_runs: other.length ? other : undefined, verdict_before: was, verdict_after: is, new_warnings: fresh.length ? fresh.slice(0, 20) : undefined, new_warnings_not_listed: fresh.length > 20 ? fresh.length - 20 : undefined });
 
 function agentProposal({ proposal, withdraw }) {
-  const p = A.list.find((x) => x.id === proposal); if (!p) throw new Error(`there is no suggestion ${proposal} in this window`);
+  const p = A.list.find((x) => x.id === proposal && !x.inside); if (!p) throw new Error(`there is no suggestion ${proposal} in this window`);
   agentCheck();
   if (withdraw === true && p.status === 'waiting') settle(p, 'withdrawn');
   return { proposal: p.id, status: p.status, note: p.note || undefined, state: S.runs.length ? agentState() : undefined, verdict: S.runs.length ? verdict() : undefined };
 }
+
+/** What became of the suggestions made from inside the page. */
+export const insideSuggestions = () => A.list.filter((p) => p.inside).map(({ id, status, note, reason, found }) => ({ id, status, note, reason, said: found.said }));
 
 const ANSWERS = { status: agentStatus, show: agentShow, look: agentLook, propose: agentPropose, proposal: agentProposal };
 
@@ -245,8 +255,10 @@ const agentMark = (p) => ({ agent: { ...p.who, name_is: 'claimed' }, suggestion:
 function settle(p, status, note = p.note) {
   Object.assign(p, { status, note });
   if (S.runs.length && status !== 'stale') log(status === 'withdrawn' ? 'Agent took a suggestion back' : 'Refuse agent suggestion', `${p.who.name}: ${p.found.said.join('. ')}`, agentMark(p));
-  p.found.picture = null; agentCard();
+  p.found.picture = null; agentCard(); if (p.inside) A.told?.();
 }
+/** Calls back whenever a suggestion from inside the page was answered or no longer fits. */
+export const onSettled = (act) => { A.told = act; };
 /** A suggestion fits only the sequence it was made for. Looked at after every change on the page. */
 export function agentCheck() {
   const open = A.list.filter((p) => p.status === 'waiting'); if (!open.length) return;
@@ -263,7 +275,7 @@ function agentAccept(p, note) {
   // Settled first, since the change itself makes every other suggestion out of date.
   p.status = 'accepted';
   if (!change('Accept agent suggestion', `${said.join('. ')}. Suggested by ${p.who.name}: “${p.reason}”`, () => agentApply(p.changes), { ...agentMark(p), before: sum('before'), after: sum('after') })) p.status = 'refused';
-  p.found.picture = null; agentCard();
+  p.found.picture = null; agentCard(); if (p.inside) A.told?.();
   if (p.status === 'accepted') toast('Accepted. Undo takes it back');
 }
 
@@ -272,7 +284,7 @@ function agentCard() {
   if (!p) { old?.remove(); return; }
   if (old?.dataset.of === p.id && old.dataset.look === look) return;
   const { rows, other, said, was, is, fresh, picture } = p.found, typed = old?.dataset.of === p.id ? old.querySelector('input').value : '';
-  const note = el('input', { value: typed, placeholder: 'A note for the agent, if you like', 'aria-label': 'Note for the agent', maxLength: 300 });
+  const note = el('input', { value: typed, placeholder: `A note for the ${p.inside ? 'model' : 'agent'}, if you like`, 'aria-label': `Note for the ${p.inside ? 'model' : 'agent'}`, maxLength: 300 });
   // Only a real click or key counts. A script on the page cannot press these.
   const own = (act) => (e) => { if (e.isTrusted) act(note.value.trim()); };
   const canvas = (word) => el('figure', {}, el('figcaption', {}, word), el('canvas', { role: 'img', 'aria-label': `${word}: ${picture.of}` })), draws = [canvas('Now'), canvas('Suggested')];
@@ -280,12 +292,12 @@ function agentCard() {
   const card = el('section', { id: 'suggested', 'data-of': p.id, 'data-look': look, role: 'region', 'aria-label': 'Suggested change' },
     el('header', {}, el('h2', {}, `${p.who.name} suggests`), open.length > 1 && el('small', {}, `1 of ${open.length}`)),
     el('ul', { className: 'todo' }, said.slice(0, 6).map((t) => el('li', {}, t)), said.length > 6 && el('li', {}, `and ${said.length - 6} more changes`)),
-    el('blockquote', {}, p.reason, el('footer', {}, 'The agent’s own words')),
+    el('blockquote', {}, p.reason, el('footer', {}, `The ${p.inside ? 'model' : 'agent'}’s own words`)),
     el('div', { className: 'pair' }, draws), el('p', { className: 'soft small' }, `${picture.of}${picture.kind === 'curve' ? ', calibration curve' : ''}`),
     rows.length > 0 && el('table', {}, heads([['Sample', 'l'], ['Compound', 'l'], `Now${unit() && ` (${unit().trim()})`}`, 'Suggested', 'Change']), el('tbody', {}, rows.slice(0, 6).map((x) => el('tr', {}, el('td', { className: 'l', title: x.sample }, x.sample), el('td', { className: 'l' }, x.compound), el('td', {}, word(x.before)), el('td', {}, word(x.after)), el('td', {}, x.percent == null ? '' : `${signed(x.percent)}%`))))),
     el('p', { className: 'small' }, [rows.length > 6 && `${rows.length - 6} more amounts change.`, other.length && `Peaks without a name change in ${other.length === 1 ? `run ${other[0]}` : `${other.length} runs`}.`, `Checks: ${was}${is === was ? ', and that stays so' : ` now, ${is} then`}.`].filter(Boolean).join(' ')),
     fresh.length > 0 && el('div', { className: 'note' }, fresh.slice(0, 4).map((t) => el('div', {}, `New: ${t}`)), fresh.length > 4 && el('div', {}, `and ${fresh.length - 4} more new warnings`)),
-    note, el('div', { className: 'row' }, button('Accept', own((t) => agentAccept(p, t)), { className: 'btn solid' }), button('Refuse', own((t) => settle(p, 'refused', t))), el('span', { className: 'grow' }), button('Refuse all and stop', own(agentsOut), { className: 'btn quiet' })));
+    note, el('div', { className: 'row' }, button('Accept', own((t) => agentAccept(p, t)), { className: 'btn solid' }), button('Refuse', own((t) => settle(p, 'refused', t))), el('span', { className: 'grow' }), !p.inside && button('Refuse all and stop', own(agentsOut), { className: 'btn quiet' })));
   old?.remove(); document.body.append(card);
   draws.forEach((d, i) => { const { ctx, w, h } = fitCanvas(d.lastChild), o = i ? picture.after : picture.before; if (picture.kind === 'curve') drawCurve(ctx, w, h, o); else drawRun(ctx, w, h, o); });
 }
