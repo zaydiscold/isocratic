@@ -16,6 +16,7 @@ import { figure } from './figure.js';
 import { bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, prepared, reasons, relatedPart, stated, sumOf, testCards, uniformityPart, verdictOn, verdictText, verdictWords } from './sums.js';
 import { against, doubts, faultCards, faultIn, faults, forEverybody, isOwn, sizeInDoubt, troubleCount } from './why.js';
 import { takeAway, takeWays } from './take.js';
+import { LOGO } from './mark.js';
 
 // Every page: its name, what it shows, and what stands beside it. A new page is one more line. The tabs
 // stand in three groups: looking at runs, getting amounts, and whether to trust them. `first` starts one.
@@ -49,7 +50,7 @@ const use = (tool) => { S.tab = 'Review'; if (S.mode !== 'One') { S.mode = 'One'
 // Frame -----------------------------------------------------------------
 
 const icon = (path) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 26 20'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = path; return s; };
-const logo = () => icon('<path d="M1 17h5c3 0 3-15 5.500-15S14 17 17 17h8" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>');
+const logo = () => icon(LOGO);
 function top() {
   const some = S.runs.length > 0;
   return el('header', { className: 'top' }, el('div', { className: 'brand' }, logo(), 'Isocratic'),
@@ -381,12 +382,6 @@ function audit() {
 
 // Start page ------------------------------------------------------------
 
-export function sketch(art) {
-  const { ctx, w, h } = fitCanvas(art), g = (t, c, s, a) => a * Math.exp(-0.5 * ((t - c) / s) ** 2);
-  const peaks = [[0.2, 0.012, 0.46], [0.36, 0.015, 0.8], [0.43, 0.016, 0.34], [0.68, 0.021, 0.94], [0.84, 0.023, 0.24]], y = (v) => h - 6 - v * (h - 16);
-  peaks.forEach(([c, s, a], i) => { ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, y(g(x / w, c, s, a))); ctx.lineTo(w, h - 6); ctx.fillStyle = colourAt(i); ctx.globalAlpha = 0.32; ctx.fill(); });
-  ctx.globalAlpha = 1; ctx.beginPath(); for (let x = 0; x <= w; x++) ctx.lineTo(x, y(peaks.reduce((v, [c, s, a]) => v + g(x / w, c, s, a), 0))); ctx.strokeStyle = ink('ink'); ctx.lineWidth = 1.8; ctx.stroke();
-}
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
     el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare two runs', pairMenu, { 'aria-haspopup': 'menu', title: 'Made-up pairs: a peptide, an antibody, a seized drug, an oligonucleotide, an e-liquid' }), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),

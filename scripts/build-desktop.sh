@@ -6,5 +6,5 @@ cd "$(dirname "$0")/.."
 mkdir -p apps/desktop/ui
 cp dist/isocratic.html apps/desktop/ui/index.html
 cd apps/desktop
-[ -f icons/icon.icns ] || npx --yes @tauri-apps/cli@2.13.1 icon ../../scripts/icon.svg -o icons
+[ -f icons/icon.icns ] || node ../../scripts/icon.mjs
 exec npx --yes @tauri-apps/cli@2.13.1 build "$@"
