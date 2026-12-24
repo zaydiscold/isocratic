@@ -53,7 +53,13 @@ Each block is the arguments of one call.
 
 1. `read_folder` with `{ "folder": "/data/coffee" }`. The roles and amounts come from file names. They are guesses, so check them.
 2. `find_peaks` with `{ "file": "/data/coffee/std-10.cdf" }`, for the retention times.
-3. `process_sequence`:
+3. `process_sequence`. The short way is a folder and a method. Without `runs` it takes every run in the folder, with the roles and amounts of step 1, and `runs_from_names` in the answer says what it guessed:
+
+```json
+{ "folder": "/data/coffee", "project": { "method": { "compounds": [{ "name": "Caffeine", "retention_min": 8.47 }] } } }
+```
+
+The full way lists the runs:
 
 ```json
 {
@@ -74,7 +80,7 @@ Each block is the arguments of one call.
 }
 ```
 
-4. `save_project`, with the same `project` and `folder` and `"save_as": "/data/coffee.isocratic"`, `"for_person": "R. Chen"`. The audit trail then says `agent: <your name>` and who it was for. An agent cannot sign as a person.
+4. `save_project`, with the same `project` and `folder` and `"save_as": "/data/coffee.isocratic"`, `"for_person": "R. Chen"`. The audit trail then says `agent: <your name>` and who it was for. An agent cannot sign as a person. From here on `project_file` is enough, and the project need not be sent again.
 
 Some files hold a whole sequence: Chromeleon `.cmbx`, OpenLab `.rslt` and `.sirslt`. `read_run` lists what is inside. Then give each run its `injection`, by number or by name:
 
@@ -92,7 +98,11 @@ Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sam
 - `run`: every peak of one run. Give `run` too.
 - `full`: everything the engine returns. Add `save_as` to put it in a file.
 
-A 40-run study takes about 1,800 tokens as a summary. All 22 tool descriptions together take about 10,300.
+A sequence of 14 runs and 3 compounds takes about 850 tokens as a summary, and one result taken apart about 900. The list of all 22 tools takes about 8,200. An answer above 100,000 characters is refused with a word on how to ask for less.
+
+## Long calls
+
+A call with a `progressToken` hears once a second how many files are done. `notifications/cancelled` stops a call between two files, and no answer follows. The sums after the last file cannot be stopped: for a thousand runs side by side they take some seconds.
 
 ## Plan the next gradient
 
@@ -117,6 +127,8 @@ It answers that caffeine in Filter coffee goes from 41.162 to 37.177, that 55 am
 ```
 
 The picture has two panels: the whole height, and the bottom 5%, where small peaks and wrong baselines show.
+
+A PNG draws Latin, Greek and Cyrillic letters. It has no shapes for Chinese, Japanese, Korean, Arabic and other writing, and says so in their place: `[4 Chinese characters] 3`. The answer then has a line `not_drawn`, and its numbers keep the true names. An SVG holds the names themselves, so any browser shows them.
 
 One change does one thing:
 
@@ -149,6 +161,9 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 ## Before you trust a number
 
 - Pass on `failed_checks`, `remarks`, `problems` and `not_tested`. They say why a number may be wrong or was never tested.
+- Read `other_peaks`: peaks outside every window of the method, with the largest share of the area they reach. No check looks at them, so an impurity can stand beside "all checks passed".
+- When a standard or check fails `Error %`, ask `explain_result` about that run. It tries whether one standard holds something other than its label says.
+- `runs_from_names` marks roles and amounts as guesses. Pass them on as guesses.
 - An empty cell was not measured. It has not passed anything.
 - A run whose notes say the time windows moved along came early or late. `"fixed_windows": true` forbids it.
 - `problems` names runs measured on another signal than the standards, or counted in another unit. Their amounts mean nothing.
@@ -161,20 +176,54 @@ What this cannot do: an agent's name is what it says it is, and the trail marks 
 
 ## On the command line
 
-`isocratic help` lists the commands. Add `--json` for data.
+Name a file, and you see its peaks. Name a folder, and you see what is in it.
 
-`isocratic explain coffee.json --run "Filter coffee" --compound Caffeine` takes one result apart at the terminal. For a peak without a name, use `--at 8.45` in place of `--compound`.
+```sh
+isocratic run.cdf
+isocratic data/
+```
+
+`isocratic help` lists the commands, `isocratic help peaks` explains one with examples. Everything a command prints for people fits 80 columns, with whatever failed at the top.
+
+```sh
+isocratic look run.cdf --peak 3                 # run.png with that peak, large
+isocratic help project > project.json           # a sequence to start from
+isocratic process project.json                  # what failed, amounts, curves, other peaks
+isocratic explain project.json --run "Filter coffee" --compound Caffeine
+isocratic watch data/                           # measures each new run as it lands
+```
+
+For a peak without a name, `explain` takes `--at 8.45` in place of `--compound`.
+
+The Tab key can finish commands, options and names. For zsh, the shell of a Mac: `echo 'eval "$(isocratic completions zsh)"' >> ~/.zshrc`. There are such scripts for bash, fish and PowerShell too.
+
+### In scripts
+
+```sh
+isocratic peaks data/ --csv > peaks.csv         # one row per peak, thousands of runs
+isocratic peaks data/ --json | jq '.path, (.peaks | length)'
+isocratic table project.json amounts > amounts.csv
+curl -s https://example.org/run.csv | isocratic peaks -
+```
+
+- What goes below the baseline is not a peak unless you ask with `--dips`, as for a refractive index detector.
+- `peaks` takes files, folders and archives, and works on as many at a time as the computer has cores. The order is always the same: as named, and inside a folder by name, with 2 before 10.
+- `--csv` always has the same columns: `file, injection, sample, signal, peak, retention, start, end, width_half, height, area, area_percent, resolution, tailing, asymmetry, plates, signal_to_noise, retention_factor, measured_in, signal_unit, area_unit, warnings, note, sha256`. A run without a peak and a file that could not be read have a row too, with the reason in `note`. An empty cell was not measured.
+- `--json` works after every command but `trace` and `mcp`. With `peaks` and `watch` it writes one line per run. `path` is the name you gave. An error is `{ "error": "..." }`, and stands on standard error as well.
+- Runs, peaks and hand edits count from 1, signals from 0. `amounts[].peak` is the number of the peak, the same as `peaks[].peak` and `look --peak`. Until December 2026 it counted from 0.
+- `measured_in` and `area_unit` stand on every run: `min` and `mAU x s`, or `ml` and `mAU x ml`, and then the fields end in `_ml`.
+- The same input gives the same output, byte for byte. There are no colours. A file that exists is never replaced.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Fine |
-| 1 | It could not be done |
+| 1 | It could not be done. With several runs: at least one could not, and the others are there |
 | 2 | Wrong usage |
 | 3 | `process` ran, and some checks of the sequence failed |
 
 ## How it was tested
 
-`crates/cli/tests/agents.rs` holds a server open and sends it broken bytes, endless lines, every wrong type for every field, and calls to every tool. Areas are compared with the formula of a bell curve, and pictures with the numbers they show. `crates/cli/tests/live.rs` does the same to the socket. `apps/web/test/agent.test.mjs` plays the agent at a real page: clicks from a script are ignored, 300 random questions change nothing, and Undo brings every number back.
+`crates/cli/tests/people.rs` follows a chemist, a script and an agent through their work, with areas and amounts that were put in beforehand. `crates/cli/tests/agents.rs` holds a server open and sends it broken bytes, endless lines, every wrong type for every field, and calls to every tool. Areas are compared with the formula of a bell curve, and pictures with the numbers they show. `crates/cli/tests/live.rs` does the same to the socket. `apps/web/test/agent.test.mjs` plays the agent at a real page: clicks from a script are ignored, 300 random questions change nothing, and Undo brings every number back.
 
 The protocol follows the revisions 2024-11-05 to 2025-11-25 with a handshake, and 2026-07-28 without one.
 

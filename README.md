@@ -85,19 +85,25 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 ```sh
 cargo install --git https://github.com/zaydiscold/isocratic isocratic
 
-isocratic demo                              # process the built-in sequence
-isocratic peaks run.cdf                     # find and measure peaks
-isocratic spectra run.D                     # does each peak keep one spectrum?
-isocratic compare run.D                     # our areas beside ChemStation's
-isocratic peaks week.cmbx --injection 8     # one run out of an archive
-isocratic together runs/                    # which run differs from the rest, and where
+# These work as they stand, on a made-up sequence that is built in
+isocratic demo                              # peaks, calibration, amounts, checks
+isocratic explain demo --run "Filter coffee" --compound Caffeine   # how one number came about
+isocratic look demo --run 9 coffee.png      # a picture with every baseline
+isocratic together --demo                   # which run differs from the rest, and where
 isocratic plan demo                         # what another gradient would do, from three runs
-isocratic explain new.isocratic --run "Filter coffee" --compound Caffeine   # how one number came about
-isocratic help project                      # how to describe a whole sequence
-isocratic process project.json              # peaks, calibration, amounts, checks
-isocratic save project.json new.isocratic   # the same as a sealed file for the app
+isocratic save demo new.isocratic           # a sealed file for the app
 isocratic export new.isocratic results.xlsx # Excel with live formulas. Also .csv and AIA .cdf
 isocratic verify new.isocratic              # was it changed outside the app?
+
+# These take your own files
+isocratic run.cdf                           # find and measure peaks
+isocratic peaks data/ --csv > peaks.csv     # the same for thousands of runs, as one table
+isocratic watch data/                       # measure each new run as it lands
+isocratic peaks week.cmbx --injection 8     # one run out of an archive
+isocratic spectra run.D                     # does each peak keep one spectrum?
+isocratic compare run.D                     # our areas beside ChemStation's
+isocratic help project > project.json       # a sequence to start from: put your own names in
+isocratic process project.json              # and work it through, like the demo
 ```
 
 Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).

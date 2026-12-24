@@ -1,5 +1,5 @@
 //! What a person reads at the terminal: the trouble first, then the numbers, in eighty columns.
-use crate::{brief, session::steers};
+use crate::{brief, session::{cells, steers}};
 use serde_json::{json, Value};
 use std::fmt::Write;
 
@@ -32,10 +32,10 @@ fn time<'a>(v: &'a Value, k: &str) -> &'a Value {
 
 /// Long text in lines that fit. The first starts after `first`, the others under it.
 fn wrap(first: &str, words: &str, out: &mut String) {
-    let gap = first.chars().count();
+    let gap = cells(first);
     let (mut line, mut used) = (first.to_string(), gap);
     for w in words.split_whitespace() {
-        let n = w.chars().count();
+        let n = cells(w);
         if used > gap && used + 1 + n > WIDE {
             let _ = writeln!(out, "{}", line.trim_end());
             (line, used) = (" ".repeat(gap), gap);
@@ -49,10 +49,11 @@ fn wrap(first: &str, words: &str, out: &mut String) {
 
 /// Cuts a name that is too long in the middle, where names differ least.
 fn fit(s: &str, most: usize) -> String {
-    let n = s.chars().count();
-    if n <= most { return s.into() }
+    if cells(s) <= most { return s.into() }
+    let part = |from: &mut dyn Iterator<Item = char>, room: usize| -> Vec<char> { let mut used = 0; from.take_while(|c| { used += cells(c.encode_utf8(&mut [0; 4])); used <= room }).collect() };
     let end = most / 3;
-    format!("{}…{}", s.chars().take(most - end - 1).collect::<String>(), s.chars().skip(n - end).collect::<String>())
+    let tail = part(&mut s.chars().rev(), end);
+    format!("{}…{}", part(&mut s.chars(), most - end - 1).iter().collect::<String>(), tail.iter().rev().collect::<String>())
 }
 
 /// A table. The first `keys` columns name the row. When the others do not fit beside each other they
@@ -60,7 +61,7 @@ fn fit(s: &str, most: usize) -> String {
 fn table(heads: &[&str], keys: usize, rows: &[Vec<String>], out: &mut String) {
     let used: Vec<usize> = (0..heads.len()).filter(|&i| i < 1 || rows.iter().any(|r| !r[i].is_empty())).collect();
     let number = |i: usize| rows.iter().all(|r| r[i].is_empty() || r[i] == "none" || r[i].trim_end_matches('*').parse::<f64>().is_ok());
-    let size: Vec<usize> = (0..heads.len()).map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0).max(heads[i].chars().count())).collect();
+    let size: Vec<usize> = (0..heads.len()).map(|i| rows.iter().map(|r| cells(&r[i])).max().unwrap_or(0).max(cells(heads[i]))).collect();
     let (names, rest): (Vec<usize>, Vec<usize>) = used.into_iter().partition(|i| *i < keys);
     let base: usize = 2 + names.iter().map(|i| size[*i]).sum::<usize>() + 2 * names.len().saturating_sub(1);
     let mut parts: Vec<Vec<usize>> = vec![vec![]];
@@ -72,7 +73,7 @@ fn table(heads: &[&str], keys: usize, rows: &[Vec<String>], out: &mut String) {
     }
     for (k, part) in parts.iter().enumerate() {
         if k > 0 { out.push('\n') }
-        let line = |cell: &dyn Fn(usize) -> String| -> String { names.iter().chain(part).map(|&i| { let c = cell(i); let gap = " ".repeat(size[i].saturating_sub(c.chars().count())); if number(i) { gap + &c } else { c + &gap } }).collect::<Vec<_>>().join("  ") };
+        let line = |cell: &dyn Fn(usize) -> String| -> String { names.iter().chain(part).map(|&i| { let c = cell(i); let gap = " ".repeat(size[i].saturating_sub(cells(&c))); if number(i) { gap + &c } else { c + &gap } }).collect::<Vec<_>>().join("  ") };
         let _ = writeln!(out, "  {}", line(&|i| heads[i].into()).trim_end());
         for r in rows { let _ = writeln!(out, "  {}", line(&|i| r[i].clone()).trim_end()); }
     }
@@ -348,6 +349,7 @@ pub fn picture(v: &Value) -> String {
         table(&["#", "compound", if brief::along(v) == "min" { "time" } else { "volume" }, "area", "height", "amount"], 2, &rows, &mut out);
     }
     if let Some(t) = v["peaks_not_listed"].as_str() { wrap("  ", t, &mut out) }
+    if let Some(t) = v["not_drawn"].as_str() { out.push('\n'); wrap("", &format!("{t}."), &mut out) }
     remarks("Before you trust these", list(v, "remarks"), "peaks", &mut out);
     out
 }
@@ -356,7 +358,7 @@ pub fn picture(v: &Value) -> String {
 pub fn folded(text: &str) -> String {
     let mut out = String::new();
     for l in text.lines() {
-        if l.chars().count() <= WIDE { out.push_str(l); out.push('\n'); continue }
+        if cells(l) <= WIDE { out.push_str(l); out.push('\n'); continue }
         wrap(&" ".repeat(l.chars().take_while(|c| *c == ' ').count()), l, &mut out);
     }
     out
@@ -388,5 +390,11 @@ mod tests {
         assert!(out.lines().all(|l| l.chars().count() <= WIDE), "{out}");
         assert!(out.matches("compound 0").count() > 1 && out.contains("compound 11"), "{out}");
         assert_eq!(fit("a_very_long_name_of_a_run_that_goes_on.cdf", 20).chars().count(), 20);
+        // Chinese letters take two places on a terminal, so counting letters would push the rest aside.
+        assert_eq!((cells("咖啡 3"), cells("Cafe\u{301}")), (6, 4));
+        assert_eq!(fit("咖啡样品标准溶液第三次进样.cdf", 20), "咖啡样品标准…样.cdf");
+        let mut out = String::new();
+        table(&["name", "area"], 1, &[vec!["咖啡因".into(), "12.5".into()], vec!["Caffeine".into(), "3.25".into()]], &mut out);
+        assert_eq!(out, "  name      area\n  咖啡因    12.5\n  Caffeine  3.25\n");
     }
 }

@@ -197,6 +197,9 @@ impl Server {
     }
 }
 
+/// An answer longer than this is more than an agent can take in, and would crowd out everything else.
+const MUCH: usize = 100_000;
+
 /// Runs one tool. A wrong name or shape is an error of the protocol. Whatever goes wrong inside a
 /// tool, an argument that does not fit included, is an answer that an agent can read and act on.
 fn call(p: &Value, who: Agent, version: &str, watch: Watch) -> Result<Value, Refusal> {
@@ -222,7 +225,11 @@ fn call(p: &Value, who: Agent, version: &str, watch: Watch) -> Result<Value, Ref
             let picture = v.as_object_mut().and_then(|o| o.remove("picture"));
             in_its_unit(&mut v);
             tidy_all(&mut v);
-            let mut content = vec![json!({ "type": "text", "text": v.to_string() })];
+            let text = v.to_string();
+            if text.len() > MUCH {
+                return Ok(json!({ "content": [{ "type": "text", "text": format!("this answer has {} characters, which is more than an agent can read. Ask for less: fewer runs or compounds at a time, detail run for one run, or detail full with save_as for a file", text.len()) }], "isError": true }));
+            }
+            let mut content = vec![json!({ "type": "text", "text": text })];
             if let Some(p) = picture {
                 content.push(json!({ "type": "image", "data": p, "mimeType": "image/png" }));
             }

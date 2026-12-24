@@ -37,7 +37,9 @@ fn short(mut v: Value) -> Value {
     // Said only when the steps do not lead to the number, which must never happen in silence.
     let v_agrees = v["agrees"] == true;
     if let Some(o) = v.as_object_mut() { if v_agrees { o.remove("agrees"); } ["sha256", "checks", "role"].iter().for_each(|k| { o.remove(*k); }) }
-    if let Some(o) = v["steadiness"].as_object_mut() { ["value", "of"].iter().for_each(|k| { o.remove(*k); }) }
+    // The range may be one of areas where the result is an amount. Then it has to say so.
+    let same = v["steadiness"]["of"] == v["of"];
+    if let Some(o) = v["steadiness"].as_object_mut() { o.remove("value"); if same { o.remove("of"); } }
     // Whatever is left with sixteen digits, the label included.
     fn six(v: &mut Value) {
         match v { Value::Array(a) => a.iter_mut().for_each(six), Value::Object(o) => o.values_mut().for_each(six), Value::Number(_) => *v = sig(v), _ => {} }
@@ -66,13 +68,16 @@ fn doubtful(v: &Value) -> Value {
         }
     }
     let listed = rows.len();
+    let failed = v["failed"].as_u64().filter(|n| *n > 0);
     rows.truncate(MOST);
     let mut o = json!({
         "steady": format!("{} of {all} results", all - listed), "measured_in": units.first().filter(|_| one),
         "columns": ["run", "sample", "compound", if one { "retention_min" } else { "at" }, "value", "of", "steady", "spread_percent", "why"], "rows": rows,
         "not_listed": (listed > MOST).then(|| format!("{} more that are not steady. isocratic explain lists them all", listed - MOST)),
+        "failed_checks": failed.map(|n| format!("{n} check{} of this sequence failed. Steady does not speak about those. process_sequence lists them", if n == 1 { "" } else { "s" })),
         "next": "Name a run with a compound, or with at, for every step of one result",
     });
+    if listed == 0 { o.as_object_mut().map(|o| o.remove("columns")); }
     lean(&mut o);
     o
 }
@@ -89,7 +94,9 @@ fn about(s: &mut Session, mut batch: Value, run: &Value, compound: Option<&str>,
     (batch["peak_width_min"], batch["widening"]) = (out["peak_width_min"].clone(), out["widening"].clone());
     let runs = out["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if run.is_null() && compound.is_none() && at.is_none() {
-        return every(s, &batch, runs);
+        let mut v = every(s, &batch, runs)?;
+        v["failed"] = out["failed"].clone();
+        return Ok(v);
     }
     let k = if run.is_null() && runs.len() == 1 { 0 } else { which(runs, run)? };
     batch["run"] = runs[k]["id"].clone();
@@ -184,7 +191,8 @@ fn everything(v: &Value) -> String {
         }
         if !lines.is_empty() { let _ = writeln!(t, "  {}. {}\n{lines}", r["run"], r["sample"].as_str().unwrap_or("")); }
     }
-    format!("{fine} of {all} results are steady: reasonable ways of measuring give the same number.\n{}{t}Add --run and --compound, or --run and --at, to see every step of one result.\n", if fine < all { "\nThe others\n" } else { "" })
+    let failed = v["failed"].as_u64().filter(|n| *n > 0).map_or(String::new(), |n| format!("But {n} of the checks of this sequence failed. Steady does not speak about those: see isocratic process.\n"));
+    format!("{fine} of {all} results are steady: reasonable ways of measuring give the same number.\n{failed}{}{t}Add --run and --compound, or --run and --at, to see every step of one result.\n", if fine < all { "\nThe others\n" } else { "" })
 }
 
 fn word(class: &Value) -> &'static str {
@@ -219,7 +227,7 @@ fn written(v: &Value) -> String {
     if let Some(list) = v["standards"].as_array().filter(|l| !l.is_empty()) {
         let _ = writeln!(t, "\nThe standards behind it");
         for q in list {
-            let _ = writeln!(t, "  {:<28} stated {:>8}   found {:>8}   {:>8}{}", text(&q["sample"]), four(&q["amount"]), four(&q["back"]), q["error_percent"].as_f64().map_or(String::new(), |e| format!("{e:+.2}%")), q["why_not"].as_str().map_or(String::new(), |w| format!("   {w}")));
+            let _ = writeln!(t, "  {}{} stated {:>8}   found {:>8}   {:>8}{}", text(&q["sample"]), " ".repeat(28usize.saturating_sub(crate::session::cells(&text(&q["sample"])))), four(&q["amount"]), four(&q["back"]), q["error_percent"].as_f64().map_or(String::new(), |e| format!("{e:+.2}%")), q["why_not"].as_str().map_or(String::new(), |w| format!("   {w}")));
         }
     }
     let _ = writeln!(t, "\nWhat other choices give, from {} to {} {unit}", four(&v["moves"]["low"]), four(&v["moves"]["high"]));

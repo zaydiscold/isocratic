@@ -340,6 +340,9 @@ fn a_folder_is_enough_for_a_sequence() {
     let g = &v["runs_from_names"];
     assert!(g["note"].as_str().unwrap().contains("guesses") && g["standards"].as_str().unwrap().starts_with("02_STD1_5ugmL.csv = 5") && g["blanks"] == "01_Blank.csv" && g["checks"] == "06_QC1_25ugmL.csv = 25.0", "{g}");
     assert!(r[1]["isError"] == true && r[1]["content"][0]["text"].as_str().unwrap().contains("or folder"), "{}", r[1]);
+    // The folder by itself is a beginning: how many peaks each run has.
+    let bare = &p.ask(&[("process_sequence", json!({ "folder": "data" }))])[0]["structuredContent"];
+    assert!(bare["rows"].as_array().unwrap().len() == 9 && bare["rows"][7][3] == 3 && bare["note"].as_str().unwrap().contains("method.compounds"), "{bare}");
     assert_eq!(r[2]["structuredContent"]["runs"], 9);
     assert_eq!(r[3]["structuredContent"]["rows"], v["rows"], "saved once, it need not be sent again");
     // Amounts in two units cannot share a curve.
@@ -368,6 +371,15 @@ fn short_answers_stay_short() {
     let p = Place::new("short");
     let r = p.ask(&[("explain_result", json!({ "project_file": "demo", "run": 9, "compound": "Caffeine" })), ("explain_result", json!({ "project_file": "demo" })), ("find_peaks", json!({ "file": "x".repeat(200_000) })), ("try_changes", json!({ "project_file": "demo", "changes": [{ "setting": "weight", "value": "none" }] }))]);
     let size = |r: &Value| r["content"][0]["text"].as_str().unwrap().len();
+    // An area beside an amount says that it is one, here as in the full answer.
+    let v = p.json(&["explain", "demo", "--run", "9", "--compound", "Caffeine", "--json"]);
+    let s = &r[0]["structuredContent"];
+    assert_eq!(s["steadiness"]["of"].as_str().or(s["of"].as_str()), v["steadiness"]["of"].as_str());
+    assert!(r[1]["structuredContent"]["failed_checks"].as_str().unwrap().starts_with("1 check of this"));
+    // Three thousand compounds are more than anyone reads.
+    let many = json!({ "compounds": (0..3000).map(|i| json!({ "name": format!("c{i}"), "retention_min": 5 })).collect::<Vec<_>>() });
+    let much = p.ask(&[("process_sequence", json!({ "project": { "method": many, "runs": [{ "file": format!("{FILES}agilent_hplc.cdf") }] } })), ("find_peaks", json!({ "file": "" }))]);
+    assert!(much[0]["isError"] == true && size(&much[0]) < 300 && !much[1]["content"][0]["text"].as_str().unwrap().contains("Did you mean"), "{much:?}");
     // Before, these were 5600, 28000 and 200000 characters.
     assert!(size(&r[0]) < 3500, "{} {}", size(&r[0]), r[0]);
     assert!(size(&r[1]) < 9000, "{}", size(&r[1]));
@@ -447,4 +459,44 @@ fn two_servers_never_write_over_each_other() {
     let all: Vec<Vec<Value>> = std::thread::scope(|s| { let t: Vec<_> = (0..4).map(|n| { let (p, ask) = (&p, &ask); s.spawn(move || talk(p, &[ask(n)], Duration::ZERO)) }).collect(); t.into_iter().map(|t| t.join().unwrap()).collect() });
     assert_eq!(all.iter().filter(|r| r[0]["result"]["isError"] == false).count(), 1, "{all:?}");
     assert_eq!(p.run(&["verify", "same.isocratic"]).0, 0);
+}
+
+/// Names in Chinese were rows of empty boxes in every picture.
+#[test]
+fn a_chinese_name_is_never_an_empty_box() {
+    let p = Place::new("writing");
+    p.write("咖啡.csv", trace(&[(4.0, 60.0)]));
+    p.write("project.json", json!({ "method": { "compounds": [{ "name": "咖啡因", "retention_min": 4.0 }] }, "runs": [{ "file": "咖啡.csv", "sample": "咖啡样品 3" }] }).to_string());
+    // An SVG holds the letters themselves.
+    let v = p.json(&["look", "project.json", "a.svg", "--json"]);
+    let svg = fs::read_to_string(p.at("a.svg")).unwrap();
+    assert!(svg.contains(">咖啡样品 3</text>") && svg.contains(">1 咖啡因</text>") && v["not_drawn"].is_null(), "{v}");
+    // A PNG says what stands there, and where to see it. The numbers keep the true name.
+    let (code, out, err) = p.run(&["look", "project.json"]);
+    assert!(code == 0 && out.contains("Saved as .svg it shows them") && out.contains("咖啡因"), "{out}{err}");
+    let r = &p.ask(&[("look", json!({ "project_file": "project.json" }))])[0]["structuredContent"];
+    assert!(r["not_drawn"].as_str().unwrap().contains(".svg") && r["sample"] == "咖啡样品 3" && r["rows"][0][1] == "咖啡因", "{r}");
+    // Polish, Greek and Russian have shapes, so nothing is said about them.
+    p.write("Łódź Кофе Καφές.csv", trace(&[(4.0, 60.0)]));
+    let v = p.json(&["look", "Łódź Кофе Καφές.csv", "--json"]);
+    assert!(v["not_drawn"].is_null() && v["saved"] == "Łódź Кофе Καφές.png", "{v}");
+}
+
+/// What a dip is, the engine decides. Here only: the word reaches it from every command that
+/// measures. An engine that does not know it says so, and nothing is measured without it in silence.
+#[test]
+fn dips_are_counted_when_asked_for() {
+    let p = Place::new("dips");
+    p.write("ri.csv", trace(&[(3.0, 60.0), (6.0, -60.0)]));
+    for args in [&["peaks", "ri.csv", "--dips", "--json"][..], &["export", "ri.csv", "ri.xlsx", "--dips", "--json"], &["compare", "ri.csv", "--dips", "--json"]] {
+        let v = p.json(args);
+        match v["error"].as_str() {
+            Some(e) => assert!(e.contains("dips") || args[0] == "compare", "{args:?}: {e}"),
+            None if args[0] == "peaks" => {
+                let near = |v: &Value| v["peaks"].as_array().unwrap().iter().any(|q| (q["retention_min"].as_f64().unwrap() - 6.0).abs() < 0.05);
+                assert!(near(&v) && !near(&p.json(&["peaks", "ri.csv", "--json"])), "{v}");
+            }
+            None => {}
+        }
+    }
 }

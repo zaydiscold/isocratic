@@ -44,6 +44,7 @@ const WIDENING: Opt = opt("widening", Takes::Number, "<v>", "How much wider peak
 const SLOPE: Opt = opt("slope", Takes::Number, "<v>", "Slope that starts a peak, per minute");
 const MIN_HEIGHT: Opt = opt("min-height", Takes::Number, "<v>", "Smallest height to keep");
 const OVERLAP: Opt = opt("overlap", Takes::Words(&["auto", "drop", "fit"]), "<word>", "Merged peaks: auto, drop (cut at the valley) or fit");
+const DIPS: Opt = opt("dips", Takes::Nothing, "", "Count what goes below the baseline as peaks");
 const VOID: Opt = opt("void", Takes::Number, "<min>", "Void time, for retention factors");
 const CSV: Opt = opt("csv", Takes::Nothing, "", "One table for all runs, one row per peak");
 const RUN: Opt = opt("run", Takes::Count, "<n>", "Which run of the project, from 1");
@@ -75,7 +76,7 @@ const MEASURED: &str = "Settings you leave out are measured from the run itself.
 
 pub const COMMANDS: &[Command] = &[
     Command { name: "peaks", usage: "<files or folders>", about: "Find and measure peaks, in one file or in thousands", part: ONE, words: (1, MANY), needs: "a file or a folder",
-        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, VOID, TIME_UNIT, CSV],
+        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV],
         more: MEASURED, examples: &["isocratic peaks run.cdf", "isocratic peaks run.cdf --from 2 --signal 1", "isocratic peaks data/ --csv > peaks.csv", "curl -s https://example.org/run.csv | isocratic peaks -"] },
     Command { name: "look", usage: "<file or project> [new.png or new.svg]", about: "Draw a run or a peak with its baselines", part: ONE, words: (1, 2), needs: "a file",
         options: &[SIGNAL, INJECTION, FROM, TO, RUN, COMPOUND, opt("peak", Takes::Count, "<n>", "Zoom to this peak, from 1"), opt("panels", Takes::Words(&["both", "full", "baseline"]), "<word>", "both, full (whole height) or baseline (the bottom)"), TIME_UNIT],
@@ -85,7 +86,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "spectra", usage: "<file>", about: "Does each peak keep one spectrum from front to tail?", part: ONE, words: (1, 1), needs: "a file",
         options: &[opt("at", Takes::Number, "<min>", "The spectrum at this time, less the background"), opt("nm", Takes::Number, "<nm>", "The peaks as measured at this wavelength"), opt("width", Takes::Number, "<nm>", "How many nm around it to average, 4 if left out"), opt("blank", Takes::Text, "<file>", "A run of the solvent alone, taken away first"), FROM, TO, INJECTION],
         more: "For files with diode array spectra.", examples: &["isocratic spectra run.D", "isocratic spectra run.D --nm 280"] },
-    Command { name: "compare", usage: "<file>", about: "Our peaks beside the instrument software's", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, TIME_UNIT],
+    Command { name: "compare", usage: "<file>", about: "Our peaks beside the instrument software's", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, TIME_UNIT],
         more: "Works where the instrument software saved a peak table with the run: .D folders, .cdf and\nLabSolutions text.", examples: &["isocratic compare run.D"] },
     Command { name: "folder", usage: "<folder>", about: "The runs in a folder, and what each one probably is", part: RUNS, words: (1, 1), needs: "a folder", options: &[], more: "Standards, checks, blanks and amounts are read from the names. They are guesses.", examples: &["isocratic folder data/"] },
     Command { name: "together", usage: "<files or folders>", about: "Which runs differ from the rest, and where", part: RUNS, words: (0, MANY), needs: "files or a folder",
@@ -97,18 +98,18 @@ pub const COMMANDS: &[Command] = &[
         options: &[opt("run", Takes::CountOrName, "<n or name>", "Which run: its place from 1, its sample or its file"), COMPOUND, opt("at", Takes::Number, "<min>", "Time of a peak without a name"), SIGNAL, INJECTION, TIME_UNIT],
         more: "Without --run and --compound, a word for every result.", examples: &["isocratic explain project.json --run \"Filter coffee\" --compound Caffeine"] },
     Command { name: "watch", usage: "<folder>", about: "Measure each new run as it lands in a folder", part: RUNS, words: (1, 1), needs: "a folder",
-        options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, VOID, TIME_UNIT, CSV, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
-        more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.", examples: &["isocratic watch data/", "isocratic watch data/ --csv >> peaks.csv"] },
+        options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
+        more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.", examples: &["isocratic watch data/", "isocratic watch data/ --csv > peaks.csv"] },
     Command { name: "plan", usage: "<plan.json>", about: "The next gradient, from two or more runs", part: RUNS, words: (1, 1), needs: "a plan", options: &[], more: "", examples: &["isocratic plan demo", "isocratic plan plan.json"] },
     Command { name: "table", usage: "<project> <amounts, peaks, checks or calibration> [new.csv]", about: "Results as a table, printed or in a new file", part: KEEP, words: (2, 3), needs: "a project, and which table: amounts, peaks, checks or calibration", options: &[], more: "", examples: &["isocratic table project.json amounts", "isocratic table project.json checks checks.csv"] },
     Command { name: "export", usage: "<file or project> <new file>", about: "For Excel (.xlsx), scripts (.csv) and other software (.cdf)", part: KEEP, words: (2, 2), needs: "a run or a project, and a name for the new file",
-        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, VOID, TIME_UNIT], more: "The ending says what it becomes: .xlsx with live formulas, .csv with one row per run and compound,\nor .cdf (AIA/ANDI), one file per run. The options are for a single run. A project has its own.", examples: &["isocratic export project.json results.xlsx", "isocratic export run.ch run.cdf"] },
+        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT], more: "The ending says what it becomes: .xlsx with live formulas, .csv with one row per run and compound,\nor .cdf (AIA/ANDI), one file per run. The options are for a single run. A project has its own.", examples: &["isocratic export project.json results.xlsx", "isocratic export run.ch run.cdf"] },
     Command { name: "save", usage: "<project> <new.isocratic>", about: "One sealed file with every run inside, for the app", part: KEEP, words: (2, 2), needs: "a project, and a name for the new file", options: &[], more: "", examples: &["isocratic save project.json new.isocratic"] },
     Command { name: "verify", usage: "<project>", about: "Was a saved project changed outside Isocratic?", part: KEEP, words: (1, 1), needs: "a saved project", options: &[], more: "", examples: &["isocratic verify new.isocratic"] },
     Command { name: "demo", usage: "", about: "Work the built-in made-up sequence through", part: REST, words: (0, 0), needs: "", options: &[RUN], more: "\"demo\" also stands for a project: isocratic explain demo", examples: &["isocratic demo", "isocratic demo --run 9"] },
     Command { name: "mcp", usage: "", about: "Serve the same tools to an agent", part: REST, words: (0, 0), needs: "", options: &[], more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.", examples: &["claude mcp add isocratic -- isocratic mcp"] },
     Command { name: "completions", usage: "<bash, zsh, fish or powershell>", about: "Let the Tab key finish commands", part: REST, words: (1, 1), needs: "the name of your shell: bash, zsh, fish or powershell", options: &[], more: "Prints a script. Put it where your shell looks for such scripts, or load it at the start.",
-        examples: &["echo 'source <(isocratic completions zsh)' >> ~/.zshrc", "echo 'source <(isocratic completions bash)' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $PROFILE"] },
+        examples: &["echo 'eval \"$(isocratic completions zsh)\"' >> ~/.zshrc", "echo 'eval \"$(isocratic completions bash)\"' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $PROFILE"] },
 ];
 
 /// Words people try, and the command that does it.
@@ -188,7 +189,7 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
             (Takes::Count, _) => return Err(format!("{key} needs a whole number from 1, not \"{}\"", tidy(&value))),
             (Takes::CountOrName, Some(_)) => return Err(format!("{key} is a number from 1, or a name")),
             // Below zero goes on to the engine, which says what signals there are.
-            (Takes::PlaceOrName, Some(n)) => json!(n),
+            (Takes::PlaceOrName, Some(n)) => whole.map_or(json!(n), |w| json!(w as i64)),
             (Takes::Words(list), _) if !list.contains(&value.as_str()) => return Err(format!("{key} is {}, not \"{}\"", spoken(list), tidy(&value))),
             (Takes::Texts, _) => {
                 let mut all = flags.remove(&name.replace('-', "_")).unwrap_or(json!([]));
@@ -342,6 +343,7 @@ mod tests {
         assert_eq!(a.flags, json!({ "width": 0.1, "from": -2.0, "signal": "DAD1 A" }));
         assert_eq!(told("together", &["--reference", "a", "--reference", "b"]).unwrap().flags["reference"], json!(["a", "b"]));
         assert_eq!(told("look", &["a.cdf", "-o", "b.svg"]).unwrap().words, ["a.cdf", "b.svg"]);
+        assert_eq!(told("peaks", &["a", "--signal", "1"]).unwrap().flags["signal"].to_string(), "1");
         for (c, args, says) in [("peaks", &["--widht", "1", "a"][..], "Did you mean --width?"), ("peaks", &["a", "--width"], "needs a value"), ("peaks", &["a", "--width", "--csv"], "needs a value"), ("peaks", &["a", "-x"], "no option -x"), ("read", &["a", "--width", "1"], "does nothing here"), ("read", &["a", "b"], "quotes"), ("peaks", &[], "needs a file or a folder"),
             ("peaks", &["a", "--signal", ""], "needs a value"), ("peaks", &["a", "--width", "NaN"], "needs a number"), ("peaks", &["a", "--csv=1"], "takes no value"), ("demo", &["x"], "nothing after it"), ("look", &["a", "--run", "0"], "whole number from 1")] {
             let e = told(c, args).err().unwrap_or_default();

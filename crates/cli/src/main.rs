@@ -52,7 +52,8 @@ Also possible, all optional:
                        bracketing: each uses the standards before and after a sample, which takes
                        out drift. overall wants standards on both sides and pools them all
   method.integration   peak_width_min, widening, slope, min_height, from_min, to_min,
-                       overlap: auto, drop or fit. Measured from the standards when left out
+                       overlap: auto, drop or fit. dips: true counts what goes below the
+                       baseline as peaks. Measured from the standards when left out
   method.fixed_windows true keeps the time windows in place in a run that came early or late
   method.void_min      Void time, for retention factors
   method.limits        min_resolution, min_tailing, max_tailing, min_plates,

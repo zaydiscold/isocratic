@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 /// Most rows of one table, and most different remarks, in one answer.
 const ROWS: usize = 300;
+const CELLS: usize = 2400;
 const REMARKS: usize = 60;
 const PLACES: usize = 40;
 
@@ -287,7 +288,9 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     let bare = names.is_empty();
     let mut columns = vec!["run", "sample", "role"];
     if bare { columns.push("peaks") } else { columns.extend(&names) }
-    let rows: Vec<Value> = list(v, "runs").take(ROWS).map(|r| {
+    // Many compounds make long rows, so there are fewer of them.
+    let most = ROWS.min(CELLS / columns.len()).max(20);
+    let rows: Vec<Value> = list(v, "runs").take(most).map(|r| {
         let mut row = vec![r["run"].clone(), r["sample"].clone(), r["role"].clone()];
         if bare { row.push(json!(r["peaks"].as_array().map_or(0, Vec::len))) } else { row.extend(list(r, "amounts").map(amount_of)) }
         json!(row)
@@ -310,7 +313,7 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
         "samples": samples(v), "problems": v["problems"], "edits": v["edits"], "drift": v["drift"], "uniformity": v["uniformity"],
         "curve": if bare { Value::Null } else { json!("response = c0 + c1 * amount + c2 * amount^2") }, "curves": curves,
         "amounts": if bare { Value::Null } else { json!(base) }, "columns": columns, "rows": rows,
-        "rows_not_listed": (all > ROWS).then(|| format!("runs {} to {all}. export_table writes them all", ROWS + 1)),
+        "rows_not_listed": (all > most).then(|| format!("runs {} to {all}. export_table writes them all", most + 1)),
         "other_peaks": if bare { Value::Null } else { other_peaks(v) }, "remarks": remarks(grouped(v), more), "not_tested": not_tested(v),
         "repeats": { "columns": ["compound", "runs", "mean", "of", "rsd_percent", "pass"], "rows": list(v, "repeats").take(ROWS).map(|g| json!([g["compound"], list(g, "runs").map(Value::to_string).collect::<Vec<_>>().join(" "), sig(&g["mean"]), g["of"], sig(&g["rsd_percent"]), match g["pass"].as_bool() { Some(true) => "passed", Some(false) => "failed", None => "no limit set" }])).collect::<Vec<_>>() },
         "next": next,

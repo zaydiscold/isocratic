@@ -22,7 +22,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "find_peaks", about: "Find and measure the peaks in one run: retention, height, area, plates, tailing, resolution, signal to noise. Read the remarks before trusting an area.", takes: find_peaks_takes, needs: &["file"], acts: false, run: find_peaks },
     Tool { name: "read_spectra", about: spectra::ABOUT, takes: spectra::takes, needs: &["file"], acts: false, run: |s, a| spectra::read(s, word(a, "file"), a) },
     Tool { name: "read_trace", about: "The trace as [minutes, signal] pairs, or [ml, signal] when measured_in says so, thinned so that no peak vanishes. To judge a baseline, look is better and shorter.", takes: || json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "from": number("Start, in minutes"), "to": number("End, in minutes"), "points": { "type": "integer", "minimum": 10, "maximum": 2000, "description": "About how many. Default 400" } }), needs: &["file"], acts: false, run: |s, a| s.sketch(word(a, "file"), a) },
-    Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project or project_file. Saved once with save_project, a sequence need not be sent again. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: false, run: process_sequence },
+    Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project, project_file, or a folder to begin with. Saved once with save_project, a sequence need not be sent again. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: false, run: process_sequence },
     Tool { name: "try_changes", about: "Try hand edits, other settings or other time windows on a sequence or one file, and get back only what differs, before and after. Saves nothing.", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "changes": changes() }), &[]), needs: &["changes"], acts: false, run: try_changes },
     Tool { name: "look", about: "A picture of a run, a stretch of it or one peak, with its baselines: above at full height, below only the bottom, where small peaks and wrong baselines show. Judge shapes from the picture, take numbers from the text.", takes: look_takes, needs: &[], acts: false, run: look::tool },
     Tool { name: "export_table", about: "Write results to a new .csv or .tsv file, one row per result: amounts, peaks, checks or calibration.", takes: || with(json!({ "what": one_of(&["amounts", "peaks", "checks", "calibration"], "Which table"), "save_as": to_file("ending in .csv or .tsv"), "changes": same_changes() }), &[]), needs: &["what", "save_as"], acts: true, run: export_table },
@@ -74,6 +74,7 @@ fn measuring() -> Value {
         "width": above_zero("Width at half height of the narrowest peak, in minutes. Best left out"), "widening": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "How much wider peaks get per minute. Best left out" },
         "min_height": { "type": "number", "minimum": 0, "description": "Smallest height to keep" }, "slope": above_zero("Slope that starts a peak, per minute. Best left out"),
         "overlap": one_of(&["auto", "drop", "fit"], "Merged peaks. auto (default) fits curves where a cut would misplace area, drop always cuts at the valley, fit always fits"),
+        "dips": yes("Count what goes below the baseline as peaks"),
     })
 }
 fn compare_takes() -> Value {
@@ -124,7 +125,13 @@ pub fn sequence_of(s: &mut Session, a: &Value) -> Result<(Value, PathBuf), Strin
             }
             Ok((json!({ "method": {}, "runs": [r] }), PathBuf::from(".")))
         }
-        [] => Err("give project_file or project".into()),
+        // A folder by itself: every run in it, and no compounds yet.
+        [] if a["folder"].is_string() => {
+            let mut p = json!({});
+            folder::as_runs(s, &mut p, word(a, "folder"))?;
+            Ok((p, PathBuf::from(word(a, "folder"))))
+        }
+        [] => Err("give project_file or project, or a folder with runs".into()),
         _ => Err(format!("give only one of {}", given.join(" and "))),
     }
 }

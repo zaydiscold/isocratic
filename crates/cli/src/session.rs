@@ -174,6 +174,17 @@ pub fn tidy(s: &str) -> String {
     }).collect()
 }
 
+/// Letters that are as wide as they are high, as in Chinese, Japanese and Korean.
+/// Ranges from Unicode Standard Annex 11, https://www.unicode.org/reports/tr11/
+pub fn broad(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE6F | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
+}
+
+/// How many places a text takes on a terminal. A mark that sits on the letter before it takes none.
+pub fn cells(s: &str) -> usize {
+    s.chars().map(|c| if broad(c) { 2 } else if matches!(c, '\u{300}'..='\u{36F}' | '\u{200B}'..='\u{200D}' | '\u{FE0F}') { 0 } else { 1 }).sum()
+}
+
 /// Control characters, and those that turn the reading direction around.
 pub fn steers(c: char) -> bool {
     c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
@@ -788,7 +799,7 @@ fn lost_trail(p: &Value) -> bool {
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
 pub fn settings(o: &Value) -> Value {
     let mut set = json!({});
-    for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap")] {
+    for (word, field) in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap"), ("dips", "dips")] {
         if !o[word].is_null() {
             set[field] = o[word].clone();
         }
@@ -890,8 +901,8 @@ fn write_plain(v: &Value, pad: usize, out: &mut String) {
             let bare = |k: &str| a.iter().all(|x| x[k].is_null() || x[k] == json!([]) || k == "manual" && x[k] == false);
             let (long, keys): (Vec<&str>, Vec<&str>) = sorted(all.into_iter()).into_iter().filter(|k| !bare(k)).partition(|k| wordy(k));
             let rows: Vec<Vec<String>> = a.iter().map(|x| keys.iter().map(|k| named(k, &x[*k])).collect()).collect();
-            let wide: Vec<usize> = keys.iter().enumerate().map(|(i, k)| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0).max(k.len())).collect();
-            let line = |c: &[String]| c.iter().zip(&wide).map(|(s, w)| format!("{s:>w$}")).collect::<Vec<_>>().join("  ");
+            let wide: Vec<usize> = keys.iter().enumerate().map(|(i, k)| rows.iter().map(|r| cells(&r[i])).max().unwrap_or(0).max(k.len())).collect();
+            let line = |c: &[String]| c.iter().zip(&wide).map(|(s, w)| " ".repeat(w.saturating_sub(cells(s))) + s).collect::<Vec<_>>().join("  ");
             let _ = writeln!(out, "{gap}{}", line(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()).trim_end());
             for r in &rows {
                 let _ = writeln!(out, "{gap}{}", line(r).trim_end());
