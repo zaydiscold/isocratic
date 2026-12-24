@@ -193,6 +193,9 @@ code { font: 11px var(--mono); }
 #report { display: none; }
 
 @media (max-width: 1500px) { .wordy { display: none; } }
+@media (max-width: 1500px) { .mac .top { gap: 14px; } .mac .tabs button { padding: 0 8px; } .mac .tabs button[aria-current]::after { inset: auto 8px 0; } }
+@media (max-width: 1320px) { .mac .top { gap: 10px; } .mac .tabs button { padding: 0 5px; } .mac .tabs button[aria-current]::after { inset: auto 5px 0; } }
+@media (max-width: 1080px) { .mac .top { gap: 6px; } .mac .tabs button { padding: 0 3px; } .mac .tabs button[aria-current]::after { inset: auto 3px 0; } }
 @media (max-width: 1320px) { .top { gap: 10px; } .tabs button { padding: 0 6px; } .tabs button[aria-current]::after { inset: auto 6px 0; } }
 @media (max-width: 1080px) { .brand { font-size: 0; gap: 0; } .top { gap: 6px; padding: 0 10px 0 14px; } .top .btn { padding: 0 8px; } .tabs { gap: 0; } .tabs button { padding: 0 3px; font-size: 12.5px; } .tabs button[aria-current]::after { inset: auto 3px 0; } .tabs .first { margin-left: 7px; } .tabs .first::before { left: -4px; } }
 /* On a small screen the map gives way first, then the panel. What still does not fit can be scrolled to. */

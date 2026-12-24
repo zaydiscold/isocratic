@@ -247,14 +247,14 @@ mod tests {
         third["file"] = json!("c.csv");
         v["runs"].as_array_mut().unwrap().push(third);
         let a = rows(&p, &v, "amounts");
-        assert_eq!(a[1][8], json!(20), "the engine's stated amount wins");
-        assert_eq!(a[1][10], json!(4), "the engine's dilution wins");
+        assert_eq!(a[1][8], json!(20.0), "the engine's stated amount wins");
+        assert_eq!(a[1][10], json!(4.0), "the engine's dilution wins");
         assert_eq!(a[2][8], Value::Null, "null stated stays null");
         assert_eq!(a[2][10], json!(2), "a missing dilution falls back to the request");
         assert_eq!(a[3][8], json!(40), "a missing stated amount falls back to the request");
         assert_eq!(a[3][10], json!(10));
         let q = rows(&p, &v, "peaks");
-        assert_eq!((&q[1][11], &q[1][12]), (&json!(20), &json!(4)));
+        assert_eq!((&q[1][11], &q[1][12]), (&json!(20.0), &json!(4.0)));
         assert_eq!((&q[2][11], &q[2][12]), (&Value::Null, &json!(2)));
         assert_eq!((&q[3][11], &q[3][12]), (&json!(40), &json!(10)));
     }
