@@ -193,7 +193,7 @@ checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
 
 [[package]]
 name = "isocratic"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "isocratic-core",
  "resvg",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "isocratic-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "miniz_oxide 0.8.9",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "isocratic-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "isocratic-core",
  "serde",
