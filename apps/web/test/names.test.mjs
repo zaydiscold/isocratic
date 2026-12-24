@@ -11,7 +11,7 @@ test('names say what a run is for, and no more than that', () => {
   for (const [name, role, amount, unit] of [
     ['Standard 25 ppm', 'standard', 25, 'ppm'], ['Std 1,000 ppb', 'standard', 1000, 'ppb'], ['Caffeine 31,25 ppm.ch', 'standard', 31.25, 'ppm'], ['caf_std_0.5mgL', 'standard', 0.5, 'mg/L'], ['std10ppm', 'standard', 10, 'ppm'],
     ['QC-25_ug-mL', 'check', 25, 'µg/mL'], ['25uM cal', 'standard', 25, 'µM'], ['10 µg/mL', 'standard', 10, 'µg/mL'], ['Std 5 ng', 'standard', 5, 'ng'],
-    ['Tablet 200 mg', 'unknown', null, null], ['Standard 3', 'standard', null, null], ['STD_L4', 'standard', null, null], ['Cal 2.dx', 'standard', null, null],
+    ['Tea 100ppm Sample', 'unknown', null, null], ['Sample std 10 ppm', 'standard', 10, 'ppm'], ['Tablet 200 mg', 'unknown', null, null], ['Standard 3', 'standard', null, null], ['STD_L4', 'standard', null, null], ['Cal 2.dx', 'standard', null, null],
     ['Tea 5 mm column', 'unknown', null, null], ['5 mM phosphate QC', 'check', 5, 'mM'], ['Blank', 'blank', null, null], ['MeOH_blank_01', 'blank', null, null], ['MeOH', 'blank', null, null], ['MeOH extract of tea', 'unknown', null, null], ['spiked blank 10 ppm', 'unknown', null, null],
     ['Calcium tablets', 'unknown', null, null], ['Checkerberry', 'unknown', null, null], ['Blankenship 4', 'unknown', null, null], ['25 min gradient', 'unknown', null, null],
   ]) assert.deepEqual(guess(name), { role, amount, unit }, name);

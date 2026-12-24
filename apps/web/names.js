@@ -71,7 +71,7 @@ export function guess(name) {
   const check = has('qc', 'qcs', 'check', 'ccv', 'icv', 'control', 'lqc', 'mqc', 'hqc'), standard = has('std', 'stds', 'standard', 'standards', 'cal', 'calib', 'calibration', 'calibrator', 'level', 'lvl');
   // A bare mass is an amount only where the name also says standard or check.
   const dose = found.find((x) => !MASS.test(x.unit)) ?? (check || standard ? found[0] : null);
-  const role = spiked ? 'unknown' : check ? 'check' : standard || dose ? 'standard' : 'unknown';
+  const role = spiked ? 'unknown' : check ? 'check' : standard || (dose && !has('samples?', 'unknown', 'unk')) ? 'standard' : 'unknown';
   return role === 'unknown' || !dose ? { role, amount: null, unit: null } : { role, ...dose };
 }
 

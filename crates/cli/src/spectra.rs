@@ -61,7 +61,7 @@ fn words(v: &Value) -> String {
         let every = values.len().div_ceil(30).max(1);
         out += &format!("{:>8}  {u:>9}\n", "nm");
         for (i, x) in values.iter().enumerate().step_by(every) {
-            out += &format!("{:>8}  {:>9}\n", nm(&json!(start + step * i as f64)), n(x, 2));
+            out += &format!("{:>8}  {:>9}\n", nm(&s.get("nms").and_then(|w| w.get(i)).cloned().unwrap_or(json!(start + step * i as f64))), n(x, 2));
         }
     }
     if let Some(p) = v["peaks"].as_array() {

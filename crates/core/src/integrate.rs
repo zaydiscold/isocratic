@@ -269,13 +269,72 @@ pub fn find(sig: &Signal, set: &Settings) -> Found {
     find_in(sig, set)
 }
 
+/// Keeps the stretches far above the baseline that no peak covers. One matters when it is as large as
+/// a peak that matters. The largest one is often the solvent.
+fn missed(part: &Signal, found: &mut Found) {
+    let mut areas: Vec<f64> = found.peaks.iter().map(|p| p.area).collect();
+    areas.sort_by(f64::total_cmp);
+    let worth = 0.01 * areas.iter().rev().skip(1).sum::<f64>();
+    let Found { bare, peaks, .. } = found;
+    bare.retain(|b| b[3] > worth && b[0] > part.time(2) && b[2] < part.time(part.values.len() - 3) && peaks.iter().all(|p| p.end_min <= b[0] || p.start_min >= b[2]));
+    bare.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    bare.dedup_by(|b, a| b[0] <= a[2]);
+}
+
+/// A width set too narrow does not see a peak that is far wider, or only its top, on a baseline that
+/// climbs up its sides. Of the wider windows, the one that explains most of that says what is there.
+/// The width a run measures for itself suits its peaks, and there a wider search finds more solvent
+/// steps than peaks (scripts/hard.py steep). So this is only for a width set narrower than that.
+fn widen(sig: &Signal, part: &Signal, set: &Settings, w: Widths, clear: f64, found: &mut Found) {
+    let covers = |p: &Peak, t: f64| t > p.start_min && t < p.end_min;
+    let clear_of = |p: &Peak, q: &Peak| q.end_min <= p.start_min || q.start_min >= p.end_min;
+    let broad = |q: &Peak| q.width_half_min.is_some_and(|v| v > 10.0 * w.at(q.retention_min));
+    let only_top = |p: &Peak, q: &Peak| broad(q) && covers(p, q.retention_min) && p.area > 1.05 * q.area;
+    // A bump on the tail of a peak a thousand times its size does not stand in the way of it.
+    let speck = |p: &Peak, q: &Peak| 1000.0 * q.height < p.height && 1000.0 * q.area < p.area;
+    let mut wider: Vec<Found> = vec![];
+    let mut width = 2.0 * w.at(part.time(part.values.len() - 1));
+    if found.bare.is_empty() && !found.peaks.iter().any(broad) || w.narrowest > 0.9 * widths(part).narrowest {
+        return;
+    }
+    while half_window(part, width) < 1000 && part.values.len() >= 8 * half_window(part, width) {
+        wider.push(integrate(part, set, width, clear));
+        width *= 2.0;
+    }
+    for _ in 0..4 {
+        let mut best = (0.0, vec![]);
+        for next in &wider {
+            let gain = |p: &Peak| found.bare.iter().filter(|b| covers(p, b[1])).map(|b| b[3]).chain(found.peaks.iter().filter(|q| only_top(p, q)).map(|q| p.area - q.area)).sum::<f64>();
+            let fits = |p: &&Peak| p.height > 20.0 * next.clear && gain(p) > 0.0 && found.peaks.iter().all(|q| clear_of(p, q) || speck(p, q) || only_top(p, q));
+            let peaks: Vec<Peak> = next.peaks.iter().filter(fits).cloned().collect();
+            let explained: f64 = peaks.iter().map(gain).sum();
+            if explained > 1.1 * best.0 {
+                best = (explained, peaks);
+            }
+        }
+        if best.1.is_empty() {
+            break;
+        }
+        let mut more = Found { peaks: best.1, peak_width_min: w.narrowest, clear, ..Found::default() };
+        if set.overlap != Overlap::Drop {
+            unmerge(sig, set, &mut more);
+        }
+        found.peaks.retain(|q| more.peaks.iter().all(|p| clear_of(p, q)));
+        found.peaks.append(&mut more.peaks);
+        found.peaks.sort_by(|a, b| a.retention_min.total_cmp(&b.retention_min));
+        missed(part, found);
+    }
+}
+
 fn find_in(sig: &Signal, set: &Settings) -> Found {
     let along = sig.along();
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
     let Some(part) = window(sig, set) else { return Found::default() };
     let w = widths_for(sig, set);
     let mut found = Found { peak_width_min: w.narrowest, widening: w.widening, ..Found::default() };
+    let mut clear = 0.0f64;
     for mut layer in layers(&part, set, w) {
+        clear = layer.clear;
         if set.overlap != Overlap::Drop {
             unmerge(sig, set, &mut layer);
         }
@@ -284,13 +343,10 @@ fn find_in(sig: &Signal, set: &Settings) -> Found {
         found.notes.append(&mut layer.notes);
         found.bare.append(&mut layer.bare);
     }
-    // It is worth a word when it is as large as a peak that matters. The largest one is often the solvent.
-    let mut areas: Vec<f64> = found.peaks.iter().map(|p| p.area).collect();
-    areas.sort_by(f64::total_cmp);
-    let worth = 0.01 * areas.iter().rev().skip(1).sum::<f64>();
-    found.bare.retain(|b| b[3] > worth && b[0] > part.time(2) && b[2] < part.time(part.values.len() - 3) && found.peaks.iter().all(|p| p.end_min <= b[0] || p.start_min >= b[2]));
-    found.bare.sort_by(|a, b| a[1].total_cmp(&b[1]));
-    found.bare.dedup_by(|b, a| b[0] <= a[2]);
+    missed(&part, &mut found);
+    if set.peak_width_min.is_some() {
+        widen(sig, &part, set, w, clear, &mut found);
+    }
     for b in &found.bare {
         found.notes.push(format!("The trace is far above its baseline at {:.3} {along}, but that is not in any peak. Look there, and add the peak by hand if it is one", b[1]));
     }
@@ -307,7 +363,35 @@ fn find_in(sig: &Signal, set: &Settings) -> Found {
         }
         found.peaks.retain(whole);
     }
+    sift(sig, set, w, &mut found);
     found
+}
+
+/// Leaves out bumps that do not stand clear of the noise where they crowd a run, unless a smallest
+/// height was chosen. Where the baseline wanders, its own bumps are found as peaks and the noise is
+/// only measured between them, which makes it look too small. So they go in rounds, each with the
+/// noise of what is left. A run with only a few keeps them: some are real (scripts/hard.py).
+fn sift(sig: &Signal, set: &Settings, w: Widths, found: &mut Found) {
+    if set.min_height.is_some() || set.slope.is_some() {
+        return;
+    }
+    let all = found.peaks.len();
+    for _ in 0..8 {
+        let mut tried = found.peaks.clone();
+        finish(sig, set, w, &mut tried, found.unquiet.clone(), None);
+        let low: Vec<bool> = tried.iter().map(|p| p.signal_to_noise.is_some_and(|r| r < DETECTED)).collect();
+        let n = low.iter().filter(|l| **l).count();
+        let crowded = n >= 8 && n * 4 >= low.len();
+        if n == 0 || !(crowded || found.peaks.len() < all) {
+            break;
+        }
+        let mut k = low.iter();
+        found.peaks.retain(|_| !k.next().unwrap());
+    }
+    let gone = all - found.peaks.len();
+    if gone > 0 {
+        found.notes.push(format!("{gone} {} less than {DETECTED} times above the noise and {} left out. To decide yourself, set a smallest height under Method", if gone == 1 { "bump stands" } else { "bumps stand" }, if gone == 1 { "was" } else { "were" }));
+    }
 }
 
 /// The quick part: hand edits, then everything that depends on neighbours.
@@ -337,7 +421,7 @@ pub fn complete(sig: &Signal, set: &Settings, mut found: Found, edits: &[Edit], 
         clear.sort_by(f64::total_cmp);
         let half = clear[clear.len() / 2];
         if half < 10.0 {
-            found.notes.push(format!("{} peaks, and half of those that can be compared with noise stand less than {} times above it. A wandering baseline or a failed injection looks like this", found.peaks.len(), short(half)));
+            found.notes.push(format!("{} peaks, and half of those that can be compared with noise stand less than {} times above it. A wandering baseline or a failed injection looks like this. A smallest height under Method leaves the small ones out", found.peaks.len(), short(half)));
         }
     }
     found
@@ -597,6 +681,9 @@ fn fitted(p: &Peak, c: &Curve, factor: f64, base: &dyn Fn(f64) -> f64) -> Peak {
     }
 }
 
+/// Signal to noise from which something counts as detected (ICH Q2 names 3 to 1).
+const DETECTED: f64 = 3.0;
+
 fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unquiet: Vec<(f64, f64)>, void_min: Option<f64>) {
     let along = sig.along();
     let total: f64 = peaks.iter().map(|p| p.area).filter(|a| *a > 0.0).sum();
@@ -642,6 +729,9 @@ fn finish(sig: &Signal, set: &Settings, usual: Widths, peaks: &mut [Peak], unqui
             p.retention_min = middle;
             (p.tailing, p.asymmetry) = (None, None);
             p.warnings.push("Flat top. The detector was probably saturated, so the true peak is larger".into());
+        }
+        if p.retention_min < 0.0 {
+            p.warnings.push("Before the injection, so it does not come from this sample".into());
         }
         if in_dip(sig, p, fast) {
             p.warnings.push("Baseline starts or ends inside a negative dip, so do not rely on this area".into());

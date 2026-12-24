@@ -230,7 +230,8 @@ impl Session {
                 Some(p) => Ok(Parts { traces: vec![p.clone()], report: None, beside: vec![], injection: Value::Null }),
                 None if runs.is_empty() => {
                     let run = file.extension().is_some_and(|x| RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
-                    Err(format!("{}: {}", file.display(), if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
+                    let waters = file.extension().is_some_and(|x| x.eq_ignore_ascii_case("raw"));
+                    Err(format!("{}: {}", file.display(), if waters { "this is a run of Waters MassLynx, which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that" } else if run { "no .ch or .dx trace and no .uv spectra inside" } else { "this folder is not a run. read_folder, or isocratic folder, lists what is in it" }))
                 }
                 None => Err(format!("{}: this folder holds {} runs. Choose one with its number or name: {}", file.display(), runs.len(), runs.iter().enumerate().map(|(i, p)| format!("{} ({})", i + 1, name(p))).collect::<Vec<_>>().join(", "))),
             };
@@ -520,7 +521,7 @@ impl Session {
     pub fn sealed(&mut self, p: &Value) -> Result<(), String> {
         if has_trail(p) {
             if let Some(problem) = self.engine.call("verify", p.clone(), &[])?["problem"].as_str() {
-                return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and process it as a new project"));
+                return Err(format!("this project cannot be trusted: {problem}. If you changed it on purpose, take out its \"trail\" and save it as a new project. The new trail will say so"));
             }
         }
         Ok(())
@@ -533,6 +534,7 @@ impl Session {
     pub fn save(&mut self, p: &Value, home: &Path, to: &str, for_person: Option<&str>, wanted: &Value) -> Result<Value, String> {
         may_write(to, &["isocratic"])?;
         self.sealed(p)?;
+        let lost = lost_trail(p);
         let mut trail: Vec<Value> = p["trail"].as_array().cloned().unwrap_or_default();
         let (mut changed, mut made) = (p.clone(), vec![]);
         if wanted.is_array() {
@@ -559,6 +561,10 @@ impl Session {
             trail.push(s.engine.call("record", json!({ "previous": last, "entry": entry }), &[])?);
             Ok(())
         };
+        // The app writes the same when it opens such a file. Saving again cannot hide it.
+        if lost {
+            add(self, "Opened with a problem", "it has no audit trail, so nothing shows whether it was changed".into(), Value::Null)?;
+        }
         let mut runs: Vec<Value> = vec![];
         for (r, done) in p["runs"].as_array().into_iter().flatten().zip(result["runs"].as_array().into_iter().flatten()) {
             let mut r = r.clone();
@@ -630,7 +636,10 @@ impl Session {
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
         let p = Self::project(file)?;
-        if p["trail"].as_array().is_none_or(Vec::is_empty) {
+        if lost_trail(&p) {
+            return Err("cannot vouch for this project: Isocratic saved it with an audit trail, and that is gone".into());
+        }
+        if !has_trail(&p) {
             return Err(format!("{file}: this project was never saved by Isocratic, so it has no audit trail to check. Nothing speaks against it, and nothing vouches for it"));
         }
         let (_, changed) = self.gather(&p, Path::new(file).parent().unwrap_or(Path::new(".")))?;
@@ -664,6 +673,11 @@ fn has_trail(p: &Value) -> bool {
     p["trail"].as_array().is_some_and(|t| !t.is_empty())
 }
 
+/// A file in the shape Isocratic saves always came with a trail. Without one, somebody took it out.
+fn lost_trail(p: &Value) -> bool {
+    p["format"] == "isocratic-project" && !has_trail(p)
+}
+
 /// The options of `peaks` as the engine's own settings. What is not given stays automatic.
 pub fn settings(o: &Value) -> Value {
     let mut set = json!({});
@@ -682,7 +696,7 @@ const ORDER: [&str; 55] = [
     "units", "points", "lowest", "highest", "count", "mean", "rsd_percent", "peaks",
 ];
 /// Detail for programs. `--json` has all of it.
-const HIDDEN: [&str; 15] = ["id", "sha256", "baseline", "baseline_curve", "outline", "noise_span", "noise_widths", "peak_to_valley", "shoulders", "engine", "hints", "also", "gaps", "zero", "bracket"];
+const HIDDEN: [&str; 16] = ["nms", "id", "sha256", "baseline", "baseline_curve", "outline", "noise_span", "noise_widths", "peak_to_valley", "shoulders", "engine", "hints", "also", "gaps", "zero", "bracket"];
 
 /// Readable text for the terminal: lists of alike objects become tables, with longer remarks below.
 pub fn plain(v: &Value) -> String {

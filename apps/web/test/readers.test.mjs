@@ -134,6 +134,45 @@ check('runs counted in minutes and in millilitres are not mixed without a word',
   assert.deepEqual([...new Set(list.map((r) => r['Counted in']))].sort(), ['min', 'ml']);
 });
 
+check('what was refused stays on the page until it was read', '', async (page) => {
+  const pdf = join(out, 'report.pdf'); writeFileSync(pdf, '%PDF-1.7\n');
+  await page.clock.install();
+  await open(page, pdf);
+  await page.waitForSelector('.toast');
+  await page.clock.runFor(60000);
+  assert.match(await toast(page), /report\.pdf: This is a PDF[\s\S]*AIA\/ANDI/);
+  await page.locator('.toast').getByRole('button', { name: 'Close' }).click();
+  assert.equal(await page.locator('.toast').count(), 0);
+});
+
+check('a Waters folder gets one word, not one for every file in it', '', async (page) => {
+  const csv = file('chemstation/REPORT01.CSV');
+  await drop(page, { 'day/tea.raw/_CHRO001.DAT': csv, 'day/tea.raw/_HEADER.TXT': csv, 'day/tea.raw/_FUNC001.DAT': csv, 'day/tea.raw/_extern.inf': csv });
+  await page.waitForSelector('.toast');
+  assert.match(await toast(page), /^tea\.raw is a run of Waters MassLynx[^.]*\. Export its trace/);
+});
+
+check('ninety runs leave room for the chart, and a click finds the right one', '', async (page) => {
+  await open(page, Array.from({ length: 90 }, (_, i) => trace(`Tea ${i + 1}.csv`, [[2 + i / 100, 80]])));
+  await page.waitForSelector('#chart');
+  await page.locator('.run').nth(89).waitFor();
+  const map = await page.locator('#map').boundingBox(), chart = await page.locator('#chart').boundingBox();
+  assert.ok(map.height <= 220 && chart.height >= 180, `map ${map.height}, chart ${chart.height}`);
+  await page.mouse.click(map.x + map.width / 2, map.y + 14 + (map.height - 14) * 59.5 / 90);
+  assert.equal(await page.locator('.run[aria-current=true] .name').innerText(), 'Tea 60');
+}, { width: 1366, height: 768 });
+
+check('Results says what is missing when no run is a standard', '', async (page) => {
+  await open(page, [trace('Tea A.csv', [[3, 100]]), trace('Tea B.csv', [[3, 60]])]);
+  await page.waitForSelector('#chart');
+  await page.locator('.peaks tbody tr, .grid tbody tr, table tbody tr').first().click();
+  await press(page, 'Name this peak'); await page.keyboard.type('Theanine'); await page.keyboard.press('Enter');
+  await tab(page, 'Results');
+  assert.match(await page.locator('.page').innerText(), /No amounts yet\. They need at least one standard/);
+  await press(page, 'Go to Sequence');
+  assert.match(await page.locator('.bar h1').innerText(), /Sequence/);
+});
+
 check('a broken archive says so and leaves the page as it was', '', async (page) => {
   const b = readFileSync(file('unicorn.zip')), half = join(out, 'half.zip'); writeFileSync(half, b.subarray(0, b.length / 2));
   await open(page, half);

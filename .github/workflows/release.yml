@@ -2,6 +2,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # A trial: builds the apps for all three systems and keeps them with the run. No release comes of it.
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -51,6 +53,7 @@ jobs:
           path: out
           if-no-files-found: error
   draft:
+    if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     steps:

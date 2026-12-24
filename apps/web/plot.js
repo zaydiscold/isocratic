@@ -275,7 +275,7 @@ export function drawMany(ctx, w, h, o) {
 // One row per injection, darker where more came off the column.
 export function drawMap(canvas, o) {
   const { ctx, w, h } = fitCanvas(canvas), { rows, view, current, marks } = o, c = colours();
-  const x0 = PAD.l, iw = w - PAD.l - (o.right ?? PAD.r), top = 14, rh = (h - top) / Math.max(1, rows.length);
+  const x0 = PAD.l, iw = w - PAD.l - (o.right ?? PAD.r), top = 14, rh = (h - top) / Math.max(1, rows.length), tall = rh > 3 ? rh - 1 : rh;
   const rgb = c.ink.match(/\w\w/g).map((v) => parseInt(v, 16)), cols = Math.max(1, Math.floor(iw));
   const img = new ImageData(cols, rows.length), peak = Math.max(1e-9, ...rows.map((r) => r.top));
   rows.forEach((r, j) => {
@@ -293,10 +293,10 @@ export function drawMap(canvas, o) {
   ctx.imageSmoothingEnabled = false;
   rows.forEach((r, j) => {
     const on = r.id === current;
-    ctx.fillStyle = on ? c.wash : c.card; ctx.fillRect(x0, top + j * rh, iw, rh - 1);
-    ctx.drawImage(small, 0, j, cols, 1, x0, top + j * rh, iw, rh - 1);
+    ctx.fillStyle = on ? c.wash : c.card; ctx.fillRect(x0, top + j * rh, iw, tall);
+    ctx.drawImage(small, 0, j, cols, 1, x0, top + j * rh, iw, tall);
     if (r.other && rh > 9) { ctx.fillStyle = c.soft; ctx.font = `10px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(`counted in ${r.other}`, x0 + 6, top + (j + 0.5) * rh); }
-    if (on) { ctx.fillStyle = c.focus; ctx.fillRect(x0 - 6, top + j * rh, 3, rh - 1); }
+    if (on) { ctx.fillStyle = c.focus; ctx.fillRect(x0 - 6, top + j * rh, 3, Math.max(3, tall)); }
     if (rh > 9) { ctx.fillStyle = on ? c.focus : c.soft; ctx.font = `${on ? 600 : 400} 10px ${FONT}`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillText(String(j + 1), x0 - 12, top + (j + 0.5) * rh); }
   });
   for (const m of marks) {

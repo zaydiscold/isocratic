@@ -159,6 +159,40 @@ fn slow_noise_makes_no_peaks() {
     }
 }
 
+/// A baseline that wanders far more than the detector rustles is full of bumps. They are not peaks,
+/// and whoever wants them can have them.
+#[test]
+fn bumps_of_a_wandering_baseline_are_left_out() {
+    let mut r = 5u64;
+    let (mut v, mut w) = (0.0, 0.0);
+    let wander: Vec<f64> = (0..9000).map(|_| {
+        r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        v = 0.98 * v + (r >> 33) as f64 / (1u64 << 31) as f64 - 0.5;
+        w = 0.98 * w + 0.02 * v;
+        w
+    }).collect();
+    let mut sig = run(30.0, 0.004, |t| bell(t, 12.0, 60.0, 0.06) + bell(t, 20.0, 25.0, 0.08));
+    sig.values.iter_mut().zip(&wander).for_each(|(y, w)| *y += 0.15 * w);
+    let f = auto(&sig);
+    near(at(&f, 12.0), area(60.0, 0.06), 0.03);
+    near(at(&f, 20.0), area(25.0, 0.08), 0.05);
+    let all = complete(&sig, &Settings { min_height: Some(0.05), ..Settings::default() }, find(&sig, &Settings { min_height: Some(0.05), ..Settings::default() }), &[], None);
+    assert!(all.peaks.len() >= 20 && 3 * f.peaks.len() <= all.peaks.len(), "{} peaks with everything, {} by itself", all.peaks.len(), f.peaks.len());
+    assert!(f.notes.iter().any(|n| n.contains("less than 3 times above the noise and were left out")), "{:?}", f.notes);
+}
+
+/// The steadiness check measures with a narrower width. A wide peak must not vanish there.
+#[test]
+fn a_width_set_far_too_narrow_still_finds_the_wide_peak() {
+    let sig = run(40.0, 0.01, |t| bell(t, 5.0, 3.0, 0.02) + bell(t, 20.0, 1000.0, 0.45));
+    for width in [0.015, 0.02, 0.025, 0.03, 0.05, 0.08, 0.2] {
+        let set = Settings { peak_width_min: Some(width), ..Settings::default() };
+        let f = complete(&sig, &set, find(&sig, &set), &[], None);
+        near(at(&f, 20.0), area(1000.0, 0.45), 0.02);
+        assert!(!f.notes.iter().any(|n| n.contains("not in any peak")), "{width}: {:?}", f.notes);
+    }
+}
+
 #[test]
 fn adding_a_constant_or_scaling_changes_nothing_else() {
     let sig = run(12.0, 0.03, |t| 0.1 * t + bell(t, 3.0, 40.0, 0.05) + bell(t, 3.2, 20.0, 0.05) + bell(t, 8.0, 9.0, 0.07));

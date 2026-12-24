@@ -80,11 +80,12 @@ pub fn guess(name: &str) -> Guess {
     }
     let check = has(&["qc", "qcs", "check", "ccv", "icv", "control", "lqc", "mqc", "hqc"]);
     let standard = has(&["std", "stds", "standard", "standards", "cal", "calib", "calibration", "calibrator", "level", "lvl"]);
+    let sample = has(&["sample", "samples", "unknown", "unk"]);
     let found: Vec<(f64, String)> = (0..w.len()).filter_map(|i| Some((amount(&w[i])?, unit(&w[i + 1..])?.0))).collect();
     let bare = |u: &str| ["pg", "ng", "µg", "mg"].contains(&u);
     // A bare mass is an amount only where the name also says standard or check.
     let dose = found.iter().find(|x| !bare(&x.1)).or_else(|| found.first().filter(|_| check.is_some() || standard.is_some())).cloned();
-    let (role, why) = match (&spiked, &check, &standard, &dose) {
+    let (role, why) = match (&spiked.or(sample.filter(|_| check.is_none() && standard.is_none())), &check, &standard, &dose) {
         (Some(x), ..) => ("unknown", format!("name says {x}")),
         (_, Some(x), ..) => ("check", format!("name says {x}")),
         (_, _, Some(x), _) => ("standard", format!("name says {x}")),
@@ -209,7 +210,8 @@ mod tests {
             ("Standard 25 ppm", "standard", Some(25.0), "ppm"), ("Std 1,000 ppb", "standard", Some(1000.0), "ppb"), ("Caffeine 31,25 ppm.ch", "standard", Some(31.25), "ppm"), ("caf_std_0.5mgL", "standard", Some(0.5), "mg/L"), ("std10ppm", "standard", Some(10.0), "ppm"),
             ("QC-25_ug-mL", "check", Some(25.0), "µg/mL"), ("25uM cal", "standard", Some(25.0), "µM"), ("10 µg/mL", "standard", Some(10.0), "µg/mL"), ("Std 5 ng", "standard", Some(5.0), "ng"),
             ("Tablet 200 mg", "unknown", None, ""), ("Standard 3", "standard", None, ""), ("STD_L4", "standard", None, ""), ("Cal 2.dx", "standard", None, ""),
-            ("Tea 5 mm column", "unknown", None, ""), ("5 mM phosphate QC", "check", Some(5.0), "mM"), ("Blank", "blank", None, ""), ("MeOH_blank_01", "blank", None, ""), ("MeOH", "blank", None, ""), ("MeOH extract of tea", "unknown", None, ""), ("spiked blank 10 ppm", "unknown", None, ""),
+            ("Tea 5 mm column", "unknown", None, ""), ("5 mM phosphate QC", "check", Some(5.0), "mM"), ("Blank", "blank", None, ""),
+            ("Tea 100ppm Sample", "unknown", None, ""), ("Sample std 10 ppm", "standard", Some(10.0), "ppm"), ("MeOH_blank_01", "blank", None, ""), ("MeOH", "blank", None, ""), ("MeOH extract of tea", "unknown", None, ""), ("spiked blank 10 ppm", "unknown", None, ""),
             ("Calcium tablets", "unknown", None, ""), ("Checkerberry", "unknown", None, ""), ("Blankenship 4", "unknown", None, ""), ("25 min gradient", "unknown", None, ""),
             // And the names of the forty runs in the study.
             ("002_STD1_5ugmL_inj1.csv", "standard", Some(5.0), "µg/mL"), ("040_QC3_25ugmL.csv", "check", Some(25.0), "µg/mL"), ("001_Blank.csv", "blank", None, ""), ("013_Lot 200 tablet.csv", "unknown", None, ""), ("std_50ppm.csv", "standard", Some(50.0), "ppm"),

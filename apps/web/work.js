@@ -1,11 +1,11 @@
 // The open sequence and everything that can be done to it. The engine measures, this file remembers.
 import { call } from './engine.js';
 import { convert, guess, inOrder, merge, readCells, toCsv, toTabs } from './names.js';
-import { choose, el, toast } from './view.js';
+import { $, choose, el, toast, trouble } from './view.js';
 import { home } from './chart.js';
 import { fitBands } from './spectra.js';
 import { render } from './app.js';
-import { folderOf, inOneArchive, sortedOut, whichToOpen } from './files.js';
+import { folderOf, inOneArchive, rawOf, sortedOut, whichToOpen } from './files.js';
 import { allWords, wordText, wordFor } from './steady.js';
 
 // Present only inside the desktop app.
@@ -170,7 +170,9 @@ export async function openFiles(files) {
   // Spectra come after the traces they belong to.
   files.sort((a, b) => /\.uv$/i.test(a.name) - /\.uv$/i.test(b.name) || pathOf(a).localeCompare(pathOf(b), 'en'));
   const bad = [], fresh = [], empty = new Set(), reports = new Map();
-  const { skip, beside } = sortedOut(files.map(pathOf));
+  const { skip, beside, waters } = sortedOut(files.map(pathOf));
+  $('.toast')?.remove();
+  for (const w of waters) bad.push(`${w.split('/').pop()} is a run of Waters MassLynx, which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that`);
   let shown = performance.now();
   for (const [i, f] of files.entries()) {
     const path = pathOf(f), dir = folderOf(path);
@@ -186,6 +188,7 @@ export async function openFiles(files) {
       }
       // The instrument software's own results. Its Result.xml also tells where the baselines ran.
       if (/^(report\.txt|result\.xml)$/i.test(f.name) && dir) { if (/xml$/i.test(f.name) || !reports.has(dir)) reports.set(dir, bytes); continue; }
+      if (rawOf(path)) continue;
       if (skip(path)) { if (dir) empty.add(dir); continue; }
       const twin = dir && fresh.find((x) => x.dir === dir), name = dir ? `${dir.split('/').pop()}/${f.name}` : f.name;
       const list = inOneArchive(bytes);
@@ -197,7 +200,7 @@ export async function openFiles(files) {
   for (const d of empty) if (!fresh.some((f) => f.dir === d)) bad.push(`${d.split('/').pop()} holds no detector signal this version can read`);
   add(fresh, reports, bad);
   if (bad.length > 2) await choose(`${bad.length} files did not open`, el('ul', { className: 'plain' }, bad.map((b) => el('li', {}, b))), ['Close']);
-  else if (bad.length) toast(bad.join('. '));
+  else if (bad.length) trouble(bad.join('. '));
 }
 
 const numbered = (run) => (run.injection == null ? '' : `, injection ${run.injection}`);

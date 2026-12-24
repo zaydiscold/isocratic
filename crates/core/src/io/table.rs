@@ -101,6 +101,27 @@ fn not_a_trace(lines: &[&str]) -> Option<&'static str> {
     lines.iter().enumerate().all(peak).then_some("this is a ChemStation peak table (REPORT01.CSV), not a trace. Open the .ch file in the same folder, or drop the whole .D folder. To set these peaks beside ours, save the report as text or XML")
 }
 
+/// Two columns with the signal first and the time second, the other way round. Only the heading can
+/// tell, so without one nothing is turned.
+fn turned(lines: &[&str]) -> Option<String> {
+    let (at, sep) = lines.iter().take(60).enumerate().find_map(|(i, l)| {
+        let sep = ['\t', ';', ','].into_iter().find(|s| {
+            let c = cells(l, *s);
+            c.len() == 2 && !is_time(c[0]) && is_time(c[1]) && clock(c[0], '.').is_none()
+        })?;
+        let row = cells(lines.get(i + 1)?, sep);
+        (row.len() == 2 && row.iter().all(|c| ['.', ','].iter().any(|p| number(c, *p).is_some()))).then_some((i, sep))
+    })?;
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        match cells(l, sep)[..] {
+            [a, b] if i >= at => out.extend(["\"", b, "\"", sep.encode_utf8(&mut [0; 4]), "\"", a, "\"\n"]),
+            _ => out.extend([l, "\n"]),
+        }
+    }
+    Some(out)
+}
+
 /// Splits "Signal (mAU)", "Signal/mAU" or "Signal, mAU" into the name and its unit.
 fn name_and_unit(title: &str) -> Option<(&str, &str)> {
     let known = |u: &str| matches!(u.to_lowercase().as_str(), "mau" | "au" | "uau" | "µau" | "v" | "mv" | "uv" | "µv" | "μv" | "nv" | "a" | "na" | "pa" | "fa" | "counts" | "cps" | "riu" | "nriu" | "uriu" | "µriu" | "lu" | "abs" | "%" | "ms" | "us/cm" | "µs/cm" | "ms/cm");
@@ -241,6 +262,9 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     if let Some(what) = not_a_trace(&lines) {
         return Err(ReadError::NotThisFormat(what.into()));
+    }
+    if let Some(t) = turned(&lines) {
+        return read_table(t.as_bytes(), unit);
     }
     let (sep, point) = layout(&lines)?;
     let mut found = blocks(&lines, sep, point);

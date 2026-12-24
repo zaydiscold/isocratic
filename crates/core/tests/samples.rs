@@ -97,10 +97,33 @@ fn shimadzu_files() {
     let (v, t) = top(&run, &s.name);
     close(v, 347_432.105, 1e-3);
     close(t, 10.335, 1e-3);
-    let e = open("open/shimadzu-lcd-pda-cc0/shimadzu_tlm_sim.lcd", json!({})).unwrap().unwrap_err();
-    assert!(e.contains("diode-array spectra and mass spectra"), "{e}");
-    let run = open("reference/shimadzu-pda/Anthocyanin.lcd", json!({})).unwrap().unwrap();
+    let run = open("open/shimadzu-lcd-pda-cc0/shimadzu_tlm_sim.lcd", json!({})).unwrap().unwrap();
+    let s = run.spectra.as_ref().unwrap();
+    assert_eq!((s.times, s.wavelengths), (1876, 488));
+    close(s.time(1875), 20.0, 1e-9);
+    assert!(run.notes.iter().any(|n| n.contains("mass spectra")), "{:?}", run.notes);
+    let mut e = Engine::default();
+    let answer = e.call("open", json!({ "name": "Anthocyanin.lcd" }), &file("reference/shimadzu-pda/Anthocyanin.lcd").unwrap()).unwrap();
+    let id = answer["id"].clone();
+    let run: Run = serde_json::from_value(answer).unwrap();
     assert_eq!((run.signals.len(), run.signals[0].name.as_str(), run.signals[0].values.len()), (1, "AD2", 30_000));
+    // Every one of the 1.5 million values LabSolutions exported, and every wavelength.
+    let s = run.spectra.as_ref().unwrap();
+    let printed = String::from_utf8_lossy(&file("reference/shimadzu-pda/shimadzuDAD_Anthocyanin.txt").unwrap()).replace(',', ".");
+    let mut rows = printed.lines().skip_while(|l| *l != "[PDA 3D]").skip_while(|l| !l.starts_with("R.Time")).skip(1);
+    let row = |l: &str| l.split('\t').skip(1).filter_map(|v| v.trim().parse::<f64>().ok()).collect::<Vec<f64>>();
+    assert_eq!(row(rows.next().unwrap()), s.nms.iter().map(|v| (v * 100.0).round()).collect::<Vec<_>>());
+    let mut same = 0;
+    for (i, l) in rows.take(s.times).enumerate() {
+        let theirs = row(l);
+        let v = e.call("spectrum", json!({ "run": id, "at_min": s.time(i) }), &[]).unwrap();
+        let ours: Vec<f64> = serde_json::from_value(v["values"].clone()).unwrap();
+        assert_eq!((theirs.len(), ours.len()), (s.wavelengths, s.wavelengths));
+        // They print whole microabsorbance units, and the engine answers with six digits.
+        assert!(theirs.iter().zip(&ours).all(|(a, b)| (a / 1000.0 - b).abs() <= 5.1e-6 * b.abs() + 1e-9), "row {i}");
+        same += theirs.len();
+    }
+    assert_eq!(same, 1_537_992);
     let text = open("reference/shimadzu-pda/shimadzuDAD_Anthocyanin.txt", json!({})).unwrap().unwrap();
     // 3,849.65 mAU at 214 nm, once the factor of 1,000 is taken out.
     close(top(&text, "Ch2, 214 nm").0, 3849.653, 1e-3);

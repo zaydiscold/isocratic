@@ -85,7 +85,7 @@ function compare(e, r) {
 
 function review() {
   const res = result(), one = S.mode === 'One', names = traceNames(), n = S.runs.length, near = zoomed();
-  const height = Math.round(14 + Math.max(5, Math.min(13, 170 / n)) * n + 4), hasTheirs = one && now().signal.vendor?.some((p) => p.baseline);
+  const height = Math.round(18 + Math.min(200, Math.max(5, Math.min(13, 170 / n)) * n)), hasTheirs = one && now().signal.vendor?.some((p) => p.baseline);
   return [
     el('div', { className: 'bar' }, el('h1', { title: now().run.file }, one ? nameOf(now()) : S.chosen.size ? `${S.chosen.size} runs` : 'All runs'),
       segments('How to show runs', [['One', 'One'], ['Overlay', 'Overlay'], ['Stacked', 'Stacked']], S.mode, (m) => { S.mode = m; S.tool = null; home(); render(); }),
@@ -157,7 +157,7 @@ function inspector() {
     p && steadyPart(),
     p && el('section', {}, el('h2', {}, 'Measurements'), facts([['Retention', `${fixed(p.retention_min, 3)} ${countsIn(r)}`], [`Area${areaIn(r)}`, size(p.area)], ['Height', `${size(p.height)} ${r.signal.units}`], ['Width at half height', p.width_half_min && `${fixed(p.width_half_min, 4)} ${countsIn(r)}`], ['Plates', fixed(p.plates, 0)], ['Tailing', fixed(p.tailing)], ['Asymmetry', fixed(p.asymmetry)], ['Resolution', fixed(p.resolution)], ['Retention factor', fixed(p.retention_factor)], ['Signal to noise', fixed(p.signal_to_noise, 0), p.noise_widths && `Noise measured over ${p.noise_widths} peak widths${p.noise_span ? `, from ${fixed(p.noise_span[0])} to ${fixed(p.noise_span[1])} ${countsIn(r)}` : ''}`], ['Baseline', `${fixed(p.start_min, 3)} to ${fixed(p.end_min, 3)}`], ['Fraction marks', fractions(r, p), 'The fractions the file marks between the start and the end of this peak. The volume between detector and collector is not taken into account'], ['Type', p.manual && p.kind !== 'MM' ? `${p.kind}, by hand` : p.kind === 'MM' ? 'By hand' : p.kind, kindText(p)]])),
     p && beside(r, p),
-    el('section', {}, el('h2', {}, 'Run'), S.out.problems.filter((x) => x.run === r.id).map((x) => el('p', { className: 'note bad' }, sentence(x.problem))), notes.map((n) => el('p', { className: 'note' }, n)),
+    el('section', {}, el('h2', {}, 'Run'), S.out.problems.filter((x) => x.run === r.id).map((x) => el('p', { className: 'note bad' }, sentence(x.problem))), notes.map((n) => el('p', { className: /^(Volumes count from|The flow changed|The file also holds)/.test(n) ? 'soft small' : 'note' }, n)),
       loose(r) && el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Times are in'), segments('Times are in', [['minutes', 'Minutes'], ['seconds', 'Seconds']], timesIn(r), readTimes)),
       el('div', { className: 'field' }, el('span', { className: 'soft' }, 'Sample type'), select('Sample type', Object.entries(ROLE), r.role, (v) => setRole(r, v))),
       (r.role === 'standard' || r.role === 'check') && result(r).prepared && el('p', { className: 'soft small' }, `Prepared: ${result(r).prepared.sum}${unit()}`),
@@ -260,8 +260,9 @@ function amounts() {
   const C = S.method.compounds; if (!C.length) return noCompounds('Amounts');
   markSoon();
   const best = C.map((_, c) => Math.max(1e-300, ...S.runs.filter((r) => r.role === 'unknown').map((r) => result(r).amounts[c]?.amount ?? 0)));
-  const said = judged();
-  return [el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
+  const said = judged(), none = !S.runs.some((r) => result(r).amounts.some((a) => a.amount != null));
+  return [none && el('div', { className: 'row lead' }, el('span', {}, S.runs.some((r) => r.role === 'standard') ? 'No amounts yet. Fill in under Sequence how much each standard holds.' : 'No amounts yet. They need at least one standard: a run whose amount is known. Say under Sequence which runs are standards and how much they hold.'), button('Go to Sequence', () => go('Sequence'), { className: 'btn solid' })),
+    el('table', { className: 'fit' }, heads([['Sample', 'l'], ['Type', 'l'], ...C.map((c) => `${c.name}${unit() && ` (${unit().trim()})`}`)]),
     el('tbody', {}, S.runs.map((r) => el('tr', { className: 'pick', onclick: () => { S.tab = 'Review'; pick(r.id); } }, el('td', { className: 'l' }, nameOf(r)), el('td', { className: 'l soft' }, ROLE[r.role], said && result(r).verdict && el('div', { className: 'tiny wraps', title: 'What the standards, checks and blanks of this sequence say about it' }, verdictText(result(r).verdict))), result(r).amounts.map((a, c) => {
       const notes = [a.note !== 'not found' && a.note !== 'internal standard' && a.note, a.manual && 'set by hand'].filter(Boolean);
       return el('td', { className: 'cell', onclick: (e) => { e.stopPropagation(); S.last = c; S.tab = 'Review'; pick(r.id); } }, a.peak == null ? el('span', { className: 'dim' }, 'none') : [a.amount == null ? el('span', { className: 'dim' }, a.note === 'internal standard' ? 'int. std.' : 'no amount') : unfit(r, c) ? el('span', { className: 'no', title: 'Not usable. The reason stands under the table' }, short(a.amount)) : short(a.amount), wordMark(r, a.peak), flag(a.flags), a.prepared && el('div', { className: 'tiny soft', title: a.prepared.sum }, contentText(a.prepared)), notes.length > 0 && el('div', { className: 'care tiny' }, notes.join(', '))], r.role === 'unknown' && a.amount > 0 && el('i', { style: `width:${Math.min(100, (a.amount / best[c]) * 100)}%;background:${colourAt(c)}` }));

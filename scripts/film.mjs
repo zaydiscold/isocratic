@@ -125,9 +125,9 @@ const takes = await Promise.all(names.map(async (name) => {
 await browser.close();
 
 const all = takes.flatMap((t) => t.list), reel = `${WORK}/reel.txt`;
-writeFileSync(reel, `ffconcat version 1.0\n${all.map(([f, n]) => `file '${f}'\nduration ${(n / FPS).toFixed(5)}`).join('\n')}\nfile '${all.at(-1)[0]}'\n`);
+writeFileSync(reel, `ffconcat version 1.0\n${all.flatMap(([f, n]) => Array(n).fill(`file '${f}'`)).join('\n')}\n`);
 const film = at('dist/film.mp4');
-execFileSync('ffmpeg', ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', reel, '-vf', `fps=${FPS},scale=1920:1080:flags=lanczos,format=yuv420p`, '-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-movflags', '+faststart', film]);
+execFileSync('ffmpeg', ['-y', '-v', 'error', '-r', String(FPS), '-f', 'concat', '-safe', '0', '-i', reel, '-vf', 'scale=1920:1080:flags=lanczos:in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-movflags', '+faststart', film]);
 console.log(film, `${(all.reduce((s, [, n]) => s + n, 0) / FPS).toFixed(1)} s, ${all.length} pictures`, takes.map((t) => `${t.name} ${(t.list.reduce((s, [, n]) => s + n, 0) / FPS).toFixed(1)}`).join(', '));
 
 // The same as a moving picture for the README: smaller, every third picture while something moves.

@@ -135,7 +135,7 @@ input:hover, select:hover { border-color: var(--axis); }
 .tiles { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0 22px; } .tile { display: grid; gap: 1px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; min-width: 190px; } .tile b { font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
 .cell { position: relative; }
 .cell i { position: absolute; left: 0; bottom: 0; height: 2px; opacity: .8; }
-.lead { color: var(--soft); max-width: 68ch; margin: 0 0 14px; }
+.lead { color: var(--soft); max-width: 68ch; margin: 0 0 14px; } .row.lead { align-items: center; gap: 14px; max-width: none; } .row.lead span { max-width: 68ch; }
 .first td { border-top: 1px solid var(--line); } td.fail { background: var(--bad-wash); color: var(--bad); font-weight: 600; }
 /* Cells to type in: quiet until pointed at, like a spreadsheet. */
 .grid td { padding: 2px 3px; } .grid th { padding: 7px 6px; } .grid td > .btn { padding: 0 6px; height: 26px; color: var(--soft); } .grid input:not([type="checkbox"]) { border-color: transparent; background: none; text-align: right; min-width: 74px; } .grid td.l input:not([type="checkbox"]) { text-align: left; min-width: 150px; }

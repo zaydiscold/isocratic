@@ -111,6 +111,7 @@ fn a_cut_agilent_file_is_refused() {
 
 const UNICORN: &[u8] = include_bytes!("fixtures/unicorn.zip");
 const LCD: &[u8] = include_bytes!("fixtures/labsolutions.lcd");
+const DIODES: &[u8] = include_bytes!("fixtures/diodes.lcd");
 const CMBX: &[u8] = include_bytes!("fixtures/chromeleon.cmbx");
 /// Trapezoids over all points of UV 1_280 in the file, in mAU ml.
 const WHOLE: f64 = 3.7624172;
@@ -235,6 +236,33 @@ fn a_labsolutions_file_gives_the_numbers_labsolutions_prints() {
     }
 }
 
+/// Spectra, and nothing else. The diodes do not stand at even steps, so each has a wavelength of its own.
+#[test]
+fn a_labsolutions_file_with_only_spectra_opens_on_a_trace_of_them() {
+    let mut e = Engine::default();
+    let answer = e.call("open", json!({ "name": "diodes.lcd" }), DIODES).unwrap();
+    let id = answer["id"].clone();
+    let r: Run = serde_json::from_value(answer).unwrap();
+    let s = r.spectra.as_ref().unwrap();
+    let mut row = |i: usize| -> Vec<f64> {
+        let v = e.call("spectrum", json!({ "run": id, "at_min": s.time(i) }), &[]).unwrap();
+        serde_json::from_value(v["values"].clone()).unwrap()
+    };
+    assert_eq!((s.times, s.wavelengths, s.units.as_str(), s.nms.len()), (60, 488, "mAU", 488));
+    close(s.step_min, 0.64 / 60.0, 1e-12);
+    assert_eq!((s.nm(0), s.nm(9), s.nm(487)), (189.17, 200.27, 800.67));
+    // The tallest point of the original, 978,777 microabsorbance units at 200.27 nm.
+    let rows: Vec<Vec<f64>> = (0..60).map(&mut row).collect();
+    let most = rows.iter().flatten().cloned().fold(0.0, f64::max);
+    close(most, 978.777, 1e-3);
+    assert_eq!(rows[30][s.column_at(200.0)], most);
+    // Every diode is found by its own wavelength, and the nearest one between two.
+    assert!((0..488).all(|j| s.column_at(s.nm(j)) == j && s.column_at(s.nm(j) + 0.4) == j));
+    assert_eq!((r.signals.len(), r.signals[0].name.as_str()), (1, "254 nm, 4 nm wide"));
+    let mean = |i: usize| [252.35, 253.6, 254.85].iter().map(|nm| rows[i][s.column_at(*nm)]).sum::<f64>() / 3.0;
+    (0..60).for_each(|i| close(r.signals[0].values[i], mean(i), 1e-4));
+}
+
 #[test]
 fn a_chromeleon_archive_lists_its_injections_and_opens_the_one_asked_for() {
     let mut e = Engine::default();
@@ -309,8 +337,32 @@ fn diode_array_text_in_the_wrong_scale_is_put_right_and_said() {
 }
 
 #[test]
+fn files_without_a_trace_are_refused_by_name_with_a_way_out() {
+    let thermo: Vec<u8> = [&[0x01, 0xA1][..], &"Finnigan".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>(), &[0; 64]].concat();
+    for (name, b, says) in [("a.pdf", &b"%PDF-1.7\n1 0 obj"[..], "This is a PDF"), ("a.png", b"\x89PNG\r\n\x1a\n\0\0", "This is a picture"), ("a.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF", "This is a picture"), ("a.raw", &thermo, "Thermo Xcalibur")] {
+        let said = open(name, b, json!({})).unwrap_err();
+        assert!(said.contains(says) && said.contains("AIA/ANDI"), "{name}: {said}");
+    }
+}
+
+/// Some detectors write the signal first and the time second. It is the same run.
+#[test]
+fn a_table_with_the_signal_before_the_time_opens() {
+    for (sep, comma) in [(',', false), (';', true), ('\t', false)] {
+        let n = |v: f64| if comma { format!("{v:.4}").replace('.', ",") } else { format!("{v:.4}") };
+        let both = |turned: bool| {
+            let row = |t: &str, y: &str| if turned { format!("{y}{sep}{t}\n") } else { format!("{t}{sep}{y}\n") };
+            (0..600).fold(row("Time (min)", "Signal (mAU)"), |s, i| s + &row(&n(i as f64 / 100.0), &n(bell(i as f64 / 100.0))))
+        };
+        let (plain, turned) = (open("a.csv", both(false).as_bytes(), json!({})).unwrap(), open("a.csv", both(true).as_bytes(), json!({})).unwrap());
+        assert_eq!(plain.signals[0].values, turned.signals[0].values);
+        assert_eq!((plain.signals[0].step_min, &plain.signals[0].units), (turned.signals[0].step_min, &turned.signals[0].units));
+    }
+}
+
+#[test]
 fn broken_files_are_answered_and_never_crash() {
-    for (name, b) in [("a.zip", UNICORN), ("a.lcd", LCD), ("a.cmbx", CMBX), ("a.asc", EZCHROM)] {
+    for (name, b) in [("a.zip", UNICORN), ("a.lcd", LCD), ("b.lcd", DIODES), ("a.cmbx", CMBX), ("a.asc", EZCHROM)] {
         endures(name, b);
     }
     for head in [&b"PK\x03\x04"[..], &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], b"Version:\t3\nMaxchannels:\t99999999999\n"] {

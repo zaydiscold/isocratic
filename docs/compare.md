@@ -20,7 +20,7 @@ Isocratic is not the first free program for chromatograms, and for some jobs it 
 | [hplc-py](https://github.com/cremerlab/hplc-py) | Python | Fits overlapping peaks. Good teaching notes, and a [paper](https://doi.org/10.21105/joss.06270). GPL-3.0 |
 | [rainbow](https://github.com/evanyeyeye/rainbow) | Python | A reader, not an analyser. Opens Waters `.raw`, Clarity `.prm` and mass spectra, which we refuse. LGPL-3.0 |
 
-How four of these peak finders do on the same 360 runs with known areas, and how we set that up: [docs/accuracy.md](accuracy.md#against-other-free-software).
+How Isocratic, chromatographR, pyOpenMS and a script written with SciPy do on the same 360 runs with known areas, and how we set that up: [docs/accuracy.md](accuracy.md#against-other-free-software).
 
 ## Planning a gradient
 

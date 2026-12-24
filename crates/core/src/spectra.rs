@@ -63,7 +63,7 @@ pub fn settle(run: &mut Run) {
         gather(run);
     }
     let Some(s) = &run.spectra else { return };
-    if s.times < 2 || s.wavelengths < 2 || !(s.step_min > 0.0) || !(s.step_nm > 0.0) || s.times.checked_mul(s.wavelengths) != Some(s.values.len()) {
+    if s.times < 2 || s.wavelengths < 2 || !(s.step_min > 0.0) || !(s.step_nm > 0.0) || s.times.checked_mul(s.wavelengths) != Some(s.values.len()) || !(s.nms.is_empty() || s.nms.len() == s.wavelengths && s.nms.windows(2).all(|w| w[1] > w[0])) {
         run.spectra = None;
         run.notes.push("The spectra in this file are incomplete and were left out.".into());
         return;
@@ -145,9 +145,8 @@ fn take_away<'a>(s: &'a Spectra, blank: Option<&Run>) -> Result<Cow<'a, Spectra>
     let Some(run) = blank else { return Ok(Cow::Borrowed(s)) };
     let b = run.spectra.as_ref().ok_or_else(|| format!("{} holds no spectra, so it cannot serve as the blank", run.file))?;
     // Every wavelength needs its own partner in the blank.
-    let off = (s.start_nm - b.start_nm) / b.step_nm;
-    let shift = off.round();
-    if (off - shift).abs() > 0.01 || (s.step_nm - b.step_nm).abs() > 1e-6 * b.step_nm || shift < 0.0 || shift as usize + s.wavelengths > b.wavelengths {
+    let shift = b.column(s.start_nm).round();
+    if shift < 0.0 || shift as usize + s.wavelengths > b.wavelengths || (0..s.wavelengths).any(|j| (s.nm(j) - b.nm(j + shift as usize)).abs() > 0.01 * b.step_nm) {
         return Err(format!("{} was recorded at other wavelengths, so it cannot serve as the blank", run.file));
     }
     let (shift, mut out) = (shift as usize, s.clone());
@@ -168,7 +167,7 @@ fn take_away<'a>(s: &'a Spectra, blank: Option<&Run>) -> Result<Cow<'a, Spectra>
 
 /// The columns a peak is judged by, first and last.
 fn columns(s: &Spectra, asked: Option<[f64; 2]>) -> [usize; 2] {
-    let ends = |[a, b]: [f64; 2]| [((a - s.start_nm) / s.step_nm - 1e-6).ceil().max(0.0) as usize, (((b - s.start_nm) / s.step_nm + 1e-6).floor().max(0.0) as usize).min(s.wavelengths - 1)];
+    let ends = |[a, b]: [f64; 2]| [(s.column(a) - 1e-6).ceil().max(0.0) as usize, ((s.column(b) + 1e-6).floor().max(0.0) as usize).min(s.wavelengths - 1)];
     let all = [0, s.wavelengths - 1];
     let usable = |c: [usize; 2]| c[1] >= c[0] + 9;
     if let Some(c) = asked.map(ends) {
@@ -294,7 +293,7 @@ fn picture(s: &Spectra, blank: Option<&Run>, p: &Value) -> Result<Value, String>
         let i = s.at.partition_point(|x| *x <= t).clamp(1, s.times - 1);
         (i - 1) as f64 + (t - s.at[i - 1]) / (s.at[i] - s.at[i - 1])
     };
-    let (across, up) = (cells(s.times, x0, x1, f.width, row), cells(s.wavelengths, y0, y1, f.height, |nm| (nm - s.start_nm) / s.step_nm));
+    let (across, up) = (cells(s.times, x0, x1, f.width, row), cells(s.wavelengths, y0, y1, f.height, |nm| s.column(nm)));
     let level: Vec<f32> = if f.level { (0..s.wavelengths).map(|j| usual(&s, j)).collect() } else { vec![0.0; s.wavelengths] };
     // First along the wavelengths of every row that is needed, then along the time.
     let (a, z) = (across.iter().map(|c| c.0).min().unwrap_or(0), across.iter().map(|c| c.1).max().unwrap_or(0));
@@ -355,12 +354,12 @@ fn spectrum(s: &Spectra, blank: Option<&Run>, p: &Value) -> Result<Value, String
     let from = blank.map(|r| r.file.clone());
     // Only the rows that matter, so that a pointer can move over the picture and be followed.
     let rows: Vec<usize> = [Some(i), m.between.map(|b| s.row_at(b[0])), m.between.map(|b| s.row_at(b[1]))].into_iter().flatten().collect();
-    let part = Spectra { times: rows.len(), at: rows.iter().map(|r| s.time(*r)).collect(), values: rows.iter().flat_map(|r| s.row(*r)).copied().collect(), units: s.units.clone(), ..*s };
+    let part = Spectra { times: rows.len(), at: rows.iter().map(|r| s.time(*r)).collect(), values: rows.iter().flat_map(|r| s.row(*r)).copied().collect(), units: s.units.clone(), nms: s.nms.clone(), ..*s };
     let mut some = part.clone();
     if blank.is_some() {
         // The blank is followed forwards in time, one moment after the other.
         for (k, t) in part.at.iter().enumerate() {
-            let one = Spectra { times: 1, at: vec![*t], values: part.row(k).to_vec(), units: String::new(), ..part };
+            let one = Spectra { times: 1, at: vec![*t], values: part.row(k).to_vec(), units: String::new(), nms: s.nms.clone(), ..part };
             some.values[k * s.wavelengths..(k + 1) * s.wavelengths].copy_from_slice(&take_away(&one, blank)?.values);
         }
     }
@@ -374,7 +373,7 @@ fn spectrum(s: &Spectra, blank: Option<&Run>, p: &Value) -> Result<Value, String
     }
     let best = v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |x| x.0);
     let tops = tops(s, &v);
-    Ok(json!({ "at_min": some.at[0], "tops_nm": tops, "units": s.units, "start_nm": s.start_nm, "step_nm": s.step_nm, "highest": round(v[best] as f64), "highest_nm": s.nm(best), "taken_away": away, "values": rounded(v) }))
+    Ok(json!({ "at_min": some.at[0], "tops_nm": tops, "units": s.units, "start_nm": s.start_nm, "step_nm": s.step_nm, "nms": (!s.nms.is_empty()).then_some(&s.nms), "highest": round(v[best] as f64), "highest_nm": s.nm(best), "taken_away": away, "values": rounded(v) }))
 }
 
 /// The wavelengths a spectrum has its tops at, leaving out ripples.

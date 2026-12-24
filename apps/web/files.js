@@ -4,6 +4,7 @@ import { choose, el } from './view.js';
 
 /** The .D folder a file lies in. An instrument writes one for every run. */
 export const folderOf = (path) => path.match(/(.*\.d)\//i)?.[1];
+export const rawOf = (path) => path.match(/(.*\.raw)\//i)?.[1];
 const base = (path) => path.split('/').pop();
 // Settings, reports and logs that instrument software keeps beside its runs. Hidden files too.
 const ASIDE = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xlsx?|ms|acaml|scml|rx|amx|sqx|lcm|gcm|lcb|gcb|mtx|met|seq|html?)$|(^|\/)\.[^/]*$/i;
@@ -18,7 +19,9 @@ export function sortedOut(paths) {
     if (/\.(rslt|sirslt)\//i.test(path)) return !/\.dx$/i.test(path) || base(path).startsWith('.');
     return paths.length > 1 && ASIDE.test(path);
   };
-  return { skip, beside: (dir) => paths.filter((p) => folderOf(p) === dir && !/\.(ch|uv)$/i.test(p)).map(base) };
+  // Waters MassLynx keeps a run in a folder too, with a dozen files. One word for all of them.
+  const waters = [...new Set(paths.map(rawOf).filter(Boolean))];
+  return { skip, waters, beside: (dir) => paths.filter((p) => folderOf(p) === dir && !/\.(ch|uv)$/i.test(p)).map(base) };
 }
 
 /** The injections in a file that holds a sequence. Null for a file that is one run. */

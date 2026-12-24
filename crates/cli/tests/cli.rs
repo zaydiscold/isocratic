@@ -6,6 +6,12 @@ fn run(args: &[&str]) -> (i32, String) {
     (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap())
 }
 
+/// The same, with what went to the error stream.
+fn both(args: &[&str]) -> (i32, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_isocratic")).args(args).output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8([o.stdout, o.stderr].concat()).unwrap())
+}
+
 #[test]
 fn agents_can_list_and_call_every_tool() {
     let mut c = Command::new(env!("CARGO_BIN_EXE_isocratic")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -277,6 +283,29 @@ fn a_project_from_an_archive_stores_it_once_and_verifies() {
         fs::write(dir.at("q.isocratic"), q.to_string()).unwrap();
         assert_ne!(run(&["process", &dir.at("q.isocratic")]).0, 0);
     }
+}
+
+/// Taking the trail out must not turn a changed project into one nobody has anything against.
+#[test]
+fn a_project_whose_trail_was_taken_out_says_so_and_goes_on_saying_so() {
+    let dir = Folder::new("trail");
+    fs::copy(format!("{FILES}chromeleon.cmbx"), dir.at("week.cmbx")).unwrap();
+    fs::write(dir.at("p.json"), json!({ "runs": [{ "file": "week.cmbx", "injection": 2 }] }).to_string()).unwrap();
+    // Written by hand and never saved: nothing to check, and that is all there is to say.
+    let (code, said) = both(&["verify", &dir.at("p.json")]);
+    assert!(code != 0 && said.contains("never saved by Isocratic"), "{said}");
+    assert_eq!(run(&["save", &dir.at("p.json"), &dir.at("a.isocratic")]).0, 0);
+    let mut p: Value = serde_json::from_slice(&fs::read(dir.at("a.isocratic")).unwrap()).unwrap();
+    for without in [Value::Null, json!([])] {
+        p["trail"] = without;
+        fs::write(dir.at("b.isocratic"), p.to_string()).unwrap();
+        let (code, said) = both(&["verify", &dir.at("b.isocratic")]);
+        assert!(code != 0 && said.contains("cannot vouch for this project"), "{said}");
+    }
+    // Saving it again gives it a new trail, whose first line tells what happened.
+    assert_eq!(run(&["save", &dir.at("b.isocratic"), &dir.at("c.isocratic")]).0, 0);
+    let c: Value = serde_json::from_slice(&fs::read(dir.at("c.isocratic")).unwrap()).unwrap();
+    assert!(c["trail"].as_array().unwrap().iter().any(|t| t["entry"]["action"] == "Opened with a problem"), "{}", c["trail"]);
 }
 
 #[test]

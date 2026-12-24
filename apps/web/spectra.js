@@ -25,7 +25,11 @@ export function fitBands(r) {
   r.fitted = want;
 }
 const ownSignals = (r) => r.run.signals.length - (r.bands?.length ?? 0);
-const spanOf = (r) => { const s = r.run.spectra; return [s.start_nm, s.start_nm + s.step_nm * (s.wavelengths - 1)]; };
+/** The wavelength of a column. Some detectors have their diodes at uneven steps and list each one. */
+const nmOf = (s, j) => s.nms?.[j] ?? s.start_nm + s.step_nm * j;
+/** The column nearest to a wavelength. */
+const columnOf = (s, nm) => { const n = s.wavelengths ?? s.values.length; let j = within(Math.round((nm - s.start_nm) / s.step_nm), 0, n - 1); if (s.nms) { while (j > 0 && Math.abs(s.nms[j - 1] - nm) < Math.abs(s.nms[j] - nm)) j--; while (j < n - 1 && Math.abs(s.nms[j + 1] - nm) < Math.abs(s.nms[j] - nm)) j++; } return j; };
+const spanOf = (r) => { const s = r.run.spectra; return [s.start_nm, nmOf(s, s.wavelengths - 1)]; };
 const sameBand = (a, b) => a.nm === b.nm && a.width === b.width;
 const bandOf = (r) => r.run.signals[r.trace]?.band;
 
@@ -66,7 +70,7 @@ function askSpectra(op, params) {
   if (!spectraKept.has(key)) { if (spectraKept.size > 100) spectraKept.delete(spectraKept.keys().next().value); spectraKept.set(key, call(op, params)); }
   return spectraKept.get(key);
 }
-const fits = (a, b) => a !== b && b.run.spectra && ['start_nm', 'step_nm', 'wavelengths'].every((k) => a.run.spectra[k] === b.run.spectra[k]);
+const fits = (a, b) => a !== b && b.run.spectra && ['start_nm', 'step_nm', 'wavelengths', 'nms'].every((k) => String(a.run.spectra[k]) === String(b.run.spectra[k]));
 const blanksFor = (r) => S.runs.filter((q) => fits(r, q));
 /** The run taken away from this one: the chosen one, or else the first marked as a blank. */
 function blankOf(r) {
@@ -89,7 +93,7 @@ function firstWavelength(r) {
   const [a, b] = spanOf(r), said = r.signal.name.match(/(?:sig=\s*)?(\d{3}(?:\.\d+)?)(?:\s*nm|\s*,)/i), nm = bandOf(r)?.nm ?? (said ? +said[1] : null);
   return snap(r, nm >= a && nm <= b ? nm : extent(r).highest_nm);
 }
-const snap = (r, nm) => { const [a, b] = spanOf(r), d = r.run.spectra.step_nm; return +within(a + Math.round((nm - a) / d) * d, a, b).toFixed(4); };
+const snap = (r, nm) => +nmOf(r.run.spectra, columnOf(r.run.spectra, nm)).toFixed(4);
 
 /** Settles what to look at after a change of run. */
 function settleLook(r) {
@@ -225,7 +229,7 @@ function drawSpectra(ctx, w, h, o) {
 }
 /** The spectrum beside the map, lying on its side so that both share one axis. On a phone it stands below. */
 function drawOne(ctx, f, c, one, strip, { words, font, line, spanLabel }) {
-  const y = one.values, m = Math.max(1e-9, ...y), n = (j) => one.start_nm + j * one.step_nm, wide = f.wide, bt = f.mt + f.mh + 62, bh = f.h - bt - 26, tall = wide ? f.sw - 24 : bh;
+  const y = one.values, m = Math.max(1e-9, ...y), n = (j) => nmOf(one, j), wide = f.wide, bt = f.mt + f.mh + 62, bh = f.h - bt - 26, tall = wide ? f.sw - 24 : bh;
   const U = (v) => within(v / m, -0.03, 1) * tall, P = (j) => (wide ? [f.sx + U(y[j]), f.Y(n(j))] : [f.L + ((n(j) - f.lo) / (f.hi - f.lo)) * f.iw, bt + bh - U(y[j])]), zero = (j) => (wide ? [f.sx, P(j)[1]] : [P(j)[0], bt + bh]);
   let paint = strip; if (!wide) { paint = ctx.createLinearGradient(f.L, 0, f.L + f.iw, 0); for (let k = 0; k <= 24; k++) paint.addColorStop(k / 24, waveColour(f.lo + ((f.hi - f.lo) * k) / 24)); }
   ctx.strokeStyle = c.axis; ctx.lineWidth = 1; line(zero(0), zero(y.length - 1));
@@ -434,13 +438,13 @@ function paintProof() {
     ctx.beginPath(); ctx.arc(within(X(p.mismatch_percent), 8, w - 8), y, 8, 0, 7); ctx.fillStyle = c.card; ctx.fill(); ctx.beginPath(); ctx.arc(within(X(p.mismatch_percent), 8, w - 8), y, 6, 0, 7); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(`--${tone ?? 'plain'}`); ctx.fill();
   }
   if (!proof) return;
-  const { ctx, w, h } = fitCanvas(proof), [a, b] = e.judged_nm, { start_nm: s0, step_nm: d } = r.run.spectra, j0 = Math.round((a - s0) / d), j1 = Math.round((b - s0) / d), X = (nm) => 1 + ((nm - a) / (b - a)) * (w - 2), base = h - 20;
+  const { ctx, w, h } = fitCanvas(proof), [a, b] = e.judged_nm, all = r.run.spectra, j0 = columnOf(all, a), j1 = columnOf(all, b), X = (nm) => 1 + ((nm - a) / (b - a)) * (w - 2), base = h - 20;
   set(ctx); for (const t of ticks(a, b, w / 62)) { if (X(t) > w - 34 || X(t) < 8) continue; ctx.strokeStyle = c.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(X(t), 24); ctx.lineTo(X(t), base); ctx.stroke(); ctx.fillStyle = c.soft; ctx.textAlign = 'center'; ctx.fillText(nmText(t), X(t), h - 4); }
   ctx.textAlign = 'right'; ctx.fillStyle = c.soft; ctx.fillText('nm', w, h - 4);
   let from = 0;
   for (const [name, at, dash, ink, thick] of [['front', p.front, [6, 4], c.focus, 2], ['tail', p.tail, [1.5, 3.5], c.focus, 2.2], ['top', p.top, [], c.ink, 2]]) {
     const y = at.values.slice(j0, j1 + 1), m = Math.max(1e-9, ...y);
-    ctx.setLineDash(dash); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = ink; ctx.lineWidth = thick; ctx.beginPath(); y.forEach((v, k) => ctx.lineTo(X(a + k * d), base - 2 - within(v / m, -0.06, 1) * (base - 34))); ctx.stroke();
+    ctx.setLineDash(dash); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = ink; ctx.lineWidth = thick; ctx.beginPath(); y.forEach((v, k) => ctx.lineTo(X(nmOf(all, j0 + k)), base - 2 - within(v / m, -0.06, 1) * (base - 34))); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(from + 1, 8); ctx.lineTo(from + 22, 8); ctx.stroke(); ctx.setLineDash([]); ctx.lineCap = 'butt'; ctx.textAlign = 'left'; ctx.fillStyle = c.ink; ctx.fillText(name, from + 28, 12); from += 28 + ctx.measureText(name).width + 18;
   }
 }

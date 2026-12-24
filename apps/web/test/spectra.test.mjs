@@ -96,6 +96,22 @@ check('a file of spectra opens, is judged like the second route says, and comes 
   await tab(page, 'Spectra'); assert.deepEqual(await words(page), ['Even', 'Mixed', 'Uneven']);
 });
 
+check('diodes at uneven steps keep their own wavelengths', '', async (page) => {
+  await open(page, [at('crates/core/tests/fixtures/diodes.lcd')]); await page.waitForSelector('#chart');
+  assert.match(await page.locator('.info').innerText(), /holds only spectra/);
+  await tab(page, 'Spectra');
+  const box = page.locator('#wave-box'), go = async (nm) => { await box.fill(String(nm)); await page.keyboard.press('Enter'); await settled(page); return wave(page); };
+  // 200.27 is a diode of this file. Counting even steps from the first one would call it 200.48.
+  assert.equal(await go(200), 200.27);
+  await page.locator('#wave').focus();
+  await page.keyboard.press('ArrowUp'); await settled(page); assert.equal(await wave(page), 201.5);
+  await page.keyboard.press('ArrowDown'); await settled(page); assert.equal(await wave(page), 200.27);
+  // The nearest one to 800 is not the last one.
+  assert.equal(await go(800), 799.45); assert.equal(await go(800.5), 800.67);
+  await go(200); await press(page, 'Measure at 200.27 nm');
+  await tab(page, 'Review'); assert.match(await page.getByLabel('Detector signal').inputValue(), /^200\.27 nm/);
+});
+
 check('a folder with a trace and its spectra is one run', '', async (page) => {
   const folder = join(out, 'pair.d'); mkdirSync(folder, { recursive: true });
   chFile(join(folder, 'DAD1A.ch'), [[2, 50]]); copyFileSync(PAIR, join(folder, 'DAD1.UV'));

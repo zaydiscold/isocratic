@@ -152,6 +152,20 @@ def shimadzu():
     (here / "labsolutions.lcd").write_bytes(b)
 
 
+def diodes():
+    """Sixty of the spectra around the tallest peak. Changed: their number, in the two places that state it."""
+    o, home = Ole((given / "shimadzu_tlm_sim.lcd").read_bytes()), "PDA 3D Raw Data"
+    raw, at, records = o.get(home, "3D Raw Data"), 0, []
+    while at < len(raw):
+        size = struct.unpack_from("<I", raw, at + 12)[0]
+        records.append(raw[at : at + size])
+        at += size
+    status, item = bytearray(o.get(home, "Status")), o.get(home, "3D Data Item")
+    struct.pack_into("<I", status, 4, 60)
+    item = item.replace(b"<CN>1876</CN>", b"<CN>0060</CN>", 1)
+    (here / "diodes.lcd").write_bytes(compound({}, (home, {"3D Data Item": item, "3D Raw Data": b"".join(records[770:830]), "Status": bytes(status), "Wavelength Table": o.get(home, "Wavelength Table")})))
+
+
 def openlab():
     """One trace, the list of what the instrument recorded, and an empty member where the spectra were."""
     z = zipfile.ZipFile(given / "MeOH1.dx")
@@ -160,4 +174,4 @@ def openlab():
     pack("openlab.dx", [("injection.acmd", z.read("injection.acmd")), (trace, z.read(trace)), (spectra, b"")])
 
 
-unicorn(), chromeleon(), shimadzu(), openlab()
+unicorn(), chromeleon(), shimadzu(), diodes(), openlab()

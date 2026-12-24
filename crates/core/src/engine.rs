@@ -153,6 +153,15 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0x11, 0x47, 0x11, 0x47]) {
         return Some("This is a result of UNICORN 3 to 5 (.res), which this version does not read. In UNICORN, export its curves as text and open that");
     }
+    if b.starts_with(b"%PDF") {
+        return Some("This is a PDF: a printed report, without the trace behind it. Open the run itself, or export it from the instrument software as AIA/ANDI (.cdf) or text");
+    }
+    if b.starts_with(b"\x89PNG") || b.starts_with(&[0xFF, 0xD8, 0xFF]) || b.get(4..8) == Some(b"ftyp") {
+        return Some("This is a picture, without the trace behind it. Open the run itself, or export it from the instrument software as AIA/ANDI (.cdf) or text");
+    }
+    if b.get(2..18) == Some(b"F\0i\0n\0n\0i\0g\0a\0n\0") {
+        return Some("This is a run of Thermo Xcalibur (.raw), which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that");
+    }
     if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }

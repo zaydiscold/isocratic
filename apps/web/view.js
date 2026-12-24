@@ -46,8 +46,10 @@ let toastTimer;
 export function toast(text, stay = 6000, [word, act] = []) {
   $('.toast')?.remove();
   document.body.append(el('div', { className: 'toast', role: 'status' }, text, word && el('button', { type: 'button', onclick: () => { $('.toast')?.remove(); act(); } }, word)));
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('.toast')?.remove(), stay);
+  clearTimeout(toastTimer); if (stay < Infinity) toastTimer = setTimeout(() => $('.toast')?.remove(), stay);
 }
+/** What went wrong stays until it was read. */
+export const trouble = (text) => toast(text, Infinity, ['Close', () => {}]);
 /** Tells a screen reader what changed without showing anything. */
 export function say(text) { const box = $('#said'); if (box && box.textContent !== text) box.textContent = text; }
 

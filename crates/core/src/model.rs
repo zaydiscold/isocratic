@@ -63,6 +63,10 @@ pub struct Spectra {
     /// The time of every row, where the detector changed its pace. Empty when `step_min` tells.
     #[serde(skip)]
     pub at: Vec<f64>,
+    /// The wavelength of every column, where the diodes do not stand at even steps. Empty when
+    /// `step_nm` tells.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nms: Vec<f64>,
 }
 
 impl Spectra {
@@ -70,7 +74,15 @@ impl Spectra {
         self.at.get(i).copied().unwrap_or(self.start_min + i as f64 * self.step_min)
     }
     pub fn nm(&self, j: usize) -> f64 {
-        self.start_nm + j as f64 * self.step_nm
+        self.nms.get(j).copied().unwrap_or(self.start_nm + j as f64 * self.step_nm)
+    }
+    /// Where a wavelength falls among the columns, counted from 0. Between two of them it is a fraction.
+    pub fn column(&self, nm: f64) -> f64 {
+        if self.nms.len() < 2 {
+            return (nm - self.start_nm) / self.step_nm;
+        }
+        let i = self.nms.partition_point(|x| *x <= nm).clamp(1, self.nms.len() - 1);
+        (i - 1) as f64 + (nm - self.nms[i - 1]) / (self.nms[i] - self.nms[i - 1])
     }
     /// The row nearest to a time.
     pub fn row_at(&self, t: f64) -> usize {
@@ -83,7 +95,7 @@ impl Spectra {
     }
     /// The wavelength nearest to one asked for.
     pub fn column_at(&self, nm: f64) -> usize {
-        (((nm - self.start_nm) / self.step_nm).round().max(0.0) as usize).min(self.wavelengths.saturating_sub(1))
+        (self.column(nm).round().max(0.0) as usize).min(self.wavelengths.saturating_sub(1))
     }
     pub fn row(&self, i: usize) -> &[f32] {
         &self.values[i * self.wavelengths..(i + 1) * self.wavelengths]

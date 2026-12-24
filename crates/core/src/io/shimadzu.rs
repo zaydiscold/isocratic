@@ -1,11 +1,13 @@
-//! Shimadzu LabSolutions data files, .lcd and .gcd: the detector traces.
+//! Shimadzu LabSolutions data files, .lcd and .gcd: the detector traces and diode-array spectra.
 //!
 //! Every detector channel has a stream of its own. A .gcd holds plain 64-bit numbers. A .lcd holds
-//! differences of one to four bytes, in groups that start from an absolute value.
+//! differences of one to four bytes, in groups that start from an absolute value. Spectra are packed
+//! the same way, one record per moment, along the wavelengths.
 use super::{chemstation_report::decode, le, listed, ole::Ole, table::role, xml, Read, ReadError};
-use crate::model::Signal;
+use crate::model::{Signal, Spectra};
 
 const RAW: &str = "LSS Raw Data";
+const HOME: &str = "PDA 3D Raw Data";
 /// How to get at the numbers when this reader cannot.
 const EXPORT: &str = "In LabSolutions, choose File, Export Data, Export Data as ASCII, or save it as AIA, and open that";
 
@@ -82,6 +84,54 @@ fn counts(b: &[u8]) -> Result<(usize, Vec<f64>), &'static str> {
     Ok((step, y))
 }
 
+/// The unit an axis is shown in, and what one of it is worth in stored counts.
+fn shown(axis: &str) -> Option<(f64, String)> {
+    let id = xml::attribute(axis, "DUS")?;
+    let unit = xml::each(axis, "US").find(|u| xml::attribute(u, "ID").as_ref() == Some(&id))?;
+    Some((hex_double(unit, "VF").filter(|v| *v != 0.0)?, xml::text(unit, "Unit")?))
+}
+
+/// A whole spectrum for every moment. The file says how its counts become absorbance, how many
+/// milliseconds lie between two spectra and where each diode stands. Those are not evenly spaced.
+fn spectra(o: &Ole) -> Result<Option<Spectra>, &'static str> {
+    if o.size(&[HOME, "3D Raw Data"]) == 0 {
+        return Ok(None);
+    }
+    let part = |name: &str| o.stream(&[HOME, name]).map_err(|_| "part of the file is missing");
+    let (raw, table, status) = (part("3D Raw Data")?, part("Wavelength Table")?, part("Status")?);
+    let about = document(&part("3D Data Item")?);
+    let item = xml::each(&about, "DII").next().ok_or("the file does not describe them")?;
+    let axis = |id: &str| xml::each(item, "Axis").find(|a| xml::attribute(a, "ID").as_deref() == Some(id)).and_then(shown);
+    let ((unit, units), (nm, named)) = axis("0").zip(axis("2")).ok_or("the file does not say how its counts become a signal")?;
+    let factor = hex_double(item, "CF").filter(|f| *f != 0.0).ok_or("the file does not say how its counts become a signal")?;
+    let every = le(&status, 24, 4).filter(|e| (1..=60_000).contains(e) && xml::number(item, "Rate") == Some(*e as f64)).ok_or("the file does not say how far apart they are")?;
+    if named != "nm" || hex_double(item, "DLT").is_some_and(|d| d != 0.0) {
+        return Err("they are stored in a way this version does not know");
+    }
+    let (times, n) = (le(&status, 4, 4).unwrap_or(0), le(&table, 0, 4).unwrap_or(0));
+    let nms: Vec<f64> = (0..n.min(table.len() / 4)).map_while(|j| Some(le(&table, 4 + 4 * j, 4)? as f64 / nm)).collect();
+    if times < 2 || n < 2 || nms.len() != n || nms.windows(2).any(|w| w[1] <= w[0]) {
+        return Err("their times or wavelengths make no sense");
+    }
+    let (mut values, mut at, mut rows) = (vec![], 0, 0);
+    while at < raw.len() {
+        // The stated size counts the head of the record too.
+        let end = le(&raw, at + 12, 4).filter(|size| *size > 24).and_then(|size| at.checked_add(size)).ok_or("they are cut short")?;
+        let (_, y) = counts(raw.get(at..end).ok_or("they are cut short")?)?;
+        if y.len() != n {
+            return Err("their number of wavelengths changes on the way");
+        }
+        values.extend(y.iter().map(|v| (v * factor / unit) as f32));
+        (at, rows) = (end, rows + 1);
+    }
+    if rows != times || values.iter().any(|v| !v.is_finite()) {
+        return Err("they are cut short, or hold values that are not numbers");
+    }
+    let step_nm = (nms[n - 1] - nms[0]) / (n - 1) as f64;
+    let even = nms.iter().enumerate().all(|(j, v)| (v - nms[0] - step_nm * j as f64).abs() < 0.01 * step_nm);
+    Ok(Some(Spectra { units, start_min: 0.0, step_min: every as f64 / 60_000.0, times, start_nm: nms[0], step_nm, wavelengths: n, values, nms: if even { vec![] } else { nms }, ..Spectra::default() }))
+}
+
 /// When the run was made, from the clock Windows keeps. That one runs in world time. The time zone in
 /// the file ignores summer time, so it is of no use here.
 fn moment(x: &str) -> Option<String> {
@@ -103,7 +153,7 @@ fn moment(x: &str) -> Option<String> {
 
 pub fn read(b: &[u8]) -> Result<Read, ReadError> {
     let o = Ole::read(b)?;
-    if !o.has(&[RAW]) {
+    if !o.has(&[RAW]) && !o.has(&[HOME]) {
         return Err(ReadError::NotThisFormat(if o.has(&["LC Raw Data"]) || o.has(&["GC Raw Data"]) {
             format!("this file comes from an older Shimadzu program, whose layout this version does not read. {EXPORT}")
         } else if o.has(&["Workbook"]) {
@@ -168,12 +218,16 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
             Err(why) => bad.push(format!("{name} ({why})")),
         }
     }
-    let more = unread(&o, &about);
-    if out.signals.is_empty() {
+    match spectra(&o) {
+        Ok(s) => out.spectra = s,
+        Err(why) => bad.push(format!("the diode-array spectra ({why})")),
+    }
+    let more = unread(&about);
+    if out.signals.is_empty() && out.spectra.is_none() {
         return Err(if !bad.is_empty() {
-            ReadError::Damaged(format!("no trace in this file can be read: {}. {EXPORT}", listed(&bad)))
+            ReadError::Damaged(format!("nothing in this file can be read: {}. {EXPORT}", listed(&bad)))
         } else if !more.is_empty() {
-            ReadError::NotThisFormat(format!("this file holds {}, and no single-wavelength trace. {EXPORT}. Diode-array runs export single wavelengths once they are added as channels", more.join(" and ")))
+            ReadError::NotThisFormat(format!("this file holds {}, and no single-wavelength trace. {EXPORT}", more.join(" and ")))
         } else {
             ReadError::NotThisFormat("this file holds no detector trace. It may be a method or a run that never started".into())
         });
@@ -188,11 +242,8 @@ pub fn read(b: &[u8]) -> Result<Read, ReadError> {
 }
 
 /// What else is in the file. A reader for one of these takes its line away.
-fn unread(o: &Ole, about: &str) -> Vec<&'static str> {
+fn unread(about: &str) -> Vec<&'static str> {
     let mut out = vec![];
-    if o.size(&["PDA 3D Raw Data", "3D Raw Data"]) > 0 {
-        out.push("diode-array spectra");
-    }
     if xml::number(about, "ms_data").is_some_and(|v| v != 0.0) {
         out.push("mass spectra");
     }

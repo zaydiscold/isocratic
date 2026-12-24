@@ -10,7 +10,7 @@ Two rules hold for all of them. A file that cannot be read with certainty is ref
 |---|---|---|
 | UNICORN 6 and 7 result, `.zip` | Every curve, in ml from the injection. UV at 280 nm first. Fractions, injection, UNICORN's own peaks | Column data, evaluations |
 | UNICORN text, `.csv` or `.txt` | The same curves, in ml, CV or minutes, as the file says | UNICORN's peaks |
-| LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample, time, operator | Spectra, LabSolutions' own peaks |
+| LabSolutions `.lcd`, `.gcd` | Every chromatogram, diode array spectra, sample, time, operator | Mass spectra, LabSolutions' own peaks |
 | Chromeleon 7 `.cmbx` | Every signal of every injection | The unit of a signal, Chromeleon's own peaks, sequence details |
 | OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace of every run, and diode array spectra | Pressure and temperature, results |
 | ChemStation `.D`, `.uv` | Every `.ch` trace, diode array spectra (`.uv`), and the peaks in its text or XML report | Mass spectra |
@@ -40,6 +40,7 @@ The numbers on the right come from the instrument's own software or from a separ
 | The same after moving to even steps | Area under the whole curve, 22,597 points | under 0.2% |
 | `.lcd`, 3 detectors, 3,359 points each | LabSolutions' text export of the same file | 0.0005 mV, the rounding of the text |
 | `.lcd` with a diode array, one analogue trace | LabSolutions' text export | 0.0005 mV |
+| `.lcd`, 4,689 spectra of 328 wavelengths | LabSolutions' own table of them, 1,537,992 numbers | none |
 | `.gcd`, 66,255 points | Count, first and highest value from the separate script | none |
 | `.cmbx`, 9,241 points | Chromeleon's text export of the same injection | 0.000001 |
 | `.cmbx` packed another way, 3,601 points | Chromeleon's AIA export of the same run | 0.0000005 |
@@ -55,15 +56,16 @@ The `.cmbx` with 97 injections has one that never ran and one damaged pressure t
 ## How the files are built
 
 - **UNICORN result.** A zip with 64-bit sizes. `Chrom.1.Xml` lists the curves. Each curve is a zip of its own, followed by padding, with volumes and values as 32-bit floats. When a curve promises more points than it holds, that curve is left out and named.
-- **`.lcd` and `.gcd`.** A compound file, the container old Office documents used. Each channel stores differences between neighbouring points in one to a few bytes, or plain numbers in a `.gcd`. The factor that turns counts into mV stands in two places. When they disagree the channel is refused. The time zone in the file ignores summer time, so times are given in UTC.
+- **`.lcd` and `.gcd`.** A compound file, the container old Office documents used. Each channel stores differences between neighbouring points in one to a few bytes, or plain numbers in a `.gcd`. The factor that turns counts into mV stands in two places. When they disagree the channel is refused. Diode array spectra are packed the same way, one record for each, with a table of wavelengths beside them. The diodes do not stand at even steps, so each keeps its own wavelength. The time zone in the file ignores summer time, so times are given in UTC.
 - **`.cmbx`.** A zip with `header.xml` and one member per signal. Points are stored at even steps, as pairs, or packed with LZMA2, for which we wrote our own unpacker.
 - **ChemStation tables.** `REPORT01.CSV` is a list of peaks and looks like a trace: time and a number. It is recognised by its columns and refused, with a hint to the `.ch` file beside it.
 - **Diode-array text from LabSolutions.** Some versions write these wavelengths a thousand times too large for the unit they give. When a value is above 10,000 mAU, which no detector reaches, all of them are divided by 1,000 and a note says so. When the numbers are smaller but all whole, a note asks you to check.
 
 ## What it cannot do
 
-- **Read masses, or the spectra inside a `.lcd` or `.cmbx`.** They are named in a note. Agilent's spectra open, see [spectra.md](spectra.md).
+- **Read masses, or the spectra inside a `.cmbx`.** They are named in a note. The spectra of Agilent and Shimadzu open, see [spectra.md](spectra.md).
 - **Read** UNICORN 5 and older (`.res`), older Shimadzu programs, Empower projects, Waters `.raw`, Clarity `.prm`. Those are refused with the way to export them. [rainbow](https://github.com/evanyeyeye/rainbow), a Python library, opens Waters `.raw` and Clarity `.prm`.
+- **Take a trace out of a picture or a PDF.** Both are refused in words.
 - **Tell the unit of a Chromeleon archive.** Heights are given in plain "units". The text and AIA exports do have it.
 - **Vouch for every version.** The `.cmbx` reader was checked on files of two versions of Chromeleon 7, the `.lcd` and `.gcd` reader on four files, the UNICORN archive on three results of versions 6 and 7. If yours is refused or looks wrong, that is worth an issue.
-- **Judge a volume trace as well as a time trace.** The peak finder was tuned on runs in minutes. A very smooth protein trace can bring many tiny peaks far below 0.1% of the area. Set a smallest height under Method when they are in the way.
+- **Judge a volume trace as well as a time trace.** The peak finder was tuned on runs in minutes. A very smooth protein trace can bring many tiny peaks far below 0.1% of the area. When there are many of them, those under three times the noise are left out and a note says how many. For the rest, set a smallest height under Method when they are in the way.

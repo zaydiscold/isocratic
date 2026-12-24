@@ -17,6 +17,7 @@ Keys on the map: arrows move the crosshair (with Shift, further), Enter selects 
 |---|---|
 | Agilent ChemStation `.uv`, layouts 31 and 131 | Alone, or as part of a `.D` folder. Then the traces beside it stay the ones that are measured |
 | Agilent OpenLab `.dx` | The spectra inside. Their numbers need two scale factors, one in the file and one in the archive. Without the second the file is refused, not guessed at |
+| Shimadzu LabSolutions `.lcd` | The spectra inside. Its diodes stand 1.2 to 1.3 nm apart, never quite evenly, and each keeps its own wavelength |
 | Text with a column per wavelength | At least 20 evenly spaced wavelengths as column names, as ChemStation exports `DAD1.CSV` |
 
 A file with nothing but spectra gets a trace at 254 nm, 4 nm wide, or at its strongest wavelength when 254 nm was not recorded. A note says so. Spectra in `.uv` and `.dx` keep the time each was really taken at, even when the detector changed its pace. Text with uneven times is drawn onto an even grid first, like any other text, so its number of spectra can differ from the file's.
@@ -49,6 +50,8 @@ Peaks come from the trace being measured. Peaks that show only at other waveleng
 |---|---|
 | ChemStation `DAD1.UV`, open data | 2,494 spectra of 241 wavelengths. Highest 539.466 mAU at 2.28417 min and 247 nm. All 601,054 numbers agree with ChemStation's own export of them, to the last digit it prints (0.1 mAU) |
 | OpenLab `MeOH1.dx`, open data | 4,050 spectra of 156 wavelengths. Highest 662.3845 mAU |
+| LabSolutions `Anthocyanin.lcd` | 4,689 spectra of 328 wavelengths. All 1,537,992 numbers and every wavelength are the ones in LabSolutions' own export |
+| LabSolutions `shimadzu_tlm_sim.lcd`, open data | 1,876 spectra of 488 wavelengths. Highest 978.777 mAU at 8.533 min and 200.27 nm |
 | One reaction mixture in gradients of 2.5, 1.0 and 0.5 minutes, from [MOCCA](https://github.com/Bayer-Group/MOCCA) (MIT licence) | For the peaks found in the spectra: 10 Even. Then 6 Even and 4 Mixed. Then 4 Even, 2 Uneven and 4 Mixed. The words get worse as the peaks are pushed together, as they should |
 | The same, by `scripts/evenness.py`, which shares no code | The same words for all 30 peaks |
 | A made-up file with one clean peak, one with 15% of another substance and one with 4% | Even, Mixed, Uneven. Mismatches within 0.0002 percent of the script's |

@@ -15,6 +15,8 @@ Everything below is measured from the run itself. A setting is only needed to ov
 5. **Peaks.** With that course taken out, a peak starts where the slope stays above a threshold and ends where it settles. The threshold is four times the noise of the slope, or three times what the calm parts show, whichever is larger. A peak has to stand clear of the noise (ten standard deviations) and of the wander.
 6. **A peak goes up and comes down again.** Where the baseline itself moves under a candidate, its sides must be steeper than the ground at both feet, one upwards and one downwards. That is what keeps solvent steps from being reported as peaks.
 7. **Broad and narrow company.** A pass three times wider finds broad humps and long tails. Two finer passes look for narrow peaks on the side of tall ones.
+8. **A crowd of specks.** A blank gradient or a wandering detector can leave dozens of bumps that pass every test above. When at least eight peaks, and a quarter of all, stand less than three times above the noise, those are left out and the noise is measured again without them. Three is where a peak counts as detected [5]. A note says how many went. Fewer than that are left in, because then they are mostly real. A smallest height or slope of your own turns this off.
+9. **A width set too small.** When you set a peak width under nine tenths of what the run itself shows, the search also tries wider ones, so that a wide peak is not missed or measured by one of its ripples.
 
 The peak type shows how each side ends: `B` on the baseline, `V` at a valley, `MM` set by hand, `Fit` separated by fitting.
 
@@ -49,7 +51,7 @@ A peak that is much larger than the chosen one in the same window, or a chosen p
 
 ## Warnings
 
-A warning means that the number beside it may be wrong for a reason the engine can see: a cut at a shallow valley, a fit that failed, a shoulder, a baseline that bends or starts in a dip, a flat top from a saturated detector, too few points, missing points, a peak cut off by the end of the run, or one more than twelve times as wide as its neighbours. A run gets a note when it ends on a rising trace has no quiet stretch, stands high above its baseline where no peak was found, or was rounded too coarsely for its smallest peaks. No warning does not mean no error: see the weak spots in [accuracy.md](accuracy.md).
+A warning means that the number beside it may be wrong for a reason the engine can see: a cut at a shallow valley, a fit that failed, a shoulder, a baseline that bends or starts in a dip, a flat top from a saturated detector, too few points, missing points, a peak cut off by the end of the run, or one more than twelve times as wide as its neighbours. A run gets a note when it ends on a rising trace, has no quiet stretch, stands high above its baseline where no peak was found, or was rounded too coarsely for its smallest peaks. No warning does not mean no error: see the weak spots in [accuracy.md](accuracy.md).
 
 ## What we tried and dropped
 
@@ -85,7 +87,7 @@ Each peak is measured again with other peak widths, and each amount with other r
 
 Each source file is stored with the SHA-256 of its exact bytes. Each entry in the audit trail holds the hash of the one before it, so changing or reordering entries breaks the chain. Each save adds an entry with a hash of everything that can change a result: the method, and each run's role, amount, preparation, hand edits, left-out standards and fingerprint. A project must end with a save that matches what is in it. That also catches entries cut from the end, which a chain alone cannot show.
 
-A project that fails is still opened, with a warning, and the problem goes into its trail, so saving it again does not make it look clean.
+A project that fails is still opened, with a warning, and the problem goes into its trail, so saving it again does not make it look clean. The same goes for one whose trail was taken out altogether.
 
 **What this cannot do.** Someone who writes a program for it can rebuild the whole chain, and an older copy of a project still looks sound, because it was. Names in the trail are typed in, not proven. This detects accidents and casual edits. It is not an electronic signature.
 
@@ -97,7 +99,7 @@ A project that fails is still opened, with a warning, and the problem goes into 
 | Agilent `.ch` | One detector signal per file, layouts 30, 81, 130, 179 and 181 | ChemStation, OpenLab and MassHunter GC. Signals of one injection join into one run |
 | Agilent ChemStation `.D` | Every `.ch` inside and the spectra in `.uv`, with `Report.TXT` or `Result.xml` | The report's areas appear beside ours. Spectra: see [spectra.md](spectra.md) |
 | Agilent OpenLab `.dx`, `.rslt`, `.sirslt` | Every detector trace inside, and the spectra | See [spectra.md](spectra.md). A note names mass spectra and instrument traces that are not read |
-| Shimadzu LabSolutions `.lcd`, `.gcd` | Every chromatogram, sample details | Spectra are named in a note |
+| Shimadzu LabSolutions `.lcd`, `.gcd` | Every chromatogram, the spectra of a diode array, sample details | See [spectra.md](spectra.md). Mass spectra are named in a note |
 | Chromeleon 7 `.cmbx` | Every signal of the injection you choose | The unit of a signal is not read |
 | UNICORN 6 and 7 result `.zip` and text | Every curve, fractions, injection, UNICORN's own peaks | Counted in ml from the injection |
 | LabSolutions, Chromeleon, Empower and EZChrom text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
