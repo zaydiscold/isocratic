@@ -891,6 +891,10 @@ fn every_sheet_with_a_trace_is_a_run_and_hidden_ones_stay_hidden() {
     assert_eq!((r.sample.as_str(), r.injection), ("Std 1", Some(3)));
     assert!(r.notes.iter().any(|n| n.contains("hidden") && n.contains("Old")), "{:?}", r.notes);
     close(r.signals[0].values[360], known(360) + 3.0, 1e-9);
+    // Some programs leave out where a cell stands. It follows the one before, which may be empty.
+    let bare: String = (0..1201).map(|i| format!("<row><c><v>{}</v></c><c/><c><v>{}</v></c></row>", i as f64 / 60.0, known(i))).collect();
+    let b = workbook(&[("Trace", "visible", format!("<row><c t=\"inlineStr\"><is><t>Time (min)</t></is></c><c/><c t=\"inlineStr\"><is><t>Signal (mV)</t></is></c></row>{bare}"))], &[]);
+    is_known("cells without a place", &b, 0, "Signal", "mV");
     // Only one sheet holds a trace: no question to ask.
     let one = workbook(&[("About", "visible", about.clone()), ("Trace", "visible", run(0.0))], &[]);
     is_known("one of two", &one, 0, "Signal", "mV");

@@ -117,7 +117,7 @@ impl Book {
         // Only what stays in memory together counts, and that is one sheet at a time.
         let mut room = self.room;
         let x = decode(z.parts[self.sheets[k].part].unpack(&mut room)?);
-        let (mut out, mut wide, mut seen, mut cell) = (String::new(), 0, 0, None);
+        let (mut out, mut wide, mut next, mut seen, mut cell) = (String::new(), 0, 0, 0, None);
         for (name, mark, at) in marks(&x) {
             match name {
                 "row" => {
@@ -125,10 +125,12 @@ impl Book {
                         break;
                     }
                     out.push('\n');
-                    (seen, wide, cell) = (seen + 1, 0, None);
+                    (seen, wide, next, cell) = (seen + 1, 0, 0, None);
                 }
                 "c" => {
-                    let here = xml::attribute(mark, "r").and_then(|r| column(&r)).unwrap_or(wide).max(wide);
+                    // A cell need not say where it stands. Then it follows the one before, empty or not.
+                    let here = xml::attribute(mark, "r").and_then(|r| column(&r)).unwrap_or(next).max(next);
+                    next = here + 1;
                     if here >= COLUMNS {
                         return Err(ReadError::Damaged("a cell of this workbook lies outside its sheet".into()));
                     }
