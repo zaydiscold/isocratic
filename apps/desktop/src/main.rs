@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(unix)]
 mod live;
+mod keys;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{fs, path::PathBuf, sync::Mutex};
@@ -208,7 +209,7 @@ fn main() {
             let _ = app.emit("menu", event.id().as_ref());
         })
         .manage(Files { waiting: Mutex::new(first), ..Files::default() })
-        .invoke_handler(tauri::generate_handler![choose_place, save_text, save_bytes, print_page, waiting_projects, let_agents_in, agent_reply])
+        .invoke_handler(tauri::generate_handler![choose_place, save_text, save_bytes, print_page, waiting_projects, let_agents_in, agent_reply, keys::remember_key, keys::remembered_key, keys::forget_key])
         .build(tauri::generate_context!())
         .expect("Isocratic could not start")
         .run(|_app, _event| {

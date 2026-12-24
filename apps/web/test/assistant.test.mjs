@@ -266,7 +266,7 @@ ask('the key is in no file, no storage, no address, no text and no log', async (
   await panel(page).getByRole('button', { name: 'Set up' }).click();
   const kept = await page.evaluate(() => JSON.stringify([document.documentElement.outerHTML.replace(/<script[\s\S]*?<\/script>/g, ''), { ...localStorage }, { ...sessionStorage }, location.href, document.cookie, [...document.querySelectorAll('input, textarea')].map((i) => i.value), Object.keys(window).map((k) => { try { return typeof window[k] === 'string' ? window[k] : ''; } catch { return ''; } })]));
   for (const [what, text] of Object.entries({ sent, file, kept, heard: heard.join() })) for (const part of [KEY, 'NOT-A-REAL', 'abc***']) assert.ok(!text.includes(part), `${what} holds ${part}`);
-  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('isocratic-ask'))), { from: 'openai', model: 'gpt-newer', at: {}, kept: {} });
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('isocratic-ask'))), { from: 'openai', model: 'gpt-newer', away: false, at: {}, kept: {} });
   assert.match(await panel(page).innerText(), /Your key is kept in memory until this window closes/); await panel(page).getByRole('button', { name: 'Forget it' }).click(); assert.equal(await panel(page).getByLabel('Your OpenAI key').inputValue(), '');
   await page.reload(); await page.waitForSelector('#chart'); await open(page); assert.equal(await panel(page).getByLabel('OpenAI').first().isChecked(), true); assert.equal(await panel(page).getByRole('button', { name: 'Forget it' }).count(), 0);
 });
@@ -454,6 +454,14 @@ ask('what was sent can be read, and it is the truth', async (page) => {
   await shot(page, 'sent.png'); await page.keyboard.press('Escape'); assert.equal(await box.count(), 0);
 });
 
+ask('the next day one click goes on, unless the model has gone or has moved to the internet', async (page) => {
+  const models = ['fake-model:latest'], tags = [{ name: 'fake-model:latest' }], s = await serve(() => ({ text: 'Hi.' }), { models, tags }); await start(page, s);
+  const next = async () => { await page.reload(); await page.waitForSelector('#chart'); s.seen.length = 0; await open(page); await panel(page).getByText('You used this before. Nothing is sent until you go on.').waitFor(); assert.match(await panel(page).innerText(), /numbers go to Ollama on this computer, and no further/); await page.waitForTimeout(100); assert.equal(s.seen.length, 0); await press(page, 'Go on with fake-model:latest'); };
+  await next(); await panel(page).getByLabel('Your question').waitFor(); assert.match(await (await inquire(page, 'Hello?')).innerText(), /Hi\./);
+  tags[0].remote_host = 'https://ollama.com:443'; await next(); await panel(page).getByText('but runs at ollama.com, not on this computer').waitFor(); assert.equal(await panel(page).getByLabel('Your question').count(), 0); assert.equal(s.asked().length, 0);
+  models[0] = 'other:1b'; tags[0] = { name: 'other:1b' }; await next(); await panel(page).getByRole('combobox', { name: 'Model' }).waitFor(); assert.equal(await panel(page).getByLabel('Your question').count(), 0); assert.equal(await panel(page).getByRole('button', { name: /Go on/ }).count(), 0);
+});
+
 /** What the page sees of the Mac app: a Keychain and a way for agents outside. */
 function mac() {
   const hear = {}, open = new Map(); let id = 0; const fake = window.fake = { chain: JSON.parse(sessionStorage.getItem('chain') ?? '{}'), said: [], ask: (ask, args = {}) => new Promise((done) => { open.set(++id, done); hear['agent-ask']({ payload: { id, ask, args, agent: { name: 'Outsider', version: '1' } } }); }) };
@@ -464,7 +472,7 @@ ask('in the Mac app the Keychain keeps a key only when asked, and gives it back 
   const c = await cloud(page, 'anthropic', () => ({ text: 'Hi.' })), said = () => page.evaluate(() => window.fake.said.filter(([n]) => /key/.test(n)).map(([n]) => n)); await withKey(page, 'anthropic', 'claude-new'); assert.deepEqual(await said(), []);
   await panel(page).getByRole('button', { name: 'Set up' }).click(); await panel(page).getByRole('button', { name: 'Forget it' }).click(); await panel(page).getByLabel('Your Anthropic key').fill(KEY); await panel(page).getByLabel('Remember it in the Keychain').check(); await press(page, 'Find models'); await panel(page).getByText('in the Keychain of this Mac').waitFor(); assert.deepEqual(await said(), ['remember_key']); assert.equal(await page.evaluate(() => window.fake.chain.anthropic), KEY);
   await panel(page).getByRole('combobox', { name: 'Model' }).selectOption('claude-new'); await panel(page).getByRole('button', { name: 'Start' }).click(); await page.reload(); await page.waitForSelector('#chart'); await page.waitForTimeout(100); assert.deepEqual(await said(), []);
-  await open(page); await panel(page).getByText('in the Keychain of this Mac').waitFor(); assert.deepEqual(await said(), ['remembered_key']); await press(page, 'Find models'); await panel(page).getByRole('button', { name: 'Start' }).waitFor(); assert.equal(c.seen.at(-1).headers['x-api-key'], KEY); assert.ok(!(await page.evaluate(() => JSON.stringify({ ...localStorage }))).includes('NOT-A-REAL'));
+  await open(page); await panel(page).getByText('in the Keychain of this Mac').waitFor(); assert.deepEqual(await said(), ['remembered_key']); const asked = c.seen.length; await press(page, 'Go on with claude-new'); await panel(page).getByLabel('Your question').waitFor(); assert.equal(c.seen.length, asked + 1); await press(page, 'Set up'); assert.equal(c.seen.at(-1).headers['x-api-key'], KEY); assert.ok(!(await page.evaluate(() => JSON.stringify({ ...localStorage }))).includes('NOT-A-REAL'));
   await panel(page).getByRole('button', { name: 'Forget it' }).click(); await page.waitForFunction(() => !window.fake.chain.anthropic); assert.deepEqual((await said()).at(-1), 'forget_key');
 }, { first: mac, userAgent: MAC });
 

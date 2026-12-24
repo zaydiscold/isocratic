@@ -28,12 +28,12 @@ function recallChoice() {
   try {
     const c = JSON.parse(localStorage.getItem(CHOICE)) ?? {};
     if (Object.hasOwn(HELPERS, c.from)) H.from = c.from;
-    if (typeof c.model === 'string') H.model = c.model.slice(0, 200);
+    if (typeof c.model === 'string') H.model = c.model.slice(0, 200); H.away = c.away === true;
     for (const id of NEAR_HOME) if (localAddress(c.at?.[id])) H.at[id] = localAddress(c.at[id]);
     for (const id of CLOUD) if (c.kept?.[id] === true) H.kept[id] = true;
   } catch { /* Nothing was remembered, or something else wrote there. */ }
 }
-const rememberChoice = () => localStorage.setItem(CHOICE, JSON.stringify({ from: H.from, model: H.model, at: H.at, kept: H.kept }));
+const rememberChoice = () => localStorage.setItem(CHOICE, JSON.stringify({ from: H.from, model: H.model, away: H.away, at: H.at, kept: H.kept }));
 
 // What the model can look at ----------------------------------------------
 
@@ -449,18 +449,21 @@ function chooseHelper(id) { H.finding?.abort(); if (id !== H.from) Object.assign
 function setUpPart() {
   const h = HELPERS[H.from], pick = (id, name, note) => el('label', { className: 'who-row' }, el('input', { type: 'radio', name: 'ask-who', checked: h.local ? id === 'local' : id === H.from, onchange: () => chooseHelper(id === 'local' ? (h.local ? H.from : 'ollama') : id) }), el('span', {}, el('b', {}, name), el('small', {}, note)));
   const list = H.models && (H.narrow ? H.models.filter((m) => `${m.name} ${m.id}`.toLowerCase().includes(H.narrow.toLowerCase())) : H.models), ready = H.models?.some((m) => m.id === H.model);
+  // Someone who set this up before only has to say yes again.
+  const before = !H.models && H.model && (h.local || hasKey(H.from)), told = () => el('p', { className: 'told' }, PRIVATE_NOTE[H.away ? 'away' : h.local ? 'local' : 'cloud']());
   return el('div', { className: 'setup' },
-    el('p', {}, 'Ask in your own words why a check failed or what a change would do. A language model of your choice looks at Isocratic’s numbers and answers. It can suggest, and only you can accept.'), el('p', { className: 'soft' }, 'This is off until you set it up. Until then nothing is sent anywhere.'),
+    el('p', {}, 'Ask in your own words why a check failed or what a change would do. A language model of your choice looks at Isocratic’s numbers and answers. It can suggest, and only you can accept.'), el('p', { className: 'soft' }, before ? 'You used this before. Nothing is sent until you go on.' : 'This is off until you set it up. Until then nothing is sent anywhere.'),
     el('fieldset', {}, el('legend', {}, 'Who answers'), pick('local', 'A model on this computer', 'The private choice. It works offline too'), CLOUD.map((id) => pick(id, HELPERS[id].name, 'With your own key. They charge you directly'))),
     h.local ? [segments('Program that runs the model', NEAR_HOME.map((id) => [id, HELPERS[id].name]), H.from, chooseHelper), el('label', { className: 'line-up' }, el('span', {}, 'Its address'), el('input', { id: 'ask-at', value: homeOf(), autocomplete: 'off', spellcheck: false, onkeydown: enterFinds }))] : null,
     (!h.local || H.needsKey) && keyPart(h),
-    el('div', { className: 'row' }, button(H.finding ? 'Looking' : H.models ? 'Look again' : 'Find models', findModels, { className: H.models ? 'btn' : 'btn solid', disabled: !!H.finding })),
+    before && told(),
+    el('div', { className: 'row' }, before && button(`Go on with ${H.model}`, goOn, { className: 'btn solid', disabled: !!H.finding }), button(H.finding ? 'Looking' : H.models ? 'Look again' : 'Find models', findModels, { className: H.models || before ? 'btn' : 'btn solid', disabled: !!H.finding })),
     H.trouble && el('div', { className: 'note', role: 'alert' }, el('p', {}, H.trouble.message), H.trouble.kind === 'origin' && originHelp()),
     H.models?.length > 0 && [
       H.models.length > 30 && el('label', { className: 'line-up' }, el('span', {}, `Search ${H.models.length} models`), el('input', { value: H.narrow, autocomplete: 'off', oninput: (e) => { H.narrow = e.target.value; drawAsk(); } })),
       el('label', { className: 'line-up' }, el('span', {}, 'Model'), select('Model', [['', list.length ? 'Choose a model' : 'None has that name'], ...list.map((m) => [m.id, `${m.name}${m.away ? ', runs at ollama.com' : ''}`])], list.some((m) => m.id === H.model) ? H.model : '', chooseModel)),
       H.unfit && el('p', { className: 'note' }, H.unfit),
-      ready && [el('p', { className: 'told' }, PRIVATE_NOTE[H.away ? 'away' : h.local ? 'local' : 'cloud']()), el('div', { className: 'row' }, button('Start', startAsk, { className: 'btn solid' }))]]);
+      ready && [told(), el('div', { className: 'row' }, button('Start', startAsk, { className: 'btn solid' }))]]);
 }
 const enterFinds = (e) => { if (e.key === 'Enter') { e.preventDefault(); findModels(); } };
 function keyPart(h) {
@@ -496,6 +499,8 @@ async function chooseModel(id) {
   const d = await aboutModel(from, homeOf(), id); if (!d || H.model !== id || H.from !== from) return;
   H.away ||= d.away; if (d.tools === false) H.unfit = 'This model cannot use tools, so it could not see your results. Choose another one.'; drawAsk();
 }
+/** Checks that the model of last time is still there and still where it was, then starts. If not, the set-up says what changed. */
+async function goOn() { const { from, model, away } = H; await findModels(); if (H.from === from && H.models && H.model === model && H.away === away && !H.trouble) startAsk(); }
 function startAsk() { if (!H.models?.some((m) => m.id === H.model)) return; if (H.unfit) { $('#ask select')?.focus(); return; } rememberChoice(); H.on = true; newTalk(); render(); }
 
 /** What to do when a server on this computer refuses this page. It must be told which pages it may answer. */
