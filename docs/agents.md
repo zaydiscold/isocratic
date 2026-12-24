@@ -98,7 +98,7 @@ Roles are `standard`, `check`, `unknown` and `blank`. A run without one is a sam
 - `run`: every peak of one run. Give `run` too.
 - `full`: everything the engine returns. Add `save_as` to put it in a file.
 
-A sequence of 14 runs and 3 compounds takes about 850 tokens as a summary, and one result taken apart about 900. The list of all 22 tools takes about 8,300. An answer above 100,000 characters is refused with a word on how to ask for less.
+A sequence of 14 runs and 3 compounds takes about 850 tokens as a summary, and one result taken apart about 900. The list of all 22 tools is 35,000 characters long, roughly 9,000 tokens. An answer above 100,000 characters is refused with a word on how to ask for less.
 
 ## Long calls
 

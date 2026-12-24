@@ -211,6 +211,14 @@ ask('before the first question it says in two sentences what goes where', async 
   assert.match(await panel(page).locator('footer').innerText(), /Questions and numbers go to OpenRouter/); assert.match(await page.locator('.foot').innerText(), /Files stay on this computer\. Questions go to OpenRouter/);
 });
 
+// A small real model that asked for one run only guessed mg/mL, and said that nothing had failed.
+ask('one run alone tells the unit of its amounts, and that a check failed elsewhere', async (page) => {
+  const s = await serve((body, n) => (n === 1 ? { calls: [['read_run', { run: 9 }], ['read_checks', { run: 9 }]] } : { text: 'Run 14 failed.' }));
+  await start(page, s); await inquire(page, 'Why did the check fail?'); const body = s.asked().at(-1);
+  assert.equal(toolSaid(body, 'read_run').amounts_in, 'mg/L'); const c = toolSaid(body, 'read_checks');
+  assert.equal(c.in_the_whole_sequence.failed, 1); assert.deepEqual(c.in_the_whole_sequence.failed_in_runs, [14]); assert.match(c.in_the_whole_sequence.to_see_them, /without a run/);
+});
+
 ask('a question is answered from the engine’s numbers, with marks that go there', async (page, out) => {
   const s = await serve((body, n) => (n === 1 ? { text: 'I look at it.', calls: [['overview', {}], ['read_checks', {}]] } : n === 2 ? { calls: [['explain', { run: '14', compound: 'caffeine' }]] } : { text: FAILED }));
   await start(page, s); const turn = await inquire(page, 'Why did the check fail?'), body = s.asked().at(-1);

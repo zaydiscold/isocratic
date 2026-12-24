@@ -156,6 +156,8 @@ Questions 5 and 9 are the agent tool `try_changes` on the demo ([agents.md](agen
 
 The tests in `apps/web/test/assistant.test.mjs` use a stand-in for each program and company, with streams from the companies' own documentation. They check among other things that nothing is sent before the set-up, that the key is in no file, storage, log or address, and that a script cannot press Accept. No test calls a real company, so none shows how good a model's answers are.
 
+On 24 December 2026 we asked a real model by hand: Qwen3 4B, a small one, on a Mac, through the server of MLX with *llama.cpp* chosen in the panel. The page spoke to nobody but that computer. In the first round it said that no check had failed and guessed mg/mL, because our answer about a single run left out the unit and the failed check in another run. That is mended. In the second round it named run 14 and gave 41.15 mg/L with its range, and did not call the catechin pure. It also gave a wrong area for caffeine, a number from the middle of the sum, and once answered without looking. Take a larger model if you can, and check what it says. Anthropic, OpenAI, OpenRouter, Ollama and LM Studio have not been tried for real.
+
 The formats were written from these pages, read on 23 December 2026:
 
 - Anthropic: [Messages](https://platform.claude.com/docs/en/api/messages/create), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming), [tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview), [errors](https://platform.claude.com/docs/en/api/errors), [versions](https://platform.claude.com/docs/en/api/versioning)
