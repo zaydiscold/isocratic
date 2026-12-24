@@ -1,6 +1,6 @@
 // The chromatogram: what part of it is in view, how it is painted, and what the pointer does to it.
 import { $, all, choose, toast } from './view.js';
-import { NAMES, SvgPen, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
+import { SvgPen, besideStack, colourAt, drawCurve, drawMany, drawMap, drawRun, fitCanvas, valueAt } from './plot.js';
 import { S, change, compared, compoundAt, compute, countsIn, keep, methodIn, nameOf, now, restore, result, saveText, snapshot } from './work.js';
 import { fixed } from './names.js';
 import { pick, render, sketch } from './app.js';
@@ -10,12 +10,13 @@ const endOf = (s) => s.start_min + s.step_min * (s.values.length - 1);
 
 // View ------------------------------------------------------------------
 
+function wholeOf(list) {
+  const from = (countsIn(list[0]) === methodIn() ? S.method.integration.from_min : null) ?? -Infinity; let top = 1e-9;
+  for (const r of list) { const s = r.signal, odd = result(r)?.strays; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) if (s.values[i] - r.floor > top && !odd?.includes(i)) top = s.values[i] - r.floor; }
+  return { x0: Math.min(...list.map((r) => r.signal.start_min)), x1: Math.max(...list.map((r) => endOf(r.signal))), y0: -top * 0.04, y1: top * 1.08 };
+}
 function fullView() {
-  if (S.mode !== 'One') {
-    const list = compared(), from = (countsIn() === methodIn() ? S.method.integration.from_min : null) ?? -Infinity; let top = 1e-9;
-    for (const r of list) { const s = r.signal, odd = result(r)?.strays; for (let i = Math.max(0, Math.round((from - s.start_min) / s.step_min)); i < s.values.length; i++) if (s.values[i] - r.floor > top && !odd?.includes(i)) top = s.values[i] - r.floor; }
-    return { x0: Math.min(...list.map((r) => r.signal.start_min)), x1: Math.max(...list.map((r) => endOf(r.signal))), y0: -top * 0.04, y1: top * 1.08 };
-  }
+  if (S.mode !== 'One') return wholeOf(compared());
   const s = now().signal;
   return { x0: s.start_min, x1: endOf(s), ...heightFor(s, s.start_min, endOf(s), result()) };
 }
@@ -53,7 +54,7 @@ export function paint() {
   if (!S.runs.length) { const art = $('#art'); if (art) sketch(art); return; }
   const chart = $('#chart'), map = $('#map'), mini = $('#mini');
   if (chart) { const { ctx, w, h } = fitCanvas(chart); geometry = S.mode === 'One' ? drawRun(ctx, w, h, single()) : drawMany(ctx, w, h, many()); }
-  if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, other: countsIn(r) !== countsIn() ? countsIn(r) : null, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? NAMES : undefined, current: now().id, marks: (countsIn() === methodIn() ? S.method.compounds : []).map((c, i) => ({ t: c.retention_min, colour: colourAt(i) })) }).row;
+  if (map) mapRow = drawMap(map, { rows: S.runs.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, other: countsIn(r) !== countsIn() ? countsIn(r) : null, top: Math.max(0, ...(result(r)?.peaks ?? []).map((p) => p.height)) })), view: S.view, right: S.mode === 'Stacked' ? besideStack(map.clientWidth) : undefined, current: now().id, marks: (countsIn() === methodIn() ? S.method.compounds : []).map((c, i) => ({ t: c.retention_min, colour: colourAt(i) })) }).row;
   const c = mini ? compoundAt(result(), S.peak) : -1;
   if (c >= 0) { const { ctx, w, h } = fitCanvas(mini); drawCurve(ctx, w, h / 0.72, { curve: S.out.curves[c], colour: colourAt(c), unit: S.method.calibration.unit, unknowns: unknownsFor(c, now().id).filter((u) => u.on) }); }
   for (const box of all('canvas[data-curve]')) { const i = +box.dataset.curve, { ctx, w, h } = fitCanvas(box); box.spots = drawCurve(ctx, w, h, { curve: S.out.curves[i], colour: colourAt(i), unit: S.method.calibration.unit, unknowns: unknownsFor(i) }); }
@@ -63,7 +64,10 @@ export const single = (forPaper = false, r = now(), view = S.view) => {
   return { signal: r.signal, view, peaks: res.peaks, selected: live ? S.peak : null, hover: live ? S.hover : null, draft: live ? S.draft : null, trial: live ? trialNow() : null, from: I.from_min, to: I.to_min, marks: r.run.marks, forPaper, theirs: S.theirs ? r.signal.vendor : null,
     colour: (k) => { const c = compoundAt(res, k); return c < 0 ? null : colourAt(c, forPaper); }, names: (k) => res.amounts[compoundAt(res, k)]?.compound };
 };
-const many = (forPaper = false) => ({ list: compared().map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: nameOf(r) })), view: S.view, stacked: S.mode === 'Stacked', current: now().id, units: now().signal.units, forPaper, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });
+const several = (list, view, more) => ({ list: list.map((r) => ({ id: r.id, signal: r.signal, floor: r.floor, name: nameOf(r) })), view, units: [...new Set(list.map((r) => r.signal.units).filter(Boolean))].join(', '), ...more });
+const many = (forPaper = false) => several(compared(), S.view, { stacked: S.mode === 'Stacked', current: now().id, forPaper, hover: forPaper ? null : S.hover, draft: forPaper ? null : S.draft });
+/** The whole of some runs, one above the other, for paper. */
+export const stackOf = (list) => several(list, wholeOf(list), { stacked: true, forPaper: true });
 /** Where the samples lie on a curve. A curve is read before the dilution is worked in, so that is taken out again. */
 export const unknownsFor = (c, id) => S.runs.filter((r) => r.role === 'unknown' || r.role === 'check').map((r) => ({ x: result(r).amounts[c]?.amount / (r.dilution ?? 1), on: r.id === id })).filter((u) => u.x > 0);
 

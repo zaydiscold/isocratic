@@ -71,8 +71,8 @@ export class SvgPen {
 
 export const FONT = '-apple-system, "Segoe UI", system-ui, sans-serif';
 const PAD = { l: 58, r: 14, t: 30, b: 34 };
-// Room for run names beside stacked traces.
-export const NAMES = 150;
+/** Room for run names beside stacked traces. A narrow chart has none to spare, so there they stand on the traces. */
+export const besideStack = (w) => (w < 620 ? PAD.r : 150);
 export function frame(w, h, view, pad = PAD) {
   const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
   return {
@@ -86,12 +86,12 @@ export function frame(w, h, view, pad = PAD) {
 export const valueAt = (s, t) => { const x = Math.max(0, Math.min(s.values.length - 1, (t - s.start_min) / s.step_min)), i = Math.min(Math.floor(x), s.values.length - 2); return s.values[i] + (s.values[i + 1] - s.values[i]) * (x - i); };
 
 // Keeps the lowest and highest point in each pixel column, so spikes never vanish.
-function tracePath(ctx, f, s, a, b, shift = 0, scale = 1, up = 0) {
+function tracePath(ctx, f, s, a, b, high = f.y) {
   const n = s.values.length;
   const i0 = Math.max(0, Math.floor((a - s.start_min) / s.step_min)), i1 = Math.min(n - 1, Math.ceil((b - s.start_min) / s.step_min));
   const per = Math.max(1, Math.floor((i1 - i0) / (f.iw * 1.5)));
   let first = true;
-  const go = (i) => { const x = f.x(s.start_min + i * s.step_min), y = f.y((s.values[i] - shift) * scale + up); if (first) ctx.moveTo(x, y); else ctx.lineTo(x, y); first = false; };
+  const go = (i) => { const x = f.x(s.start_min + i * s.step_min), y = high(s.values[i]); if (first) ctx.moveTo(x, y); else ctx.lineTo(x, y); first = false; };
   for (let i = i0; i <= i1; i += per) {
     if (per === 1) { go(i); continue; }
     let lo = i, hi = i;
@@ -100,9 +100,25 @@ function tracePath(ctx, f, s, a, b, shift = 0, scale = 1, up = 0) {
   }
 }
 
-function axes(ctx, f, view, c, units, along) {
+/** The largest round height that fits into so many pixels: 1, 2 or 5 and noughts. */
+export function roundHeight(perUnit, room) {
+  const most = room / perUnit, unit = 10 ** Math.floor(Math.log10(most));
+  return Number(([5, 2, 1].find((m) => m * unit <= most * (1 + 1e-9)) * unit).toPrecision(12));
+}
+/** Traces that were moved up have no heights to read off an axis. A bar of a round height says how tall they are. */
+function scaleBar(ctx, f, c, perUnit, room, units) {
+  if (!(perUnit > 0) || !Number.isFinite(perUnit)) return;
+  const tall = roundHeight(perUnit, room), high = tall * perUnit, x = f.pad.l - 10.5, y1 = f.pad.t + f.ih, y0 = y1 - high;
+  ctx.strokeStyle = c.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x - 3, y0); ctx.lineTo(x + 3, y0); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.moveTo(x - 3, y1); ctx.lineTo(x + 3, y1); ctx.stroke();
+  ctx.fillStyle = c.ink; ctx.font = `11px ${FONT}`; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  const text = tall < 1e-4 || tall >= 1e6 ? tall.toExponential(0) : tall.toLocaleString('en-US', { maximumFractionDigits: 6 }), mid = (y0 + y1) / 2;
+  ctx.fillText(text, x - 7, units ? mid - 7 : mid); if (units) ctx.fillText(units, x - 7, mid + 7);
+}
+
+/** `loose` leaves out the heights: no numbers and no lines across. */
+function axes(ctx, f, view, c, units, along, loose = false) {
   ctx.font = `11px ${FONT}`; ctx.lineWidth = 1;
-  const yt = ticks(view.y0, view.y1, f.ih / 48), xt = ticks(view.x0, view.x1, f.iw / 78), base = f.pad.t + f.ih;
+  const yt = loose ? [] : ticks(view.y0, view.y1, f.ih / 48), xt = ticks(view.x0, view.x1, f.iw / 78), base = f.pad.t + f.ih;
   ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   const texts = axisText(yt);
   yt.forEach((v, i) => {
@@ -115,7 +131,7 @@ function axes(ctx, f, view, c, units, along) {
   for (const v of xt) { const x = Math.round(f.x(v)) + 0.5; ctx.moveTo(x, base); ctx.lineTo(x, base + 4); }
   ctx.stroke();
   ctx.fillStyle = c.soft; axisText(xt).forEach((t, i) => ctx.fillText(t, f.x(xt[i]), base + 8));
-  ctx.textAlign = 'left'; ctx.fillText(units, 10, 10);
+  ctx.textAlign = 'left'; if (!loose) ctx.fillText(units, 10, 10);
   ctx.textAlign = 'right'; ctx.fillText(along ?? 'minutes', f.pad.l + f.iw, base + 20);
 }
 
@@ -231,42 +247,46 @@ function cross(ctx, f, c, view, hover) {
 }
 
 export function drawMany(ctx, w, h, o) {
-  const { list, view, stacked, current, forPaper, hover, draft } = o;
+  const { list, view, stacked, current, forPaper, hover, draft } = o, n = list.length, room = besideStack(w), onTop = stacked && room < 100;
   // A handful of runs get a colour each. With more, the one being looked at stands out from the rest.
-  const few = list.length <= 8, c = colours(forPaper), f = frame(w, h, view, { ...PAD, r: stacked ? NAMES : PAD.r });
+  const few = n <= 8, c = colours(forPaper), f = frame(w, h, view, { ...PAD, r: stacked ? room : PAD.r });
   const tint = (r, i) => (few ? colourAt(i, forPaper) : r.id === current ? c.focus : c.ink);
-  axes(ctx, f, view, c, o.units, list[0]?.signal.axis);
+  axes(ctx, f, view, c, o.units, list[0]?.signal.axis, stacked);
+  // In a stack every run stands on its own line and all have one scale. The more runs, the more they overlap.
+  const share = Math.max(0.34, 1 / Math.max(1, n)), perUnit = (f.ih / (view.y1 - view.y0)) * (stacked ? share : 1), apart = stacked && n > 1 ? (f.ih * (1 - share)) / (n - 1) : 0;
+  const line = (i) => f.pad.t + f.ih - 3 - apart * (n - 1 - i), y = (r, i) => (stacked ? (v) => line(i) - (v - r.floor) * perUnit : (v) => f.y(v - r.floor));
   ctx.save(); ctx.beginPath(); ctx.rect(f.pad.l, 4, f.iw, f.pad.t + f.ih - 4); ctx.clip();
-  const gap = stacked ? ((view.y1 - view.y0) * 0.72) / Math.max(1, list.length - 1) : 0, squeeze = stacked ? 0.34 : 1;
   list.map((r, i) => ({ r, i })).sort((a, b) => (a.r.id === current) - (b.r.id === current)).forEach(({ r, i }) => {
     const on = r.id === current;
-    ctx.beginPath(); tracePath(ctx, f, r.signal, view.x0, view.x1, r.floor, squeeze, gap * (list.length - 1 - i));
+    ctx.beginPath(); tracePath(ctx, f, r.signal, view.x0, view.x1, y(r, i));
     ctx.strokeStyle = tint(r, i); ctx.globalAlpha = few || on ? 1 : stacked ? 0.72 : 0.32; ctx.lineWidth = on ? 2 : few ? 1.35 : 1.1; ctx.stroke(); ctx.globalAlpha = 1;
   });
   if (draft) { ctx.fillStyle = c.focus; ctx.globalAlpha = 0.12; ctx.fillRect(f.x(Math.min(draft.a, draft.b)), f.pad.t, Math.abs(f.x(draft.b) - f.x(draft.a)), f.ih); ctx.globalAlpha = 1; }
   ctx.restore();
+  if (stacked) scaleBar(ctx, f, c, perUnit, Math.min(110, Math.max(24, f.ih * share * 0.9)), o.units);
   ctx.font = `11px ${FONT}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-  const cut = (t, n) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+  const cut = (t, k) => (t.length > k ? `${t.slice(0, k - 1)}…` : t);
   if (stacked) {
-    const every = Math.max(1, Math.ceil(13 / Math.abs(f.y(gap) - f.y(0) || 1)));
+    const every = Math.max(1, Math.ceil(13 / (apart || 13)));
     list.forEach((r, i) => {
       if (i % every && r.id !== current) return;
-      const y = f.y(gap * (list.length - 1 - i)), x = f.pad.l + f.iw + 8;
-      if (few) { ctx.fillStyle = tint(r, i); ctx.fillRect(x, y - 4, 8, 8); }
-      ctx.fillStyle = r.id === current ? c.ink : c.soft; ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`; ctx.fillText(cut(r.name, few ? 19 : 21), x + (few ? 13 : 0), y);
+      const on = r.id === current, at = onTop ? line(i) - 7 : line(i), x = onTop ? f.pad.l + 4 : f.pad.l + f.iw + 8; ctx.font = `${on ? 600 : 400} 11px ${FONT}`;
+      if (few && !onTop) { ctx.fillStyle = tint(r, i); ctx.fillRect(x, at - 4, 8, 8); }
+      const text = cut(r.name, few ? 19 : 21); if (onTop) { ctx.strokeStyle = c.card; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.strokeText(text, x, at); }
+      ctx.fillStyle = on ? c.ink : c.soft; ctx.fillText(text, x + (few && !onTop ? 13 : 0), at);
     });
   } else if (few) {
     list.forEach((r, i) => {
-      const y = f.pad.t + 12 + i * 17, text = cut(r.name, 34); ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
+      const at = f.pad.t + 12 + i * 17, text = cut(r.name, 34); ctx.font = `${r.id === current ? 600 : 400} 11px ${FONT}`;
       const x = f.pad.l + f.iw - 10 - Math.max(...list.map((q) => ctx.measureText(cut(q.name, 34)).width)) - 6;
-      ctx.fillStyle = tint(r, i); ctx.fillRect(x - 14, y - 1.5, 10, 3); ctx.fillStyle = r.id === current ? c.ink : c.soft; ctx.fillText(text, x, y);
+      ctx.fillStyle = tint(r, i); ctx.fillRect(x - 14, at - 1.5, 10, 3); ctx.fillStyle = r.id === current ? c.ink : c.soft; ctx.fillText(text, x, at);
     });
   }
   cross(ctx, f, c, view, hover);
   // The run whose trace passes closest to a point on the screen.
   f.near = (px, py) => {
     let best = null, least = 24;
-    list.forEach((r, i) => { const d = Math.abs(f.y((valueAt(r.signal, f.t(px)) - r.floor) * squeeze + gap * (list.length - 1 - i)) - py); if (d < least) { least = d; best = r.id; } });
+    list.forEach((r, i) => { const d = Math.abs(y(r, i)(valueAt(r.signal, f.t(px))) - py); if (d < least) { least = d; best = r.id; } });
     return best;
   };
   return f;

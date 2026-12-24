@@ -190,6 +190,6 @@ code { font: 11px var(--mono); }
   :root, :root[data-theme="dark"] { --ink: #000; --soft: #444; --faint: #555; --card: #fff; --line: #bbb; --grid: #ddd; --bad: #a31b10; color-scheme: light; }
   html, body { height: auto; background: #fff; } #app, #said, .veil, .toast { display: none; }
   #report { display: block; font-size: 10.5px; } #report h1 { font-size: 20px; margin-bottom: 4px; } #report h2 { font-size: 13px; margin: 0 0 4px; }
-  #report .leaf { break-before: page; } #report .gap { margin-top: 14px; margin-bottom: 12px; } #report svg { width: 100%; height: auto; display: block; margin: 4px 0; } #report .curves { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 22px; align-items: start; } #report .curve, #report tr, #report li { break-inside: avoid; } #report .run-peaks { margin-bottom: 16px; }
+  #report .leaf { break-before: page; } #report .gap { margin-top: 14px; margin-bottom: 12px; } #report svg { width: 100%; height: auto; display: block; margin: 4px 0; } #report .curves { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 22px; align-items: start; } #report .curve, #report tr, #report li { break-inside: avoid; } #report .curve.wide { margin-bottom: 18px; } #report .run-peaks { margin-bottom: 16px; }
   #report th { position: static; } #report td, #report th { padding: 3px 6px; } #report td { white-space: normal; } #report sup { color: var(--soft); margin-left: 3px; font-size: 8px; } #report .notes { margin: 8px 0 0; padding-left: 18px; color: var(--soft); }
 }
