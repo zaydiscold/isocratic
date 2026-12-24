@@ -212,13 +212,13 @@ fn a_thousand_files_make_one_table() {
     let rows = grid(&out);
     let col = |n: &str| rows[0].iter().position(|h| h == n).unwrap();
     // In the order a person counts, two rows each, and one for the empty and one for the broken run.
-    let files: Vec<&str> = rows[1..].iter().map(|r| r[col("file")].as_str()).collect();
+    let files: Vec<String> = rows[1..].iter().map(|r| r[col("file")].replace('\\', "/")).collect();
     let mut once = files.clone();
     once.dedup();
     assert_eq!(once, (1..=30).map(|i| format!("data/run {i}.csv")).collect::<Vec<_>>());
     assert_eq!(files.len(), 28 * 2 + 2);
     for r in &rows[1..] {
-        let i: f64 = r[0].trim_start_matches("data/run ").trim_end_matches(".csv").parse().unwrap();
+        let i: f64 = r[0].replace('\\', "/").trim_start_matches("data/run ").trim_end_matches(".csv").parse().unwrap();
         match (i as i32, r[col("peak")].as_str()) {
             (4, k) => assert!(k.is_empty() && r[col("note")].contains("no peak")),
             (7, k) => assert!(k.is_empty() && r[col("note")].contains("could not be read")),
@@ -269,8 +269,8 @@ fn completions_know_every_command_and_option() {
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let (code, out, _) = p.run(&["completions", shell]);
         assert!(code == 0 && ["peaks", "watch", "min-height", "calibration"].iter().all(|w| out.contains(w)), "{shell}");
-        // Where the shell is there, it has to take the script.
-        let check = match shell { "bash" | "zsh" => vec!["-n"], "fish" => vec!["--no-execute"], _ => continue };
+        // Where the shell is there, it has to take the script. On Windows "bash" can be a stand-in that only fails.
+        let check = match shell { _ if cfg!(windows) => continue, "bash" | "zsh" => vec!["-n"], "fish" => vec!["--no-execute"], _ => continue };
         p.write("script", out);
         if let Ok(o) = Command::new(shell).args(check).arg(p.at("script")).output() {
             assert!(o.status.success(), "{shell}: {}", String::from_utf8_lossy(&o.stderr));

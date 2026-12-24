@@ -4,12 +4,17 @@
 //! A text file says little about itself, so whatever had to be assumed, left out or filled in ends
 //! up in `notes`, for the reader of the result to see.
 use super::{drawn, Read, ReadError};
+use crate::engine::side_by_side;
 use crate::model::{Hints, Signal, Spectra, VendorPeak};
 use std::collections::HashMap;
 
 /// The number in one cell. The sign that does not mark decimals may only group thousands, so
 /// "1,234.5" and "1.234,5" are read right and "0,5" is never taken for 5.
 pub(super) fn number(s: &str, point: char) -> Option<f64> {
+    // Nearly every cell of a long file is this plain, and none of what follows applies to it.
+    if point == '.' && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'.' | b'-' | b'+' | b'e' | b'E')) {
+        return s.parse().ok().filter(|v: &f64| v.is_finite());
+    }
     let s = s.trim().trim_matches('"').trim();
     if s.contains('\u{2212}') {
         return number(&s.replace('\u{2212}', "-"), point);
@@ -379,13 +384,24 @@ impl Grid {
         if wide > 20_000 {
             return Err(ReadError::NotThisFormat(format!("this table has {wide} columns, which is more than any run has traces")));
         }
+        let pieces: Vec<&[&str]> = lines.chunks(20_000).collect();
+        let parts = side_by_side(&pieces, |lines| {
+            let (mut columns, mut clocked) = (vec![Vec::with_capacity(lines.len()); wide], vec![false; wide]);
+            for l in *lines {
+                let row = cells(l, sep);
+                for (c, all) in columns.iter_mut().enumerate() {
+                    let cell = row.get(c).copied().unwrap_or("");
+                    clocked[c] |= cell.contains(':');
+                    all.push(clock(cell, point).unwrap_or(f64::NAN));
+                }
+            }
+            (columns, clocked)
+        });
         let (mut columns, mut clocked) = (vec![Vec::with_capacity(lines.len()); wide], vec![false; wide]);
-        for l in lines {
-            let row = cells(l, sep);
-            for (c, all) in columns.iter_mut().enumerate() {
-                let cell = row.get(c).copied().unwrap_or("");
-                clocked[c] |= cell.contains(':');
-                all.push(clock(cell, point).unwrap_or(f64::NAN));
+        for (part, seen) in parts {
+            for (c, (all, mut values)) in columns.iter_mut().zip(part).enumerate() {
+                clocked[c] |= seen[c];
+                all.append(&mut values);
             }
         }
         Ok(Grid { columns, clocked })

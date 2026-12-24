@@ -385,7 +385,16 @@ fn line_up(lanes: &mut [Lane], list: &[Pair], low: f64, high: f64, tolerance: f6
         }
     }
     let fit: Vec<bool> = lanes.iter().map(|l| l.alike >= ALIKE && (l.alike > l.mirrored || l.alike >= SURE)).collect();
-    let mut edges: Vec<&Pair> = list.iter().filter(|p| p.alike >= ALIKE && fit[p.a] && fit[p.b]).collect();
+    // A run that lost its largest peak resembles nothing much. When every peak it still has stands
+    // where a sound run has one, it belongs there all the same, and what it lost can be named.
+    let short = |p: &Pair| {
+        let (few, full, slide) = if fit[p.b] { (p.a, p.b, -p.slide) } else { (p.b, p.a, p.slide) };
+        let span = high - low;
+        let (x, y) = (tall(&lanes[few].peaks, Move { at: slide, by: 1.0 }, low - span, high + span, 30), tall(&lanes[full].peaks, Move::NONE, low - span, high + span, 30));
+        let met = match_peaks(&two(&x), &two(&y), tolerance).len();
+        fit[p.a] != fit[p.b] && met >= if slide.abs() <= tolerance { 2 } else { 3 } && met == x.len() && 2 * met >= y.len()
+    };
+    let mut edges: Vec<&Pair> = list.iter().filter(|p| p.alike >= ALIKE && fit[p.a] && fit[p.b] || short(p)).collect();
     edges.sort_by(|a, b| b.alike.total_cmp(&a.alike).then(a.a.cmp(&b.a)).then(a.b.cmp(&b.b)));
     // The tree of the most alike pairs.
     let mut group: Vec<usize> = (0..n).collect();
@@ -457,6 +466,22 @@ fn line_up(lanes: &mut [Lane], list: &[Pair], low: f64, high: f64, tolerance: f6
         }
     }
     settle(lanes);
+}
+
+/// How large a run is against the usual, from the ratios of its peaks, and whether most of them say
+/// the same. One peak of two that grew does not make a larger injection: then the size most peaks
+/// share counts, or the one nearest to the usual.
+fn common_size(ratios: &mut [f64]) -> (f64, bool) {
+    let near = |r: f64, all: &[f64]| all.iter().filter(|x| (**x / r).ln().abs() < 0.2).count();
+    let half = middle(ratios).max(1e-6);
+    if 2 * near(half, ratios) > ratios.len() {
+        return (half, true);
+    }
+    if ratios.len() >= FEW {
+        return (half, false);
+    }
+    let best = ratios.iter().copied().filter(|r| *r > 0.0).max_by(|a, b| near(*a, ratios).cmp(&near(*b, ratios)).then(b.ln().abs().total_cmp(&a.ln().abs())));
+    (best.unwrap_or(half), false)
 }
 
 /// Puts the middle reference run at no move at all, so runs read as early or late and not as "since run 1".
@@ -575,6 +600,8 @@ struct Seen {
     y: Vec<f64>,
     clean: Vec<f64>,
     size: f64,
+    /// Whether most of its peaks share that size.
+    alike: bool,
     level: f64,
     /// By how much every moment lies outside the band, 0 where it does not.
     off: Vec<f64>,
@@ -759,7 +786,7 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
         let y = if sound(l.signal) { sample(l.signal, l.to, low, step, n) } else { vec![f64::NAN; n] };
         let g = ground(&filled(&y), wide(step, n));
         let clean = y.iter().zip(g).map(|(v, g)| (v - g).max(0.0)).collect();
-        Seen { y, clean, size: 1.0, level: 0.0, off: vec![0.0; n] }
+        Seen { y, clean, size: 1.0, alike: true, level: 0.0, off: vec![0.0; n] }
     });
     for (l, s) in lanes.iter_mut().zip(&seen) {
         let y: Vec<f64> = s.y.iter().copied().filter(|v| v.is_finite()).collect();
@@ -783,7 +810,7 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
             (all > 0.0).then_some(own / all)
         }).collect();
         if !ratios.is_empty() {
-            seen[i].size = middle(&mut ratios).max(1e-6);
+            (seen[i].size, seen[i].alike) = common_size(&mut ratios);
         }
     }
     let mut band = Usual { line: vec![f64::NAN; n], width: vec![0.0; n], low: vec![0.0; n] };
@@ -908,7 +935,7 @@ fn study(engine: &Engine, params: &Value) -> Result<Value, String> {
             said.push((i, format!("ran {} {along} {word}", minus(away.abs(), 2)), 1e6 * away.abs() / width));
         }
         let (own, meant) = (s.size.ln(), size_at + size_slope * i as f64);
-        if judged && (own - meant).abs() > 0.22f64.max(5.0 * size_off) {
+        if judged && s.alike && (own - meant).abs() > 0.22f64.max(5.0 * size_off) {
             let percent = 100.0 * (own - meant).exp();
             notes.push(json!({ "kind": "size", "text": format!("Everything at {percent:.0}%"), "value": percent, "why": format!("Its peaks are {percent:.0}% of the usual height, in the usual proportions. Check the injection volume, the dilution and the weighing.") }));
             said.push((i, format!("has every peak at {percent:.0}% of the usual height"), 1e5 * (own - meant).abs()));

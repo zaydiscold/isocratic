@@ -303,6 +303,27 @@ fn bridges(sig: &Signal, odd: &[usize]) -> Vec<String> {
     out
 }
 
+/// Points kept in half a peak width, at least. More of them say nothing new about a peak.
+const PLENTY: usize = 100;
+
+/// The trace with neighbouring points averaged where a detector took far more of them than a peak of
+/// this width needs. That loses nothing of the peak and evens out the noise. Without it a search among
+/// millions of points meets rare readings that look like the foot of a peak, and it takes long.
+fn thinned(sig: &Signal, width_min: f64) -> std::borrow::Cow<'_, Signal> {
+    let every = (width_min / sig.step_min / 2.0) as usize / PLENTY;
+    if every < 2 {
+        return std::borrow::Cow::Borrowed(sig);
+    }
+    let values = sig.values.chunks_exact(every).map(|v| v.iter().sum::<f64>() / every as f64).collect();
+    std::borrow::Cow::Owned(Signal { start_min: sig.start_min + (every - 1) as f64 / 2.0 * sig.step_min, step_min: every as f64 * sig.step_min, values, name: String::new(), units: sig.units.clone(), axis: sig.axis.clone(), ..Signal::default() })
+}
+
+/// The least height to look for in a thinned trace. Averaging brings out bumps that nobody can see in
+/// the trace as it was recorded, and what counts as detected is judged there.
+fn visible(sig: &Signal, thin: &Signal, noise: impl Fn() -> f64) -> f64 {
+    if thin.values.len() < sig.values.len() { 10.0 * noise() } else { 0.0 }
+}
+
 /// The peak widths these settings lead to in this trace.
 pub fn widths_for(sig: &Signal, set: &Settings) -> Widths {
     let set_by_hand = Widths { narrowest: set.peak_width_min.unwrap_or(plain_width(sig)), widening: set.widening.unwrap_or(0.0) };
@@ -317,9 +338,9 @@ pub fn widths_for(sig: &Signal, set: &Settings) -> Widths {
 /// Finds the peaks of a run whose peaks widen. The whole run is searched with a few windows, each
 /// twice as wide as the one before, and every stretch of time takes the result that suits it.
 /// The results are joined where neither has a peak.
-fn layers(part: &Signal, set: &Settings, w: Widths) -> Vec<Found> {
+fn layers(part: &Signal, set: &Settings, w: Widths, least: f64) -> Vec<Found> {
     let last = part.time(part.values.len() - 1);
-    let mut out = vec![integrate(part, set, w.narrowest, 0.0)];
+    let mut out = vec![integrate(part, set, w.narrowest, least)];
     let mut width = 2.0 * w.narrowest;
     let mut spare: Vec<Peak> = vec![];
     while width <= w.at(last) && part.values.len() >= 8 * half_window(part, width) {
@@ -515,9 +536,12 @@ fn find_in(sig: &Signal, set: &Settings) -> Found {
     // Only the chosen window is searched, so nothing outside it can bend a baseline or the noise.
     let Some(part) = window(sig, set) else { return Found::default() };
     let w = widths_for(sig, set);
+    let all = part;
+    let part = thinned(&all, w.narrowest);
+    let least = visible(&all, &part, || noise(&all.values));
     let mut found = Found { peak_width_min: w.narrowest, widening: w.widening, ..Found::default() };
     let mut clear = 0.0f64;
-    for mut layer in layers(&part, set, w) {
+    for mut layer in layers(&part, set, w, least) {
         clear = layer.clear;
         if set.overlap != Overlap::Drop {
             unmerge(sig, set, &mut layer);
@@ -563,8 +587,8 @@ fn find_in(sig: &Signal, set: &Settings) -> Found {
         found.notes.push(format!("{what} below the baseline at {} {along}, {are}, as with refractive index or indirect UV, turn on Count dips under Method", listed(&at)));
     }
     // Stairs without noise on them: rounded so coarsely that the smaller peaks lost their shape.
-    let step = grain(&part.values) * 12f64.sqrt();
-    if step > 0.0 && jitter(&part.values) == 0.0 && found.peaks.iter().any(|p| p.height < 50.0 * step) {
+    let step = grain(&all.values) * 12f64.sqrt();
+    if step > 0.0 && jitter(&all.values) == 0.0 && found.peaks.iter().any(|p| p.height < 50.0 * step) {
         found.notes.push(format!("The values come in steps of {step}, which is coarse for the smallest peaks here. Export the run with more decimals if you can"));
     }
     // A rise already under way at the first point has no visible start, so its area means nothing.
@@ -656,7 +680,9 @@ fn still(sig: &Signal, set: &Settings, w: Widths, wave: &[f64], found: &mut Foun
     found.bare.clear();
     found.dips.clear();
     found.notes.retain(|n| !n.starts_with("The trace is still") && !n.starts_with("Peaks fill"));
-    for mut layer in layers(&flat, set, w) {
+    let thin = thinned(&flat, w.narrowest);
+    let least = visible(&flat, &thin, || noise(&flat.values));
+    for mut layer in layers(&thin, set, w, least) {
         if set.overlap != Overlap::Drop {
             unmerge(&flat, set, &mut layer);
         }
@@ -1897,6 +1923,10 @@ fn share(half: usize) -> f64 {
 /// flat ground, but it rounds off a front that rises within a few points. So every point takes the
 /// widest window that agrees with all the narrower ones, give or take the noise (Lepski's method,
 /// Theory Probab. Appl. 35, 1991, 454).
+///
+/// How much the noise is given grows with the number of points. Among a million of them some stand
+/// four or five times the noise away by chance. Those would stay as they are, and a foot that lands on
+/// one of them takes its baseline from a single reading.
 fn faithful(y: &[f64], wide: &[f64], half: usize, sigma: f64, calm: &[bool]) -> Vec<f64> {
     let mut halves = vec![];
     let mut h = half / 2;
@@ -1911,12 +1941,13 @@ fn faithful(y: &[f64], wide: &[f64], half: usize, sigma: f64, calm: &[bool]) -> 
     // Noise that is not white from point to point differs by more than theory says. The calm
     // stretches show by how much. They are the same for every pair, so they are picked only once.
     let still: Vec<Vec<f64>> = steps.iter().map(|(_, s)| pick(s.iter().copied(), calm, 1)).collect();
+    let far = (2.0 * libm::log(y.len() as f64)).sqrt().max(4.0);
     let mut most = vec![];
     for k in 1..steps.len() {
         for g in 0..k {
             let seen: Vec<f64> = still[k].iter().zip(&still[g]).map(|(a, b)| a - b).collect();
             let spread = if seen.len() > 100 { spread(&seen) } else { 0.0 };
-            most.push(4.0 * spread.max(sigma * (left(steps[g].0) - left(steps[k].0)).max(0.0).sqrt()));
+            most.push(far * spread.max(sigma * (left(steps[g].0) - left(steps[k].0)).max(0.0).sqrt()));
         }
     }
     // A few points at a time, so that all their smoothings stay close at hand.
@@ -2544,7 +2575,7 @@ fn integrate(sig: &Signal, set: &Settings, width: f64, least: f64) -> Found {
     };
     disturbed(&d, auto, half);
 
-    let level = sigma * ((3 * half * half + 3 * half - 1) as f64 / ((2 * half - 1) * (2 * half + 1) * (2 * half + 3)) as f64 * 3.0).sqrt();
+    let level = sigma * left(half).sqrt();
     let mut spans = walk(&d, up, low, half);
     // A wider pass finds broad humps and follows long tails that look flat up close.
     let wide = (3 * half).min(n / 8);
@@ -2985,7 +3016,8 @@ fn widths(sig: &Signal) -> Widths {
         }
     }
     for _ in 0..5 {
-        let found = integrate(sig, &set, width, 0.0);
+        let thin = thinned(sig, width);
+        let found = integrate(&thin, &set, width, visible(sig, &thin, || sigma));
         let mut w: Vec<(f64, f64)> = found.peaks.iter().filter(|p| p.height > 30.0 * sigma).map(|p| (p.retention_min, width_of(p))).filter(|w| w.1 >= 3.0 * sig.step_min).collect();
         if w.is_empty() {
             w = found.peaks.iter().map(|p| (p.retention_min, width_of(p))).filter(|w| w.1 >= 3.0 * sig.step_min).collect();

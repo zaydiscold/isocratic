@@ -785,6 +785,9 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         } else if !copies.is_empty() {
             Some((format!("{} of {} units hold the data of another one ({}), and one injection is one unit. The test cannot be judged", copies.len(), all.len(), named(copies.clone())), &copies))
         } else { None };
+        if all.is_empty() {
+            v["problem"] = json!("No run here is a unit. Give each tablet or capsule what its label says it holds, as label_claim in its preparation, and no weight");
+        }
         if let Some((text, which)) = stop {
             v = json!({ "units": all.len(), "problem": text, "pass": tally.add(false), "without": which.iter().map(|n| rows[*n].item.id).collect::<Vec<_>>() });
         }

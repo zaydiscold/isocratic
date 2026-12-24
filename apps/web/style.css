@@ -184,8 +184,8 @@ code { font: 11px var(--mono); }
 #report { display: none; }
 
 @media (max-width: 1500px) { .wordy { display: none; } }
-@media (max-width: 1320px) { .top { gap: 10px; } .tabs button { padding: 0 8px; } .tabs button[aria-current]::after { inset: auto 8px 0; } }
-@media (max-width: 1080px) { .brand { font-size: 0; gap: 0; } .top { gap: 6px; padding: 0 10px 0 14px; } .top .btn { padding: 0 8px; } .tabs { gap: 0; } .tabs button { padding: 0 4px; font-size: 13px; } .tabs button[aria-current]::after { inset: auto 4px 0; } .tabs .first { margin-left: 7px; } .tabs .first::before { left: -4px; } }
+@media (max-width: 1320px) { .top { gap: 10px; } .tabs button { padding: 0 6px; } .tabs button[aria-current]::after { inset: auto 6px 0; } }
+@media (max-width: 1080px) { .brand { font-size: 0; gap: 0; } .top { gap: 6px; padding: 0 10px 0 14px; } .top .btn { padding: 0 8px; } .tabs { gap: 0; } .tabs button { padding: 0 3px; font-size: 12.5px; } .tabs button[aria-current]::after { inset: auto 3px 0; } .tabs .first { margin-left: 7px; } .tabs .first::before { left: -4px; } }
 /* On a small screen the map gives way first, then the panel. What still does not fit can be scrolled to. */
 @media (max-width: 1080px), (max-height: 680px) { .map canvas { max-height: 96px; } .main { overflow-y: auto; } }
 @media (max-width: 1080px) { .fit th, .fit td { padding-left: 9px; padding-right: 9px; } .fit th { white-space: normal; } #app { grid-template: "top top" 48px "side main" minmax(0, 1fr) "side info" clamp(150px, 27vh, 270px) "foot foot" 28px / 200px minmax(0, 1fr); } #app.no-side:not(.no-runs) { grid-template-columns: 200px minmax(0, 1fr); } }
