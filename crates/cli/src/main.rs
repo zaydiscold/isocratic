@@ -8,6 +8,7 @@ mod many;
 mod export;
 mod explain;
 mod mcp;
+mod names;
 mod plan;
 mod schema;
 mod session;

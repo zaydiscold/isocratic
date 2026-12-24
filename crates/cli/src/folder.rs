@@ -1,4 +1,5 @@
 //! What lies in a folder of runs, and what each run probably is.
+use crate::names::{dose, Dose};
 use crate::session::{tidy, trouble, Session, RUNS, RUN_FOLDERS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -23,37 +24,6 @@ fn words(name: &str) -> Vec<String> {
         last = c;
     }
     out
-}
-
-/// "ugmL", "ug-ml" and "µg/mL" all mean µg/mL, since a file name cannot hold a slash.
-/// Gives the unit and how many words it took.
-fn unit(words: &[String]) -> Option<(String, usize)> {
-    let mut all = String::new();
-    for (n, w) in words.iter().take(3).enumerate() {
-        all.push_str(w);
-        let u = all.replace(['μ', 'µ'], "u");
-        // Whatever follows must be another word, or "5 mm column" would be 5 mM.
-        if let ["pM" | "nM" | "uM" | "mM", ..] = [u.as_str()] { return Some((u.replace('u', "µ"), n + 1)) }
-        let u = u.to_lowercase();
-        if ["ppm", "ppb", "ppt"].contains(&u.as_str()) { return Some((u, n + 1)) }
-        for (mass, parts) in [("g", 1), ("mol", 3)] {
-            let Some(at) = u.find(mass) else { continue };
-            let (front, back) = (&u[..at], &u[at + parts..]);
-            if ["", "p", "n", "u", "m"].contains(&front) && ["l", "ml", "ul"].contains(&back) {
-                return Some((format!("{}{mass}/{}L", front.replace('u', "µ"), back.trim_end_matches('l').replace('u', "µ")), n + 1));
-            }
-        }
-    }
-    let bare = words.first()?.replace(['μ', 'µ'], "u").to_lowercase();
-    ["pg", "ng", "ug", "mg"].contains(&bare.as_str()).then(|| (bare.replace('u', "µ"), 1))
-}
-
-/// "31,25" is thirty-one and a quarter, "1,000" is a thousand.
-fn amount(w: &str) -> Option<f64> {
-    let w = w.trim_end_matches(['.', ',']);
-    let parts: Vec<&str> = w.split(',').collect();
-    let thousands = parts.len() > 1 && !w.starts_with('0') && parts[0].len() <= 3 && parts[1..].iter().all(|p| p.split('.').next().is_some_and(|p| p.len() == 3));
-    w.replace(',', if thousands { "" } else { "." }).parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 pub struct Guess {
@@ -81,19 +51,18 @@ pub fn guess(name: &str) -> Guess {
     let check = has(&["qc", "qcs", "check", "ccv", "icv", "control", "lqc", "mqc", "hqc"]);
     let standard = has(&["std", "stds", "standard", "standards", "cal", "calib", "calibration", "calibrator", "level", "lvl"]);
     let sample = has(&["sample", "samples", "unknown", "unk"]);
-    let found: Vec<(f64, String)> = (0..w.len()).filter_map(|i| Some((amount(&w[i])?, unit(&w[i + 1..])?.0))).collect();
-    let bare = |u: &str| ["pg", "ng", "µg", "mg"].contains(&u);
-    // A bare mass is an amount only where the name also says standard or check.
-    let dose = found.iter().find(|x| !bare(&x.1)).or_else(|| found.first().filter(|_| check.is_some() || standard.is_some())).cloned();
-    let (role, why) = match (&spiked.or(sample.filter(|_| check.is_none() && standard.is_none())), &check, &standard, &dose) {
+    let found = dose(stem, check.is_some() || standard.is_some());
+    let (role, why) = match (&spiked.or(sample.filter(|_| check.is_none() && standard.is_none())), &check, &standard, &found) {
         (Some(x), ..) => ("unknown", format!("name says {x}")),
         (_, Some(x), ..) => ("check", format!("name says {x}")),
         (_, _, Some(x), _) => ("standard", format!("name says {x}")),
-        (.., Some((a, u))) => ("standard", format!("name states {a} {u}")),
+        (.., Dose { amount: Some((a, u)), .. }) => ("standard", format!("name states {a} {u}")),
+        (.., Dose { strength: true, .. }) => ("standard", "name states more than one amount".into()),
         _ => ("unknown", "name says nothing else".into()),
     };
-    let dose = dose.filter(|_| role != "unknown");
-    Guess { role, amount: dose.as_ref().map(|d| d.0), unit: dose.map(|d| d.1), why }
+    let (amount, unit) = found.amount.filter(|_| role != "unknown").unzip();
+    let why = match found.doubt.filter(|_| role != "unknown") { Some(d) => format!("{why}, but \"{d}\" is not clear, so no amount is taken from it"), None => why };
+    Guess { role, amount, unit, why }
 }
 
 /// Orders names as a person would: 5 before 10.
@@ -253,10 +222,9 @@ pub fn as_runs(s: &mut Session, p: &mut Value, folder: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::guess;
+    use super::*;
 
-    /// The same names and answers as in apps/web/test/names.test.mjs, so that an agent and the app
-    /// read a name alike.
+    /// Among them the names of the forty runs in the study.
     #[test]
     fn names_say_what_a_run_is_for() {
         for (name, role, amount, unit) in [
@@ -271,6 +239,28 @@ mod tests {
         ] {
             let g = guess(name);
             assert_eq!((g.role, g.amount, g.unit.as_deref().unwrap_or("")), (role, amount, unit), "{name}");
+        }
+    }
+
+    /// The page is tested with the same list, so both read a name alike.
+    #[test]
+    fn a_name_says_the_same_here_as_on_the_page() {
+        let list: Value = serde_json::from_str(include_str!("../../../apps/web/test/names.json")).unwrap();
+        let mut wrong = vec![];
+        let mut ask = |name: &str, want: (&str, Option<f64>, Option<&str>)| {
+            let g = guess(name);
+            if (g.role, g.amount, g.unit.as_deref()) != want { wrong.push(format!("{name}: {} {:?} {:?}, not {want:?}", g.role, g.amount, g.unit)) }
+        };
+        for x in list["roles"].as_array().unwrap() { ask(x[0].as_str().unwrap(), (x[1].as_str().unwrap(), x[2].as_f64(), x[3].as_str())) }
+        for x in list["standards"].as_array().unwrap() { ask(x[0].as_str().unwrap(), ("standard", x[1].as_f64(), x[2].as_str())) }
+        for x in list["standards without an amount"].as_array().unwrap() { ask(x.as_str().unwrap(), ("standard", None, None)) }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(guess("Std 5 mg per tablet").why.contains("\"5 mg per tablet\" is not clear"));
+        // Hostile names end quickly and quietly.
+        for name in ["", " ", "\0", &"1".repeat(5000), &"mg/".repeat(4000), &"1 mg per ".repeat(3000), &"1 000 ".repeat(3000), &",.".repeat(5000), "5 µ", "5 İg", "5 ﬁg", "1 mﬁ", "9 K\u{212a}g"] {
+            let t = std::time::Instant::now();
+            guess(name);
+            assert!(t.elapsed().as_millis() < 500, "{} took too long", name.chars().take(12).collect::<String>());
         }
     }
 }

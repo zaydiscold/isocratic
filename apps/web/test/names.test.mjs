@@ -1,37 +1,23 @@
 // Every rule for reading what people write.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clock, convert, guess, inOrder, merge, plain, readCells, readNumber, readRole, short, signed, size, toCsv, toTabs, when } from '../names.js';
+
+// The command line reads names too, and is tested with the same list.
+const NAMES = JSON.parse(readFileSync(new URL('./names.json', import.meta.url), 'utf8'));
 
 test('numbers keep their meaning in every notation', () => {
   for (const [t, v] of [['1,000', 1000], ['31,25', 31.25], ['1.234,5', 1234.5], ['1,234.5', 1234.5], ['1.234.567', 1234567], ['0,125', 0.125], ['.5', 0.5], ['1e-3', 0.001], ['−2', -2], ['12 500', 12500], ['1.000', 1], ['', null], ['abc', null], ['1,2,3', null], ['0x10', null], ['Infinity', null]]) assert.equal(readNumber(t), v, t);
 });
 
 test('names say what a run is for, and no more than that', () => {
-  for (const [name, role, amount, unit] of [
-    ['Standard 25 ppm', 'standard', 25, 'ppm'], ['Std 1,000 ppb', 'standard', 1000, 'ppb'], ['Caffeine 31,25 ppm.ch', 'standard', 31.25, 'ppm'], ['caf_std_0.5mgL', 'standard', 0.5, 'mg/L'], ['std10ppm', 'standard', 10, 'ppm'],
-    ['QC-25_ug-mL', 'check', 25, 'µg/mL'], ['25uM cal', 'standard', 25, 'µM'], ['10 µg/mL', 'standard', 10, 'µg/mL'], ['Std 5 ng', 'standard', 5, 'ng'],
-    ['Tea 100ppm Sample', 'unknown', null, null], ['Sample std 10 ppm', 'standard', 10, 'ppm'], ['Tablet 200 mg', 'unknown', null, null], ['Standard 3', 'standard', null, null], ['STD_L4', 'standard', null, null], ['Cal 2.dx', 'standard', null, null],
-    ['Tea 5 mm column', 'unknown', null, null], ['5 mM phosphate QC', 'check', 5, 'mM'], ['Blank', 'blank', null, null], ['MeOH_blank_01', 'blank', null, null], ['MeOH', 'blank', null, null], ['MeOH extract of tea', 'unknown', null, null], ['spiked blank 10 ppm', 'unknown', null, null],
-    ['Calcium tablets', 'unknown', null, null], ['Checkerberry', 'unknown', null, null], ['Blankenship 4', 'unknown', null, null], ['25 min gradient', 'unknown', null, null],
-  ]) assert.deepEqual(guess(name), { role, amount, unit }, name);
+  for (const [name, role, amount, unit] of NAMES.roles) assert.deepEqual(guess(name), { role, amount, unit }, name);
 });
 
 // What a chemist would read. A wrong unit is worse than none, so the second list has to stay empty.
-const SPELLINGS = [
-  ['Standard 1 mg per L', 1, 'mg/L'], ['Standard 1 mg per mL', 1, 'mg/mL'], ['Std 5 ug per ml', 5, 'µg/mL'], ['Std 5 mcg/mL', 5, 'µg/mL'], ['Std 5 mcg per mL', 5, 'µg/mL'],
-  ['Std 5 µg/mL', 5, 'µg/mL'], ['Std 5 μg/mL', 5, 'µg/mL'], ['Std 10 mg:L', 10, 'mg/L'], ['Std 10 mg : L', 10, 'mg/L'], ['Std 10 mg∕L', 10, 'mg/L'], ['Std 10 mg⁄L', 10, 'mg/L'], ['Std 10 mg／L', 10, 'mg/L'], ['Std 10 mg / L', 10, 'mg/L'],
-  ['Std 10 mg L-1', 10, 'mg/L'], ['Std 10 mg L^-1', 10, 'mg/L'], ['Std 10 mg L⁻¹', 10, 'mg/L'], ['Std 10 mg·L−1', 10, 'mg/L'], ['Std 10 mgL-1', 10, 'mg/L'], ['Std 10 µg mL⁻¹', 10, 'µg/mL'], ['Std 10 ng.mL-1', 10, 'ng/mL'],
-  ['Std\u00a010\u00a0mg/L', 10, 'mg/L'], ['Std 10\u202fmg/L', 10, 'mg/L'], ['Std 10\u2009mg\u2009L⁻¹', 10, 'mg/L'], ['Std 1\u202f000 ng/mL', 1000, 'ng/mL'], ['Std 1 000 ng/mL', 1000, 'ng/mL'],
-  ['Std 2,5 mg/L', 2.5, 'mg/L'], ['Std 0,05 mg per L', 0.05, 'mg/L'], ['Std ,5 mg/L', 0.5, 'mg/L'], ['Std 1,000 ug/L', 1000, 'µg/L'],
-  ['Std_0.5_mg_L', 0.5, 'mg/L'], ['Std-0.5-mg-L', 0.5, 'mg/L'], ['caf_std_0.5mgL', 0.5, 'mg/L'], ['Std 5 ugmL', 5, 'µg/mL'], ['STD 5 UG/ML', 5, 'µg/mL'], ['Std 3 ng_per_mL', 3, 'ng/mL'],
-  ['Std 10 mg/dL', 10, 'mg/dL'], ['Std 4 mg/kg', 4, 'mg/kg'], ['Std 4 ng/g', 4, 'ng/g'], ['Std 2 mmol/L', 2, 'mmol/L'], ['Std 2 mmol per L', 2, 'mmol/L'], ['Std 2 nmol L-1', 2, 'nmol/L'], ['Std 7 mM', 7, 'mM'], ['Std 7 μM', 7, 'µM'], ['Std 5 mg per litre', 5, 'mg/L'], ['Std 5 mg per liter', 5, 'mg/L'],
-  ['Kalibrierung Standard 5 mg pro L', 5, 'mg/L'], ['Std 5 PPM', 5, 'ppm'], ['Std 12 ng', 12, 'ng'], ['Std B12 10 mg/L', 10, 'mg/L'], ['Std C18 column 10 ppm', 10, 'ppm'],
-];
-const NO_AMOUNT = [
-  'Std 5 mg/tablet', 'Std 5 mg per tablet', 'Std 5 mg in 10 mL', 'Std 10 mL', 'Std 1 µL', 'Std 3 L', 'Std 5 mg L5', 'Std 1 mg L-tyrosine', 'Std 5 mm column', 'Std 5 min', 'Std 254 nm', 'Std 25 C', 'Std 5 Mg',
-  'Std 5 mg/min', 'Std 5 mg/', 'Std 1/10 ppm', 'Std 1:10', 'Std 1.2.3 ppm', 'Std A 10 ppm B 20 ppm', 'Std ppm', 'Std PPARG 5', 'Std 5 mgLot', 'Std 5 g', 'Std 2 mol', 'Std 5 M NaOH', 'Std 30 %', 'Std C18', 'Std B12',
-];
+const SPELLINGS = NAMES.standards;
+const NO_AMOUNT = NAMES['standards without an amount'];
 
 test('a unit in a name is read in every way people write it', () => {
   for (const [name, amount, unit] of SPELLINGS) assert.deepEqual(guess(name), { role: 'standard', amount, unit }, name);
