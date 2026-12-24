@@ -74,7 +74,7 @@ fn a_uv_file_agrees_with_its_export() {
 fn a_file_of_spectra_reads_and_gets_a_trace() {
     let mut e = Engine::default();
     let r = open(&mut e, "spectra.uv", PAIR);
-    assert_eq!((r["sample"].as_str(), r["operator"].as_str(), r["method"].as_str()), (Some("Made-up pair"), Some("nobody"), Some("INVENTED.M")));
+    assert_eq!((r["sample"].as_str(), r["operator"].as_str(), r["method"].as_str()), (Some("Example pair"), Some("nobody"), Some("INVENTED.M")));
     let s = &r["spectra"];
     assert_eq!((s["times"].as_u64(), s["wavelengths"].as_u64(), s["start_nm"].as_f64(), s["step_nm"].as_f64(), s["units"].as_str()), (Some(380), Some(31), Some(220.0), Some(8.0), Some("mAU")));
     assert!(s["values"].is_null(), "the numbers stay in the engine");

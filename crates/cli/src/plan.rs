@@ -127,7 +127,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     work(s, a, Path::new("")).map(|v| brief(&v))
 }
 
-/// The built-in made-up mixture, worked through like files on a disk.
+/// The built-in example mixture, worked through like files on a disk.
 fn demo(s: &mut Session) -> Result<Value, String> {
     let d = s.engine.call("plan_demo", json!({}), &[])?;
     let mut lists = vec![];

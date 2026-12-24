@@ -503,7 +503,7 @@ fn compare(engine: &Engine, params: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-// Made-up pairs to try it on --------------------------------------------
+// Example pairs to try it on --------------------------------------------
 
 /// Name, time, area in the first run and in the second. Zero: not there.
 type Part = (&'static str, f64, f64, f64);
@@ -528,7 +528,7 @@ struct Demo {
     parts: &'static [Part],
 }
 
-/// Nothing here was measured. Times, sizes and faults are invented, in the manner of such methods.
+/// Nothing here was measured. Times, sizes and faults are chosen, in the manner of such methods.
 const DEMOS: [Demo; 5] = [
     Demo { name: "Peptide, heat stress", about: "A GLP-1 peptide fresh and after four weeks in the heat, reversed phase at 214 nm", runs: ["Peptide lot 21, fresh", "Peptide lot 21, 4 weeks at 40 C"], units: "mAU", detector: "214 nm", minutes: 30.0, step: 0.005, width: [0.055, 0.075], tail: 0.35, late: 0.15, stretch: 0.004, load: 1.0, noise: 0.06, rise: 38.0,
         parts: &[("Fragment 1-13", 7.42, 0.0, 62.0), ("Truncated", 12.05, 31.0, 32.0), ("Oxidised", 16.60, 45.0, 171.0), ("Deamidated", 18.02, 38.0, 118.0), ("Peptide", 18.85, 9200.0, 8790.0), ("D-isomer", 19.62, 52.0, 53.0), ("Dimer", 24.30, 18.0, 60.0)] },

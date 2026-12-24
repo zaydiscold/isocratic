@@ -131,7 +131,7 @@ function runsPart(p) {
   const setting = (key, label, word, min) => el('div', { className: 'field' }, el('label', { htmlFor: `plan-${key}` }, label), number(label, p[key], (v, box) => { if (box.value.trim() && !(v >= min)) { toast(`${word} is a number${min ? ' above 0' : ', 0 or more'}`); render(); return; } setPlan(`${word}: ${plain(v) || 'none'}`, (q) => { q[key] = v ?? (key === 'goal' ? 1.5 : null); }); }, { id: `plan-${key}` }));
   return el('section', { className: 'pl-part' }, el('h2', {}, 'The runs it rests on'),
     p.runs.length > 0 && el('div', { className: 'pl-wide' }, el('table', { className: 'grid snug' }, heads([['Run', 'l'], ['From', '', 'Percent of the strong solvent at the start'], ['To', '', 'Percent of the strong solvent at the end'], ['In (min)', '', 'Length of the ramp'], '', '']), el('tbody', {}, p.runs.map((s, i) => runRow(p, s, i, number))))),
-    el('div', { className: 'row' }, free.length > 0 && button(p.runs.length ? 'Add a run' : 'Choose the runs', () => chooseScouts(free), p.runs.length ? {} : { className: 'btn solid' }), !p.runs.length && button('Try it with made-up runs', openPlanDemo)),
+    el('div', { className: 'row' }, free.length > 0 && button(p.runs.length ? 'Add a run' : 'Choose the runs', () => chooseScouts(free), p.runs.length ? {} : { className: 'btn solid' }), !p.runs.length && button('Try it with example runs', openPlanDemo)),
     p.runs.length > 0 && el('div', { className: 'pl-set' }, setting('dead_min', 'Dead time (min)', 'Dead time', 1e-6), setting('dwell_min', 'Dwell time (min)', 'Dwell time', 0), setting('goal', 'Resolution to reach', 'Resolution to reach', 1e-6)));
 }
 function runRow(p, s, i, number) {

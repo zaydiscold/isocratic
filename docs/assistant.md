@@ -123,7 +123,7 @@ Language models make mistakes. They can misread a table, mix up two runs, or sou
 
 ## Ten questions to try a model with
 
-Open the demo and ask these. **The answers below are the right ones, worked out by the engine. They are not recorded replies of a model.** Compare them with what yours says. The demo is made up, so nothing in it is secret.
+Open the demo and ask these. **The answers below are the right ones, worked out by the engine. They are not recorded replies of a model.** Compare them with what yours says. The demo is an example, so nothing in it is secret.
 
 | # | Question | Right answer |
 |---|---|---|

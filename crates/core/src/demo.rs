@@ -1,4 +1,4 @@
-//! A made-up sequence for trying the app: methylxanthines in coffee and tea.
+//! An example sequence for trying the app: methylxanthines in coffee and tea.
 //! Every number is generated here. None of it was measured.
 //! `libm::exp` gives the same bits on every platform, which the standard one does not.
 use crate::model::{Signal, Spectra};
@@ -39,7 +39,7 @@ pub fn runs() -> Vec<DemoRun> {
     ]
 }
 
-/// Made-up spectra: bands of (middle, width, height) in nm. The compounds have their maxima where the
+/// Example spectra: bands of (middle, width, height) in nm. The compounds have their maxima where the
 /// real ones do, roughly. The rest are inventions.
 type Bands = &'static [(f64, f64, f64)];
 const COLOUR: [Bands; 4] = [

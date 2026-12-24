@@ -530,7 +530,7 @@ fn matched(params: &Value) -> Result<Value, String> {
 
 // The demo -------------------------------------------------------------------
 
-/// A made-up mixture in three scouting gradients, as text files, or in the `program` that is asked
+/// An example mixture in three scouting gradients, as text files, or in the `program` that is asked
 /// for. Its compounds bend more or less than either model assumes, as real ones do.
 fn demo(params: &Value) -> Result<Value, String> {
     // ln k at 35%, steepness, bend, height. The first is not held.

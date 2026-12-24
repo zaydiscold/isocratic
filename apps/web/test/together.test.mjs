@@ -14,7 +14,7 @@ const tinted = (page, x0, y0, w, h) => page.evaluate(([x0, y0, w, h]) => {
   return { more, less };
 }, [x0, y0, w, h]);
 
-check('Thirty made-up runs: four faults, each named, and nobody else', '', async (page) => {
+check('Thirty example runs: four faults, each named, and nobody else', '', async (page) => {
   await thirty(page);
   assert.equal(await verdict(page), '26 of 30 runs agree.');
   const text = (await list(page)).map((t) => t.replace(/\s+/g, ' ')).sort();

@@ -1,4 +1,4 @@
-// Two runs against each other, as a person uses the page. What differs in the made-up pairs is known.
+// Two runs against each other, as a person uses the page. What differs in the example pairs is known.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { check, download, pick, press } from './page.mjs';

@@ -43,7 +43,7 @@ for (real, at, area, _), peaks in zip(runs, found):
         missed += 1
     errors += [abs(near[0]["area"] / area - 1) * 100] if near else []
 errors.sort()
-print(f"200 runs without a peak and 100 with one broad peak: {missed} missed, {made_up} made up")
+print(f"200 runs without a peak and 100 with one broad peak: {missed} missed, {made_up} false")
 print(f"area off by {errors[len(errors) // 2]:.1f}% in the middle, {errors[int(0.95 * len(errors))]:.1f}% at the 95th percentile")
 if "--check" in sys.argv:
     sys.exit(missed > 5 or made_up > 2 or errors[len(errors) // 2] > 4)

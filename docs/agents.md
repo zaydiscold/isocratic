@@ -1,5 +1,9 @@
 # Command line and agents
 
+Agents can drive Isocratic end to end. From raw files to a finished table they read the folder, find the peaks, build the calibration, work out the amounts, check them, look at pictures of the baselines, and save a project for you to open and correct.
+
+Try telling yours: *"Work through the runs in this folder with isocratic. Tell me how much caffeine is in each sample and which numbers I should not trust."*
+
 `isocratic mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over standard input and output. It runs the same engine as the app. It changes no source file, replaces no file and makes no network connections.
 
 ## Set up
@@ -217,7 +221,7 @@ For a peak without a name, `explain` takes `--at 8.45` in place of `--compound`.
 | `export <file or project> <new file>` | Write `.xlsx`, `.csv` or AIA `.cdf`. Single-run options are those of `peaks` without `--csv`. Takes `--json`. |
 | `save <project> <new.isocratic>` | Write one sealed file for the app. Takes `--json`. |
 | `verify <project>` | Check whether a saved project or its files changed outside Isocratic. Takes `--json`. |
-| `demo` | Run the built-in made-up sequence. Takes `--run`, `--json`. |
+| `demo` | Run the built-in example sequence. Takes `--run`, `--json`. |
 | `mcp` | Serve the tools on standard input and output. No options. |
 | `completions <bash\|zsh\|fish\|powershell>` | Print a shell completion script. |
 

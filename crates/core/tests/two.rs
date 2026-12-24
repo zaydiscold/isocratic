@@ -134,7 +134,7 @@ fn strangers_and_empty_runs() {
     assert!(e.call("two", json!({ "runs": [{ "id": 0 }] }), &[]).is_err());
 }
 
-/// Every made-up pair: each planted change of more than 5 % is found and nothing else is.
+/// Every example pair: each planted change of more than 5 % is found and nothing else is.
 #[test]
 fn the_examples_tell_what_was_planted() {
     let mut e = Engine::default();

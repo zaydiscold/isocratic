@@ -1,6 +1,6 @@
 # Helping out
 
-The most useful thing you can give this project is **a real file**. Made-up traces only fail in ways their maker thought of.
+The most useful thing you can give this project is **a real file**. Simulated traces only fail in ways their maker thought of.
 
 ## A file that will not open, or opens wrongly
 

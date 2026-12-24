@@ -176,7 +176,7 @@ function drawSpectra(ctx, w, h, o) {
   // The trace at the chosen wavelength, each peak in the colour of the light it absorbs.
   ctx.lineWidth = 1; ctx.lineJoin = 'round'; font(400);
   const yt = ticks(y0, y1, th / 46); axisText(yt).forEach((t, i) => { const y = Math.round(V(yt[i])) + 0.5; ctx.strokeStyle = c.grid; line([L, y], [L + iw, y]); words(t, L - 9, y, 'right', 'middle'); });
-  words(wide ? `${s.units} at ${bandText({ nm, width: Look.width })}, ${r.demo != null ? 'made-up spectra' : 'as recorded'}` : `${s.units} at ${nmText(nm)} nm`, L, 16);
+  words(wide ? `${s.units} at ${bandText({ nm, width: Look.width })}, ${r.demo != null ? 'example spectra' : 'as recorded'}` : `${s.units} at ${nmText(nm)} nm`, L, 16);
   ctx.save(); ctx.beginPath(); ctx.rect(L, 4, iw, h - B - 4); ctx.clip();
   const course = (a, b, y) => { const from = at(a), to = at(b), per = Math.max(1, Math.floor((to - from) / (iw * 1.5))); for (let i = from; i <= to; i += per) { let q = i, z = i; for (let j = i; j < Math.min(i + per, to + 1); j++) { if (s.values[j] < s.values[q]) q = j; if (s.values[j] > s.values[z]) z = j; } for (const k of q === z ? [q] : [Math.min(q, z), Math.max(q, z)]) ctx.lineTo(X(s.start_min + k * s.step_min), y(s.values[k])); } };
   const showing = e.peaks.filter((p) => p.end_min > v0 && p.start_min < v1);
@@ -425,7 +425,7 @@ export function spectraSide() {
     e.advice && el('section', {}, el('p', { className: 'note' }, e.advice)),
     limits,
     p && el('section', {}, el('h2', {}, 'How it was judged'), el('dl', { className: 'facts' }, [['Its spectrum tops at', p.tops_nm.length ? `${p.tops_nm.map(nmText).join(', ')} nm` : 'no wavelength'], ['Spectra across it', String(p.spectra)], ['Judged from', `${nmText(e.judged_nm[0])} to ${nmText(e.judged_nm[1])} nm`], ['Background line', `${p.background_min.map((v) => v.toFixed(3)).join(' to ')} min`], used && ['Taken away first', nameOf(used)]].filter(Boolean).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]))),
-    el('section', {}, el('h2', {}, 'Spectra'), notes.map((n) => el('p', { className: 'note' }, n)), r.demo != null && el('p', { className: 'note' }, 'These spectra are made up, like everything in the demo.'), el('dl', { className: 'facts' }, [['Taken', `${x.spectra.toLocaleString('en-US')} in ${fixed(x.to_min - x.from_min, 2)} min`], ['Wavelengths', `${x.wavelengths}, ${nmText(x.from_nm)} to ${nmText(x.to_nm)} nm`], ['Highest', `${short(x.highest, 4)} ${x.units}`, `${x.highest_at_min} min, ${nmText(x.highest_nm)} nm`], ['Noise', e.noise == null ? 'no quiet stretch' : `${short(e.noise, 3)} ${x.units}`]].flatMap(([k, v, title]) => [el('dt', {}, k), el('dd', { title }, v)]))));
+    el('section', {}, el('h2', {}, 'Spectra'), notes.map((n) => el('p', { className: 'note' }, n)), r.demo != null && el('p', { className: 'note' }, 'These are example spectra, like everything in the demo. Nobody measured them.'), el('dl', { className: 'facts' }, [['Taken', `${x.spectra.toLocaleString('en-US')} in ${fixed(x.to_min - x.from_min, 2)} min`], ['Wavelengths', `${x.wavelengths}, ${nmText(x.from_nm)} to ${nmText(x.to_nm)} nm`], ['Highest', `${short(x.highest, 4)} ${x.units}`, `${x.highest_at_min} min, ${nmText(x.highest_nm)} nm`], ['Noise', e.noise == null ? 'no quiet stretch' : `${short(e.noise, 3)} ${x.units}`]].flatMap(([k, v, title]) => [el('dt', {}, k), el('dd', { title }, v)]))));
 }
 function paintProof() {
   const r = now(), e = r?.run.spectra && evenOf(r), p = e && chosenPeak(e), c = colours(); if (!p) return;

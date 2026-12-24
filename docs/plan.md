@@ -13,7 +13,7 @@ more of one solvent makes everything leave sooner. It opens as soon as two runs 
    the runs. Click a place, or drag the points of the gradient in the chromatogram.
 5. **Run it, then add that run.** The table then says how far off the prediction was.
 
-*Plan a gradient* on the start screen opens three made-up runs in which two peaks change places.
+*Plan a gradient* on the start screen opens three example runs in which two peaks change places.
 
 From a terminal: `isocratic plan plan.json` (`isocratic help plan` shows one, `isocratic plan demo` works at once).
 For agents: `plan_gradient`. Without compounds in it, both propose the matches from the files and hand them back.
@@ -41,7 +41,7 @@ nothing is called safe, because a peak is probably matched wrongly.
 
 ## How often it is right
 
-Tested on made-up mixtures of eight compounds, whose bend B lay anywhere from 0.6 to 2 and was not told to the
+Tested on simulated mixtures of eight compounds, whose bend B lay anywhere from 0.6 to 2 and was not told to the
 planner. Their times were worked out by another program, step by step, and were 0.002 minutes uncertain. 240
 mixtures per line, none of them used while the rules were chosen. "Right" is a true resolution of 1.5 or more.
 

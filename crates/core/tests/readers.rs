@@ -1,4 +1,4 @@
-//! Files as instrument software writes them, made up here so that every number is known.
+//! Files as instrument software writes them, written here so that every number is known.
 use isocratic_core::{engine::Engine, io::{masslynx, table::read_table, zip::pack}, model::Run};
 use serde_json::{json, Value};
 
@@ -298,7 +298,7 @@ fn spectra_from_a_greek_computer_and_from_an_older_labsolutions_open_too() {
     assert!(e.contains("how far apart") && e.contains("Export Data") && !e.contains("damaged"), "{e}");
 }
 
-/// The trace files of a made-up MassLynx run: their list, then one file for each. The layout is the one
+/// The trace files of a simulated MassLynx run: their list, then one file for each. The layout is the one
 /// of real runs, which samples.rs checks.
 fn waters(channels: &[(u32, &str, &str)], y: impl Fn(usize, usize) -> f32) -> Vec<(String, Vec<u8>)> {
     let head = |size: u16, names: [&str; 2]| {

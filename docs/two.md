@@ -9,7 +9,7 @@ says against what is in the bottle. It is there as soon as two runs are open.
   the difference itself.
 - **Small peaks** lets the main peak run out of the picture, so that the small ones can be seen.
 - Click a peak or a row, or walk with the arrow keys. Drag to look closer. Escape shows everything again.
-- **Compare two runs** on the start screen opens made-up pairs: a stressed peptide, an antibody after freezing
+- **Compare two runs** on the start screen opens example pairs: a stressed peptide, an antibody after freezing
   and thawing, two seized samples of methamphetamine, two syntheses of an oligonucleotide, a nicotine liquid.
 
 From a terminal it is `isocratic diff fresh.cdf stressed.cdf`, and for agents the tool `compare_two_runs`.
@@ -55,5 +55,5 @@ share is taken out, or where there is none each peak is compared as a part of it
   of impurities need a validated method and an expert before anybody says they share a source.
 - One pair says nothing about how much two injections of the same sample differ. Inject each at least twice.
 
-All of this was tried on made-up runs with known differences. It has not been checked against real stressed
+All of this was tried on simulated runs with known differences. It has not been checked against real stressed
 samples by a laboratory.

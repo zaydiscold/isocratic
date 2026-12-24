@@ -1,6 +1,6 @@
 """The cases that go wrong in real laboratories, with known answers.
 
-    blank    Runs with nothing in them. Every peak found is invented.
+    blank    Runs with nothing in them. Every peak found is false.
     end      A last peak that the end of the run cuts off. Its area cannot be right, so it has to
              be marked, or left out with a note.
     steep    Peaks on the rises and falls of a solvent gradient.
@@ -233,7 +233,7 @@ def main():
         run = lambda f, n: list(pool.map(f, range(n), chunksize=8))
         if "blank" in named:
             done = run(blank, 1280)
-            print("Runs with nothing in them            runs   with an invented peak")
+            print("Runs with nothing in them            runs   with a false peak")
             for kind in SHAPES:
                 some = [p for k, p in done if k == kind]
                 print(f"  {kind:32}{len(some):7}{sum(map(bool, some)):12}")
@@ -253,7 +253,7 @@ def main():
             silent = sum(abs(a) > 5 and not w for a, w in found)
             extra = [p for _, x in done for p in x]
             quiet = sum(not p["warnings"] for p in extra)
-            print(f"\nPeaks on steep rises and falls: {len(rows)}. Found {len(found)}, within 5% of the true area {sum(abs(a) <= 5 for a, _ in found)}, further off without a warning {silent}, invented {len(extra)}, without a warning {quiet}")
+            print(f"\nPeaks on steep rises and falls: {len(rows)}. Found {len(found)}, within 5% of the true area {sum(abs(a) <= 5 for a, _ in found)}, further off without a warning {silent}, false peaks {len(extra)}, without a warning {quiet}")
             limit(len(found) >= 0.985 * len(rows) and sum(abs(a) <= 5 for a, _ in found) >= 0.88 * len(rows) and silent <= 0.045 * len(rows) and not quiet, "peaks on steep slopes")
         if "moved" in named:
             done, table = run(moved, 400), {}

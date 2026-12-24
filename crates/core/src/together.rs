@@ -1152,7 +1152,7 @@ fn likeness(lanes: &[Lane], seen: &[Seen], usable: &[usize], half: usize) -> Vec
 
 // A sequence to try it on ------------------------------------------------
 
-/// Thirty made-up injections of one product, as text files. Nothing here was measured. Four have a
+/// Thirty example injections of one product, as text files. Nothing here was measured. Four have a
 /// fault: one ran late, one was injected short, one has a peak of its own and lacks most of another,
 /// and one stands on a raised baseline. The column ages a little with every run.
 pub fn thirty() -> Vec<(String, String)> {

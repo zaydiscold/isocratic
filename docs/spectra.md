@@ -61,7 +61,7 @@ Peaks come from the trace being measured. Peaks that show only at other waveleng
 | MassLynx, a peptide mix | 24,001 spectra of 190 wavelengths. Averaged over 4.8 nm around 220, 254 and 280 nm they give the three traces MassLynx recorded beside them: the tallest peak is 0.11%, 0.12% and 0.001% off |
 | One reaction mixture in gradients of 2.5, 1.0 and 0.5 minutes, from [MOCCA](https://github.com/Bayer-Group/MOCCA) (MIT licence) | For the peaks found in the spectra: 10 Even. Then 6 Even and 4 Mixed. Then 4 Even, 2 Uneven and 4 Mixed. The words get worse as the peaks are pushed together, as they should |
 | The same, by `scripts/evenness.py`, which shares no code | The same words for all 30 peaks |
-| A made-up file with one clean peak, one with 15% of another substance and one with 4% | Even, Mixed, Uneven. Mismatches within 0.0002 percent of the script's |
+| A simulated file with one clean peak, one with 15% of another substance and one with 4% | Even, Mixed, Uneven. Mismatches within 0.0002 percent of the script's |
 | The demo | Of 14 runs, one peak is called Mixed: the catechin in the green tea, where a second substance was hidden that hardly absorbs at the wavelength being measured |
 | Damaged files | Cut anywhere, with impossible counts, sizes, times, scales and wavelengths: refused in words |
 

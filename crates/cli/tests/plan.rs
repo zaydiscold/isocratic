@@ -14,7 +14,7 @@ fn ask(arguments: Value) -> (bool, String) {
     (v["error"].is_object() || v["result"]["isError"] == true, v.to_string())
 }
 
-/// The three made-up scouting runs as files, and what to ask about them.
+/// The three example scouting runs as files, and what to ask about them.
 fn scouting(name: &str) -> (PathBuf, Value) {
     let dir = std::env::temp_dir().join(format!("isocratic-plan-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

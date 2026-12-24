@@ -64,7 +64,7 @@ const SCENES = {
     for (const k of [2, 3]) { await t.press(page.locator('.run').nth(k), 0.45); await t.hold(1.0); }
   },
   async baseline(t, page) {
-    await t.say('Peaks and amounts, no settings.', 'The demo: drinks with made-up traces'); await t.place(700, 610); await t.hold(1.6);
+    await t.say('Peaks and amounts, no settings.', 'The demo: drinks with example traces'); await t.place(700, 610); await t.hold(1.6);
     await t.say('Move a baseline and the amount follows.');
     const box = await page.locator('#chart').boundingBox(), x = (m) => box.x + 58 + (m / 11.996) * (box.width - 72);
     const start = Number((await page.locator('.info').innerText()).match(/Baseline\s+([\d.]+) to/)[1]);
@@ -84,18 +84,18 @@ const SCENES = {
   },
   // At full height two runs look the same. What differs is small.
   async compare(t, page) {
-    await t.say('Fresh peptide above, heated below. Same?', 'Made-up runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(900, 560); await t.hold(1.7);
-    await t.press(button(page, 'Small peaks'), 0.7); await page.waitForTimeout(150); await t.say('No. Four peaks differ, and purity fell from 98.1% to 94.6%.', 'Made-up runs'); await t.hold(2.6);
+    await t.say('Fresh peptide above, heated below. Same?', 'Example runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(900, 560); await t.hold(1.7);
+    await t.press(button(page, 'Small peaks'), 0.7); await page.waitForTimeout(150); await t.say('No. Four peaks differ, and purity fell from 98.1% to 94.6%.', 'Example runs'); await t.hold(2.6);
     const [x, y] = await over(page, '#two', 0.562, 0.42); await t.glide(x, y, 0.8); await t.click(); await page.waitForTimeout(150); await t.hold(1.5);
   },
   async seized(t, page) {
-    await t.say('Two seized bags: same impurities, another cutting agent.', 'Made-up runs. Methamphetamine by GC'); await t.place(820, 600); await t.hold(3.0);
+    await t.say('Two seized bags: same impurities, another cutting agent.', 'Example runs. Methamphetamine by GC'); await t.place(820, 600); await t.hold(3.0);
   },
   async antibody(t, page) {
-    await t.say('An antibody, frozen and thawed: it clumps.', 'Made-up runs. Size exclusion'); await t.place(900, 620); await t.hold(2.8);
+    await t.say('An antibody, frozen and thawed: it clumps.', 'Example runs. Size exclusion'); await t.place(900, 620); await t.hold(2.8);
   },
   async together(t, page) {
-    await t.say('Thirty runs at once, with the odd ones named.', 'Made-up tablet lots with four planted faults'); await t.place(1000, 560); await t.hold(2.0);
+    await t.say('Thirty runs at once, with the odd ones named.', 'Example tablet lots with four planted faults'); await t.place(1000, 560); await t.hold(2.0);
     // The strip of lot 713 and then that of lot 709, above it, so that the first choice does not move the second.
     for (const y of [438, 397]) { await t.glide(400, y, 0.7); await t.click(); await page.waitForTimeout(250); await t.hold(1.5); }
   },
@@ -107,11 +107,11 @@ const SCENES = {
     await t.glide(x, y - 34, 1.2); await t.frame(6); await t.glide(x, y + 22, 1.4); await page.mouse.up(); await t.hold(1.0);
   },
   async plan(t, page) {
-    await t.say('Two or three runs, and it draws every other gradient.', 'Made-up runs. Not tried on a real mixture yet'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(1.8);
+    await t.say('Two or three runs, and it draws every other gradient.', 'Example runs. Not tried on a real mixture yet'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(1.8);
     const go = (fx, fy, s) => over(page, '#plan-map', fx, fy).then(([x, y]) => t.glide(x, y, s));
-    await t.say('Drag, and watch two peaks change places.', 'Made-up runs. Not tried on a real mixture yet');
+    await t.say('Drag, and watch two peaks change places.', 'Example runs. Not tried on a real mixture yet');
     await page.mouse.down(); await t.frame(4); await go(0.62, 0.45, 1.8); await go(0.35, 0.3, 1.6); await go(0.2, 0.55, 1.4); await page.mouse.up(); await t.hold(0.5);
-    await t.say('Green is safe. Run that one.', 'Made-up runs. Not tried on a real mixture yet'); await t.press(button(page, 'Most room'), 0.8); await t.hold(1.7);
+    await t.say('Green is safe. Run that one.', 'Example runs. Not tried on a real mixture yet'); await t.press(button(page, 'Most room'), 0.8); await t.hold(1.7);
   },
   async end(t, page) {
     await page.setContent(`<style>*{margin:0;box-sizing:border-box}body{height:100vh;background:#14181b;color:#fff;font:25px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;display:grid;place-content:center;justify-items:center;text-align:center}
@@ -134,22 +134,22 @@ const PROMO = {
     await t.place(...at(3.2)); await t.hold(0.5); await t.glide(...at(3.905), 0.4); await t.hold(0.6); await t.glide(...at(5.998), 0.5); await t.hold(0.6); await t.glide(...at(8.4), 0.5); await t.hold(1.1);
   },
   async compare(t, page) {
-    await t.say('Fresh peptide above, heated below. Same?', 'Made-up runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(700, 480); await t.hold(1.0);
-    await t.press(button(page, 'Small peaks'), 0.5); await page.waitForTimeout(150); await t.say('No. It names what changed, and by how much.', 'Made-up runs'); await t.hold(2.1);
+    await t.say('Fresh peptide above, heated below. Same?', 'Example runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(700, 480); await t.hold(1.0);
+    await t.press(button(page, 'Small peaks'), 0.5); await page.waitForTimeout(150); await t.say('No. It names what changed, and by how much.', 'Example runs'); await t.hold(2.1);
   },
-  async together(t) { await t.say('Thirty runs. It picks out the four odd ones.', 'Made-up tablet lots'); await t.place(1000, 560); await t.hold(1.0); await t.glide(400, 438, 0.5); await t.click(); await t.page.waitForTimeout(250); await t.hold(1.3); },
+  async together(t) { await t.say('Thirty runs. It picks out the four odd ones.', 'Example tablet lots'); await t.place(1000, 560); await t.hold(1.0); await t.glide(400, 438, 0.5); await t.click(); await t.page.waitForTimeout(250); await t.hold(1.3); },
   async spectra(t, page) {
     await t.say('Every wavelength at once.', 'Diode array spectra'); await t.tab('Spectra').click(); await page.waitForSelector('#spectra'); await page.waitForTimeout(300);
     await t.place(...await over(page, '#spectra', 0.2, 0.8)); await t.hold(0.4); await t.glide(...await over(page, '#spectra', 0.5, 0.7), 1.0); await t.hold(0.7);
   },
   async plan(t, page) {
-    await t.say('Try every gradient before you inject one.', 'Made-up runs. Not tried on a real mixture yet'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(0.6);
+    await t.say('Try every gradient before you inject one.', 'Example runs. Not tried on a real mixture yet'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(0.6);
     const go = (fx, fy, s) => over(page, '#plan-map', fx, fy).then(([x, y]) => t.glide(x, y, s)); await page.mouse.down(); await go(0.5, 0.4, 1.0); await go(0.2, 0.55, 1.0); await page.mouse.up(); await t.press(button(page, 'Most room'), 0.4); await t.hold(1.0);
   },
   // Catalogue and contract prices for one licence, often with instrument control, which Isocratic does not do.
   async price(t, page) {
     const rows = [['Agilent OpenLab CDS', '$14,150'], ['Thermo Chromeleon', '$4,460'], ['Cytiva UNICORN', '$3,796'], ['Shimadzu LabSolutions', '$3,708'], ['Isocratic', '$0']];
-    await page.setContent(`<style>${CARD}h1{font-size:42px;letter-spacing:-.025em;margin-bottom:26px}div{display:flex;justify-content:space-between;width:780px;padding:13px 0;border-top:1px solid #ffffff24;font-size:30px;color:#a3b0b6;opacity:0;font-variant-numeric:tabular-nums}div.on{opacity:1}div:last-of-type{color:#fff;font-weight:700;font-size:40px}p{font-size:16px;color:#7f8d93;margin-top:22px}</style><h1>What reading your own data costs</h1>${rows.map(([n, v]) => `<div><span>${n}</span><span>${v}</span></div>`).join('')}<p>List or contract price for one licence, read 24 December 2026. Theirs can also run the instrument. Isocratic does not.</p>`);
+    await page.setContent(`<style>${CARD}h1{font-size:42px;letter-spacing:-.025em;margin-bottom:26px}div{display:flex;justify-content:space-between;width:780px;padding:13px 0;border-top:1px solid #ffffff24;font-size:30px;color:#a3b0b6;opacity:0;font-variant-numeric:tabular-nums}div.on{opacity:1}div:last-of-type{color:#fff;font-weight:700;font-size:40px}p{font-size:16px;color:#7f8d93;margin-top:22px}</style><h1>What a license costs</h1>${rows.map(([n, v]) => `<div><span>${n}</span><span>${v}</span></div>`).join('')}<p>List or contract price for one license, read 24 December 2026. Theirs can also run the instrument. Isocratic does not.</p>`);
     await t.hold(0.5); for (let i = 0; i < rows.length; i++) { await page.evaluate((k) => document.querySelectorAll('div')[k].classList.add('on'), i); await t.hold(i === rows.length - 1 ? 2.2 : 0.35); }
   },
   end: async (t, page) => SCENES.end(t, page),

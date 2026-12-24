@@ -12,7 +12,7 @@ Isocratic has one tab for looking at runs, one for each kind of calculation, and
 
 ## Peptides and oligos
 
-1. Open the reference run and the stressed or later run in the app, or run `isocratic diff fresh.cdf stressed.cdf`. On the start screen, **Compare two runs** opens made-up pairs for a peptide, an antibody, a seized drug, an oligonucleotide and a nicotine liquid.
+1. Open the reference run and the stressed or later run in the app, or run `isocratic diff fresh.cdf stressed.cdf`. On the start screen, **Compare two runs** opens example pairs for a peptide, an antibody, a seized drug, an oligonucleotide and a nicotine liquid.
 2. Open the **Compare** tab. Orange marks new or larger peaks, blue marks gone or smaller peaks. Check the "Not sure" rows, and untick **Take out injection size** if a weaker injection should not be divided out.
 3. If the files carry diode array spectra, open the **Spectra** tab. Check whether each impurity peak is Even, Uneven or Mixed, and drag the wavelength line or choose **Measure at** to measure another wavelength.
 4. For three or more runs, open the **Together** tab to see which runs differ from the rest, or run `isocratic together data/`. Use **Reference runs** to choose what is usual.
@@ -39,16 +39,16 @@ Isocratic has one tab for looking at runs, one for each kind of calculation, and
 1. Open the run files. Chromeleon `.cmbx`, AIA/ANDI `.cdf` and text exports open. Check the signal list and any notes with `isocratic read run.cmbx`.
 2. If the detector reads below the baseline (refractive index or indirect UV), turn on **Count dips** on the **Method** tab, or run `isocratic peaks run.cdf --dips`.
 3. For text files that do not say whether times are minutes or seconds, settle it with `isocratic peaks run.cdf --time-unit seconds`, or set `time_unit` on the run in a project file.
-4. Set standards, checks and samples on the **Sequence** tab, then read **Results** and **Checks**. `isocratic demo` is a made-up coffee and tea sequence you can run as it stands.
+4. Set standards, checks and samples on the **Sequence** tab, then read **Results** and **Checks**. `isocratic demo` is an example coffee and tea sequence you can run as it stands.
 5. Compare many samples on the **Together** tab, or run `isocratic together data/ --from 1.5` to skip the solvent front.
 
 ## Teaching
 
-1. Open [the web version](https://zaydiscold.github.io/isocratic/) and choose **Try the demo**, or run `isocratic demo`. The demo is a made-up sequence of 14 coffee and tea runs with one failed check on purpose.
+1. Open [the web version](https://zaydiscold.github.io/isocratic/) and choose **Try the demo**, or run `isocratic demo`. The demo is an example sequence of 14 coffee and tea runs with one failed check on purpose.
 2. On the **Review** tab, switch **One**, **Overlay** and **Stacked**, drag a baseline, or use **Draw baseline** and **Split**. On the **Method** tab, compare **Merged peaks** set to Automatic, Drop line and Curve fit.
 3. Click a peak and read **How steady the peak is** and choose **Show the sums**. The word and the sums show what would move a number. See [steady.md](steady.md).
-4. Open the **Spectra** tab. The green tea's catechin peak is called Mixed because a second made-up substance is hidden under it.
-5. Choose **Plan a gradient** on the start screen, or run `isocratic plan demo`, to see how another gradient would part a made-up mixture. See [plan.md](plan.md).
+4. Open the **Spectra** tab. The green tea's catechin peak is called Mixed because a second example substance is hidden under it.
+5. Choose **Plan a gradient** on the start screen, or run `isocratic plan demo`, to see how another gradient would part an example mixture. See [plan.md](plan.md).
 
 ## People who script or let a program drive it
 

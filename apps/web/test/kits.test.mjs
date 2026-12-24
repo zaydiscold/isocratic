@@ -7,7 +7,7 @@ const start = async (page) => { await page.goto(page.url().split('#')[0]); await
 
 describe('starting points', { concurrency: 4 }, () => {
 
-check('the opening page asks what you work on, and each card opens its made-up example', '', async (page) => {
+check('the opening page asks what you work on, and each card opens its example', '', async (page) => {
   const cards = page.locator('.kit-card');
   assert.equal(await cards.count(), 6);
   const text = await page.locator('.kits').innerText();

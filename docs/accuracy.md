@@ -64,10 +64,10 @@ The paper's runs last six minutes and the peaks fill most of that. Isocratic has
 
 | Case | Result |
 |---|---|
-| 1,280 blanks: flat, climbing, bending, column bleed, slow wander | No peak invented in any |
+| 1,280 blanks: flat, climbing, bending, column bleed, slow wander | No false peak in any |
 | A last peak cut off by the end of the run, 30 times the noise and up | 630 of 630 marked, or left out with a note |
 | The same at 10 times the noise | 96 of 210. The rest look like noise and get no word |
-| 1,021 peaks on steep solvent steps | 1,014 found, 965 within 5%. 11 are further off without a warning. 17 invented, all with a warning |
+| 1,021 peaks on steep solvent steps | 1,014 found, 965 within 5%. 11 are further off without a warning. 17 false peaks, all with a warning |
 
 **A second peak in the side of a taller one.** 2,279 pairs of the same shape, the smaller one 1% to 50% as tall and at least 10 times the noise. Each cell counts the pairs in which the small peak was measured / only named in a warning / passed over in silence.
 
@@ -159,20 +159,20 @@ Isocratic also reports about twice as many peaks as the instrument did, most of 
 
 **Known amounts.** The authors of [hplc-py](https://github.com/cremerlab/hplc-py) published lactose solutions of known strength. A line through 0.5, 1, 3 and 6 mM gives the other four as follows.
 
-| Made up | Found | Error |
+| Prepared | Found | Error |
 |---:|---:|---:|
 | 1.5 mM | 1.559 mM | +3.9% |
 | 2 mM | 1.897 mM | -5.1% |
 | 4 mM | 3.983 mM | -0.4% |
 | 8 mM | 8.117 mM | +1.5% |
 
-This includes the errors of whoever made up the solutions.
+This includes the errors of whoever prepared the solutions.
 
 ## Against other free software
 
 360 runs with known areas: four peak shapes (one of them ours), three baselines, three kinds of noise, half of the runs crowded. 6,110 peaks at least 10 times as high as the noise. Every other program was told the noise and the usual peak width, and got the best of 12 settings, picked on separate runs. Isocratic got nothing. The rule for the score was written down before the first run: twice the peaks measured within 5%, divided by the true peaks plus the reported ones.
 
-| | Score | 95% interval | Within 5% | Invented peaks |
+| | Score | 95% interval | Within 5% | False peaks |
 |---|---:|---:|---:|---:|
 | A tuned script: SciPy with an arPLS baseline from pybaselines | 0.802 | 0.783 to 0.821 | 78.3% | 0 |
 | **Isocratic** | **0.792** | 0.772 to 0.812 | 77.5% | 16 |
@@ -181,7 +181,7 @@ This includes the errors of whoever made up the solutions.
 
 So Isocratic is level with a script tuned by hand for these runs, probably a little ahead of chromatographR, and ahead of pyOpenMS. It leads on peaks of the textbook shape (0.915 against 0.859 for the script). It trails the script on noise that wanders from point to point (0.752 against 0.775) and on lopsided peaks without a tail (0.816 against 0.856).
 
-The 16 invented peaks are all of one kind: a compound that leaves the column in two steps, so that its slow part shows as a second hump. Isocratic measures the hump as a peak of its own and warns that it shows only as a shoulder. An earlier version invented none here, but passed over far more peaks that were really there. These runs had been scored once before with that version.
+The 16 false peaks are all of one kind: a compound that leaves the column in two steps, so that its slow part shows as a second hump. Isocratic measures the hump as a peak of its own and warns that it shows only as a shoulder. An earlier version reported none here, but passed over far more peaks that were really there. These runs had been scored once before with that version.
 
 We set the others up as well as we could from their documentation, but their authors might do better. Other programs were tried too. They are built for other work, such as many wavelengths at once or peak lists made by hand, and a ranking would not be fair to them. We could not test Empower, Chromeleon or OpenLab this way.
 

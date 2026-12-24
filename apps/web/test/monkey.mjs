@@ -1,4 +1,4 @@
-// Clicks, types, presses and drags at random on the built-in demo and the made-up scouting runs, and looks for errors, for text
+// Clicks, types, presses and drags at random on the built-in demo and the example scouting runs, and looks for errors, for text
 // that no person should see, and for pages that stick out sideways. Not part of `npm test`.
 //
 //     node apps/web/test/monkey.mjs [first seed] [seconds]

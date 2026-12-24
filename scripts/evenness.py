@@ -15,7 +15,7 @@ SPANS = [(1.05, 1.30, 1.70), (2.90, 3.20, 3.75), (4.90, 5.21, 5.75)]  # start, t
 
 
 def write(path):
-    """Invented spectra in the layout of an Agilent .uv file, version 131. Its pace changes on the way."""
+    """Simulated spectra in the layout of an Agilent .uv file, version 131. Its pace changes on the way."""
     rng = np.random.default_rng(20)
     ms = np.concatenate([np.arange(120) * 600, 120 * 600 + np.arange(260) * 1200])
     t, nm = ms / 60000, np.arange(220, 461, 8.0)
@@ -28,7 +28,7 @@ def write(path):
     head = bytearray(0x1200)
     word = lambda at, s: head.__setitem__(slice(at, at + 1 + 2 * len(s)), bytes([len(s)]) + s.encode("utf-16-le"))
     head[0:4] = b"\x03131"
-    word(0x35A, "Made-up pair"), word(0x758, "nobody"), word(0x957, "01-Jan-26, 12:00:00"), word(0xA0E, "INVENTED.M"), word(0xC15, "mAU")
+    word(0x35A, "Example pair"), word(0x758, "nobody"), word(0x957, "01-Jan-26, 12:00:00"), word(0xA0E, "INVENTED.M"), word(0xC15, "mAU")
     struct.pack_into(">d", head, 0xC0D, 0.001)
     body = b""
     for i, row in enumerate(np.rint(x / 0.001).astype(int)):

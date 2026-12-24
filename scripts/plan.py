@@ -1,6 +1,6 @@
 """Checks the gradient planner against mixtures whose behaviour is known.
 
-Every mixture has eight made-up compounds that follow the Neue-Kuss equation with a bend that the
+Every mixture has eight simulated compounds that follow the Neue-Kuss equation with a bend that the
 planner does not know. This script works out when they leave by stepping through the gradient in small
 steps, not with the planner's formula. The planner sees only times that are 0.002 min uncertain, and
 widths. Then every condition it calls safe is looked up, and so are its proposals.

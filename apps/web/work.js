@@ -293,39 +293,39 @@ export async function openDemo() {
   S.dirty = false; render();
 }
 
-/** Thirty made-up injections of one product, for the page that puts runs side by side. */
+/** Thirty example injections of one product, for the page that puts runs side by side. */
 export async function openThirty() {
   if (!(await settled())) return;
   clear();
   S.runs = call('thirty').map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
-  S.name = 'Thirty injections (made up)'; S.at = S.runs[0].id; S.tab = 'Together';
+  S.name = 'Thirty injections (example)'; S.at = S.runs[0].id; S.tab = 'Together';
   log('Open demo', 'Synthetic data, thirty injections with four planted faults');
   compute(); home();
   S.dirty = false; render();
 }
 
-/** Two made-up runs with planted differences, for the page that sets one against the other. */
+/** Two example runs with planted differences, for the page that sets one against the other. */
 export async function openTwo(name) {
   if (!(await settled())) return;
   clear();
   const d = call('two_demo', { name });
   S.runs = d.runs.map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
   S.method = merge(blank(), { compounds: d.compounds });
-  S.name = `${d.name} (made up)`; S.at = S.runs[1].id; S.tab = 'Compare';
+  S.name = `${d.name} (example)`; S.at = S.runs[1].id; S.tab = 'Compare';
   log('Open demo', 'Synthetic data, two runs with planted differences');
   compute(); home();
   S.dirty = false; render();
 }
 
-/** Three made-up scouting runs of one mixture, ready to plan the next gradient from. */
+/** Three example scouting runs of one mixture, ready to plan the next gradient from. */
 export async function openScouting() {
   if (!(await settled())) return;
   clear();
   const d = call('plan_demo');
   S.runs = d.runs.map(({ name, text }) => { const bytes = new TextEncoder().encode(text); return record(call('open', { name }, bytes), { bytes }); });
-  S.name = 'Scouting runs (made up)'; S.at = S.runs[0].id; S.tab = 'Plan';
+  S.name = 'Scouting runs (example)'; S.at = S.runs[0].id; S.tab = 'Plan';
   S.method.plan = { dead_min: d.dead_min, dwell_min: d.dwell_min, goal: 1.5, runs: d.runs.map((r, i) => ({ name: S.runs[i].run.sample, from: S.runs[i].run.sha256, program: r.program })), compounds: [] };
-  log('Open demo', 'Synthetic data, three gradients of one made-up mixture');
+  log('Open demo', 'Synthetic data, three gradients of one example mixture');
   compute(); home();
   return S.dirty = false;
 }

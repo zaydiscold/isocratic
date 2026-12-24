@@ -11,10 +11,10 @@ many runs agree and which do not. It opens as soon as three runs are open.
 - **Reference runs** are the ones that show what is usual. Until you choose, all samples and checks count,
   and the page says so. Your choice is kept in the project, can be undone and stands in the audit trail.
 - **Peak table** lists every peak by run, without names, and saves it as CSV.
-- **See thirty runs together** on the start screen opens made-up injections with four planted faults.
+- **See thirty runs together** on the start screen opens example injections with four planted faults.
 
 The same from a terminal is `isocratic together <files or folder>`, and for agents the tool `compare_runs`.
-`--reference <text>` can be repeated, `--no-stretch` only moves runs and never stretches them evenly, `--table` prints every peak in every run as CSV, and `--demo` uses the built-in thirty made-up injections. `--from`, `--to`, `--signal` and `--time-unit` limit what is compared. In a project file, a run marked `"reference": true` is a reference run when it opens in the app.
+`--reference <text>` can be repeated, `--no-stretch` only moves runs and never stretches them evenly, `--table` prints every peak in every run as CSV, and `--demo` uses the built-in thirty example injections. `--from`, `--to`, `--signal` and `--time-unit` limit what is compared. In a project file, a run marked `"reference": true` is a reference run when it opens in the app.
 For two runs there is [Compare](two.md).
 
 ## How it is worked out
@@ -58,21 +58,21 @@ reference are.
 
 | Data | Result |
 |---|---|
-| 30 made-up lots from the design study, faults planted by someone else's script, not used for tuning | 4 of 4 faults found, 0 of 26 good runs flagged |
-| 30 made-up injections in the app, used while building | 4 of 4, 0 of 26 |
+| 30 simulated lots from the design study, faults planted by someone else's script, not used for tuning | 4 of 4 faults found, 0 of 26 good runs flagged |
+| 30 example injections in the app, used while building | 4 of 4, 0 of 26 |
 | 117 wasp wax runs by GC ([Zenodo 7378368](https://zenodo.org/records/7378368), CC0), hydrocarbon C27 as witness | Error of the lined-up time 0.018 min (root mean square), worst 0.067. Without lining up: 0.145 and 0.380 |
 | The 2 failed injections among them | Both refused, all 117 others kept |
 | 29 wasp runs turned back to front, each put among 44 real ones | 0 of 29 lined up. In the same trials up to 4 of the 44 real runs were refused as well |
 | Oils by HPLC, the half not used for tuning: 37 olive oils as reference | 23 of 23 other oils and 5 of 5 mixed oils flagged. 4 of 34 good olive oils flagged too |
 | Cosine below 0.90, the common rule, on the same oils | 22 of 23 other oils, 2 of 5 mixed oils, 0 of 34 good ones |
-| 200 made-up runs of 5,000 points in the browser | Compared in 1.2 s, the next run in under 20 ms, on a busy M4 Pro |
+| 200 simulated runs of 5,000 points in the browser | Compared in 1.2 s, the next run in under 20 ms, on a busy M4 Pro |
 
 Two ways of judging the oils were compared on the half used for tuning, with the limits the app now uses. The band
 alone caught 20 of 21 other oils and flagged 2 of 20 good ones. The share of signal no reference run has caught
 21 of 21 and flagged 1 of 20. The band says where, the share says that a whole sample is something else, so both
 are used.
 
-The oils have no named licence and are not in this repository. The wasp runs and the made-up lots are, cut
+The oils have no named licence and are not in this repository. The wasp runs and the simulated lots are, cut
 down, in `crates/core/tests/fixtures`. Even stretching made no difference on the wasps (0.0176 against 0.0177).
 It is there for sequences whose flow or temperature drifts.
 

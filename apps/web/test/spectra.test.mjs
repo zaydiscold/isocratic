@@ -1,4 +1,4 @@
-// The Spectra page, driven the way a person would. Uses the demo and the made-up file of spectra
+// The Spectra page, driven the way a person would. Uses the demo and the example file of spectra
 // whose right answers come from scripts/evenness.py.
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ check('the page catches the pair hidden in the demo, and says what it cannot see
   const side = await page.locator('.info').innerText();
   assert.match(side, /More than one substance in this peak/);
   assert.match(side, /Mixed/); assert.match(side, /differs most at 6\.1\d+ min, around 35\d nm/);
-  assert.match(side, /same spectrum/); assert.match(side, /made up/);
+  assert.match(side, /same spectrum/); assert.match(side, /example spectra/);
   assert.deepEqual((await words(page)).filter((w) => w === 'Mixed' || w === 'Uneven'), ['Mixed']);
   assert.doesNotMatch(await page.locator('body').innerText(), /\bpur(e|ity)\b/i);
   // Every other run is clean.

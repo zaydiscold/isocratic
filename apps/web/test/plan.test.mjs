@@ -1,4 +1,4 @@
-// Planning the next gradient, as a person does it. The mixture is made up, so what another gradient
+// Planning the next gradient, as a person does it. The mixture is an example, so what another gradient
 // really does is known: the engine can write that run too.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ const words = (page) => page.locator('#plan-words').innerText();
 const gradient = (page) => page.locator('#plan-try').inputValue();
 const demo = async (page) => { await press(page, 'Plan a gradient'); await page.waitForSelector('#plan-map'); await page.waitForTimeout(80); };
 
-check('Three made-up runs give a plan, and its peaks are matched although two change places', '', async (page) => {
+check('Three example runs give a plan, and its peaks are matched although two change places', '', async (page) => {
   await demo(page);
   assert.equal(await says(page), '35% to 95% in 3.3 min should separate everything');
   assert.match(await words(page), /^Every pair separated Lowest resolution 2\.5/);

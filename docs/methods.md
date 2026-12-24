@@ -65,7 +65,7 @@ A fit is used only when what it leaves unexplained is below 1.3 times the noise,
 
 **Hidden peaks.** The logarithm of a single peak, tailing or not, only ever bends downwards. Between two peaks it bends upwards. So a side that bends upwards by more than the noise and the baseline can explain is marked as a shoulder. It gets a peak of its own when an extra curve there halves what is left unexplained and is about as wide as the main peak (at most 1.4 times wider or narrower). A much wider curve describes a slow tail. Then the shoulder is only named in a warning, with its height.
 
-**Riders on a bad tail.** A small peak can be much narrower than the tall one whose tail it sits on. It gets its own curve when the curves then explain the trace down to its noise and a single curve misses it by more than ten times that. A second curve much *wider* than the first is still refused, because that is how a slow tail looks. In 600 made-up runs this raised the riders measured from 283 to 415. 600 lone peaks with tails of three kinds stayed whole.
+**Riders on a bad tail.** A small peak can be much narrower than the tall one whose tail it sits on. It gets its own curve when the curves then explain the trace down to its noise and a single curve misses it by more than ten times that. A second curve much *wider* than the first is still refused, because that is how a slow tail looks. In 600 simulated runs this raised the riders measured from 283 to 415. 600 lone peaks with tails of three kinds stayed whole.
 
 ## Which peak is which (`identify.rs`)
 
@@ -88,7 +88,7 @@ A warning means that the number beside it may be wrong for a reason the engine c
 - **Skimming small peaks off a tail with a tangent.** USP prefers it for riders. On riders of known area our skim came out typically 58% too small and the plain cut 19% off. The tail is drawn as an exponential now, as described above, and not as a straight tangent.
 - **Cutting a failed group at its deepest valley and fitting the parts.** The areas got no better.
 - **An error bar on every area.** Ours should have held the truth in 95% of the peaks and held it in 88%, so it is not shown.
-- **Following the slope of the whole run everywhere in the baseline**, and not only in the first guess. Better on made-up drift, worse on real files.
+- **Following the slope of the whole run everywhere in the baseline**, and not only in the first guess. Better on simulated drift, worse on real files.
 
 ## Peak measurements
 

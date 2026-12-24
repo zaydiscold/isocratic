@@ -1,5 +1,5 @@
 //! Many runs side by side. The expected numbers come from outside this program: from arithmetic on
-//! paper, SciPy, the faults planted in the made-up runs, and C27 read from the wasp runs by hand.
+//! paper, SciPy, the faults planted in the example runs, and C27 read from the wasp runs by hand.
 use isocratic_core::{engine::Engine, together::{correlation, cosine, drift, match_peaks, thirty}};
 use serde_json::{json, Value};
 
@@ -41,7 +41,7 @@ fn near(got: f64, want: f64, by: f64) {
     assert!((got - want).abs() <= by, "{got}, should be {want}");
 }
 
-/// The thirty made-up lots of the design study, and their faults, which were written down first.
+/// The thirty example lots of the design study, and their faults, which were written down first.
 fn lots() -> (Engine, Vec<Value>) {
     let mut e = Engine::default();
     let ids = unpack(include_bytes!("fixtures/thirty_lots.bin"), 1201).iter().enumerate().map(|(i, y)| open(&mut e, &format!("{}.csv", i + 1), &text(0.0, 0.02, &y.iter().map(|v| v / 100.0).collect::<Vec<_>>()))).collect();

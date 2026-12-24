@@ -15,6 +15,7 @@
   </p>
 
   <p><strong>What it does.</strong> Isocratic reads a chromatogram saved by instrument software and turns the trace into peaks with areas, heights and system suitability measures. It builds calibration curves, reports amounts in the unit you ran in, checks standards and samples, and shows diode array spectra.</p>
+  <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">23 tools, set up with one line</a>.</p>
   <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
   <p><strong>Start in one minute.</strong> On the web, open <a href="https://zaydiscold.github.io/isocratic/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
   <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
@@ -23,7 +24,7 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
     <img src="docs/images/promo.gif" alt="A coloured band parts into five and each becomes a peak. The pointer moves over a coffee run and a card names each peak and its amount. A fresh and a heated peptide are compared and four peaks differ. Thirty runs side by side, four of them odd. A map of spectra. A gradient dragged over a map while the predicted peaks move." width="100%" />
   </picture>
-  <sub>Filmed from the app itself, with its made-up demos.</sub>
+  <sub>Filmed from the app itself, with its built-in examples.</sub>
 </div>
 
 ---
@@ -85,7 +86,7 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 | If every pair were cut at the valley instead | 1.06%, or 0.75% with the other shape |
 | Peaks reported that are not there | **0** |
 
-Where it is weak: on 1,021 peaks sitting on steep solvent steps, one in twenty is off by more than 5%, mostly with a warning, and it invented 17, each with a warning. Two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
+Where it is weak: on 1,021 peaks sitting on steep solvent steps, one in twenty is off by more than 5%, mostly with a warning, and it reported 17 false peaks, each with a warning. Two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
 
 On a real Agilent run that anyone can download, the two largest peaks come out within 0.04% of the instrument's own numbers. The small ones differ by up to 12%, because the two programs lay the baseline differently. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
 
@@ -102,7 +103,7 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 ```sh
 cargo install --git https://github.com/zaydiscold/isocratic isocratic
 
-# These work as they stand, on a made-up sequence that is built in
+# These work as they stand, on an example sequence that is built in
 isocratic demo                              # peaks, calibration, amounts, checks
 isocratic explain demo --run "Filter coffee" --compound Caffeine   # how one number came about
 isocratic look demo --run 9 coffee.png      # a picture with every baseline

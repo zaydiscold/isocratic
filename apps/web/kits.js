@@ -32,14 +32,14 @@ const KIT_CARDS = [
   { title: 'Peptides and oligos', sub: 'Peptide, heat stress', open: async () => { await openPair('Peptide, heat stress'); }, says: 'Look first at the oxidised and deamidated peaks beside the main peptide after heat stress.' },
   { title: 'Proteins', sub: 'Size exclusion, freeze and thaw', open: async () => { await openPair('Antibody, freeze and thaw'); }, says: 'Compare the aggregate and dimer peaks before and after five freeze-thaw cycles.' },
   { title: 'GC and forensics', sub: 'Seized methamphetamine, two bags', open: async () => { await openPair('Seized methamphetamine, two bags'); }, says: 'Look at impurities B and C, and the caffeine that appears in only one of the two bags.' },
-  { title: 'Food, water and environment', sub: 'Coffee and tea', open: async () => { await openDemo(); go('Results'); }, says: 'Look at the caffeine amount in filter coffee, then the theobromine in dark chocolate.', titleAttr: 'The built-in sequence of made-up coffee and tea runs' },
+  { title: 'Food, water and environment', sub: 'Coffee and tea', open: async () => { await openDemo(); go('Results'); }, says: 'Look at the caffeine amount in filter coffee, then the theobromine in dark chocolate.', titleAttr: 'The built-in sequence of example coffee and tea runs' },
   { title: 'Teaching lab', sub: 'Scouting runs and the next gradient', open: async () => { await openPlanDemo(); }, says: 'Look at the suggested next gradient and how it parts the peaks that overlap now.' },
 ];
 
 export function kitCards() {
   return el('section', { className: 'kits', 'aria-label': 'What do you work on?' },
     el('h2', {}, 'What do you work on?'),
-    el('div', { className: 'kit-grid' }, KIT_CARDS.map((c) => el('button', { type: 'button', className: 'kit-card', title: c.titleAttr ?? `Made-up example: ${c.sub}`, onclick: c.open },
+    el('div', { className: 'kit-grid' }, KIT_CARDS.map((c) => el('button', { type: 'button', className: 'kit-card', title: c.titleAttr ?? `Example: ${c.sub}`, onclick: c.open },
       el('b', {}, c.title), el('span', { className: 'soft' }, c.sub), el('small', {}, c.says)))));
 }
 

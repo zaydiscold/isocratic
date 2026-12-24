@@ -71,9 +71,9 @@ mod tests {
         use super::kept::*;
         let place = format!("Isocratic test, safe to delete {}", std::process::id());
         assert_eq!(get(&place, "openai"), Ok(None));
-        let went = set(&place, "openai", "made-up-1").and_then(|_| set(&place, "openai", "made-up-2")).and_then(|_| get(&place, "openai"));
+        let went = set(&place, "openai", "example-1").and_then(|_| set(&place, "openai", "example-2")).and_then(|_| get(&place, "openai"));
         let gone = forget(&place, "openai");
-        assert_eq!((went, gone), (Ok(Some("made-up-2".into())), Ok(())));
+        assert_eq!((went, gone), (Ok(Some("example-2".into())), Ok(())));
         assert_eq!((get(&place, "openai"), forget(&place, "openai")), (Ok(None), Ok(())));
     }
 }
