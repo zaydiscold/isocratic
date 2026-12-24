@@ -72,7 +72,7 @@ const statusText = (r) => { const v = against(r); return v ? `${verdictWords(v.w
 /** What a run holds, in a few words. */
 const holds = (r) => { const own = Object.values(r.amounts), have = stated(r); return r.role === 'blank' || r.role === 'unknown' ? (r.dilution && r.dilution !== 1 ? `, diluted ${plain(r.dilution)}×` : '') : have != null ? `, ${have === r.amount ? plain(have) : short(have)}${unit()}` : own.length ? `, ${own.length} amounts` : ', no amount yet'; };
 function sideList() {
-  return el('aside', { className: 'side', 'aria-label': 'Runs' }, el('div', { className: 'head' }, el('span', {}, 'Runs'), S.chosen.size ? el('button', { type: 'button', className: 'link', title: 'Show every run again', onclick: () => { S.chosen.clear(); home(); render(); } }, `${S.chosen.size} chosen, clear`) : el('small', {}, String(S.runs.length))),
+  return el('aside', { className: 'side', 'aria-label': 'Runs' }, el('div', { className: 'head' }, el('span', {}, 'Runs'), S.chosen.size ? el('button', { type: 'button', className: 'link', title: 'Show every run again', onclick: () => { S.chosen.clear(); home(); render(); } }, `${S.chosen.size} chosen, clear`) : el('small', {}, String(S.runs.length)), S.out?.failed > 0 && el('button', { type: 'button', className: 'link no failed', onclick: () => go('Checks') }, `${S.out.failed} failed check${S.out.failed > 1 ? 's' : ''}`)),
     forEverybody(), el('div', { className: 'runs' }, S.runs.map((r, i) => {
       const picked = S.chosen.has(r.id);
       return el('button', { type: 'button', className: `run${picked ? ' picked' : ''}`, 'aria-current': String(r === now()), title: `${r.run.file}\n⌘ click or Ctrl click to compare`, onclick: (e) => compare(e, r), onpointerenter: () => pointAt(r.id), onpointerleave: () => pointAt(null) },
@@ -120,7 +120,7 @@ function review() {
 const SIDES = { B: 'the baseline', V: 'a valley', T: 'the tail of a larger peak' };
 const kindText = (p) => (p.kind === 'Fit' ? 'Separated from its neighbour with fitted curves' : p.kind === 'MM' ? 'Baseline drawn by hand' : p.kind === 'TT' ? 'Rides on the tail of a larger peak and is measured from that tail. Other software calls this a skim' : `Starts at ${SIDES[p.kind[0]] ?? p.kind[0]}, ends at ${SIDES[p.kind[1]] ?? p.kind[1]}. Other software writes ${p.kind}`);
 /** How a peak was cut out, in words. The two letters other software uses are in the hint. */
-const kindWords = (p) => { const word = { BB: 'to baseline', Fit: 'fitted curve', MM: 'By hand' }[p.kind] ?? (/V/.test(p.kind) ? 'shared valley' : p.kind); return p.manual && p.kind !== 'MM' ? `${word}, by hand` : word; };
+const kindWords = (p) => { const word = { BB: 'to baseline', Fit: 'fitted curve', MM: 'By hand' }[p.kind] ?? (/T/.test(p.kind) ? 'on a tail' : /V/.test(p.kind) ? 'shared valley' : p.kind); return p.manual && p.kind !== 'MM' ? `${word}, by hand` : word; };
 const flag = (list) => list.length > 0 && el('span', { className: 'care', title: list.join('\n'), role: 'img', 'aria-label': `Warning: ${list.join('. ')}` }, ' ⚠');
 /** Why a field is empty, in place of nothing. */
 const blankFor = (text, title) => el('span', { className: 'dim none', title }, text);
@@ -388,7 +388,7 @@ export function sketch(art) {
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
     el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
-    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Waters MassLynx (.raw folders), Chromeleon (.cmbx), Cytiva UNICORN (.zip), DataApex Clarity (.prm), AIA/ANDI (.cdf) from any vendor, Excel (.xlsx), and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Nothing you open leaves this computer.')));
+    el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Waters MassLynx (.raw folders), Chromeleon (.cmbx), Cytiva UNICORN (.zip), DataApex Clarity (.prm), AIA/ANDI (.cdf) from any vendor, Excel (.xlsx), and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Your files stay on this computer.')));
 }
 
 // Everything on the screen ----------------------------------------------

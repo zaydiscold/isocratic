@@ -6,7 +6,7 @@ Isocratic is not the first free program for chromatograms, and for some jobs it 
 
 | | Runs on | Reads | Good to know |
 |---|---|---|---|
-| **Isocratic** | Browser, Mac, Windows, Linux | Files of Agilent, Shimadzu, Waters MassLynx, Chromeleon 7 and UNICORN, text, AIA | Amounts, checks, spectra, gradient planning. New: few people have used it yet |
+| **Isocratic** | Browser, Mac, Windows, Linux | Files of Agilent, Shimadzu, Waters MassLynx, Chromeleon 7, UNICORN and Clarity, text, Excel, AIA | Amounts, checks, spectra, gradient planning. New: few people have used it yet |
 | [OpenChrom](https://github.com/OpenChrom/openchrom) | Windows, Mac, Linux | Many formats, through converters that come with the download but are not open source | The grown-up of the field. GC-MS, peak identification, many detectors. EPL-2.0 |
 | [Peakly](https://github.com/jschmitt1531/peakly) | Browser | Text of most programs, Agilent `.ch`, Excel, AIA, mzML | Turns a photo of a printed chromatogram into a trace, which we cannot. Free to use, not open source. Its readers have so far been tested on made-up files, as its own page says |
 | [ChromaTix](https://github.com/epb5030/chromatix) | Linux | AIA | A lab system with a shared database, versions and a reason for every change. Early. AGPL-3.0 |

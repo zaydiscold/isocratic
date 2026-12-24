@@ -206,7 +206,7 @@ ask('before the first question it says in two sentences what goes where', async 
   await open(page); await panel(page).getByLabel('OpenRouter').check(); await panel(page).getByLabel('Your OpenRouter key').fill(KEY); await press(page, 'Find models');
   await panel(page).getByRole('combobox', { name: 'Model' }).selectOption('some/model');
   const told = await panel(page).locator('.told').innerText();
-  assert.match(told, /Your questions, the names of samples and compounds and Isocratic’s numbers go to OpenRouter, which passes them on to the company that runs the model\./); assert.match(told, /Your files do not, nor a whole trace/); assert.equal(told.match(/\. |\.$/g).length, 2);
+  assert.match(told, /Your questions, the names of samples and compounds and Isocratic’s numbers go to OpenRouter, which passes them on to the company that runs the model\./); assert.match(told, /Your files do not\. Of a trace the model can ask for stretches, each thinned to at most 120 points\.$/); assert.equal(told.match(/\. |\.$/g).length, 3);
   await panel(page).getByRole('button', { name: 'Start' }).click();
   assert.match(await panel(page).locator('footer').innerText(), /Questions and numbers go to OpenRouter/); assert.match(await page.locator('.foot').innerText(), /Files stay on this computer\. Questions go to OpenRouter/);
 });

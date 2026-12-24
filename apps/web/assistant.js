@@ -48,7 +48,7 @@ const runAt = (n) => { const r = S.runs[n - 1]; if (!r) throw new Error(`there i
 /** A compound as the method spells it. */
 const spelled = (name) => { const list = S.method.compounds.map((c) => c.name), t = String(name).trim().toLowerCase(), hit = list.find((n) => n === name) ?? list.find((n) => n.toLowerCase() === t); if (!hit) throw new Error(`there is no compound ${name}. The method has: ${list.join(', ') || 'none'}`); return hit; };
 const grid = (columns, rows, most = 60) => (rows.length ? { columns, rows: rows.slice(0, most), ...(rows.length > most && { not_listed: rows.length - most }) } : undefined);
-const HOW = { B: 'baseline', V: 'valley' };
+const HOW = { B: 'baseline', V: 'valley', T: 'the tail of a larger peak' };
 const howMeasured = (p) => (p.kind === 'MM' ? 'baseline drawn by hand' : p.kind === 'Fit' ? 'separated with fitted curves' : `${HOW[p.kind[0]] ?? p.kind[0]} to ${HOW[p.kind[1]] ?? p.kind[1]}`) + (p.manual && p.kind !== 'MM' ? ', by hand' : '');
 const engineBatch = (more) => ({ method: S.method, runs: S.runs.map(asked), peak_width_min: S.out.peak_width_min, widening: S.out.widening, ...more });
 const checkRow = (r, c) => [S.runs.indexOf(r) + 1, nameOf(r), c.compound, c.check, c.value, `${c.at_least ? 'at least' : 'at most'} ${six(c.limit)}`, c.pass ? 'passed' : c.check === 'Found' ? 'not found' : c.value == null ? 'could not be measured' : 'failed'];
@@ -442,9 +442,9 @@ function starters() {
 
 // Setting up -------------------------------------------------------------------
 
-const PRIVATE_NOTE = { away: () => `This model is listed by Ollama but runs at ollama.com, not on this computer. Your questions, the names of samples and compounds and Isocratic’s numbers go there. Your files do not, nor a whole trace: at most a short or thinned stretch, when a question needs it.`,
-  local: () => `Your questions, the names of samples and compounds and Isocratic’s numbers go to ${HELPERS[H.from].name} on this computer, and no further. Your files are not handed over, nor a whole trace: at most a short or thinned stretch, when a question needs it.`,
-  cloud: () => `Your questions, the names of samples and compounds and Isocratic’s numbers go to ${HELPERS[H.from].name}${H.from === 'openrouter' ? ', which passes them on to the company that runs the model' : ''}. Your files do not, nor a whole trace: at most a short or thinned stretch, when a question needs it.` };
+const PRIVATE_NOTE = { away: () => `This model is listed by Ollama but runs at ollama.com, not on this computer. Your questions, the names of samples and compounds and Isocratic’s numbers go there. Your files do not. Of a trace the model can ask for stretches, each thinned to at most 120 points.`,
+  local: () => `Your questions, the names of samples and compounds and Isocratic’s numbers go to ${HELPERS[H.from].name} on this computer, and no further. Your files are not handed over. Of a trace the model can ask for stretches, each thinned to at most 120 points.`,
+  cloud: () => `Your questions, the names of samples and compounds and Isocratic’s numbers go to ${HELPERS[H.from].name}${H.from === 'openrouter' ? ', which passes them on to the company that runs the model' : ''}. Your files do not. Of a trace the model can ask for stretches, each thinned to at most 120 points.` };
 function chooseHelper(id) { H.finding?.abort(); if (id !== H.from) Object.assign(H, { from: id, model: '', models: null, trouble: null, away: false, unfit: '', needsKey: false, narrow: '', keep: !!H.kept[id] }); drawAsk(); keyFromKeychain(); }
 function setUpPart() {
   const h = HELPERS[H.from], pick = (id, name, note) => el('label', { className: 'who-row' }, el('input', { type: 'radio', name: 'ask-who', checked: h.local ? id === 'local' : id === H.from, onchange: () => chooseHelper(id === 'local' ? (h.local ? H.from : 'ollama') : id) }), el('span', {}, el('b', {}, name), el('small', {}, note)));

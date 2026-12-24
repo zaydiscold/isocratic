@@ -228,3 +228,10 @@ check('a name that finds no place at its own peak is joined to it by a line', ''
   const lines = await page.evaluate(() => window.lines);
   assert.ok(lines.some(([x0, , x1, y1]) => Math.abs(x0 - at(9.9)) < 1.5 && x1 > name.x - name.wide / 2 - 1 && x1 < name.x + name.wide / 2 + 1 && Math.abs(y1 - name.y) < 5), `a line from ${at(9.9)} to the name at ${name.x}: ${JSON.stringify(lines)}`);
 }, { width: 390, height: 844 }, note);
+
+check('on a phone what failed can be seen, and opened, without scrolling', '#demo', async (page) => {
+  const failed = page.locator('.side .failed'); assert.equal(await failed.isVisible(), false);
+  await page.setViewportSize({ width: 390, height: 844 }); assert.equal(await failed.innerText(), '1 failed check');
+  const b = await failed.boundingBox(); assert.ok(b.y + b.height < 400 && b.x + b.width <= 390, JSON.stringify(b));
+  await failed.click(); assert.match(await page.locator('.fault h2').first().innerText(), /16\.2% too low/);
+});

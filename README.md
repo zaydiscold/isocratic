@@ -3,7 +3,7 @@
   <h1>Isocratic</h1>
   <p><strong>Open your chromatograms without the vendor's software.</strong><br/>
   Peaks, amounts, checks, spectra and your next gradient. On your desktop, in a browser, on the command line or through an agent.<br/>
-  Free, open source, and nothing leaves your computer.</p>
+  Free, open source, and your files stay on your computer.</p>
 
   <p>
     <a href="https://zaydiscold.github.io/isocratic/"><strong>Open in browser</strong></a> &nbsp;·&nbsp;
@@ -25,7 +25,7 @@
 A chromatograph draws a line. Turning that line into "41 mg of caffeine per litre" usually takes software that is sold with the instrument, licensed per seat, and gone when you leave the lab. Isocratic does that part for free, shows its working, and never sends your files anywhere.
 
 - **Nothing to set up.** Drop a folder in. Noise, peak width and baseline are measured from each run, and you only touch a setting to overrule it.
-- **Reads what you already have.** The files of eight instrument programs, text from two more, CSV, Excel, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
+- **Reads what you already have.** The files of eight instrument programs, text from three more, CSV, Excel, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
 - **Counts in the unit you ran in.** A protein purification is measured in millilitres. Its axis, widths and areas stay in millilitres, and it is never quietly mixed with runs in minutes.
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
@@ -33,6 +33,7 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **It says how steady a number is.** Every amount is worked out again in the other ways a careful person might have chosen. If they agree, it says so. If the number hangs on a choice, it says which one, and shows every step of the sum. [How](docs/steady.md).
 - **It judges each compound on its own.** When the caffeine check fails, caffeine is marked as not usable and theobromine is not. [How](docs/sums.md).
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change one of them outside the app and Isocratic says so, on screen and in the report. That catches slips and casual edits, not a determined forger. [What it can and cannot do](docs/methods.md#records).
+- **Ask, if you want to.** A panel where a language model of your choice answers questions about your results from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, it is never sent your files, and it can suggest but not change anything. [What it sees and sends](docs/assistant.md).
 - **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
 
 <img src="docs/images/review-light.png" alt="A coffee extract open in Isocratic: fourteen runs on the left, all of them as rows of light and dark above the chart, the caffeine peak filled in, its amount and calibration curve on the right." width="100%" />
@@ -62,13 +63,13 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 | | Typical area error |
 |---|---:|
 | Separate peaks, over 1,000 times the noise | 0.01% or less |
-| Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.09% |
-| Merged peaks, 100 to 1,000 times the noise | 0.14% |
-| The same with a peak shape the engine was not built for | 0.58% |
-| If every pair were cut at the valley instead | 1.15%, or 0.80% with the other shape |
+| Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.08% |
+| Merged peaks, 100 to 1,000 times the noise | 0.13% |
+| The same with a peak shape the engine was not built for | 0.59% |
+| If every pair were cut at the valley instead | 1.06%, or 0.75% with the other shape |
 | Peaks reported that are not there | **0** |
 
-Where it is weak: on 1,021 peaks sitting on steep solvent steps it invented 16, each with a warning, and two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
+Where it is weak: on 1,021 peaks sitting on steep solvent steps, one in twenty is off by more than 5%, mostly with a warning, and it invented 17, each with a warning. Two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
 
 On a real Agilent run that anyone can download, the two largest peaks come out within 0.04% of the instrument's own numbers. The small ones differ by up to 12%, because the two programs lay the baseline differently. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
 
@@ -121,6 +122,7 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 | Waters MassLynx | `.raw` folders, also zipped |
 | Waters Empower | text |
 | DataApex Clarity | `.prm` |
+| OpenChrom | text |
 | Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
@@ -132,6 +134,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows casual changes. It is not an electronic signature.
 - It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
+- It does not follow a baseline that several merged peaks share over a long stretch. It draws one straight line under them, with a warning, and the areas can be far too large. Draw the baseline by hand there.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
 - It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
@@ -151,6 +154,7 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
 | `docs/plan.md` | Planning the next gradient from two or three runs, and how often that is right |
+| `docs/assistant.md` | Ask: what the model can do, what is sent and to whom |
 | `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
 | `scripts/truth.py`, `scripts/hard.py`, `scripts/plan.py` | The accuracy tests |
 | `apps/web/test/monkey.mjs` | Clicks at random and looks for errors |

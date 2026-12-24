@@ -45,7 +45,7 @@ h1, h2, h3, p { margin: 0; }
 .btn.quiet { border-color: transparent; background: none; }
 .btn.quiet:hover:not(:disabled) { background: var(--wash); }
 .btn.on { border-color: var(--focus); color: var(--focus); background: var(--focus-wash); }
-.link { color: var(--focus); font-weight: 500; } .link:hover { text-decoration: underline; } .link.right { float: right; font-size: 12px; }
+.failed { display: none; } .link { color: var(--focus); font-weight: 500; } .link:hover { text-decoration: underline; } .link.right { float: right; font-size: 12px; }
 kbd { font: 10.5px var(--mono); color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
 
 .side { grid-area: side; display: flex; flex-direction: column; overflow: hidden; }
@@ -88,7 +88,7 @@ kbd { font: 10.5px var(--mono); color: var(--faint); border: 1px solid var(--lin
 @container (max-width: 800px) { .table .opt { display: none; } }
 @container (max-width: 560px) { .table th, .table td { padding-left: 5px; padding-right: 5px; font-size: 12px; } }
 table { border-collapse: separate; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; }
-th { position: sticky; top: 0; background: var(--card); text-align: right; font-weight: 500; color: var(--soft); padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1; }
+th { position: sticky; top: -1px; background: var(--card); text-align: right; font-weight: 500; color: var(--soft); padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1; }
 td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th.l, td.l { text-align: left; }
 /* The first column says which row it is, so it stays when the rest is moved sideways. */
@@ -193,6 +193,8 @@ code { font: 11px var(--mono); }
   #app { height: auto; min-height: 100dvh; display: flex; flex-direction: column; }
   .top { flex-wrap: wrap; height: auto; gap: 8px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; } .tabs { order: 9; width: 100%; height: 36px; overflow-x: auto; padding-right: 30px; scroll-padding: 0 34px; mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); } .tabs button { flex: none; } .tabs .first { margin-left: 13px; } .tabs .first::before { left: -7px; top: 10px; }
   .grid.snug :is(td, th):nth-child(3) { position: sticky; left: 0; background: var(--card); z-index: 1; } .grid.snug th:nth-child(3) { z-index: 2; }
+  /* The footer is far below, so what failed stands at the top too. */
+  .failed { display: inline; margin-left: auto; } .side .head small { margin-left: 7px; }
   /* The runs become a strip to swipe, and only where a run is being looked at. */
   .side { flex: none; } .side .head { padding: 8px 12px 2px; } .runs { display: flex; padding: 0 6px 6px; } .run { flex: 0 0 172px; }
   #app:has(.main:not([data-page="Review"])) .side, .find { display: none; }

@@ -19,7 +19,10 @@ Keys on the map: arrows move the crosshair (with Shift, further), Enter selects 
 | Agilent OpenLab `.dx` | The spectra inside. Their numbers need two scale factors, one in the file and one in the archive. Without the second the file is refused, not guessed at |
 | Shimadzu LabSolutions `.lcd` | The spectra inside. Its diodes stand 1.2 to 1.3 nm apart, never quite evenly, and each keeps its own wavelength |
 | Waters MassLynx `.raw` folder | The first diode array of the run |
+| DataApex Clarity `.prm` | The spectra inside, beside the traces |
 | Text with a column per wavelength | At least 20 evenly spaced wavelengths as column names, as ChemStation exports `DAD1.CSV` |
+
+A ChemStation run that was stopped or is still going opens as far as it got, and a note says so. A file whose wavelengths change during the run is refused.
 
 A file with nothing but spectra gets a trace at 254 nm, 4 nm wide, or at its strongest wavelength when 254 nm was not recorded. A note says so. Spectra in `.uv` and `.dx` keep the time each was really taken at, even when the detector changed its pace. Text with uneven times is drawn onto an even grid first, like any other text, so its number of spectra can differ from the file's.
 
@@ -53,6 +56,8 @@ Peaks come from the trace being measured. Peaks that show only at other waveleng
 | OpenLab `MeOH1.dx`, open data | 4,050 spectra of 156 wavelengths. Highest 662.3845 mAU |
 | LabSolutions `Anthocyanin.lcd` | 4,689 spectra of 328 wavelengths. All 1,537,992 numbers and every wavelength are the ones in LabSolutions' own export |
 | LabSolutions `shimadzu_tlm_sim.lcd`, open data | 1,876 spectra of 488 wavelengths. Highest 978.777 mAU at 8.533 min and 200.27 nm |
+| Clarity `.prm`, one run | The spectra follow the two traces Clarity recorded at 220 and 254 nm in the same file. Correlation 0.9995 and 0.9994 |
+| LabSolutions `.lcd` from an older version and from a Greek computer | 424 and 7,502 spectra. The highest value of each is the one LabSolutions stores in the same file |
 | MassLynx, a peptide mix | 24,001 spectra of 190 wavelengths. Averaged over 4.8 nm around 220, 254 and 280 nm they give the three traces MassLynx recorded beside them: the tallest peak is 0.11%, 0.12% and 0.001% off |
 | One reaction mixture in gradients of 2.5, 1.0 and 0.5 minutes, from [MOCCA](https://github.com/Bayer-Group/MOCCA) (MIT licence) | For the peaks found in the spectra: 10 Even. Then 6 Even and 4 Mixed. Then 4 Even, 2 Uneven and 4 Mixed. The words get worse as the peaks are pushed together, as they should |
 | The same, by `scripts/evenness.py`, which shares no code | The same words for all 30 peaks |

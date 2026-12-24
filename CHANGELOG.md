@@ -4,15 +4,27 @@
 
 - **One verdict for every amount.** Review, Results, Checks and the report give the same answer and the same cause. A limit that many runs miss is one sentence with one picture, and a button to change the limit.
 - **Easier to read:** units in every heading, words in place of BB and VV, the reason where a field is empty, and a warning sign only where a number in use is in doubt. The rest is said beside the peak.
+- **Ask,** a panel where a language model of your choice answers questions about the open runs from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, is never sent your files, and cannot change a result. It has been tested against stand-ins only, not against a real model. [What it sees and sends](docs/assistant.md)
+- **Peaks in hard places:** a small peak on the tail of a large one is measured from that tail. Peaks on moving ground are measured from that ground. Dips are named, and counted as peaks with `--dips`. Slow waves, spikes, dropouts, ripple and flat tops are told apart from peaks. [How accurate](docs/accuracy.md)
 - **Opens more:** DataApex Clarity `.prm`, Excel workbooks, OpenChrom tables, AIA files of mass spectrometers, a zip of several Agilent runs, runs that were stopped, two more kinds of Shimadzu `.lcd`, and text tables in more languages. A file is called damaged only when it is, and a refusal says what the file is and what to do instead. [Details](docs/readers.md)
 - **Stacked runs** have a scale bar that holds. **Overlay** shows one run in black and the others in grey, and names the one you point at.
 - **Amounts in names** are read as people write them: `5 mg per L`, `5mgL-1`, `10 mcg/mL`. Where the unit is not clear the amount stays empty.
 - **Command line:** `isocratic run.cdf` is enough. `peaks` takes whole folders, thousands of runs, and writes one table with `--csv`. `watch` measures each new run as it lands in a folder. `table` prints, a dash reads from a pipe, every command has its own help, and the Tab key can finish names. [Details](docs/agents.md)
 - **For agents:** a folder and a method are enough for a sequence. Answers name the peaks that no check looks at, and point to the tool that finds a wrongly labelled standard. A long call says how far it is and can be stopped. The tool list and the longest answers are shorter.
+- **Never mixed:** runs in AU and runs in mAU, or in any two units, no longer share a curve. They get no amount and a failed check. A copy of a standard no longer passes as an independent check.
+- **Damaged and hostile files** are refused in a sentence. Small files built to fill the memory no longer do. If the engine stops, your open work stays.
+- **New icon.**
 - **Names** in Polish, Czech, Turkish, Greek, Russian or Vietnamese are drawn in pictures. For Chinese, Japanese, Korean and Arabic a PNG says so in their place, and an SVG shows them.
 - **Fixed:** on a narrow screen the name of a small peak could stand over its neighbour. A name now stays nearest to its own peak, or a thin line joins them. The list of runs in Overlay keeps off the peaks.
 - **Fixed:** in text tables with a gap and rounded times, very narrow peaks after the gap came out up to 9% too low. Their areas were right. `spectra --nm` with a `--width` found no peaks. Runs side by side stand in the order of their numbers, 2 before 10, which the search for drift needs. Blanks and standards no longer count as what is usual.
-- **Changed for scripts:** `amounts[].peak` counts from 1, like every other peak number. It counted from 0.
+- **Fixed:** an Excel workbook with a one-point calibration counted a standard of 0. A failed check was easy to miss on a phone, and now stands above the list of runs.
+- **Changed for scripts:**
+  - The tables of amounts and peaks (`table`, `export_table`) have their units in the headings, `Area (mAU x s)` where it said `Area`, and two new columns, `Verdict` and `Why`. Read columns by name, not by place. `export` to `.csv` is as it was.
+  - `amounts[].peak` counts from 1, like every other peak number. It counted from 0.
+
+**Numbers can differ from 0.1.0** for small peaks on a tail, on a solvent step or on a baseline that moves. On our 1,021 peaks on steep steps, 965 now come out within 5%, where it was 920. A few real files came out further from the instrument's own areas than before: [which ones](docs/accuracy.md). A saved project keeps its hand edits but is measured again when it opens, so compare before you mix results of the two versions.
+
+Known gaps: a long baseline shared by many merged peaks is drawn straight and can make areas far too large. It gets a warning, no cure. Only the Mac app has been used by a person, not the ones for Windows and Linux. The gradient planner has not been tried on a real mixture.
 
 ## 0.1.0, December 2026
 
