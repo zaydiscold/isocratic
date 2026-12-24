@@ -22,7 +22,7 @@
 
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/review-light.png" />
-    <img src="docs/images/promo.gif" alt="A coloured band parts into five and each becomes a peak. The pointer moves over a coffee run and a card names each peak and its amount. A fresh and a heated peptide are compared and four peaks differ. Thirty runs side by side, four of them odd. A map of spectra. A gradient dragged over a map while the predicted peaks move." width="100%" />
+    <img src="docs/images/promo.gif" alt="A coloured band parts into five and each becomes a peak. A coffee run with every peak named and measured. Two overlapping peaks, each with its own fitted curve. Fourteen runs stacked and overlaid. A fresh and a heated peptide, two batches of ecstasy tablets and two bags of methamphetamine compared. Thirty lots side by side, four of them odd. A map of spectra. A gradient dragged over a map while the predicted peaks move. Calibration, checks, sequence and method." width="100%" />
   </picture>
   <sub>Filmed from the app itself, with its built-in examples.</sub>
 </div>

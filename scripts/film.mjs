@@ -1,6 +1,6 @@
 // Films the app doing real work, picture by picture. Run after build-web.sh. Needs ffmpeg and img2webp.
 //   node scripts/film.mjs [scene ...]     dist/film.mp4, and docs/images/film.webp when every scene is taken
-//   node scripts/film.mjs promo           the short one: dist/promo.mp4 and dist/promo.gif
+// The short one for a post is scripts/promo.mjs.
 // Nothing is staged: every number on screen comes from the engine, and every move goes through the mouse.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -120,73 +120,33 @@ const SCENES = {
     await page.waitForTimeout(150); await t.hold(3.2);
   },
 };
-// The short one. The same app and the same mouse, only quicker, with the picture of the first page to open it.
-const CARD = 'body{height:100vh;background:#14181b;color:#fff;font:25px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif;display:grid;place-content:center}*{margin:0;box-sizing:border-box}';
-const PROMO = {
-  async art(t, page) {
-    await page.addStyleTag({ content: 'html,body,#app,main{background:var(--card)!important}#app>:not(main),.start>div>:not(#art){display:none!important}#art{position:fixed!important;left:50px;top:130px;width:1180px!important;height:500px!important;max-width:none!important;margin:0!important}#film-hand{display:none}' });
-    await t.say('One drop goes in. Every substance comes out at its own time.');
-    for (let i = 0; i < 84; i++) { await page.clock.runFor(22); await t.frame(); }
-    await t.say('Each bump is one thing in your sample.', 'This is chromatography'); await t.hold(1.3);
-  },
-  async hover(t, page) {
-    await t.say('Isocratic finds them and measures them.', 'No settings'); const b = await page.locator('#chart').boundingBox(), at = (m) => [b.x + 58 + (m / 11.996) * (b.width - 72), b.y + b.height * 0.62];
-    await t.place(...at(3.2)); await t.hold(0.5); await t.glide(...at(3.905), 0.4); await t.hold(0.6); await t.glide(...at(5.998), 0.5); await t.hold(0.6); await t.glide(...at(8.4), 0.5); await t.hold(1.1);
-  },
-  async compare(t, page) {
-    await t.say('Fresh peptide above, heated below. Same?', 'Example runs'); await button(page, 'Full height').click(); await page.waitForTimeout(150); await t.place(700, 480); await t.hold(1.0);
-    await t.press(button(page, 'Small peaks'), 0.5); await page.waitForTimeout(150); await t.say('No. It names what changed, and by how much.', 'Example runs'); await t.hold(2.1);
-  },
-  async seized(t) {
-    await t.say('Two seized bags of meth. Same source?', 'Example runs'); await t.place(820, 600); await t.hold(1.4);
-    await t.say('The impurities match. One was cut with caffeine.', 'Example runs'); await t.hold(2.2);
-  },
-  async together(t) { await t.say('Thirty runs. It picks out the four odd ones.', 'Example tablet lots'); await t.place(1000, 560); await t.hold(1.0); await t.glide(400, 438, 0.5); await t.click(); await t.page.waitForTimeout(250); await t.hold(1.3); },
-  async spectra(t, page) {
-    await t.say('Every wavelength at once.', 'Diode array spectra'); await t.tab('Spectra').click(); await page.waitForSelector('#spectra'); await page.waitForTimeout(300);
-    await t.place(...await over(page, '#spectra', 0.2, 0.8)); await t.hold(0.4); await t.glide(...await over(page, '#spectra', 0.5, 0.7), 1.0); await t.hold(0.7);
-  },
-  async plan(t, page) {
-    await t.say('Try every gradient before you inject one.', 'Example runs'); await page.waitForTimeout(200); await t.place(...await over(page, '#plan-map', 0.75, 0.8)); await t.hold(0.6);
-    const go = (fx, fy, s) => over(page, '#plan-map', fx, fy).then(([x, y]) => t.glide(x, y, s)); await page.mouse.down(); await go(0.5, 0.4, 1.0); await go(0.2, 0.55, 1.0); await page.mouse.up(); await t.press(button(page, 'Most room'), 0.4); await t.hold(1.0);
-  },
-  // Catalogue and contract prices for one licence, often with instrument control, which Isocratic does not do.
-  async price(t, page) {
-    const rows = [['Agilent OpenLab CDS', '$14,150'], ['Thermo Chromeleon', '$4,460'], ['Cytiva UNICORN', '$3,796'], ['Shimadzu LabSolutions', '$3,708'], ['Isocratic', '$0']];
-    await page.setContent(`<style>${CARD}h1{font-size:42px;letter-spacing:-.025em;margin-bottom:26px}div{display:flex;justify-content:space-between;width:780px;padding:13px 0;border-top:1px solid #ffffff24;font-size:30px;color:#a3b0b6;opacity:0;font-variant-numeric:tabular-nums}div.on{opacity:1}div:last-of-type{color:#fff;font-weight:700;font-size:40px}p{font-size:16px;color:#7f8d93;margin-top:22px}</style><h1>What a license costs</h1>${rows.map(([n, v]) => `<div><span>${n}</span><span>${v}</span></div>`).join('')}<p>List or contract price for one license, read 24 December 2026. Theirs can also run the instrument. Isocratic does not.</p>`);
-    await t.hold(0.5); for (let i = 0; i < rows.length; i++) { await page.evaluate((k) => document.querySelectorAll('div')[k].classList.add('on'), i); await t.hold(i === rows.length - 1 ? 2.2 : 0.35); }
-  },
-  end: async (t, page) => SCENES.end(t, page),
-};
 const PAIR = { compare: 'Peptide, heat stress', seized: 'Seized methamphetamine, two bags', antibody: 'Antibody, freeze and thaw' };
-const START = { art: '', price: null, open: '', compare: '', seized: '', antibody: '', plan: '', together: '', end: null };
+const START = { open: '', compare: '', seized: '', antibody: '', plan: '', together: '', end: null };
 
-const promo = process.argv[2] === 'promo', wanted = process.argv.slice(promo ? 3 : 2), scenes = promo ? PROMO : SCENES, names = Object.keys(scenes).filter((n) => !wanted.length || wanted.includes(n)), browser = await chromium.launch();
+const wanted = process.argv.slice(2), names = Object.keys(SCENES).filter((n) => !wanted.length || wanted.includes(n)), browser = await chromium.launch();
 const takes = await Promise.all(names.map(async (name) => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.5 }), hash = START[name] ?? '#demo', t = new Take(name, page);
   page.setDefaultTimeout(20000); page.on('pageerror', (e) => { throw e; });
   if (START[name] !== null) {
     await page.addInitScript(() => localStorage.setItem('isocratic-theme', 'light')); await page.addInitScript(dress, STRIP);
-    if (name === 'art') await page.clock.install();
     await page.goto(`file://${at('dist/isocratic.html')}${hash}`); await page.waitForSelector(hash ? '#chart' : '.start');
     if (name === 'plan') { await button(page, 'Plan a gradient').click(); await page.waitForSelector('#plan-map'); }
     if (PAIR[name]) { await button(page, 'Compare two runs').click(); await page.getByRole('menuitem', { name: PAIR[name] }).click(); await page.waitForSelector('#two'); await page.evaluate(() => document.querySelector('.toast')?.remove()); }
     if (name === 'together') { await button(page, 'See thirty runs together').click(); await page.getByText('17 Tablet lot 717').first().waitFor(); }
-    if (name !== 'art') await page.waitForTimeout(250);
+    await page.waitForTimeout(250);
   }
-  await scenes[name](t, page); await page.close(); return t;
+  await SCENES[name](t, page); await page.close(); return t;
 }));
 await browser.close();
 
 const all = takes.flatMap((t) => t.list), reel = `${WORK}/reel.txt`;
 writeFileSync(reel, `ffconcat version 1.0\n${all.flatMap(([f, n]) => Array(n).fill(`file '${f}'`)).join('\n')}\n`);
-const film = at(promo ? 'dist/promo.mp4' : 'dist/film.mp4');
+const film = at('dist/film.mp4');
 execFileSync('ffmpeg', ['-y', '-v', 'error', '-r', String(FPS), '-f', 'concat', '-safe', '0', '-i', reel, '-vf', 'scale=1920:1080:flags=lanczos:in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-c:v', 'libx264', '-crf', '18', '-preset', 'medium', '-movflags', '+faststart', film]);
 console.log(film, `${(all.reduce((s, [, n]) => s + n, 0) / FPS).toFixed(1)} s, ${all.length} pictures`, takes.map((t) => `${t.name} ${(t.list.reduce((s, [, n]) => s + n, 0) / FPS).toFixed(1)}`).join(', '));
 
 // The same as a moving picture for the README: smaller, every third picture while something moves.
-if (promo) execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', film, '-vf', 'fps=12,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle', at('dist/promo.gif')]);
-else if (!wanted.length) {
+if (!wanted.length) {
   const few = []; let late = 0;
   for (const [f, n] of all) { if (n === 1 && late < 2) { late++; few.at(-1)[1] += 1; continue; } late = 0; few.push([f, n]); }
   const small = `${WORK}/small`; rmSync(small, { recursive: true, force: true }); mkdirSync(small);
