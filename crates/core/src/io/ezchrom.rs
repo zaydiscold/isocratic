@@ -53,7 +53,7 @@ fn channels<'a>(get: &dyn Fn(&str) -> Option<&'a [&'a str]>, rate: &[&str], poin
         out.signals.push(Signal { name, units: units.into(), step_min: 1.0 / every / 60.0, values: part.iter().map(|v| v * times).collect(), ..Signal::default() });
     }
     if out.signals.is_empty() {
-        return Err(damaged("no channel holds a trace".into()));
+        return Err(ReadError::NotThisFormat("no channel of this EZChrom export holds a trace. Each is empty, very short or one flat line".into()));
     }
     if !empty.is_empty() {
         out.notes.push(format!("Empty and left out: {}.", listed(&empty)));

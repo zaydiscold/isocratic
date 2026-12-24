@@ -114,8 +114,11 @@ pub fn read_ch(b: &[u8]) -> Result<ChFile, ReadError> {
     }
     let shift = if shift.is_finite() { shift } else { 0.0 };
     let values: Vec<f64> = raw.iter().map(|v| v * scale + shift).collect();
-    if values.len() < 2 || !(t1 > t0) || values.iter().any(|v| !v.is_finite()) {
-        return Err(ReadError::Damaged("no usable trace".into()));
+    if values.len() < 2 {
+        return Err(ReadError::NotThisFormat("this run holds no points. It may have been stopped before it began".into()));
+    }
+    if !(t1 > t0) || values.iter().any(|v| !v.is_finite()) {
+        return Err(ReadError::Damaged("its times or values make no sense".into()));
     }
     let word = |at| text(b, at, h.wide);
     let name = Some(word(h.name)?).filter(|n| !n.is_empty()).unwrap_or_else(|| "Detector".into());

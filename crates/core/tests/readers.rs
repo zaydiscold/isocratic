@@ -804,7 +804,13 @@ fn a_table_from_openchrom_opens_on_its_signal_and_not_on_the_retention_index() {
 fn a_refusal_names_the_file_and_calls_nothing_damaged_that_is_whole() {
     let text = |s: String| s.into_bytes();
     let head = |at: usize, s: &[u8]| { let mut b = vec![0u8; 700]; b[at..at + s.len()].copy_from_slice(s); b };
+    let ch = include_bytes!("fixtures/chemstation/DAD1A.ch");
+    let at = 512 * (u32::from_be_bytes(ch[0x108..0x10C].try_into().unwrap()) as usize - 1);
+    let asc = include_str!("fixtures/ezchrom.asc");
+    let first = asc.lines().position(|l| l.trim().parse::<f64>().is_ok()).unwrap();
     for (what, b, says) in [
+        ("a run of no length", [&ch[..at], &[0, 0], &ch[at + 2..]].concat(), "holds no points"), ("an AIA file of nothing", cdf(0, &[], &[("ordinate_values", "mAU", vec![]), ("raw_data_retention", "", vec![])]), "Export the run again"),
+        ("flat channels", asc.lines().enumerate().map(|(i, l)| format!("{}\r\n", if i < first { l } else { "5" })).collect::<String>().into_bytes(), "one flat line"),
         ("times that go back", text(format!("Time (min),mV\n{}", lines(|i| format!("{:.4},{i}", if i > 600 { i as f64 / 90.0 } else { i as f64 / 60.0 })))), "go"),
         ("few rows", text(format!("Time (min),mV\n{}", (0..25).map(|i| format!("{i},5\n")).collect::<String>())), "too few for a trace"),
         ("peaks as OpenChrom lists them", text(format!("RT(milliseconds)',RT(minutes) NOT USED BY IMPORT',RI'\r\n{}", (0..10).map(|i| format!("{},,6.{i}\r\n", 331_200 + 70_000 * i)).collect::<String>())), "too few for a trace"),

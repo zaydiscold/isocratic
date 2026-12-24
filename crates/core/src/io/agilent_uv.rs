@@ -82,7 +82,7 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
         times.push(time);
         at = next;
     }
-    let Some((first, last, step)) = grid.filter(|g| times.len() > 1 && g.1 > g.0) else { return Err(damaged("it holds no run of spectra")) };
+    let Some((first, last, step)) = grid.filter(|g| times.len() > 1 && g.1 > g.0) else { return Err(ReadError::NotThisFormat(format!("this file holds {} spectra, and a run needs at least two", times.len()))) };
     if at != end && !open {
         return Err(damaged("the spectra do not end where the file says"));
     }
@@ -113,7 +113,7 @@ pub fn in_archive(z: &Zip, room: &mut usize) -> Result<Option<Read>, ReadError> 
     // Without the archive's own factor the numbers come out some 2,000 times too large.
     let entry = about.split("<Signal>").skip(1).find(|s| inside(s, "TraceId").is_some_and(|t| t.eq_ignore_ascii_case(&id)));
     let scale = entry.and_then(|s| inside(s, "ScaleFactor")).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v != 0.0)
-        .ok_or_else(|| ReadError::Damaged("the archive does not say how its spectra are scaled".into()))?;
+        .ok_or_else(|| ReadError::NotThisFormat("the archive does not say how its spectra are scaled".into()))?;
     let mut f = read_uv(&part.unpack(room)?, scale)?;
     if let (Some(u), Some(s)) = (entry.and_then(|s| inside(s, "Units")).filter(|u| !u.is_empty()), &mut f.spectra) {
         s.units = u.into();

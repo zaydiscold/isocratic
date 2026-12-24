@@ -169,8 +169,11 @@ pub fn read_cdf(b: &[u8]) -> Result<Andi, ReadError> {
         let step = one("actual_sampling_interval").filter(|s| *s > 0.0).ok_or_else(|| ReadError::NotThisFormat("this AIA file does not say how far apart its points are. Export the run again, or as text".into()))?;
         (one("actual_delay_time").unwrap_or(0.0) / per("actual_delay_time"), step / per("actual_sampling_interval"), values, vec![])
     };
-    if values.len() < 2 || values.iter().any(|v| !v.is_finite()) {
-        return Err(ReadError::Damaged("the trace is empty or holds values that are not numbers".into()));
+    if values.len() < 2 {
+        return Err(ReadError::NotThisFormat("the trace in this AIA file is empty. Export the run again".into()));
+    }
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err(ReadError::Damaged("the trace holds values that are not numbers".into()));
     }
     let pick = |n: &str| text.get(n).filter(|s| !s.is_empty()).cloned();
     let some = |n: &str, i: usize| vars.get(n).and_then(|v| v.0.get(i)).copied().filter(|v| v.is_finite());
