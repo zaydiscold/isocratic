@@ -29,6 +29,9 @@ h1, h2, h3, p { margin: 0; }
 .brand svg { width: 26px; height: 20px; }
 .top > * { flex: none; } .top .grow { flex: 1; }
 .tabs { display: flex; gap: 2px; height: 100%; } .top .tabs { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.top .tabs.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 26px, #000 calc(100% - 26px), transparent); }
+.top .tabs.more-left:not(.more-right) { mask-image: linear-gradient(to right, transparent, #000 26px); }
+.top .tabs.more-right:not(.more-left) { mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent); }
 .tabs button { position: relative; flex: none; padding: 0 11px; color: var(--soft); font-weight: 500; }
 .tabs button:hover { color: var(--ink); }
 .tabs .first { margin-left: 15px; } .tabs .first::before { content: ""; position: absolute; left: -9px; top: 16px; height: 16px; width: 1px; background: var(--line); }
@@ -162,6 +165,7 @@ input:hover, select:hover { border-color: var(--axis); }
 code { font: 11px var(--mono); }
 
 .foot { grid-area: foot; display: flex; align-items: center; gap: 18px; padding: 0 16px; color: var(--soft); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.links { display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; flex: none; } .links a { color: var(--soft); text-decoration: none; } .links a:hover { color: var(--ink); text-decoration: underline; }
 
 .start { grid-area: main; display: grid; place-items: center; padding: 30px; overflow: auto; }
 .start > div { width: min(760px, 100%); }
@@ -178,6 +182,7 @@ code { font: 11px var(--mono); }
 .box { width: min(560px, calc(100vw - 32px)); background: var(--card); border-radius: 10px; box-shadow: 0 24px 70px rgb(0 0 0 / .32); overflow: hidden; }
 .box > input { height: 48px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 15px; padding: 0 16px; outline: 0; }
 .choice { width: min(400px, calc(100vw - 32px)); padding: 20px; } .choice h2 { font-size: 15px; } .choice p { margin: 6px 0 18px; color: var(--soft); } .choice .row { display: flex; gap: 8px; }
+.ask { padding: 16px 18px 14px; } .ask h2 { font-size: 15px; font-weight: 600; margin-bottom: 10px; } .ask > input { height: 34px; border: 1px solid var(--line); border-radius: 5px; width: 100%; padding: 0 9px; font-size: 14px; } .ask .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .plain { list-style: none; margin: 10px 0 18px; padding: 0; max-height: 40vh; overflow: auto; } .plain li { padding: 6px 0; border-bottom: 1px solid var(--grid); overflow-wrap: anywhere; } .choice .plain li { display: block; }
 .inside .every { border-bottom: 1px solid var(--grid); padding-bottom: 8px; } .inside .pile { max-height: 42vh; overflow: auto; padding-top: 4px; } .inside .tick { overflow-wrap: anywhere; } .inside .tick input { flex: none; }
 .ticks { margin-bottom: 18px; } .ticks p { margin-bottom: 8px; } .tick { display: flex; align-items: center; gap: 9px; padding: 5px 0; }
@@ -196,7 +201,15 @@ code { font: 11px var(--mono); }
 @media (max-width: 720px) {
   html, body { height: auto; } .brand { font-size: 15px; gap: 9px; }
   #app { height: auto; min-height: 100dvh; display: flex; flex-direction: column; }
-  .top { flex-wrap: wrap; height: auto; gap: 8px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; } .tabs { order: 9; width: 100%; height: 36px; overflow-x: auto; padding-right: 30px; scroll-padding: 0 34px; mask-image: linear-gradient(to right, #000 calc(100% - 30px), transparent); } .tabs button { flex: none; } .tabs .first { margin-left: 13px; } .tabs .first::before { left: -7px; top: 10px; }
+  .top { flex-wrap: wrap; height: auto; gap: 8px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; } .tabs { order: 9; width: 100%; height: 36px; overflow-x: auto; padding-right: 30px; scroll-padding: 0 34px; } .tabs button { flex: none; } .tabs .first { margin-left: 13px; } .tabs .first::before { left: -7px; top: 10px; }
+  /* The amount card comes between the chart and the peak table, so the answer is in sight at once. */
+  #app:has(.main[data-page="Review"]) .main { display: contents; }
+  #app:has(.main[data-page="Review"]) .main > * { background: var(--card); }
+  #app:has(.main[data-page="Review"]) .top { order: 0; } #app:has(.main[data-page="Review"]) .side { order: 1; }
+  #app:has(.main[data-page="Review"]) .bar { order: 2; } #app:has(.main[data-page="Review"]) .map { order: 3; }
+  #app:has(.main[data-page="Review"]) .chart { order: 4; } #app:has(.main[data-page="Review"]) .info { order: 5; }
+  #app:has(.main[data-page="Review"]) .table { order: 6; flex: none; min-height: 240px; max-height: 60vh; } #app:has(.main[data-page="Review"]) .foot { order: 7; }
+  .links { gap: 8px; font-size: 11px; }
   .grid.snug :is(td, th):nth-child(3) { position: sticky; left: 0; background: var(--card); z-index: 1; } .grid.snug th:nth-child(3) { z-index: 2; }
   /* The footer is far below, so what failed stands at the top too. */
   .failed { display: inline; margin-left: auto; } .side .head small { margin-left: 7px; }

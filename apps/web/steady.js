@@ -7,7 +7,7 @@ import { repaint } from './chart.js';
 import { against } from './why.js';
 import { S, asked, compoundAt, log, nameOf, native, now, result, unit } from './work.js';
 
-export const STEADY = { steady: 'Steady', moves: 'Moves a little', hangs: 'Hangs on choices' };
+export const STEADY = { steady: 'Steady', moves: 'Moves a little', hangs: 'Depends on choices made' };
 const MARKS = { steady: '●', moves: '◐', hangs: '○' };
 // Answers belong to one result of the whole sequence. Any change makes a new one, and these go with the old.
 const answers = new WeakMap();
@@ -40,12 +40,12 @@ export function markSoon() {
 /** Says under the table what the ring means, once there is one. */
 export function ringKey() {
   const some = S.runs.some((r) => result(r).amounts.some((a) => a.peak != null && wordFor(r, a.peak)?.steady === 'hangs'));
-  return el('p', { id: 'ringkey', className: 'soft ringkey' }, some && [el('span', { 'aria-hidden': 'true' }, '○'), ' Hangs on choices: other reasonable ways to measure give another number. Click one to see which.']);
+  return el('p', { id: 'ringkey', className: 'soft ringkey' }, some && [el('span', { 'aria-hidden': 'true' }, '○'), ' Depends on choices made: other reasonable ways to measure give another number. Click one to see which.']);
 }
 /** A quiet ring beside a result that hangs on choices. Nothing beside the others. */
 export function wordMark(r, k) {
   const w = wordFor(r, k), on = w?.steady === 'hangs';
-  return el('span', { className: `ring${on ? ' on' : ''}`, 'data-word': keyOf(r, k), title: on ? `Hangs on choices. ${w.why}` : null, role: on ? 'img' : null, 'aria-label': on ? 'Hangs on choices' : null }, on ? ' ○' : '');
+  return el('span', { className: `ring${on ? ' on' : ''}`, 'data-word': keyOf(r, k), title: on ? `Depends on choices made. ${w.why}` : null, role: on ? 'img' : null, 'aria-label': on ? 'Depends on choices made' : null }, on ? ' ○' : '');
 }
 export const wordText = (r, k) => { const w = wordFor(r, k); return w ? STEADY[w.steady] : ''; };
 

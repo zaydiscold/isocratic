@@ -91,9 +91,9 @@ export function planPage() {
 
 function headline(o, p) {
   const m = o.map, f = m.fastest, goal = plain(p.goal);
-  const [text, more] = f ? [`${inWords(f.program)} should part everything`, `The last peak leaves at ${fixed(f.last_min, 1)} min, and no pair falls below a resolution of ${fixed(Math.floor(f.resolution * 10) / 10, 1)}. Two models of retention agree on it, and small slips around it do no harm. It is a prediction: run it, then add that run here.`]
+  const [text, more] = f ? [`${inWords(f.program)} should separate everything`, `The last peak leaves at ${fixed(f.last_min, 1)} min, and no pair falls below a resolution of ${fixed(Math.floor(f.resolution * 10) / 10, 1)}. Two models of retention agree on it, and small slips around it do no harm. It is a prediction: run it, then add that run here.`]
     : o.doubtful ? ['Some peaks are probably matched wrongly', 'The times of a compound do not follow one behaviour, so nothing is called safe. Look at the notes in the table below. If every match is right, check the gradients, the dead time and the dwell time.']
-      : ['No gradient in reach parts everything', `None of them keeps every pair at a resolution of ${goal} in both models. ${m.teaches_most ? `A run with ${inWords(m.teaches_most.program)} would teach the most, as the models disagree there. ` : ''}Another solvent, pH, temperature or column changes more than a gradient can.`];
+      : ['No gradient in reach separates everything', `None of them keeps every pair at a resolution of ${goal} in both models. ${m.teaches_most ? `A run with ${inWords(m.teaches_most.program)} would teach the most, as the models disagree there. ` : ''}Another solvent, pH, temperature or column changes more than a gradient can.`];
   return el('div', { className: 'pl-says' }, el('h2', {}, text), el('p', {}, more), o.notes.map((n) => el('p', { className: 'soft small' }, `${n}.`)));
 }
 
@@ -112,7 +112,7 @@ function lookWords(p) {
   const c = G.look;
   if (!c) return 'Something would never leave the column under this gradient.';
   const both = c.resolution >= p.goal, one = !both && c.other_model_resolution >= p.goal;
-  return [el('b', { className: !c.inside ? 'care' : both ? 'yes' : one ? 'care' : 'no' }, !c.inside ? 'Too far from the runs to rely on' : both ? 'Every pair apart' : one ? 'The models disagree' : 'Not parted'), ` Lowest resolution ${fixed(c.resolution, 2)}, between ${c.pair.join(' and ')}. Last peak at ${fixed(c.last_min, 1)} min. Drag the points of the gradient to change it. The small triangles show where the other model puts each peak.`];
+  return [el('b', { className: !c.inside ? 'care' : both ? 'yes' : one ? 'care' : 'no' }, !c.inside ? 'Too far from the runs to rely on' : both ? 'Every pair separated' : one ? 'The models disagree' : 'Not separated'), ` Lowest resolution ${fixed(c.resolution, 2)}, between ${c.pair.join(' and ')}. Last peak at ${fixed(c.last_min, 1)} min. Drag the points of the gradient to change it. The small triangles show where the other model puts each peak.`];
 }
 const tryIt = (program) => { G.live = null; setPlan(`Look at ${inWords(program)}`, (p) => { p.try = program; }); };
 const stepsText = (program) => program.map(([t, b]) => `${mins(t)} ${plain(Math.round(b * 10) / 10)}`).join(', ');
@@ -254,7 +254,7 @@ function bindPlanMap(canvas) {
     e.preventDefault();
     const m = G.out.map, g = G.live ?? G.look?.program ?? to([0, 0]), near = (list, v) => list.reduce((a, x, i) => (Math.abs(x - v) < Math.abs(list[a] - v) ? i : a), 0);
     const i = Math.max(0, Math.min(m.minutes.length - 1, near(m.minutes, g.at(-1)[0]) + step[0])), j = Math.max(0, Math.min(m.start.length - 1, near(m.start, g[0][1]) + step[1]));
-    tryLive(to([i, j])); say(`${inWords(G.live)}. ${{ safe: 'Safe', maybe: 'Not sure', no: 'Not parted', beyond: 'Too far from the runs', none: 'Something never leaves' }[m.words[j * m.minutes.length + i]]}`);
+    tryLive(to([i, j])); say(`${inWords(G.live)}. ${{ safe: 'Safe', maybe: 'Not sure', no: 'Not separated', beyond: 'Too far from the runs', none: 'Something never leaves' }[m.words[j * m.minutes.length + i]]}`);
   });
   // Walking with the keys is one change, made when the person moves on.
   canvas.addEventListener('blur', settleLive);

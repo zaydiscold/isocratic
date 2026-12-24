@@ -56,7 +56,7 @@ export function say(text) { const box = $('#said'); if (box && box.textContent !
 export function overlay(box, gone, more = {}) {
   const back = document.activeElement, veil = el('div', { className: 'veil', ...more }, box);
   const close = () => { if (!veil.isConnected) return; veil.remove(); if (back?.isConnected) back.focus(); gone?.(); };
-  veil.addEventListener('pointerdown', (e) => { if (e.target === veil) close(); });
+  veil.addEventListener('pointerdown', (e) => { if (e.target === veil && !more.stay) close(); });
   veil.addEventListener('keydown', (e) => {
     e.stopPropagation();
     if (e.key === 'Escape') close();
@@ -76,8 +76,13 @@ export function choose(title, body, answers) {
 }
 export function ask(title, value = '') {
   return new Promise((done) => {
-    const input = el('input', { value, placeholder: title, 'aria-label': title, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); done(input.value.trim()); close(); } } });
-    const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': title }, input), done); input.select();
+    let answered = false;
+    // Tapping outside on a phone blurs the box without throwing away what was typed.
+    const finish = (v) => { if (answered) return; answered = true; done(v); close(); };
+    const input = el('input', { value, placeholder: title, 'aria-label': title, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(input.value.trim()); } } });
+    const close = overlay(el('div', { className: 'box ask', role: 'dialog', 'aria-label': title }, el('h2', {}, title), input,
+      el('div', { className: 'row' }, button('OK', () => finish(input.value.trim()), { className: 'btn solid' }), button('Cancel', () => finish(undefined)))), () => { if (!answered) done(undefined); }, { stay: true });
+    input.focus(); input.select();
   });
 }
 /** A short list of commands under the button that opened it. */

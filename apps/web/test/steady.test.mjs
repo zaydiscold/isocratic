@@ -15,7 +15,7 @@ check('a strong peak is steady and a weak one hangs on choices, with the reason 
   assert.match(await word(page), /Steady/);
   assert.match(await page.locator('#steady').innerText(), /amount runs from [\d.]+ to [\d.]+/);
   await run(page, 'Black tea', 'Theophylline');
-  assert.match(await word(page), /Hangs on choices/);
+  assert.match(await word(page), /Depends on choices made/);
   // The largest comes first, and the whole number still reads as it did.
   const list = (await page.locator('#steady .way span:last-child').allInnerTexts()).map((t) => Math.abs(parseFloat(t.replace('−', '-'))));
   assert.deepEqual(list, [...list].sort((a, b) => b - a));
@@ -79,20 +79,20 @@ check('results carry a quiet mark, and the saved tables the word', '#demo', asyn
   await tab(page, 'Results'); await page.waitForSelector('.ring.on');
   const marked = await page.locator('tbody tr', { has: page.locator('.ring.on') }).locator('td:first-child').allInnerTexts();
   assert.ok(marked.includes('Black tea') && !marked.includes('Filter coffee'), String(marked));
-  assert.match(await page.locator('#ringkey').innerText(), /Hangs on choices/);
+  assert.match(await page.locator('#ringkey').innerText(), /Depends on choices made/);
   const amounts = table(await download(page, () => pick(page, 'Export', /Amounts as CSV/), 'steady-amounts.csv')), tea = amounts.find((r) => r.Sample === 'Black tea');
-  assert.equal(tea['Theophylline steadiness'], 'Hangs on choices'); assert.equal(tea['Caffeine steadiness'], 'Steady');
+  assert.equal(tea['Theophylline steadiness'], 'Depends on choices made'); assert.equal(tea['Caffeine steadiness'], 'Steady');
   assert.equal(amounts.find((r) => r.Sample === 'Blank')['Caffeine steadiness'], '');
   // Warnings may hold commas, so the lines are read whole.
   const [head, ...peaks] = readFileSync(await download(page, () => pick(page, 'Export', /Every peak as CSV/), 'steady-peaks.csv'), 'utf8').split('\r\n');
   assert.match(head, /,Baseline,Steadiness,Spread with other peak widths \(%\),SHA-256$/);
-  assert.ok(peaks.length > 60 && peaks.every((l) => /,(Steady|Moves a little|Hangs on choices),[\d.e-]*,[0-9a-f]{64}$/.test(l)), peaks.find((l) => !/,(Steady|Moves a little|Hangs on choices),/.test(l)));
+  assert.ok(peaks.length > 60 && peaks.every((l) => /,(Steady|Moves a little|Depends on choices made),[\d.e-]*,[0-9a-f]{64}$/.test(l)), peaks.find((l) => !/,(Steady|Moves a little|Depends on choices made),/.test(l)));
 });
 
 check('the report counts the words', '#demo', async (page) => {
   await page.evaluate(() => { window.print = () => {}; }); await press(page, 'Report'); await press(page, 'Continue');
   const text = await page.locator('#report').evaluate((n) => n.textContent);
-  assert.match(text, /Steady: \d+\. Moves a little: \d+\. Hangs on choices: 2\. This is not an error bar/);
+  assert.match(text, /Steady: \d+\. Moves a little: \d+\. Depends on choices made: 2\. This is not an error bar/);
 });
 
 check('a figure has its true size and real letters', '#demo', async (page) => {

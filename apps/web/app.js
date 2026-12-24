@@ -53,6 +53,21 @@ const use = (tool) => { S.tab = 'Review'; if (S.mode !== 'One') { S.mode = 'One'
 
 const icon = (path) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 26 20'); s.setAttribute('aria-hidden', 'true'); s.innerHTML = path; return s; };
 const logo = () => icon(LOGO);
+// Plain links: the page itself makes no request. In the desktop app there is no browser opener yet,
+// so the address is copied and said so.
+const LINKS = [
+  ['Source', 'https://github.com/zaydiscold/isocratic', 'source code github help'],
+  ['How accurate it is', 'https://github.com/zaydiscold/isocratic/blob/main/docs/accuracy.md', 'accuracy docs documentation help'],
+  ['Download', 'https://github.com/zaydiscold/isocratic/releases/latest', 'desktop app downloads releases help'],
+  ['Report a file it refused', 'https://github.com/zaydiscold/isocratic/issues/new', 'report issue bug github help'],
+];
+function openAddress(url) {
+  if (!native) { const a = el('a', { href: url, target: '_blank', rel: 'noopener' }); document.body.append(a); a.click(); a.remove(); return; }
+  const said = () => toast(`Open ${url} in your browser`);
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(() => toast('Copied the address. Open it in your browser'), said);
+  else said();
+}
+const outsideLink = ([text, url]) => el('a', { href: url, target: '_blank', rel: 'noopener', onclick: (e) => { if (native) { e.preventDefault(); openAddress(url); } } }, text);
 function top() {
   const some = S.runs.length > 0;
   return el('header', { className: 'top', 'data-tauri-drag-region': native ? '' : null }, el('div', { className: 'brand', 'data-tauri-drag-region': native ? '' : null }, logo(), 'Isocratic'),
@@ -63,7 +78,7 @@ function top() {
 }
 function footer() {
   const o = S.out;
-  return el('footer', { className: 'foot' }, S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, staysHere()), el('span', {}, `Isocratic ${S.version}`));
+  return el('footer', { className: 'foot' }, el('span', { className: 'links' }, LINKS.map(outsideLink)), S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, staysHere()), el('span', {}, `Isocratic ${S.version}`));
 }
 
 // A dot has a colour for what is special about its run. What most runs share stands once above the list.
@@ -141,12 +156,13 @@ const noNoise = (p) => (p.noise_widths ? 'no noise' : p.width_half_min == null ?
 function peakTable(res) {
   if (!res.peaks.length) return el('p', { className: 'lead', style: 'padding:16px' }, S.method.integration.min_height != null ? 'No peak in this run is taller than the smallest height in Method.' : 'No peak stands clear of the noise in this run. Draw baseline measures one anyway.');
   const L = S.method.limits, miss = (bad) => (bad ? 'no' : ''), u = unit() && ` (${unit().trim()})`, first = !S.method.compounds.length;
+  const biggest = res.peaks.reduce((b, p, k) => (p.area > res.peaks[b].area ? k : b), 0);
   return el('table', { className: 'found' }, heads([['Peak', 'l'], [unitHead('Retention', ` (${countsIn()})`)], [unitHead('Amount', u)], [unitHead('Area', areaHead())], ['Area %', 'opt'], [unitHead('Height', heightHead()), 'opt'], 'Resolution', 'Tailing', 'Plates', ['S/N', '', 'Signal to noise'], ['Type', 'l kind', 'How the peak meets its neighbours']]),
     el('tbody', {}, res.peaks.map((p, k) => {
       const c = compoundAt(res, k), a = res.amounts[c], on = k === S.peak, narrow = p.width_half_min == null && p.resolution == null && p.tailing == null && p.plates == null;
       return el('tr', { className: 'pick', 'aria-selected': String(on), tabIndex: on || (S.peak == null && !k) ? 0 : -1, onclick: () => pickPeak(k), ondblclick: () => { zoomTo(p); render(); } },
         el('td', { className: 'l' }, el('span', { className: 'chip', style: `background:${c < 0 ? 'var(--plain)' : colourAt(c)}` }), a?.compound ?? el('span', { className: 'dim' }, `Peak ${k + 1}`), flag(doubts(now(), k))),
-        el('td', {}, fixed(p.retention_min, 3)), el('td', { className: a?.amount != null && unfit(now(), c) ? 'no' : '', title: a?.note ?? '' }, first && !k ? el('button', { type: 'button', className: 'link', onclick: (e) => { e.stopPropagation(); pickPeak(k); nameIt(p); } }, 'Name a peak') : a && a.amount == null ? blankFor(a.note === 'internal standard' ? 'int. std.' : 'no standards', a.note ?? 'Fill in under Sequence how much each standard holds') : short(a?.amount), a?.note && a.amount != null && el('span', { className: 'care' }, ' *')), el('td', {}, size(p.area)), el('td', { className: 'soft opt' }, fixed(p.area_percent)), el('td', { className: 'opt' }, size(p.height)),
+        el('td', {}, fixed(p.retention_min, 3)), el('td', { className: a?.amount != null && unfit(now(), c) ? 'no' : '', title: a?.note ?? '' }, first && k === biggest ? el('button', { type: 'button', className: 'link', onclick: (e) => { e.stopPropagation(); pickPeak(k); nameIt(p); } }, 'Name a peak') : a && a.amount == null ? blankFor(a.note === 'internal standard' ? 'int. std.' : 'no standards', a.note ?? 'Fill in under Sequence how much each standard holds') : short(a?.amount), a?.note && a.amount != null && el('span', { className: 'care' }, ' *')), el('td', {}, size(p.area)), el('td', { className: 'soft opt' }, fixed(p.area_percent)), el('td', { className: 'opt' }, size(p.height)),
         narrow ? el('td', { colSpan: 3 }, blankFor(noWidth(p), 'Resolution, tailing and plates need the width of the peak at half its height, and here it cannot be measured')) : [el('td', { className: miss(c >= 0 && p.resolution != null && p.resolution < L.min_resolution) }, p.resolution == null ? blankFor(k ? '–' : 'first peak', k ? 'The peak before it has no width at half its height' : 'Resolution is measured from the peak before') : fixed(p.resolution)), el('td', { className: miss(c >= 0 && p.tailing != null && ((L.max_tailing != null && p.tailing > L.max_tailing) || p.tailing < L.min_tailing)) }, p.tailing == null ? noTailing(p) : fixed(p.tailing)), el('td', { className: miss(c >= 0 && p.plates != null && p.plates < L.min_plates) }, platesText(p.plates))], el('td', {}, p.signal_to_noise == null ? blankFor(noNoise(p), p.noise_widths ? 'This trace has no noise to measure, as if it was computed or filtered' : 'Noise is measured in a quiet stretch beside the peak, and there is none') : fixed(p.signal_to_noise, 0)),
         el('td', { className: 'l soft kind', title: kindText(p) }, kindWords(p)));
     })));
@@ -182,6 +198,7 @@ function inspector() {
       a?.error_percent != null && el('p', { className: 'soft', style: 'margin-top:4px' }, `${signed(a.error_percent)}% from the stated ${r.amounts[a.compound] != null ? plain(r.amounts[a.compound]) : stated(r) === r.amount ? plain(r.amount) : short(stated(r))}${unit()}`),
       a?.prepared && el('p', { style: 'margin-top:4px' }, contentText(a.prepared)), a?.prepared && el('p', { className: 'soft small' }, a.prepared.sum),
       a && verdictOn(r, a.compound),
+      a && unfit(r, c) && S.runs.some((x) => x.demo != null) && el('p', { className: 'soft small' }, 'One check here fails on purpose. ', el('button', { type: 'button', className: 'link', onclick: () => go('Checks') }, 'See why under Checks'), '.'),
       a?.note && !JUDGED.has(a.note) && el('p', { className: a.note === 'internal standard' ? 'soft' : 'note' }, sentence(a.note)),
       // What puts the size in doubt first, and loud. The rest describes the peak.
       [...(a?.flags ?? p.warnings)].map((w) => [w, sizeInDoubt(w, !!a)]).sort((x, y) => y[1] - x[1]).map(([w, loud]) => el('p', { className: loud ? 'note' : 'soft small aside' }, w)),
@@ -397,7 +414,7 @@ function audit() {
 
 function welcome() {
   return el('main', { className: 'start' }, el('div', {}, el('canvas', { id: 'art', 'aria-hidden': 'true' }), el('h1', {}, 'Your chromatograms, without the vendor’s software'), el('p', {}, 'Open runs from different instruments, integrate them, build calibration curves and get amounts you can trace back to the raw file.'),
-    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Show me around', startTour, { className: 'btn quiet', title: 'A quick tour of the main parts, using the demo data' }), button('Compare two runs', pairMenu, { 'aria-haspopup': 'menu', title: 'Made-up pairs: a peptide, an antibody, a seized drug, an oligonucleotide, an e-liquid' }), button('Compare thirty runs', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
+    el('div', { className: 'row' }, button('Open files', chooseFiles, { className: 'btn solid' }), button('Open folder', () => chooseFiles(null, true)), button('Try the demo', openDemo), button('Show me around', startTour, { className: 'btn quiet', title: 'A quick tour of the main parts, using the demo data' }), button('Compare two runs', pairMenu, { 'aria-haspopup': 'menu', title: 'Made-up pairs: a peptide, an antibody, a seized drug, an oligonucleotide, an e-liquid' }), button('See thirty runs together', openThirty, { title: 'Made-up injections of one product, with four planted faults' }), button('Plan a gradient', openPlanDemo, { title: 'Three made-up runs of one mixture, and what other gradients would do' })),
     kitCards(),
     el('p', { className: 'tiny' }, 'Reads Agilent ChemStation (.D folders, .ch, .uv) and OpenLab (.dx, .rslt, .sirslt), Shimadzu LabSolutions (.lcd, .gcd), Waters MassLynx (.raw folders), Chromeleon (.cmbx), Cytiva UNICORN (.zip), DataApex Clarity (.prm), AIA/ANDI (.cdf) from any vendor, Excel (.xlsx), and text exports from UNICORN, LabSolutions, Chromeleon, Empower, EZChrom (.asc) or a spreadsheet. Your files stay on this computer.')));
 }
@@ -419,22 +436,30 @@ export function render() {
   }
   if (some && page.side) { const p = result().peaks[S.peak], a = result().amounts[compoundAt(result(), S.peak)]; say(p ? `${a?.compound ?? `Peak ${S.peak + 1}`}, ${a?.amount != null ? `${short(a.amount)}${unit()}, ` : ''}${fixed(p.retention_min, 2)} ${now().signal.axis ?? 'minutes'}${doubts(now(), S.peak).length ? ', with a warning' : ''}` : ''); }
   $('.tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  markTabs();
   if (S.at !== shown) { shown = S.at; $('.run[aria-current="true"]')?.scrollIntoView({ block: 'nearest' }); }
   paint(); agentCheck();
+}
+/** Fades whichever end of the tab row can be scrolled to. */
+function markTabs() {
+  const t = $('.tabs'); if (!t) return;
+  if (!t.marked) { t.marked = true; t.addEventListener('scroll', markTabs, { passive: true }); }
+  t.classList.toggle('more-left', t.scrollLeft > 1);
+  t.classList.toggle('more-right', t.scrollWidth - t.scrollLeft - t.clientWidth > 1);
 }
 
 function chooseFiles(_, folder) { const i = el('input', { type: 'file', multiple: true, onchange: () => openFiles([...i.files]) }); if (folder) i.webkitdirectory = true; i.click(); }
 function theme() { const d = document.documentElement, dark = d.dataset.theme !== 'dark'; d.dataset.theme = dark ? 'dark' : 'light'; localStorage.setItem('isocratic-theme', d.dataset.theme); render(); }
 function palette() {
   if ($('.veil')) return;
-  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Show me around: a quick tour (help)', startTour], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ...pairNames().map((d) => [`Open two made-up runs: ${d.name}`, () => openPair(d.name)]), ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'], S.runs.length > 0 && ['Ask a question', openAsk],
+  const list = [['Open files', chooseFiles], ['Open a folder', () => chooseFiles(null, true)], ['Open the demo', openDemo], ['Show me around: a quick tour (help)', startTour], ['Open thirty made-up runs to compare', openThirty], ['Open made-up scouting runs to plan a gradient', openPlanDemo], ...pairNames().map((d) => [`Open two made-up runs: ${d.name}`, () => openPair(d.name)]), ...LINKS.map(([text, url, words]) => [text, () => openAddress(url), '', words]), ['Save project', () => saveProject(), '⌘S'], native && ['Save project as', () => saveProject(true), '⇧⌘S'], ['Print report', () => report(), '⌘P'], S.runs.length > 0 && ['Ask a question', openAsk],
     ['Draw a baseline', () => use('Draw'), 'I'], ['Split a peak', () => use('Split'), 'S'], ['Remove selected peak', removePeak, 'Delete'], ['Show the whole run', () => { home(); render(); }, 'F'], ['Zoom to the selected peak', zoomPeak, 'Z'], ['Undo', undo, '⌘Z'], ['Redo', redo, '⇧⌘Z'],
     ['Copy picture of the chart', copyPng], ['Save figure as PNG', savePng], ['Save figure as SVG', saveSvg], ['Make a figure for a journal', figure], ['Copy amounts for a spreadsheet', () => copyTable(amountRows())], ['Export amounts as CSV', () => saveTable(amountRows(), 'amounts')], ['Export every peak as CSV', () => saveTable(peakRows(), 'peaks')], ['Export an Excel workbook', () => takeAway('xlsx')], ['Export one tidy table as CSV', () => takeAway('csv')], ['Export this run as AIA', () => takeAway('aia')], ['Save method', saveMethod], ['Remove this run', () => removeRuns([now()])], ['Switch light or dark', theme],
     ...shownPages().map((p) => [`Go to ${p.name}`, () => go(p.name)]), ...S.runs.map((r, i) => [`Open run ${i + 1}: ${nameOf(r)}`, () => { S.tab = 'Review'; pick(r.id); }])].filter(Boolean);
   let on = 0, shown = list; const box = el('ul', { role: 'listbox', id: 'commands' });
   const run = (f) => { close(); f(); };
   const draw = () => { box.replaceChildren(...shown.map(([t, f, k], i) => el('li', { role: 'option', id: `command-${i}`, 'aria-selected': String(i === on), onclick: () => run(f) }, t, k && el('kbd', {}, k)))); input.setAttribute('aria-activedescendant', `command-${on}`); box.children[on]?.scrollIntoView({ block: 'nearest' }); };
-  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'commands', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = list.filter(([t]) => q.every((w) => t.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) on = Math.max(0, Math.min(shown.length - 1, on + d)); else if (e.key === 'Enter') { e.preventDefault(); if (shown[on]) run(shown[on][1]); return; } else return; e.preventDefault(); draw(); } });
+  const input = el('input', { placeholder: 'Type a command or a run name', 'aria-label': 'Find a command', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'commands', oninput: () => { const q = input.value.toLowerCase().split(/\s+/); shown = list.filter(([t, , , words]) => q.every((w) => `${t} ${words ?? ''}`.toLowerCase().includes(w))); on = 0; draw(); }, onkeydown: (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) on = Math.max(0, Math.min(shown.length - 1, on + d)); else if (e.key === 'Enter') { e.preventDefault(); if (shown[on]) run(shown[on][1]); return; } else return; e.preventDefault(); draw(); } });
   const close = overlay(el('div', { className: 'box', role: 'dialog', 'aria-label': 'Commands' }, input, box)); draw();
 }
 function zoomPeak() { const p = result()?.peaks[S.peak]; if (p && S.mode === 'One') { zoomTo(p); render(); } }
@@ -444,14 +469,15 @@ addEventListener('keydown', (e) => {
   if ($('.veil')) return;
   if (mod && key === 'o') { e.preventDefault(); chooseFiles(); return; }
   if (mod && key === 'z' && !typing && (S.runs.length || S.past.length)) { e.preventDefault(); (e.shiftKey ? redo : undo)(); return; }
+  if (mod && key === 'k') { e.preventDefault(); here?.blur?.(); palette(); return; }
   if (!S.runs.length) return;
-  if (mod && 'kps'.includes(key)) { e.preventDefault(); here?.blur?.(); if (key === 'k') palette(); else if (key === 'p') report(); else saveProject(e.shiftKey); return; }
+  if (mod && 'ps'.includes(key)) { e.preventDefault(); here?.blur?.(); if (key === 'p') report(); else saveProject(e.shiftKey); return; }
   if (typing || mod || e.altKey || S.tab !== 'Review') return;
   const n = result()?.peaks.length ?? 0, row = here?.closest?.('.table'), along = (d) => () => { if (n) pickPeak(((S.peak ?? (d > 0 ? -1 : n)) + d + n) % n); if (row) $('.table tr[aria-selected="true"]')?.focus(); };
   const act = { ArrowUp: row ? along(-1) : () => stepRun(-1), ArrowDown: row ? along(1) : () => stepRun(1), ArrowLeft: along(-1), ArrowRight: along(1), i: () => use('Draw'), s: () => use('Split'), f: () => { home(); render(); }, z: zoomPeak, Delete: removePeak, Backspace: removePeak, Escape: () => { if (S.tool || S.draft) { S.tool = null; S.draft = null; } else S.peak = null; render(); } }[e.key];
   if (act) { e.preventDefault(); act(); }
 });
-addEventListener('resize', repaint);
+addEventListener('resize', () => { repaint(); markTabs(); });
 addEventListener('beforeunload', (e) => { if (S.dirty && !native) e.preventDefault(); });
 addEventListener('unhandledrejection', (e) => toast(String(e.reason?.message ?? e.reason)));
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('drop'); });

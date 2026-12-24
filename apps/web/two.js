@@ -8,25 +8,52 @@ import { LESS, MORE, themed } from './together.js';
 import { render } from './app.js';
 
 // What is on this page and nowhere else. Nothing here changes a result.
-const W = { a: null, b: null, over: 5, lined: true, sized: true, way: 'Mirrored', high: null, x: null, at: null, hover: null, drag: null, key: '', out: null, problem: null, map: null, all: true };
+const W = { a: null, b: null, over: 5, lined: true, sized: true, way: 'Mirrored', high: null, x: null, at: null, hover: null, drag: null, key: '', out: null, problem: null, map: null, all: true, axis: new Map() };
 const KIND = { new: ['New', 'up'], more: ['Larger', 'up'], gone: ['Gone', 'down'], less: ['Smaller', 'down'], uncertain: ['Not sure', 'unsure'], same: ['Same', 'even'] };
 const tells = (p) => p.kind === 'new' || p.kind === 'more' || p.kind === 'gone' || p.kind === 'less';
 let pairList = null;
 export const pairNames = () => (pairList ??= call('two_demos'));
-export const openPair = (name) => { Object.assign(W, { a: null, b: null, x: null, at: null, high: null, over: 5 }); return openTwo(name); };
+export const openPair = (name) => { W.axis.clear(); Object.assign(W, { a: null, b: null, x: null, at: null, high: null, over: 5 }); return openTwo(name); };
 export const pairMenu = (e) => menu(e.currentTarget, pairNames().map((d) => [d.name, () => openPair(d.name)]));
 
 function compareTwo() {
   const has = (id) => S.runs.some((r) => r.id === id), able = S.runs.filter((r) => r.role !== 'blank'), list = able.length > 1 ? able : S.runs;
-  if (!has(W.a)) W.a = (list.find((r) => r.reference === true) ?? list[0]).id;
-  if (!has(W.b) || W.b === W.a) W.b = (list.find((r) => r.id === S.at && r.id !== W.a) ?? list.find((r) => r.id !== W.a)).id;
+  const samples = list.filter((r) => r.role === 'unknown'), others = list.filter((r) => r.role !== 'unknown');
+  const preferred = samples.length >= 2 ? samples : others.length >= 2 ? others : list;
+  const a = list.find((r) => r.id === W.a), b = list.find((r) => r.id === W.b);
+  const mixed = a && b && a.role !== 'blank' && b.role !== 'blank' && (a.role === 'unknown') !== (b.role === 'unknown');
+  // Two samples by default; never a standard beside a sample while there are two of one kind to show.
+  if (!a || !b || a.id === b.id || (mixed && (samples.length >= 2 || others.length >= 2))) {
+    W.a = (preferred.find((r) => r.reference === true) ?? preferred[0]).id;
+    W.b = (preferred.find((r) => r.id !== W.a && r.id === S.at) ?? preferred.find((r) => r.id !== W.a) ?? list.find((r) => r.id !== W.a)).id;
+  }
   const runs = [W.a, W.b].map((id) => S.runs.find((r) => r.id === id));
-  const params = { method: { integration: S.method.integration, compounds: S.method.compounds }, runs: runs.map((r) => ({ id: r.id, signal: r.trace, sample: nameOf(r), edits: r.edits })), over_percent: W.over, line_up: W.lined, same_size: W.sized, traces: true };
+  // Compound times belong to the first run. Move them into the reference run's time before naming.
+  const base = S.runs[0];
+  let compounds = S.method.compounds;
+  if (compounds.length > 0 && base && W.a !== base.id) {
+    let m = W.axis.get(`${base.id}>${W.a}`);
+    if (!m) {
+      try {
+        const probeRuns = [W.a, base.id].map((id) => S.runs.find((r) => r.id === id));
+        const probe = call('two', { method: { integration: S.method.integration, compounds: [] }, runs: probeRuns.map((r) => ({ id: r.id, signal: r.trace, sample: nameOf(r), edits: r.edits })), over_percent: W.over, line_up: W.lined, same_size: W.sized });
+        m = { at: probe.at, by: probe.by };
+        W.axis.set(`${base.id}>${W.a}`, m); W.axis.set(`${W.a}>${base.id}`, { at: -m.at / m.by, by: 1 / m.by });
+      } catch { m = null; }
+    }
+    if (m) compounds = compounds.map((c) => ({ ...c, retention_min: m.at + m.by * c.retention_min }));
+  }
+  const params = { method: { integration: S.method.integration, compounds }, runs: runs.map((r) => ({ id: r.id, signal: r.trace, sample: nameOf(r), edits: r.edits })), over_percent: W.over, line_up: W.lined, same_size: W.sized, traces: true };
   const key = JSON.stringify(params);
   if (key === W.key) return;
   const pair = `${W.a} ${W.b}`; if (pair !== W.pair) Object.assign(W, { pair, x: null, at: null, high: null });
   Object.assign(W, { key, hover: null, problem: null });
   try { W.out = call('two', params); } catch (e) { W.out = null; W.problem = e.message; return; }
+  if (Number.isFinite(W.out.at) && Number.isFinite(W.out.by) && W.out.by) {
+    const ref = W.out.reference.id, run = W.out.run.id;
+    W.axis.set(`${run}>${ref}`, { at: W.out.at, by: W.out.by });
+    W.axis.set(`${ref}>${run}`, { at: -W.out.at / W.out.by, by: 1 / W.out.by });
+  }
   W.top = W.out.trace.map((t) => t.reduce((m, v) => (v > m ? v : m), 0));
 }
 const along2 = () => W.out?.measured_in ?? 'min';
@@ -49,7 +76,7 @@ export function twoPage() {
   requestAnimationFrame(paintTwo);
   return [
     el('div', { className: 'bar' }, el('h1', {}, 'Compare'),
-      el('div', { className: 'tw-pick' }, el('span', {}, 'Reference'), select('Reference run', names, W.a, turn('a'), { className: 'auto' }), button('Swap', () => { [W.a, W.b] = [W.b, W.a]; render(); }, { className: 'btn quiet', title: 'Make the other run the reference' }), el('span', {}, 'Run'), select('Run to compare', names, W.b, turn('b'), { className: 'auto' })),
+      el('div', { className: 'tw-pick' }, el('label', { className: 'tw-pair' }, el('span', {}, 'Reference'), select('Reference run', names, W.a, turn('a'), { className: 'auto' })), button('Swap', () => { [W.a, W.b] = [W.b, W.a]; render(); }, { className: 'btn quiet', title: 'Make the other run the reference' }), el('label', { className: 'tw-pair' }, el('span', {}, 'Run'), select('Run to compare', names, W.b, turn('b'), { className: 'auto' }))),
       o && segments('Picture', [['Mirrored', 'Mirrored'], ['Overlaid', 'Overlaid']], W.way, (v) => { W.way = v; render(); }),
       o && h.low && segments('Height', [['Small', 'Small peaks'], ['Full', 'Full height']], low ? 'Small' : 'Full', (v) => { W.high = v; render(); }),
       o && button('Show all', () => { W.x = null; W.at = null; render(); }, { className: W.x ? 'btn on' : 'btn quiet', disabled: !W.x, title: 'Show the whole time again. Drag across the picture to look closer' })),

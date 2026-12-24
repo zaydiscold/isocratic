@@ -21,7 +21,7 @@ check('a weighed standard gives the assay of a tablet, typed cell by cell', '', 
   await type(cell(page, 'Amount', 1), '3'); assert.match(await toast(page), /comes from the weight/);
   await type(cell(page, 'Diluted', 1), '50/5'); assert.match(await toast(page), /5 taken, made up to 50/);
   await tab(page, 'Results');
-  assert.match((await line(page, 'tab 1')).join(' '), /Nothing against it .*98\.12% of label, 61\.32 in one unit/);
+  assert.match((await line(page, 'tab 1')).join(' '), /No failed checks .*98\.12% of label, 61\.32 in one unit/);
   assert.match((await line(page, 'tab 2')).join(' '), /98\.25% of label/);
   const file = JSON.parse(readFileSync(await save(page, 'typed.isocratic'), 'utf8'));
   assert.deepEqual(file.runs[5].prep, { weight: 612.4, unit_weight: 305.8, label_claim: 62.5, volumes: [250, [5, 50]] });
@@ -38,7 +38,7 @@ check('standards on both sides take out drift, and without that the samples say 
   await tab(page, 'Calibration'); await page.getByLabel('Bracketing').selectOption('each');
   assert.match(await main(page), /from first to last set: −6\.00%/); assert.match(await main(page), /Standard 1, Standard 2/);
   await tab(page, 'Results');
-  for (const n of [1, 2, 3]) assert.deepEqual((await line(page, `Sample ${n}`)).slice(1, 3), ['Sample Nothing against it', '100.0']);
+  for (const n of [1, 2, 3]) assert.deepEqual((await line(page, `Sample ${n}`)).slice(1, 3), ['Sample No failed checks', '100.0']);
   await tab(page, 'Method'); await type(page.getByLabel('Drift between standards at most (%)'), '5');
   await tab(page, 'Results'); assert.deepEqual((await line(page, 'Sample 1')).slice(1, 3), ['Sample', '100.0 not usable']);
   await tab(page, 'Checks'); assert.match(await main(page), /drift by −6\.00%, above the limit of 5%/);

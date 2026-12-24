@@ -18,19 +18,22 @@ export const themed = (pair) => pair[document.documentElement.dataset.theme === 
 
 // Comparing -------------------------------------------------------------
 
+/** In the built-in demo the drinks and checks differ on purpose. The standards are the runs meant to be usual. */
+const isDemo = () => S.runs.length > 0 && S.runs.every((r) => r.demo != null);
+const pool = () => (isDemo() ? S.runs.filter((r) => r.role === 'standard' || r.role === 'blank') : S.runs);
 /** The order in which the runs were injected, where every file says when. Else the order of the list. */
-function injected() {
-  const times = S.runs.map((r) => clock(r.run.acquired));
-  if (times.some((t) => t == null) || new Set(times).size < times.length) return [S.runs, false];
-  return [S.runs.map((r, i) => [times[i], r]).sort((a, b) => a[0] - b[0]).map((x) => x[1]), true];
+function injected(list = S.runs) {
+  const times = list.map((r) => clock(r.run.acquired));
+  if (times.some((t) => t == null) || new Set(times).size < times.length) return [list, false];
+  return [list.map((r, i) => [times[i], r]).sort((a, b) => a[0] - b[0]).map((x) => x[1]), true];
 }
-const chosenOnes = () => S.runs.filter((r) => r.reference === true);
+const chosenOnes = () => pool().filter((r) => r.reference === true);
 /** A name without its numbers, so that replicates and lots fall together. */
 export const familyOf = (name) => name.replace(/\.\w{2,4}$/, '').split(/[\s_\-.,#()]+/).map((t) => t.replace(/\d+$/, '')).filter((t) => t && !/^\d/.test(t)).join(' ') || 'No name';
 
 /** Compares only when something changed that the answer depends on. */
 function compareAll() {
-  const [runs, dated] = injected(), chosen = chosenOnes();
+  const source = pool(), [runs, dated] = injected(source), chosen = chosenOnes();
   const params = { method: { integration: S.method.integration }, runs: runs.map((r) => ({ id: r.id, signal: r.trace, role: r.role, sample: nameOf(r), edits: r.edits })), ...(chosen.length ? { reference: chosen.map((r) => r.id) } : {}) };
   const key = JSON.stringify(params);
   if (key === T.key) return;
@@ -45,6 +48,7 @@ function compareAll() {
   });
   const worst = [...T.out.runs].sort((a, b) => weight(b) - weight(a))[0];
   if (!runs.some((r) => r.id === T.at)) T.at = weight(worst) > 0 ? worst.id : runs.some((r) => r.id === S.at) ? S.at : runs[0].id;
+  if (isDemo()) T.at = (runs.find((r) => r.role === 'standard') ?? runs[0]).id;
 }
 /** How much there is to look at in a run, for putting the odd ones first. */
 const weight = (r) => (!r.notes.length ? 0 : r.lined_up ? 1 + r.notes.length + (r.outside_percent ?? 0) / 10 : 1e3);
@@ -82,6 +86,9 @@ export function togetherPage() {
 }
 
 function says(o) {
+  if (isDemo()) return el('div', { className: 'tg-says' }, el('h2', {}, 'Six standards of four compounds, at six amounts'),
+    el('p', {}, 'The drinks and checks differ on purpose, so the demo shows only the standards here. Apart from how much each holds, the standards are alike.'),
+    el('p', { className: 'soft small' }, 'Open Review or Checks to see the drinks and the checks.'));
   const cut = o.verdict.indexOf('. ') + 1, first = cut ? o.verdict.slice(0, cut) : o.verdict, rest = cut ? o.verdict.slice(cut + 1) : '';
   const n = o.reference.length, who = o.reference_chosen ? `Compared with ${n} reference run${n === 1 ? '' : 's'} you chose.` : `Compared with ${n === o.of ? `all ${n}` : `the ${n}`} samples and checks${n < o.of ? ' that line up' : ''}, because no reference was chosen.`;
   const left = [o.standards && `${o.standards} standard${o.standards > 1 ? 's' : ''}`, o.blanks && `${o.blanks} blank${o.blanks > 1 ? 's' : ''}`].filter(Boolean).join(' and ');

@@ -12,8 +12,8 @@ const demo = async (page) => { await press(page, 'Plan a gradient'); await page.
 
 check('Three made-up runs give a plan, and its peaks are matched although two change places', '', async (page) => {
   await demo(page);
-  assert.equal(await says(page), '35% to 95% in 3.3 min should part everything');
-  assert.match(await words(page), /^Every pair apart Lowest resolution 2\.5/);
+  assert.equal(await says(page), '35% to 95% in 3.3 min should separate everything');
+  assert.match(await words(page), /^Every pair separated Lowest resolution 2\.5/);
   assert.equal(await gradient(page), '0 35, 3.3 95');
   const row = (n) => page.getByLabel(new RegExp(`^Peak ${n} in `)).evaluateAll((l) => l.map((s) => s.selectedOptions[0].textContent.split(',')[0]));
   assert.deepEqual([await row(6), await row(7)], [['5.17 min', '9.71 min', '6.49 min'], ['5.47 min', '9.59 min', '6.41 min']]);
@@ -27,7 +27,7 @@ check('The map, the buttons, the field and the handles all choose a gradient, an
   // The grey middle of the map, where two peaks change places.
   const b = await page.locator('#plan-map').boundingBox();
   await page.mouse.click(b.x + 54 + (b.width - 56) * 0.6, b.y + 120);
-  assert.match(await words(page), /^Not parted/);
+  assert.match(await words(page), /^Not separated/);
   await undo(page);
   assert.equal(await gradient(page), roomy);
   await type(page.locator('#plan-try'), '0 10, 2 10, 9 95');
@@ -60,7 +60,7 @@ check('A wrong match is noticed, nothing stays safe, and choosing the right peak
   assert.match(await page.locator('.pl-part').last().innerText(), /belongs to another compound/);
   assert.equal(await page.getByRole('button', { name: 'Fastest' }).count(), 0);
   await pick.selectOption(right);
-  assert.equal(await says(page), '35% to 95% in 3.3 min should part everything');
+  assert.equal(await says(page), '35% to 95% in 3.3 min should separate everything');
 });
 
 check('From one’s own files: every step says what is missing, and the plan survives saving', '', async (page) => {
@@ -74,7 +74,7 @@ check('From one’s own files: every step says what is missing, and the plan sur
   await type(page.getByLabel('Dead time (min)'), '1');
   assert.match(await page.locator('.pl-says').innerText(), /dwell volume/);
   await type(page.getByLabel('Dwell time (min)'), '0.8');
-  assert.match(await says(page), /should part everything$/);
+  assert.match(await says(page), /should separate everything$/);
   assert.match(await page.locator('.pl-says').innerText(), /cannot be noticed/);
   await type(page.getByLabel('Name, compound 1'), 'Rutin');
   const file = await save(page, 'plan.isocratic'), said = await says(page);

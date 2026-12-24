@@ -73,7 +73,7 @@ export function curveMore(c) {
 
 // Results ---------------------------------------------------------------
 
-export const VERDICT = { usable: ['Nothing against it', 'yes'], look: ['Look', 'care'], 'partly usable': ['Partly usable', 'care'], 'not usable': ['Not usable', 'no'] };
+export const VERDICT = { usable: ['No failed checks', 'yes'], look: ['Look', 'care'], 'partly usable': ['Partly usable', 'care'], 'not usable': ['Not usable', 'no'] };
 /** In words. When only some compounds failed, they are named, or counted when that would be long. */
 export const verdictWords = (v) => (v.state !== 'partly usable' ? VERDICT[v.state][0] : v.not_usable.length < 3 ? `${v.not_usable.join(' and ')} not usable` : `${v.not_usable.length} compounds not usable`);
 export const judged = () => S.out.runs.some((r) => r.verdict);

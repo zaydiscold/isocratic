@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { check, command, download, open, press, save, tab, table, trace, undo } from './page.mjs';
 
-const thirty = async (page) => { await press(page, 'Compare thirty runs'); await page.waitForSelector('#together'); await page.waitForTimeout(80); };
+const thirty = async (page) => { await press(page, 'See thirty runs together'); await page.waitForSelector('#together'); await page.waitForTimeout(80); };
 const verdict = (page) => page.locator('.tg-says h2').innerText();
 const head = (page) => page.locator('#tg-side .small').first().innerText();
 const list = (page) => page.locator('.tg-list button').allInnerTexts();
@@ -108,11 +108,11 @@ check('The peak table saves every peak of every run', '', async (page) => {
   assert.equal(await page.locator('.tg-scroll thead th').count(), heads.length + 1);
 });
 
-check('The built-in demo: too few to judge, and it says so', '#demo', async (page) => {
+check('The built-in demo opens on its standards with no complaint', '#demo', async (page) => {
   await tab(page, 'Together');
-  assert.match(await verdict(page), /too few to say what is usual/);
-  await press(page, 'Reference runs'); await page.getByRole('menuitem', { name: /^Standards/ }).click();
-  assert.match(await page.locator('.tg-says').innerText(), /Compared with 6 reference runs/);
+  assert.equal(await verdict(page), 'Six standards of four compounds, at six amounts');
+  assert.equal(await page.locator('.tg-list button').count(), 0);
+  assert.doesNotMatch(await page.locator('.tg-says').innerText(), /too few|too unlike|to look at|do(es)? not line up/);
   await page.getByLabel('Group runs').selectOption('type');
   await press(page, 'As recorded'); await press(page, 'Odd ones first');
 });

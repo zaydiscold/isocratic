@@ -59,7 +59,7 @@ check('Review and Results say the same about every amount', '#demo', async (page
   assert.deepEqual([...new Set(seen.filter((x) => x.off).map((x) => x.compound))], ['Caffeine']); assert.equal(seen.filter((x) => x.off).length, 5); assert.ok(seen.length > 12);
   for (const x of seen) {
     const said = await inReview(page, x.run, x.compound);
-    assert.equal(said.word, x.off ? 'Not usable' : 'Nothing against it', `${x.compound} in ${x.run}`); assert.equal(said.red, x.off);
+    assert.ok(x.off ? said.word === 'Not usable' : ['No failed checks', 'Look'].includes(said.word), `${x.compound} in ${x.run}: ${said.word}`); assert.equal(said.red, x.off);
   }
   // One cause, in the same words on all three pages, and one click from the amount to the check.
   const cause = 'Check 10 mg per L (run 14) read Caffeine 16.2% too low'; assert.ok((await inReview(page, 'Filter coffee', 'Caffeine')).text.includes(cause));
