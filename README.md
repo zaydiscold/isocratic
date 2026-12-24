@@ -181,6 +181,6 @@ npm run build       # dist/isocratic.html
 npm run desktop     # the desktop app for this computer
 ```
 
-How to help: [CONTRIBUTING.md](CONTRIBUTING.md). To report a weakness in private: [SECURITY.md](SECURITY.md). To cite it: [CITATION.cff](CITATION.cff). What changed: [CHANGELOG.md](CHANGELOG.md).
+How to help: [CONTRIBUTING.md](CONTRIBUTING.md). To report a weakness in private: [SECURITY.md](SECURITY.md). To cite it: [CITATION.cff](CITATION.cff). What changed: [CHANGELOG.md](CHANGELOG.md). What is still wrong or weak: [known issues](docs/known-issues.md).
 
 [MIT licence](LICENSE), and so free is [everything it is built with](THIRD_PARTY.md). Product names belong to their owners, who have not made, checked or endorsed this. The name comes from isocratic elution, where the solvent stays the same from start to finish.

@@ -26,7 +26,7 @@ check('the opening page links out, finds them by help, source, download and repo
     const found = await page.locator('#commands li').allInnerTexts();
     await page.keyboard.press('Escape'); return found;
   };
-  assert.deepEqual((await finds('help')).map((t) => t.split('\n')[0]), LINKS.map((l) => l[0]));
+  assert.deepEqual((await finds('help')).map((t) => t.split('\n')[0]), ['Show me around: a quick tour (help)', ...LINKS.map((l) => l[0])]);
   for (const [word, label] of [['source', 'Source'], ['download', 'Download'], ['report', 'Report a file it refused']]) {
     assert.ok((await finds(word)).some((t) => t.startsWith(label)), word);
   }
@@ -66,10 +66,10 @@ check('Swap keeps the names on matched peaks', '', async (page) => {
   assert.ok(rows.every((r) => !/^\d+\.\d+ min\b/.test(r)), rows.join('\n'));
 });
 
-check('Together on the demo opens on its standards, with no complaint', '#demo', async (page) => {
+check('Together on the demo opens on its standards, and marks only the weakest', '#demo', async (page) => {
   await tab(page, 'Together'); await page.waitForSelector('#together'); await page.waitForTimeout(80);
   const said = await page.locator('.tg-says').innerText();
   assert.match(said, /Six standards of four compounds, at six amounts/);
   assert.doesNotMatch(said, /too few|too unlike|to look at|do(es)? not line up/);
-  assert.equal(await page.locator('.tg-list button').count(), 0);
+  assert.deepEqual(await page.locator('.tg-list button b').allInnerTexts(), ['Standard 1 mg per L']);
 });

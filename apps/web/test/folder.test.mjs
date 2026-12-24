@@ -40,7 +40,7 @@ check('runs of one name keep the name of their folder', '', async (page) => {
 });
 
 check('the card at the pointer says what the peak comes to, and goes when the pointer leaves', '#demo', async (page) => {
-  const box = await page.locator('#chart').boundingBox(), t = +(await page.locator('.table tbody tr').first().locator('td').nth(2).innerText());
+  const box = await page.locator('#chart').boundingBox(), t = +(await page.locator('.table tbody tr').first().locator('td').nth(1).innerText());
   await page.mouse.move(box.x + 58 + (t / 11.996) * (box.width - 72), box.y + box.height / 2);
   const tip = page.locator('#tip'); assert.ok(await tip.isVisible()); assert.match(await tip.innerText(), /Retention[\s\S]*min[\s\S]*Area[\s\S]*%/);
   await page.mouse.move(2, 2); assert.ok(!(await tip.isVisible()));

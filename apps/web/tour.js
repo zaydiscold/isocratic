@@ -166,7 +166,7 @@ export function closeTour() {
   removeEventListener('resize', tourReflow);
   removeEventListener('scroll', tourReflow, true);
   removeEventListener('pointerdown', tourOutside, true);
-  run.layer.remove();
+  run.layer.remove(); document.body.classList.remove('touring');
   const opener = run.opener, usable = opener && opener.isConnected && opener !== document.body && opener.matches?.('button, a, input, select, textarea, [tabindex]');
   if (usable) opener.focus({ preventScroll: true });
   else document.querySelector('.tabs [aria-current]')?.focus({ preventScroll: true });
@@ -190,7 +190,7 @@ export function openTour() {
   const layer = el('div', { className: 'tour-layer' }, ring, card);
   const run = { stops, i: 0, opener, card, ring, layer, count, heading, text, prev, next };
   tourRun = run;
-  document.body.append(layer);
+  document.body.classList.add('touring'); document.body.append(layer);
   addEventListener('keydown', tourKey, true);
   addEventListener('resize', tourReflow);
   addEventListener('scroll', tourReflow, true);

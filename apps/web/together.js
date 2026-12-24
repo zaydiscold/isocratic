@@ -87,7 +87,7 @@ export function togetherPage() {
 
 function says(o) {
   if (isDemo()) return el('div', { className: 'tg-says' }, el('h2', {}, 'Six standards of four compounds, at six amounts'),
-    el('p', {}, 'The drinks and checks differ on purpose, so the demo shows only the standards here. Apart from how much each holds, the standards are alike.'),
+    el('p', {}, 'The drinks and checks differ on purpose, so the demo shows only the standards here. Apart from how much each holds, the standards should look alike. The weakest one is marked, because noise and drift are a larger part of a small signal.'),
     el('p', { className: 'soft small' }, 'Open Review or Checks to see the drinks and the checks.'));
   const cut = o.verdict.indexOf('. ') + 1, first = cut ? o.verdict.slice(0, cut) : o.verdict, rest = cut ? o.verdict.slice(cut + 1) : '';
   const n = o.reference.length, who = o.reference_chosen ? `Compared with ${n} reference run${n === 1 ? '' : 's'} you chose.` : `Compared with ${n === o.of ? `all ${n}` : `the ${n}`} samples and checks${n < o.of ? ' that line up' : ''}, because no reference was chosen.`;

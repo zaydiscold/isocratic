@@ -29,3 +29,5 @@
 @media print {
   .tour-layer { display: none; }
 }
+/* Room to bring the last part of a page clear of the card. */
+@media (max-width: 760px) { .touring #app { padding-bottom: 260px; } }

@@ -497,7 +497,7 @@ addEventListener('drop', async (e) => {
 // Inside the desktop app: open projects handed over by the system, and ask before losing work.
 async function joinDesktop() {
   const take = async () => { for (const [place, text] of await native.core.invoke('waiting_projects')) if (await settled()) openProject(JSON.parse(text), place.name, place); };
-  const win = native.window.getCurrentWindow(), full = async () => document.documentElement.classList.toggle('wide', await win.isFullscreen());
+  const win = native.window.getCurrentWindow(), full = async () => document.documentElement.classList.toggle('wide', Boolean(await win.isFullscreen?.()));
   addEventListener('resize', full); full();
   await win.onCloseRequested(async (e) => { if (!(await settled())) e.preventDefault(); });
   await native.event.listen('projects-waiting', take);

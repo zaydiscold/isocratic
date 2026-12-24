@@ -108,10 +108,10 @@ check('The peak table saves every peak of every run', '', async (page) => {
   assert.equal(await page.locator('.tg-scroll thead th').count(), heads.length + 1);
 });
 
-check('The built-in demo opens on its standards with no complaint', '#demo', async (page) => {
+check('The built-in demo opens on its standards and marks only the weakest', '#demo', async (page) => {
   await tab(page, 'Together');
   assert.equal(await verdict(page), 'Six standards of four compounds, at six amounts');
-  assert.equal(await page.locator('.tg-list button').count(), 0);
+  assert.deepEqual(await page.locator('.tg-list button b').allInnerTexts(), ['Standard 1 mg per L']);
   assert.doesNotMatch(await page.locator('.tg-says').innerText(), /too few|too unlike|to look at|do(es)? not line up/);
   await page.getByLabel('Group runs').selectOption('type');
   await press(page, 'As recorded'); await press(page, 'Odd ones first');
