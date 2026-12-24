@@ -126,7 +126,7 @@ It answers that caffeine in Filter coffee goes from 41.162 to 37.177, that 55 am
 { "project_file": "demo", "run": 13, "compound": "Theobromine" }
 ```
 
-The picture has two panels: the whole height, and the bottom 5%, where small peaks and wrong baselines show.
+The picture has two panels: the whole height, and the bottom few percent, where small peaks and wrong baselines show. How many percent stands above the panel.
 
 A PNG draws Latin, Greek and Cyrillic letters. It has no shapes for Chinese, Japanese, Korean, Arabic and other writing, and says so in their place: `[4 Chinese characters] 3`. The answer then has a line `not_drawn`, and its numbers keep the true names. An SVG holds the names themselves, so any browser shows them.
 
