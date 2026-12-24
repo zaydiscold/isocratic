@@ -1,0 +1,50 @@
+/* Ask: a panel beside the results. On a wide window it takes the place of the panel on the right, on a phone the whole screen. */
+#ask { position: fixed; z-index: 10; top: 48px; right: 0; bottom: 28px; width: 400px; display: flex; flex-direction: column; background: var(--card); border-left: 1px solid var(--line); }
+body:has(#agents) #ask { top: 84px; }
+#ask > header { flex: none; display: flex; align-items: center; gap: 4px; height: 45px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--line); } #ask > header h2 { font-size: 14px; font-weight: 600; margin-right: 6px; } #ask > header .btn { padding: 0 8px; }
+#ask .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+#ask-button[aria-expanded="true"] { background: var(--wash); }
+
+#ask .talk { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 18px; overscroll-behavior: contain; } #ask .talk:focus-visible { outline-offset: -2px; }
+.turn { padding: 16px 0; } .turn + .turn { border-top: 1px solid var(--grid); }
+.turn h3 { font-size: 13px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.answer { line-height: 1.55; overflow-wrap: anywhere; } .answer > * + * { margin-top: 9px; } .answer ul, .answer ol { margin-bottom: 0; padding-left: 20px; } .answer li + li { margin-top: 4px; } .answer .deep { margin-left: 16px; } .answer .headline { font-weight: 600; }
+.answer pre, .sent pre { margin: 9px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--wash); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .answer code { padding: 1px 4px; border-radius: 4px; background: var(--wash); }
+.answer .scroll { overflow-x: auto; } .answer table { width: auto; min-width: 60%; } .answer th { position: static; } .answer th, .answer td { padding: 4px 12px 4px 0; } .answer td { white-space: normal; }
+.place { padding: 0 5px; margin: 0 1px; border-radius: 4px; background: var(--focus-wash); color: var(--focus); font-weight: 500; font-size: .94em; line-height: 1.5; text-align: left; } .place:hover { text-decoration: underline; }
+.strange { text-decoration: underline dotted; text-decoration-color: var(--warn); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.turn > .small, .turn > .suggested, .turn > .fault, .turn > .wait-line { margin-top: 10px; } .turn .fault .row { margin-top: 8px; } .turn .suggested { padding-left: 10px; border-left: 2px solid var(--focus); overflow-wrap: anywhere; } .turn .suggested b { font-weight: 600; }
+.pulse { display: inline-block; flex: none; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--focus); vertical-align: 1px; } .btn .pulse { margin-right: 0; }
+
+.starters { display: grid; gap: 6px; padding-top: 14px; } .starters p { margin-bottom: 4px; }
+.starter { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; text-align: left; font-weight: 500; overflow-wrap: anywhere; } .starter:hover { background: var(--wash); }
+#ask .turned { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 16px; border-top: 1px solid var(--line); color: var(--soft); }
+#ask .compose { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 8px 16px; border-top: 1px solid var(--line); } #ask .compose .btn { height: 32px; min-width: 52px; justify-content: center; }
+#ask textarea { flex: 1; min-width: 0; min-height: 50px; max-height: 160px; field-sizing: content; resize: none; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: inherit; font: inherit; line-height: 1.45; } #ask textarea:hover { border-color: var(--axis); }
+#ask > footer { flex: none; display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 0 16px 10px; color: var(--soft); font-size: 11.5px; } #ask > footer .link { font-size: inherit; }
+
+.setup { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: grid; align-content: start; grid-auto-rows: max-content; gap: 12px; } .setup .seg { display: flex; } .setup .seg button { flex: 1; }
+.setup fieldset { border: 0; margin: 2px 0; padding: 0; min-width: 0; display: grid; gap: 2px; } .setup legend { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.who-row { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; margin: 0 -8px; border-radius: 6px; cursor: pointer; } .who-row:hover { background: var(--wash); } .who-row b { display: block; font-weight: 500; } .who-row small { color: var(--soft); font-size: 12px; }
+#ask input[type="radio"] { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--focus); }
+.line-up { display: grid; gap: 4px; } .line-up span { color: var(--soft); } #ask .line-up input, #ask .line-up select { height: 32px; } .setup .small { margin-top: 6px; }
+.setup .note { margin: 0; overflow-wrap: anywhere; } .setup .note p + p, .setup .note .command + p { margin-top: 6px; } .setup .told { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.command { display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 6px 8px; border-radius: 5px; background: var(--card); color: var(--ink); } .command code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.keyed { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+
+.sent details { margin-top: 14px; border-top: 1px solid var(--grid); padding-top: 10px; } .sent summary { cursor: pointer; overflow-wrap: anywhere; } .sent summary b { font-weight: 600; } .sent details section { margin-top: 12px; } .sent pre { max-height: 300px; overflow: auto; } .sent .body > .row { margin-top: 18px; }
+
+/* A wide window makes room. The run list stays, and the chart gives up a little. */
+@media (min-width: 1081px) {
+  body:has(#ask) #app { grid-template: "top top top" 48px "side main ask" minmax(0, 1fr) "foot foot foot" 28px / 232px minmax(0, 1fr) 399px; } body:has(#ask) #app.no-runs { grid-template: "top top" 48px "main ask" minmax(0, 1fr) "foot foot" 28px / minmax(0, 1fr) 399px; }
+  body:has(#ask) .info { display: none; } body:has(#ask) #suggested { right: 416px; }
+}
+@media (min-width: 1081px) and (max-width: 1240px) { #ask { width: 360px; } body:has(#ask) #app { grid-template-columns: 200px minmax(0, 1fr) 359px; } body:has(#ask) #app.no-runs { grid-template-columns: minmax(0, 1fr) 359px; } body:has(#ask) #suggested { right: 376px; } }
+@media (max-width: 1080px) { #ask { box-shadow: -14px 0 44px rgb(0 0 0 / .2); } }
+@media (max-width: 720px) {
+  #ask, body:has(#agents) #ask { inset: 0; width: auto; border: 0; box-shadow: none; } body:has(#ask) { overflow: hidden; } #ask > header { height: 50px; }
+  /* Anything smaller makes a phone zoom in when it is typed into. */
+  #ask textarea, #ask .line-up input, #ask .line-up select { font-size: 16px; } #ask .line-up input, #ask .line-up select { height: 40px; } #ask .btn { height: 34px; } #ask .compose .btn { height: 40px; } .place { padding: 2px 6px; }
+}
+@media (prefers-reduced-motion: no-preference) { .pulse { animation: breathe 1.4s ease-in-out infinite; } @keyframes breathe { 50% { opacity: .25; } } }
+@media print { #ask { display: none; } }

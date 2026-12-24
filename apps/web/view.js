@@ -17,7 +17,7 @@ export function el(tag, props = {}, ...kids) {
   return node;
 }
 
-const HANDLERS = ['onclick', 'ondblclick', 'onchange', 'oninput', 'onkeydown', 'onpaste'];
+const HANDLERS = ['onclick', 'ondblclick', 'onchange', 'oninput', 'onkeydown', 'onpaste', 'onpointerenter', 'onpointerleave'];
 // Makes the page look like `b` and leaves everything that already does alone, so the place being
 // typed in, the scroll positions and a click in progress all survive.
 export function morph(a, b) {
@@ -36,7 +36,7 @@ export function morph(a, b) {
 
 export const button = (text, onclick, more = {}) => el('button', { className: 'btn', type: 'button', onclick, ...more }, text);
 /** A row of buttons of which one is on. */
-export const segments = (name, options, on, set) => el('div', { className: 'seg', role: 'group', 'aria-label': name }, options.map(([v, text, title]) => el('button', { type: 'button', 'aria-pressed': String(v === on), title, onclick: () => v !== on && set(v, text) }, text)));
+export const segments = (name, options, on, set) => el('div', { className: 'seg', role: 'group', 'aria-label': name }, options.map(([v, text, title, off]) => el('button', { type: 'button', 'aria-pressed': String(v === on), title, disabled: !!off, onclick: () => v !== on && set(v, text) }, text)));
 export const select = (name, options, on, set, more = {}) => el('select', { 'aria-label': name, onchange: (e) => set(options[e.target.selectedIndex][0]), ...more }, options.map(([v, text]) => el('option', { value: String(v ?? ''), selected: v === on }, text)));
 /** Column headings: a text, or [text, class name, title]. */
 export const heads = (list) => el('thead', {}, el('tr', {}, list.map((h) => { const [text, name, title] = [h].flat(); return el('th', { className: name, title, scope: 'col' }, text); })));

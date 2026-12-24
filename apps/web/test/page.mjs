@@ -11,6 +11,8 @@ import { chromium } from 'playwright';
 export const at = (path) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 // Exit code 3 means that it ran and some checks of the sequence failed, which is an answer like any other.
 export const cli = (...args) => { try { return execFileSync(at('target/release/isocratic'), args, { maxBuffer: 1e9 }).toString(); } catch (e) { if (e.status !== 3) throw e; return e.stdout.toString(); } };
+// The page to test. Somebody building in a shared folder can point at their own.
+const PAGE = process.env.ISOCRATIC_PAGE ?? at('dist/isocratic.html');
 export const out = mkdtempSync(join(tmpdir(), 'isocratic-'));
 export const REAL = at('crates/core/tests/fixtures/agilent_hplc.cdf');
 let browser;
@@ -25,7 +27,7 @@ export function check(name, hash, run, viewport = { width: 1440, height: 900 }, 
     if (first) await context.addInitScript(first);
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-    await page.goto(`file://${at('dist/isocratic.html')}${hash}`);
+    await page.goto(`file://${PAGE}${hash}`);
     await page.waitForSelector(hash ? '#chart' : '.start');
     await run(page);
     assert.deepEqual(errors, []);

@@ -12,6 +12,7 @@ In most labs the data sit on one computer, in a program with one licence. You ne
 | Agilent OpenLab CDS | The result set: a `.rslt` or `.sirslt` folder. Or a single `.dx` |
 | Shimadzu LabSolutions | The `.lcd` (LC) or `.gcd` (GC) file |
 | Waters MassLynx | The whole `.raw` folder of the run. Thermo's `.raw` is something else: a single file, which we do not read |
+| DataApex Clarity | The `.prm` file of the run |
 | Thermo Chromeleon 7 | A `.cmbx`, Chromeleon's own archive, if somebody has made one. If not, see below |
 
 Then drop the files, or the whole folder, on Isocratic.
@@ -31,14 +32,18 @@ You get one `.cdf` for each channel. ([Waters, WKB65425](https://support.waters.
 
 **Thermo Chromeleon 7.** In the Console, right click the sequence and choose *Export*. Take `.cmbx` if it is offered, or AIA. We found the Export command in [Thermo's release notes](https://knowledge1.thermofisher.com/@api/deki/files/100713/Release_Notes_-_Chromeleon_7.3.2_MUf_v2.pdf?revision=1) and AIA in [a user's answer](https://chromforum.org/viewtopic.php?p=147671), but no public page with the exact words for `.cmbx`. If you have it open, tell us.
 
-## Programs whose files we do not read yet
+## When the file itself does not open
 
-Nearly all of them write AIA, also called ANDI or `.cdf`. It holds one trace and its times, and sometimes the peak table.
+Nearly every program writes AIA, also called ANDI or `.cdf`. It holds one trace and its times, and sometimes the peak table.
 
-- **DataApex Clarity.** In the chromatogram window, *File, Export, Export Chromatogram*, and choose AIA. No peak table comes along. ([Clarity manual](https://www.dataapex.com/documentation/Content/Help/030-chromatogram/030.010-file/030.010-export-chromatogram.htm).)
+- **DataApex Clarity, when a `.prm` is refused.** Older versions wrote another kind. In the chromatogram window, *File, Export, Export Chromatogram*, and choose AIA. No peak table comes along. ([Clarity manual](https://www.dataapex.com/documentation/Content/Help/030-chromatogram/030.010-file/030.010-export-chromatogram.htm).)
 - **OpenLab CDS, when you cannot reach the folder.** In the processing method, *Tools, Post Processing Plugins*, add the AIA export, tick *Run plugin* and choose a folder. One `.cdf` for each signal. ([OpenLab help, 2.8](https://openlab.help.agilent.com/2.8/en/mergedProjects/DataAnalysis/11015796363-1-54043206835275531-7.htm).)
 - **LabSolutions, when an `.lcd` is refused.** *File, Export Data, Export Data as ASCII*, or save it as AIA.
-- **Anything else.** Look for AIA, ANDI, netCDF or CDF in the export menu. If there is none, a text file with one column of times and one of signal opens too.
+- **Anything else.** Look for AIA, ANDI, netCDF or CDF in the export menu. If there is none, a text file or an Excel sheet (`.xlsx`) with one column of times and one of signal opens too.
+
+**Several runs at once.** Pack their folders into one `.zip`. Isocratic lists the runs inside and you choose. That works for Agilent, OpenLab and MassLynx folders. A `.rar`, `.7z` or `.gz` has to be unpacked first, and so has a `.zip` around a single `.lcd`, `.prm`, `.cdf` or text file.
+
+**Mass spectrometers.** Isocratic draws traces, not spectra of masses. Export the total ion chromatogram as AIA/ANDI, or as text with time and signal.
 
 **Choose AIA over text when you have both.** Text is often rounded, and a coarse step shows in small peaks. Isocratic tells you when it does.
 

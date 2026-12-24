@@ -270,6 +270,8 @@ fn ways(case: &Case, now: &Value, t: &Target, along: &str) -> Vec<Way> {
     let touches = p.kind.contains('V');
     if p.kind == "Fit" {
         out.push(overlap("drop", "Cut at the valley, no fitted curves"));
+    } else if p.kind == "TT" || p.riders > 0.0 {
+        out.push(overlap("drop", "Cut at the valley, with the tail below counted in"));
     } else if !p.manual && (touches || !p.shoulders.is_empty()) {
         out.push(overlap("fit", "Fit curves, no cut"));
     }
@@ -608,14 +610,15 @@ fn sums(case: &Case, now: &Value, item: &Value, s: &Signal, p: &Peak, entry: &Va
         let ends = (net(a) + net(b)) / 2.0;
         step("The points", format!("{count} points of {}, from {} to {} {along}, one every {} {along}.", s.name, said(s.time(a)), said(s.time(b)), full(s.step_min)), None, Some(count as f64));
         step("The baseline", match &p.baseline_curve {
+            Some(c) if p.kind == "TT" => format!("It is the tail of the larger peak this one rides on, drawn on below it as the trace on both sides shows it: from {} at the start to {} {units} at the end, through {} points.", said(p.baseline[0]), said(p.baseline[1]), c.len()),
             Some(c) => format!("It follows a bend through {} points, from {} at the start to {} {units} at the end. Between them it is straight.", c.len(), said(p.baseline[0]), said(p.baseline[1])),
             None => format!("A straight line from {} {units} at the start to {} {units} at the end{}.", said(p.baseline[0]), said(p.baseline[1]), if p.manual { ", set by hand" } else { "" }),
         }, None, None);
-        let area = printed(sum - ends) * printed(s.step_min) * by;
+        let area = printed(sum - ends) * printed(s.step_min) * by - printed(p.riders);
         let exact = close(area, p.area, 1e-6);
         // Between the points kept of a bend the line is straight, so there the sum can only come near.
         sound &= exact || p.baseline_curve.is_some() && close(area, p.area, 1e-2);
-        step("Area", format!("Take the baseline from every point and add up what is left: {}. The first and the last point count half, so take off {}. Times the step{}.{}", said(sum), said(ends), if by == 1.0 { "" } else { ", times 60 seconds" }, if exact { String::new() } else { format!(" The program follows the bend at every point and gets {}. That is the number used from here.", full(p.area)) }), Some(format!("area = {} × {}{} = {} {units}·{times}", full(sum - ends), full(s.step_min), if by == 1.0 { "" } else { " × 60" }, full(if exact { p.area } else { area }))), Some(p.area));
+        step("Area", format!("Take the baseline from every point and add up what is left: {}. The first and the last point count half, so take off {}. Times the step{}.{}{}", said(sum), said(ends), if by == 1.0 { "" } else { ", times 60 seconds" }, if p.riders > 0.0 { format!(" Smaller peaks ride on its tail. They hold {}, and that goes off.", full(p.riders)) } else { String::new() }, if exact { String::new() } else { format!(" The program follows the bend at every point and gets {}. That is the number used from here.", full(p.area)) }), Some(format!("area = {} × {}{}{} = {} {units}·{times}", full(sum - ends), full(s.step_min), if by == 1.0 { "" } else { " × 60" }, if p.riders > 0.0 { format!(" − {}", full(p.riders)) } else { String::new() }, full(if exact { p.area } else { area }))), Some(p.area));
     }
     let height = cal["height"] == true;
     let mut y = if height { p.height } else { p.area };

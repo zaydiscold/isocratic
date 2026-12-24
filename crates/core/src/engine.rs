@@ -165,7 +165,41 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if b.get(2..18) == Some(b"F\0i\0n\0n\0i\0g\0a\0n\0") {
         return Some("This is a run of Thermo Xcalibur (.raw), which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that");
     }
-    if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || !b.iter().take(2000).any(|c| *c == 0) {
+    if b.starts_with(b"Rar!\x1A") || b.starts_with(b"7z\xBC\xAF") || b.starts_with(&[0x1F, 0x8B]) || b.get(257..262) == Some(b"ustar") {
+        return Some("This is a packed folder (.rar, .7z, .gz or .tar). Unpack it and open what is inside");
+    }
+    if b.get(1..4) == Some(b"2\0\0") && b.get(5..23) == Some(b"GC / MS Data File\0") {
+        return Some("These are the mass spectra of an Agilent instrument (.ms), which this version does not read. In the Agilent software, export the run as AIA/ANDI (.cdf) and open that");
+    }
+    if b.starts_with(b"PENX") {
+        return Some("This is a run of PerkinElmer TotalChrom (.raw), which this version does not read. In TotalChrom, save it as AIA/ANDI (.cdf) and open that");
+    }
+    if b.get(8..16) == Some(b"SATURNWS") {
+        return Some("This is a run of a Varian Saturn mass spectrometer (.SMS), which this version does not read. Export it as AIA/ANDI (.cdf) and open that");
+    }
+    if b.get(2..10) == Some(b"D7000DAD") {
+        return Some("These are the diode array data of a Hitachi D-7000. The name ends in .CSV, but it is no text. In the Hitachi software, export the chromatogram at one wavelength as text and open that");
+    }
+    if b.starts_with(b"GEHCELLC") {
+        return Some("This is only the list of results of an ÄKTA start, without any curves. In UNICORN start, export the curves of a result as text and open that");
+    }
+    if b.get(..0x26).is_some_and(|z| z.iter().all(|c| *c == 0)) && b.get(0x3A..0x40) == Some(b"Result") {
+        return Some("This is a result of an ÄKTA start (.res), which this version does not read. In UNICORN start, export its curves as text and open that");
+    }
+    if b.starts_with(&[0x5A, 0xA5]) {
+        return Some("This is a chromatogram of an older Clarity (.prm), which this version does not read. In Clarity, export it as AIA (.cdf) and open that");
+    }
+    let head = String::from_utf8_lossy(&b[..b.len().min(600)]);
+    if head.contains("<GAML ") {
+        return Some("This is a GAML file, which this version does not read. Export the run as AIA/ANDI (.cdf) or as text, time and signal");
+    }
+    if head.contains("<mzML") || head.contains("<indexedmzML") || head.contains("<mzXML") {
+        return Some("This is a file of mass spectra (mzML or mzXML), which this version does not read. Export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal");
+    }
+    if head.trim_start().starts_with('{') && head.contains("allotrope") {
+        return Some("This is an Allotrope (ASM) file, which this version does not read. Export the run itself as AIA/ANDI (.cdf) or as text, time and signal");
+    }
+    if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) || io::chemstation_report::wide(b).is_some() || !b.iter().take(2000).any(|c| *c == 0) {
         return None;
     }
     Some("This file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV")
@@ -188,16 +222,23 @@ fn sequence(z: &io::zip::Zip) -> Result<Option<Vec<(String, bool)>>, String> {
     if io::chromeleon::is_archive(z) {
         return io::chromeleon::injections(z).map(|l| Some(l.into_iter().map(|i| { let empty = i.empty(); (i.name, empty) }).collect())).map_err(|e| e.to_string());
     }
+    if io::workbook::is(z) {
+        return io::workbook::sheets(z).map(|l| (l.len() > 1).then_some(l)).map_err(|e| e.to_string());
+    }
     let runs = io::masslynx::runs(z);
     if runs.len() > 1 {
         return Ok(Some(runs.iter().map(|r| (r.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string(), false)).collect()));
     }
     let runs = io::openlab::runs(z);
+    let folders = io::openlab::folders(z);
+    if runs.is_empty() && folders.len() > 1 {
+        return Ok(Some(folders.iter().map(|f| (f.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string(), false)).collect()));
+    }
     Ok((!runs.is_empty()).then(|| runs.iter().map(|p| (p.base()[..p.base().len() - 3].to_string(), false)).collect()))
 }
 
 /// Reads one run out of a zip: the run itself, or the injection asked for.
-fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
+fn unzip(b: &[u8], which: &Value, time_unit: Option<&str>) -> Result<(io::Read, Option<usize>), String> {
     let z = io::zip::Zip::read(b).map_err(|e| e.to_string())?;
     if io::unicorn::is_result(&z) {
         return io::unicorn::read_zip(&z).map(|r| (r, None)).map_err(|e| e.to_string());
@@ -205,7 +246,7 @@ fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
     if io::masslynx::runs(&z).len() == 1 {
         return io::masslynx::read(&z, 0).map(|r| (r, None)).map_err(|e| e.to_string());
     }
-    let Some(list) = sequence(&z)? else { return io::openlab::read_dx(&z).map(|r| (r, None)).map_err(|e| e.to_string()) };
+    let Some(list) = sequence(&z)? else { return if io::workbook::is(&z) { io::workbook::read(&z, 0, time_unit) } else { io::openlab::read_dx(&z) }.map(|r| (r, None)).map_err(|e| e.to_string()) };
     let full: Vec<usize> = (0..list.len()).filter(|i| !list[*i].1).collect();
     let k = match which {
         Value::Null if full.len() == 1 => Some(full[0]),
@@ -220,12 +261,19 @@ fn unzip(b: &[u8], which: &Value) -> Result<(io::Read, Option<usize>), String> {
     if list[k].1 {
         return Err(format!("injection {} ({}) holds no signal. It may never have run", k + 1, list[k].0));
     }
+    if io::workbook::is(&z) {
+        return io::workbook::read(&z, k, time_unit).map(|r| (r, Some(k + 1))).map_err(|e| format!("sheet {} ({}): {e}", k + 1, list[k].0));
+    }
     if io::chromeleon::is_archive(&z) {
         let all = io::chromeleon::injections(&z).map_err(|e| e.to_string())?;
         return io::chromeleon::read(&z, &all[k]).map(|r| (r, Some(k + 1))).map_err(|e| e.to_string());
     }
     if !io::masslynx::runs(&z).is_empty() {
         return io::masslynx::read(&z, k).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0));
+    }
+    let folders = io::openlab::folders(&z);
+    if io::openlab::runs(&z).is_empty() {
+        return io::openlab::read_dx(&io::openlab::folder(&z, &folders[k])).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0));
     }
     let run = io::openlab::runs(&z)[k].unpack(&mut (256 << 20)).map_err(|e| e.to_string())?;
     io::zip::Zip::read(&run).and_then(|z| io::openlab::read_dx(&z)).map(|r| (r, Some(k + 1))).map_err(|e| format!("injection {} ({}): {e}", k + 1, list[k].0))
@@ -352,7 +400,7 @@ impl Engine {
             run.method = get("detection_method_name");
             // Clarity calls every run a control, so that word says nothing here.
             run.hints.role = io::table::role(&get("sample_type")).filter(|r| r != "check");
-            run.signals = vec![f.signal];
+            (run.signals, run.notes) = (vec![f.signal], f.notes);
         } else if io::agilent_uv::version(b).is_some() {
             run.take(io::agilent_uv::read_uv(b, 1.0).map_err(|e| e.to_string())?);
         } else if io::chemstation::version(b).is_some() {
@@ -360,9 +408,11 @@ impl Engine {
             run.format = "Agilent ChemStation".into();
             (run.sample, run.acquired, run.operator, run.method, run.signals) = (f.sample, f.acquired, f.operator, f.method, vec![f.signal]);
         } else if b.starts_with(b"PK\x03\x04") {
-            let (read, chosen) = unzip(b, injection)?;
+            let (read, chosen) = unzip(b, injection, time_unit)?;
             run.take(read);
             run.injection = chosen;
+        } else if io::clarity::is(b) {
+            run.take(io::clarity::read(b).map_err(|e| e.to_string())?);
         } else if io::ole::Ole::is(b) {
             run.take(io::shimadzu::read(b).map_err(|e| e.to_string())?);
         } else if let Some(what) = unreadable(b) {

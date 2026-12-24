@@ -8,17 +8,19 @@ export const folderOf = (path) => path.match(/(.*\.d)\//i)?.[1];
 export const rawOf = (path) => path.match(/(.*\.raw)\//i)?.[1];
 const base = (path) => path.split('/').pop();
 // Settings, reports and logs that instrument software keeps beside its runs. Hidden files too.
-const ASIDE = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xlsx?|ms|acaml|scml|rx|amx|sqx|lcm|gcm|lcb|gcb|mtx|met|seq|html?)$|(^|\/)\.[^/]*$/i;
+const ASIDE = /\.(pdf|xml|m|reg|ini|log|bak|jpg|png|docx?|xls|ms|acaml|scml|rx|amx|sqx|lcm|gcm|lcb|gcb|mtx|met|seq|html?)$|(^|\/)\.[^/]*$/i;
 
 /** Looks at all names together, since what a file is worth depends on what lies beside it. */
 export function sortedOut(paths) {
   const traces = new Set(paths.filter((p) => /\.(ch|uv)$/i.test(p)).map(folderOf).filter(Boolean));
+  // A workbook beside runs in a folder is somebody's report. Alone, or picked by hand, it may hold a trace.
+  const book = /\.xls[xm]$/i, lone = !paths.some((p) => !book.test(p) && !ASIDE.test(p));
   const skip = (path) => {
     const dir = folderOf(path);
     // Text in a run folder is a printed table or a copy of the traces. It counts only where there are no traces.
     if (dir) return !(traces.has(dir) ? /\.(ch|uv|cdf)$/i : /\.(ch|cdf|csv|txt)$/i).test(path);
     if (/\.(rslt|sirslt)\//i.test(path)) return !/\.dx$/i.test(path) || base(path).startsWith('.');
-    return paths.length > 1 && ASIDE.test(path);
+    return paths.length > 1 && (ASIDE.test(path) || book.test(path) && path.includes('/') && !lone);
   };
   // Waters MassLynx keeps a run in a folder too, whose files only make sense together.
   const waters = [...new Set(paths.map(rawOf).filter(Boolean))];

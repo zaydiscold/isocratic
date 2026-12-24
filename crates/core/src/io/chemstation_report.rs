@@ -23,6 +23,18 @@ pub fn same_signal(a: &str, b: &str) -> bool {
     key(a) == key(b)
 }
 
+/// Whether this is text of two bytes a letter without the mark that says so, and if the high byte
+/// comes first. Every other byte is then zero, and none of the rest.
+pub fn wide(b: &[u8]) -> Option<bool> {
+    let b = &b[..b.len().min(400) & !1];
+    let zeros = |from: usize| b.iter().skip(from).step_by(2).filter(|v| **v == 0).count();
+    match (zeros(0), zeros(1), b.len() / 2) {
+        (0, z, n) if n >= 20 && z * 10 >= n * 9 => Some(false),
+        (z, 0, n) if n >= 20 && z * 10 >= n * 9 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn decode(b: &[u8]) -> String {
     match b {
         [0xFF, 0xFE, rest @ ..] => {
@@ -31,6 +43,11 @@ pub fn decode(b: &[u8]) -> String {
         }
         [0xFE, 0xFF, rest @ ..] => {
             let u: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&u)
+        }
+        b if wide(b).is_some() => {
+            let high_first = wide(b) == Some(true);
+            let u: Vec<u16> = b.chunks_exact(2).map(|c| if high_first { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
             String::from_utf16_lossy(&u)
         }
         // Older instrument computers write one byte per letter, so "µ" and "°" are not UTF-8.

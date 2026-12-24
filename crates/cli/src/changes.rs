@@ -257,10 +257,16 @@ pub fn compare(before: &Value, after: &Value, wanted: &[String]) -> Value {
     }
     let (ma, mb) = (grouped(before), grouped(after));
     let only = |x: &[(String, Vec<String>)], y: &[(String, Vec<String>)]| -> Vec<Value> { x.iter().filter_map(|(t, at)| { let old = y.iter().find(|(u, _)| u == t).map_or(&[][..], |(_, l)| l); let at: Vec<&String> = at.iter().filter(|p| !old.contains(p)).collect(); (!at.is_empty()).then(|| json!({ "text": t, "at": at })) }).collect() };
+    // Another curve moves every amount and no area. Then the areas say nothing.
+    let mut heads = vec!["run", "sample", "compound", "before", "after", "change_percent", "area_before", "area_after"];
+    if amounts.iter().all(|r: &Value| r[6] == r[7]) {
+        heads.truncate(6);
+        amounts.iter_mut().filter_map(Value::as_array_mut).for_each(|r| r.truncate(6));
+    }
     let nothing = amounts.is_empty() && peaks.is_empty() && checks.is_empty() && curves.is_empty();
     let mut v = json!({
         "measured_in": after["measured_in"], "tried": wanted, "saved": false, "verdict_before": verdict(before), "verdict_after": verdict(after),
-        "amounts": { "columns": ["run", "sample", "compound", "before", "after", "change_percent", "area_before", "area_after"], "rows": amounts },
+        "amounts": { "columns": heads, "rows": amounts },
         "unnamed_peaks": { "columns": ["run", "retention_min", "area_before", "area_after"], "rows": peaks }, "checks": { "columns": ["run", "compound", "check", "before", "after"], "rows": checks },
         "curves": curves, "edits": after["edits"], "new_warnings": only(&mb, &ma), "warnings_gone": only(&ma, &mb),
         "same": format!("{same_amounts} amounts and {same_peaks} unnamed peaks stay as they were"),

@@ -4,6 +4,7 @@ import { fixed, plain, readNumber, short, signed, size } from './names.js';
 import { button, el, heads, segments, select } from './view.js';
 import { S, change, methodIn, nameOf, result, unit } from './work.js';
 import { equation, field, pick, pickPeak, tile } from './app.js';
+import { against, causeLine, faultText, faults, inShort } from './why.js';
 
 const runBy = (id) => S.runs.find((r) => r.id === id);
 /** "A", "A and B", or "A to F" for a longer row of runs. */
@@ -76,14 +77,30 @@ export const VERDICT = { usable: ['Nothing against it', 'yes'], look: ['Look', '
 /** In words. When only some compounds failed, they are named, or counted when that would be long. */
 export const verdictWords = (v) => (v.state !== 'partly usable' ? VERDICT[v.state][0] : v.not_usable.length < 3 ? `${v.not_usable.join(' and ')} not usable` : `${v.not_usable.length} compounds not usable`);
 export const judged = () => S.out.runs.some((r) => r.verdict);
-export const verdictText = (v) => (v ? el('span', { className: VERDICT[v.state][1] }, verdictWords(v)) : '');
-const RANK = ['not usable', 'partly usable', 'look'];
-/** Why samples need a look, under the table: samples with the same reasons share a line. */
+/** The verdict on a sample with its gravest cause. `elsewhere` says which causes are written somewhere better already. */
+export function verdictText(r, elsewhere = () => false) {
+  const v = against(r), left = v.causes.filter((c) => !elsewhere(c)); if (v.causes.length && !left.length) return '';
+  const short = inShort({ ...v, causes: left });
+  return el('span', { className: left.length ? VERDICT[left.some((c) => c.hard) ? v.whole.state : 'look'][1] : 'soft' }, short || verdictWords(v.whole));
+}
+/** The same for one amount, for the panel in Review: the word the results use, and every cause in full. */
+export function verdictOn(r, name) {
+  const v = against(r, name); if (v) return el('div', { id: 'verdict', className: `judge ${VERDICT[v.state][1]}` }, el('b', {}, VERDICT[v.state][0]), v.causes.map(causeLine), !v.causes.length && el('p', { className: 'soft' }, 'in the standards, checks and blanks of this sequence.'));
+  // A standard or a check has no verdict, but it can miss a limit.
+  const missed = faults().map((f) => ({ f, list: f.list.filter((x) => x.r === r) })).filter(({ f, list }) => list.length && f.compound === name);
+  return missed.length > 0 && el('div', { id: 'verdict', className: `judge ${missed.some(({ f }) => f.hard) ? 'no' : 'care'}` }, el('b', {}, 'Outside the limit'), missed.map(({ f, list }) => causeLine({ f, ...faultText(f, list) })));
+}
+/** Why samples need a look, under the table: every cause once, with the samples it bears on. */
 export function reasons() {
-  const by = new Map();
-  for (const r of S.runs) { const v = result(r).verdict; if (!v?.reasons.length) continue; const key = `${v.state}\n${v.reasons.join('\n')}`; if (!by.has(key)) by.set(key, { v, runs: [] }); by.get(key).runs.push(r); }
-  const list = [...by.values()].sort((a, b) => RANK.indexOf(a.v.state) - RANK.indexOf(b.v.state));
-  return list.length > 0 && el('section', { className: 'why-not' }, el('h2', { className: 'part' }, 'Why'), list.map(({ v, runs }) => el('div', { className: v.state === 'not usable' ? 'note bad wide' : 'note wide' }, el('b', {}, [...new Set(runs.map(nameOf))].join(', '), v.state === 'partly usable' && `: ${verdictWords(v)}`), v.reasons.map((t) => el('p', {}, t)))));
+  const by = new Map(), samples = S.runs.filter((r) => result(r).verdict);
+  for (const r of samples) for (const c of against(r).causes) {
+    // What most standards share is one cause for everybody. What a single check found belongs to the samples beside it.
+    const key = [c.hard, ...(c.f ? [c.f.check, c.f.compound, c.f.low, ...(c.f.shared ? [] : c.list.map((x) => x.r.id))] : [c.text])].join('\n');
+    if (!by.has(key)) by.set(key, { c, runs: [], list: new Set() });
+    const row = by.get(key); row.runs.push(r); for (const x of c.list ?? []) row.list.add(x);
+  }
+  const rows = [...by.values()].sort((p, q) => q.c.hard - p.c.hard || q.runs.length - p.runs.length), who = (runs) => (runs.length === samples.length && runs.length > 2 ? `All ${runs.length} samples` : [...new Set(runs.map(nameOf))].join(', '));
+  return rows.length > 0 && el('section', { className: 'why-not' }, el('h2', { className: 'part' }, 'Why'), rows.map(({ c, runs, list }) => el('div', { className: c.hard ? 'note bad wide' : 'note wide' }, causeLine(c.f ? { ...c, ...faultText(c.f, [...list]) } : c), el('p', { className: 'small' }, `${who(runs)}: ${c.hard ? `${c.compounds.length ? `${c.compounds.join(' and ')} ` : ''}not usable` : 'have a look before you use them'}`))));
 }
 const OF = { unit: 'in one unit', weight: 'per unit of weight', flask: 'in the flask', solution: 'before dilution' };
 /** What the amount in the solution comes to in the sample itself. */

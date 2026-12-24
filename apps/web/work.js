@@ -29,6 +29,10 @@ export const traceNames = () => [...new Set(S.runs.flatMap((r) => r.run.signals.
 // Most runs count in minutes. Protein purification counts in millilitres, and areas follow: signal times ml.
 export const countsIn = (r = now()) => r?.signal.axis ?? 'min';
 export const methodIn = () => S.out?.axis ?? 'min';
+/** What the numbers in a column of areas and of heights are, for its heading. Not every file names its unit. */
+const signalUnit = (r) => (/^units?$/i.test(r.signal.units ?? '') ? '' : r.signal.units ?? '');
+export const areaHead = (r = now()) => { const u = signalUnit(r), t = countsIn(r) === 'min' ? 's' : countsIn(r); return u ? ` (${u} × ${t})` : t === 's' ? '' : ` (${t})`; };
+export const heightHead = (r = now()) => (signalUnit(r) ? ` (${signalUnit(r)})` : '');
 export const areaIn = (r = now()) => (countsIn(r) === 'min' ? '' : ` (${r.signal.units ? `${r.signal.units} × ` : ''}${countsIn(r)})`);
 /** The runs drawn over each other: the chosen ones, or all. Only those counted in the same unit share an axis. */
 export const compared = () => { const some = S.runs.filter((r) => S.chosen.has(r.id)), alike = (list) => list.filter((r) => countsIn(r) === countsIn()); const list = alike(some); return list.length ? list : alike(S.runs); };
@@ -214,17 +218,18 @@ function add(fresh, reports, bad) {
   if (!fresh.length) { render(); return; }
   const first = !S.runs.length, before = S.method && snapshot();
   if (first && !S.past.length) S.method = blank();
-  let read = 0; const odd = [];
+  let read = 0; const odd = [], vague = [];
   for (const { run, bytes, also, reported } of fresh) {
     // What the file says about itself comes first. A plain "sample" is often only a default.
     const g = guess(run.sample || run.file), said = run.hints?.role, role = said && said !== 'sample' ? said : g.role, C = S.method.calibration;
     if (g.amount != null && !C.unit) C.unit = g.unit;
     const amount = role === 'standard' || role === 'check' ? convert(g.amount, g.unit, C.unit) : null;
     if (g.amount != null && amount == null) odd.push(run.sample);
+    if (g.doubt) vague.push([run.sample || run.file, g.doubt]);
     if (amount != null) read++;
     S.runs.push(record(run, { bytes, also, reported: !!reported, role, amount, dilution: role === 'unknown' ? run.hints?.dilution ?? null : null }));
   }
-  if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; S.at = S.runs[0].id; S.tab = 'Review'; }
+  if (first) { S.name = fresh.length > 1 ? 'New sequence' : fresh[0].run.sample; S.at = (S.runs.find((r) => r.role === 'unknown') ?? S.runs.find((r) => r.role !== 'blank') ?? S.runs[0]).id; S.tab = 'Review'; }
   compute();
   const text = fresh.map(({ run }) => [run, ...run.also].map((x) => `${x.file}${numbered(x)} (${x.sha256.slice(0, 12)})`).join(', ')).join(', ');
   if (before && !first) keep(before, 'Open files', text); else log('Open files', text);
@@ -232,6 +237,7 @@ function add(fresh, reports, bad) {
   const units = [...new Set(S.runs.map(countsIn))];
   if (units.length > 1) toast(`These runs are not measured along the same axis: ${units.map((u) => `${S.runs.filter((r) => countsIn(r) === u).length} in ${u}`).join(', ')}. The method counts in ${methodIn()}. The others are shown, but not compared`, 12000);
   else if (odd.length) toast(`${odd.slice(0, 3).join(', ')}: the amount in the name is not in ${S.method.calibration.unit}. Type it in under Sequence`);
+  else if (vague.length) toast(`The unit in ${vague.length > 1 ? `${vague.length} names` : 'one name'} is not clear, such as “${vague[0][1]}” in ${vague[0][0]}. Type the amount in under Sequence`);
   else if (read) toast(`${read > 1 ? `The amounts of ${read} standards and checks` : 'The amount of one standard'} came from the name${read > 1 ? 's' : ''}. Have a look under Sequence`);
   else if (S.runs.some(loose)) toast(`The file does not say minutes or seconds. It was read as ${timesIn(S.runs.find(loose))}. Change it under Run, on the right`);
 }

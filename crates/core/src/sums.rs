@@ -130,6 +130,20 @@ pub(crate) fn sensible(m: &Method, item: &Item, run: &Run, role: &str, saved: bo
     Ok(notes)
 }
 
+/// One thing that speaks against a sample: in words, for which compounds (none means for all of
+/// them), and what showed it: the place of a run in the sequence, from 1, and the check.
+#[derive(Clone)]
+struct Cause {
+    text: String,
+    of: Vec<usize>,
+    shown: Option<(usize, String)>,
+}
+impl Cause {
+    fn new(text: String, of: Vec<usize>) -> Cause {
+        Cause { text, of, shown: None }
+    }
+}
+
 fn joined(names: &[&str]) -> String {
     match names {
         [] => String::new(),
@@ -180,14 +194,14 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
     let mut problems: Vec<Value> = vec![];
     // Why a run cannot be used, or should be looked at, gathered on the way.
     // With it stand the compounds a reason speaks of. None named means the whole run.
-    let mut bad: Vec<Vec<(String, Vec<usize>)>> = vec![vec![]; rows.len()];
-    let mut look: Vec<Vec<String>> = vec![vec![]; rows.len()];
+    let mut bad: Vec<Vec<Cause>> = vec![vec![]; rows.len()];
+    let mut look: Vec<Vec<Cause>> = vec![vec![]; rows.len()];
     if let Some(i) = internal.filter(|_| anyone) {
         for (n, r) in rows.iter().enumerate().filter(|(_, r)| !r.is("blank") && added(r, i).is_none()) {
             tally.add(false);
             let text = format!("The amount of the internal standard {} is missing in this run, while others state it", m.compounds[i].name);
             problems.push(json!({ "run": r.item.id, "problem": text }));
-            bad[n].push((text, vec![]));
+            bad[n].push(Cause::new(text, vec![]));
         }
     }
 
@@ -439,7 +453,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                 let table = related::table(q, &m.compounds, &related::Sample { peaks, found: &r.matches.peaks, blanks: &blanks, reference, height, along });
                 if let Some(p) = table["problem"].as_str() {
                     problems.push(json!({ "run": item.id, "problem": format!("Related substances: {p}") }));
-                    bad[n].push((format!("Related substances: {p}"), vec![]));
+                    bad[n].push(Cause::new(format!("Related substances: {p}"), vec![]));
                     tally.add(false);
                 }
                 for p in table["peaks"].as_array().into_iter().flatten().filter(|p| p["pass"].is_boolean()) {
@@ -462,13 +476,13 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             let own = everything(r);
             if others.len() >= 3 && own < EMPTY * others[others.len() / 2] {
                 let text = format!("All peaks together hold {:.1}% of what the other samples usually do. The injection may have failed", 100.0 * own / others[others.len() / 2]);
-                look[n].push(text.clone());
+                look[n].push(Cause::new(text.clone(), vec![]));
                 notes.push(text);
             }
         }
         if let (Some(i), Some(usual), Some([low, high])) = (internal.filter(|_| r.is("unknown")), beside, limits.internal_range_percent) {
             if let Some(part) = plain(r, i).zip(inside(r)).map(|(y, a)| 100.0 * y / a / usual).filter(|v| !(low..=high).contains(&v)) {
-                look[n].push(format!("The internal standard {} answers with {part:.0}% of what it does in the standards. {low:.0} to {high:.0}% is allowed", m.compounds[i].name));
+                look[n].push(Cause::new(format!("The internal standard {} answers with {part:.0}% of what it does in the standards. {low:.0} to {high:.0}% is allowed", m.compounds[i].name), vec![]));
             }
         }
         values.push(row);
@@ -499,7 +513,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         groups.entry(format!("{} {what}", r.role)).or_default().push(i);
     }
     let mut repeats = vec![];
-    let mut loose: Vec<(String, Vec<usize>)> = vec![];
+    let mut loose: Vec<Cause> = vec![];
     for list in groups.values().filter(|g| g.len() > 1) {
         let known = rows[list[0]].known();
         for (c, q) in m.compounds.iter().enumerate().filter(|(c, _)| internal != Some(*c)) {
@@ -531,9 +545,9 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             if ok == Some(false) {
                 let text = format!("Repeats of {} spread by {}", q.name, rsd.map_or("an unknown amount, because one is missing".into(), |r| format!("{r:.2}%")));
                 if rows[list[0]].is("standard") {
-                    loose.push((format!("Standards: {}", text.to_lowercase().replacen(&q.name.to_lowercase(), &q.name, 1)), vec![c]));
+                    loose.push(Cause::new(format!("Standards: {}", text.to_lowercase().replacen(&q.name.to_lowercase(), &q.name, 1)), vec![c]));
                 } else {
-                    list.iter().for_each(|&i| look[i].push(text.clone()));
+                    list.iter().for_each(|&i| look[i].push(Cause::new(text.clone(), vec![c])));
                 }
             }
             repeats.push(json!({
@@ -551,7 +565,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
         let theirs = r.run.signals[r.signal].along();
         let text = format!("measured in {theirs}, while the method counts in {along}. Its peaks were found with automatic settings, and no compounds were looked for");
         problems.push(json!({ "run": r.item.id, "problem": text }));
-        bad[n].push((format!("It was {text}"), vec![]));
+        bad[n].push(Cause::new(format!("It was {text}"), vec![]));
     }
     // Responses at two wavelengths cannot share a calibration curve.
     let trace = |r: &Row| r.run.signals[r.signal].name.clone();
@@ -560,7 +574,7 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
             tally.add(false);
             let text = format!("measured on {}, while the first standard was measured on {first}", trace(r));
             problems.push(json!({ "run": r.item.id, "problem": text }));
-            bad[n].push((format!("It was {text}"), vec![]));
+            bad[n].push(Cause::new(format!("It was {text}"), vec![]));
         }
     }
 
@@ -570,18 +584,18 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
     let held: Vec<usize> = (0..m.compounds.len()).filter(|c| internal != Some(*c)).collect();
     let measured: Vec<usize> = held.iter().copied().filter(|c| curves[*c]["points"].as_array().is_some_and(|p| !p.is_empty())).collect();
     let measured = if measured.is_empty() { held } else { measured };
-    let failed_in = |run: &Value, hard: bool| -> Vec<(String, Vec<usize>)> {
-        let mut by: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let failed_in = |at: usize, run: &Value, hard: bool| -> Vec<Cause> {
+        let mut by: BTreeMap<(String, &str), Vec<&str>> = BTreeMap::new();
         for c in run["checks"].as_array().into_iter().flatten().filter(|c| c["pass"] == false) {
             let what = c["check"].as_str().unwrap_or("");
             if matches!(what, "Error %" | "Found") == hard {
-                by.entry(match what { "Error %" => "too far from the stated amount".into(), "Found" => "not found".into(), w => format!("{} outside the limit", w.to_lowercase()) }).or_default().push(c["compound"].as_str().unwrap_or(""));
+                by.entry((match what { "Error %" => "too far from the stated amount".into(), "Found" => "not found".into(), w => format!("{} outside the limit", w.to_lowercase()) }, what)).or_default().push(c["compound"].as_str().unwrap_or(""));
             }
         }
         // A name that is no compound of the method speaks against the whole run.
-        by.into_iter().map(|(what, who)| (format!("{}, {what}", joined(&who)), who.iter().map(|w| place(w)).collect::<Option<Vec<_>>>().unwrap_or_default())).collect()
+        by.into_iter().map(|((words, what), who)| Cause { shown: Some((at + 1, what.into())), ..Cause::new(format!("{}, {words}", joined(&who)), who.iter().map(|w| place(w)).collect::<Option<Vec<_>>>().unwrap_or_default()) }).collect()
     };
-    let faults: Vec<[Vec<(String, Vec<usize>)>; 2]> = runs.iter().map(|r| [failed_in(r, true), failed_in(r, false)]).collect();
+    let faults: Vec<[Vec<Cause>; 2]> = runs.iter().enumerate().map(|(k, r)| [failed_in(k, r, true), failed_in(k, r, false)]).collect();
     let check_groups: Vec<Vec<usize>> = {
         let swapped: Vec<&str> = roles.iter().map(|r| match *r { "check" => "standard", "standard" => "unknown", r => r }).collect();
         sets_of(&swapped)
@@ -598,54 +612,64 @@ pub(crate) fn work_out(m: &Method, rows: &[Row]) -> Result<Value, String> {
                     let name = rows[k].name();
                     // "Check 10 mg/L" says already what it is.
                     let name = if name.to_lowercase().starts_with(&what.to_lowercase()) { name.to_string() } else { format!("{what} {name}") };
-                    bad[n].extend(faults[k][0].iter().map(|(t, of)| (format!("{name}: {t}"), of.clone())));
-                    look[n].extend(faults[k][1].iter().map(|(t, _)| format!("{name}: {t}")));
+                    let named = |c: &Cause| Cause { text: format!("{name}: {}", c.text), ..c.clone() };
+                    bad[n].extend(faults[k][0].iter().map(named));
+                    look[n].extend(faults[k][1].iter().map(named));
                 }
             }
             bad[n].extend(loose.iter().cloned());
             if mode != Bracketing::None && has_standards && (a.is_none() || b.is_none()) {
-                bad[n].push((format!("There is no standard {} it, so nothing shows that the instrument held", if a.is_none() { "before" } else { "after" }), vec![]));
+                bad[n].push(Cause::new(format!("There is no standard {} it, so nothing shows that the instrument held", if a.is_none() { "before" } else { "after" }), vec![]));
             }
             for (c, q) in m.compounds.iter().enumerate() {
                 let own_problem = (mode == Bracketing::Each).then(|| own[c].get(&(a, b))?.problem.clone()).flatten();
                 if curves[c]["pass"] == false || own_problem.is_some() && !curves[c]["points"].as_array().is_some_and(Vec::is_empty) {
                     let why = own_problem.or(curves[c]["problem"].as_str().map(String::from)).unwrap_or_else(|| "its curve does not meet the limit".into());
-                    bad[n].push((if why.starts_with(&q.name) { why } else { format!("{}: {why}", q.name) }, vec![c]));
+                    bad[n].push(Cause::new(if why.starts_with(&q.name) { why } else { format!("{}: {why}", q.name) }, vec![c]));
                 }
                 // What the blanks hold of it, against what this sample does.
                 let most = rows.iter().filter(|r| r.is("blank")).filter_map(|r| plain(r, c)).fold(0.0, f64::max);
                 if let (Some(y), Some(l)) = (plain(&rows[n], c).filter(|y| *y > 0.0), limits.max_blank_percent.filter(|_| internal != Some(c))) {
                     if 100.0 * most / y > l {
-                        look[n].push(format!("A blank holds {:.0}% as much {} as this sample", 100.0 * most / y, q.name));
+                        look[n].push(Cause::new(format!("A blank holds {:.0}% as much {} as this sample", 100.0 * most / y, q.name), vec![c]));
                     }
                 }
                 let note = runs[n]["amounts"][c]["note"].as_str().unwrap_or("");
                 if matches!(note, "above highest standard" | "does not fit the curve" | "outside 80 to 120% of the standard") {
-                    look[n].push(format!("{} is {}", q.name, note.replace("above highest", "above the highest").replace("does not fit", "off")));
+                    look[n].push(Cause::new(format!("{} is {}", q.name, note.replace("above highest", "above the highest").replace("does not fit", "off")), vec![c]));
                 }
                 if note == "internal standard not found" {
-                    bad[n].push((format!("The internal standard was not found, so there is no amount of {}", q.name), vec![c]));
+                    bad[n].push(Cause::new(format!("The internal standard was not found, so there is no amount of {}", q.name), vec![c]));
                 }
             }
             for (name, percent, over) in &drifted {
                 if *over {
-                    bad[n].push((format!("The standards of {name} drift by {percent:+.1}%, more than allowed"), place(name).into_iter().collect()));
+                    bad[n].push(Cause::new(format!("The standards of {name} drift by {percent:+.1}%, more than allowed"), place(name).into_iter().collect()));
                 } else if limits.max_drift_percent.is_none() && mode != Bracketing::Each && percent.abs() >= DRIFT {
-                    look[n].push(format!("The standards of {name} drift by {percent:+.1}% and nothing takes it out"));
+                    look[n].push(Cause::new(format!("The standards of {name} drift by {percent:+.1}% and nothing takes it out"), place(name).into_iter().collect()));
                 }
             }
             // A fault of one compound says nothing about the others. A fault of the internal standard does.
-            let whole = bad[n].iter().any(|(_, of)| of.is_empty() || of.iter().any(|c| internal == Some(*c)));
-            let lost = |c: usize| whole || bad[n].iter().any(|(_, of)| of.contains(&c));
+            let all = |of: &[usize]| of.is_empty() || of.iter().any(|c| internal == Some(*c));
+            let whole = bad[n].iter().any(|b| all(&b.of));
+            let lost = |c: usize| whole || bad[n].iter().any(|b| b.of.contains(&c));
             let rest = if look[n].is_empty() { "usable" } else { "look" };
             let state = if bad[n].is_empty() { rest } else if measured.iter().all(|c| lost(*c)) { "not usable" } else { "partly usable" };
-            let mut reasons: Vec<String> = vec![];
-            for t in bad[n].iter().map(|b| &b.0).chain(&look[n]) {
-                if !reasons.contains(t) {
-                    reasons.push(t.clone());
+            let (mut reasons, mut causes): (Vec<&str>, Vec<Value>) = (vec![], vec![]);
+            for (hard, b) in bad[n].iter().map(|b| (true, b)).chain(look[n].iter().map(|b| (false, b))) {
+                if reasons.contains(&b.text.as_str()) {
+                    continue;
                 }
+                reasons.push(&b.text);
+                // The same in parts, so that whoever shows one amount can say what bears on that one.
+                let mut v = json!({ "text": b.text, "hard": hard, "compounds": if all(&b.of) { vec![] } else { b.of.iter().map(|c| m.compounds[*c].name.as_str()).collect() } });
+                if let Some((place, check)) = &b.shown {
+                    (v["place"], v["check"]) = (json!(place), json!(check));
+                }
+                causes.push(v);
             }
             runs[n]["verdict"] = json!({ "state": state, "reasons": reasons });
+            runs[n]["causes"] = json!(causes);
             if state == "partly usable" {
                 runs[n]["verdict"]["not_usable"] = json!((0..m.compounds.len()).filter(|c| lost(*c)).map(|c| &m.compounds[c].name).collect::<Vec<_>>());
                 runs[n]["verdict"]["others"] = json!(rest);

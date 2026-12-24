@@ -19,3 +19,8 @@
 
 Both `.bin` files hold the difference to the point before (each run starts from 0), as
 `(d << 1) ^ (d >> 63)`, seven bits to a byte, lowest first, the top bit set while more follow.
+
+**Formats without a file here.** Clarity `.prm`, Excel, OpenChrom text, zips of run folders and the
+unfinished Agilent run are built inside `readers.rs`, byte by byte, from made-up traces. The real ones
+that the readers were checked on state no licence, or are too large, so they are not copied here. The
+two unusual `.lcd` layouts are made there from `diodes.lcd`, by changing a few bytes.

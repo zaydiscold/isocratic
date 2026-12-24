@@ -1,44 +1,6 @@
 //! Many runs beside each other, for the terminal and for agents.
-use crate::{brief::along, schema::*, session::{in_its_unit, Session, RUNS, RUN_FOLDERS}};
+use crate::{brief::along, folder, schema::*, session::{in_its_unit, Session}};
 use serde_json::{json, Value};
-use std::{fs, path::Path};
-
-pub const HELP: &str = "isocratic together <files or folder> [options]
-
-Lines the runs up in time and says which of them differ from the rest, and where. Runs are taken in
-the order of their names. Nothing is judged by fewer than five reference runs.
-
-  --reference <text>     The runs that show what is usual: every run whose file or sample name holds
-                         this text. Give it again for more. Without it, all samples and checks do
-  --from <time>  --to <time>  Only this stretch, in the unit of the runs. Use --from to skip the
-                         solvent front
-  --signal <n or name>   Which detector signal, from 0
-  --time-unit <word>     minutes or seconds, for text files that do not say
-  --no-stretch           Only move runs, never stretch them evenly
-  --table                Every peak in every run as CSV. An empty cell means not found, not zero
-  --demo                 Use the built-in thirty made-up injections
-  --json                 Everything, for programs";
-
-/// The files a person or an agent named. A folder stands for the runs inside it.
-fn files(from: &[String]) -> Result<Vec<String>, String> {
-    let known = |p: &Path| p.extension().and_then(|x| x.to_str()).is_some_and(|x| RUNS.iter().chain(&RUN_FOLDERS).any(|e| x.eq_ignore_ascii_case(e)));
-    let run = |p: &Path| p.extension().is_some_and(|x| RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
-    let mut out = vec![];
-    for name in from {
-        let path = Path::new(name);
-        if path.is_dir() && !run(path) {
-            let mut inside: Vec<_> = fs::read_dir(path).map_err(|e| format!("{name}: {e}"))?.flatten().map(|e| e.path()).filter(|p| known(p) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
-            inside.sort();
-            if inside.is_empty() {
-                return Err(format!("{name}: no run inside that this version can read"));
-            }
-            out.extend(inside.into_iter().map(|p| p.to_string_lossy().into_owned()));
-        } else {
-            out.push(name.clone());
-        }
-    }
-    Ok(out)
-}
 
 /// The whole study. Files in a folder that cannot be read are named, not passed over in silence.
 fn study(s: &mut Session, o: &Value) -> Result<Value, String> {
@@ -50,12 +12,14 @@ fn study(s: &mut Session, o: &Value) -> Result<Value, String> {
             runs.push(s.engine.call("open", json!({ "name": f["name"] }), f["text"].as_str().unwrap_or("").as_bytes())?);
         }
     } else {
-        for f in files(&texts("files"))? {
+        let all = folder::expand(&texts("files"))?;
+        for (n, f) in all.iter().enumerate() {
+            s.step(n, all.len())?;
             // An archive or a result folder holds a sequence, so each injection is a run of its own.
-            let list = s.inside(&f).ok().flatten().map(|v| v["injections"].as_array().into_iter().flatten().filter(|i| i["note"].is_null()).map(|i| i["injection"].clone()).collect());
+            let list = s.inside(f).ok().flatten().map(|v| v["injections"].as_array().into_iter().flatten().filter(|i| i["note"].is_null()).map(|i| i["injection"].clone()).collect());
             for injection in list.unwrap_or_else(|| vec![Value::Null]) {
                 s.injection = injection;
-                match s.raw(&f) {
+                match s.raw(f) {
                     Ok(r) => runs.push(r),
                     Err(e) => skipped.push(e),
                 }
@@ -68,7 +32,7 @@ fn study(s: &mut Session, o: &Value) -> Result<Value, String> {
     let wanted: Vec<String> = texts("reference").iter().map(|t| t.to_lowercase()).collect();
     let mut p = json!({
         "method": { "integration": { "from_min": o["from"], "to_min": o["to"] } },
-        "runs": runs.iter().map(|r| json!({ "id": r["id"], "signal": o["signal"], "role": r["hints"]["role"] .as_str().filter(|r| ["standard", "check", "blank"].contains(r)).unwrap_or("unknown") })).collect::<Vec<_>>(),
+        "runs": runs.iter().map(|r| json!({ "id": r["id"], "signal": o["signal"], "role": folder::part(r["sample"].as_str().unwrap_or(""), r["file"].as_str().unwrap_or(""), &r["hints"]["role"]).role })).collect::<Vec<_>>(),
         "stretch": o["stretch"] != false,
     });
     if !wanted.is_empty() {
@@ -89,7 +53,8 @@ fn study(s: &mut Session, o: &Value) -> Result<Value, String> {
 
 /// What matters in a few lines: the verdict, the runs to look at, drift, and how far to trust it.
 fn brief(v: &Value) -> Value {
-    let round = |x: &Value, k: f64| x.as_f64().map(|x| (x * k).round() / k);
+    // Adding zero turns a rounded -0 into 0.
+    let round = |x: &Value, k: f64| x.as_f64().map(|x| (x * k).round() / k + 0.0);
     let rows = || v["runs"].as_array().into_iter().flatten();
     let differ: Vec<Value> = rows().filter(|r| r["notes"].as_array().is_some_and(|n| !n.is_empty())).map(|r| json!({
         "run": r["name"], "file": r["file"], "what": r["notes"].as_array().into_iter().flatten().map(|n| n["text"].clone()).collect::<Vec<_>>(),
@@ -102,6 +67,11 @@ fn brief(v: &Value) -> Value {
         "line_up_check": format!("The weakest match among runs that were lined up is {:.2}. Mirror images, which cannot really match, reach {:.2} at most.", v["check"]["weakest_match"].as_f64().unwrap_or(0.0), v["check"]["mirror_highest"].as_f64().unwrap_or(0.0)),
         "not_read": v["not_read"],
     });
+    let count = |k: &str, one: &str| v[k].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
+    let left: Vec<String> = count("blanks", "blank").into_iter().chain(count("standards", "standard")).collect();
+    if !left.is_empty() {
+        out["not_judged"] = json!(format!("{}, as their names or files say", left.join(" and ")));
+    }
     if v["measured_in"].is_string() {
         out["measured_in"] = v["measured_in"].clone();
     }
@@ -131,33 +101,13 @@ fn csv(rows: &[Vec<Value>]) -> String {
     rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(",") + "\n").collect()
 }
 
-/// `isocratic together ...`: what to print, or what went wrong and with which exit code.
-pub fn command(args: &[String]) -> Result<String, (String, i32)> {
-    let (mut o, mut list, mut refs) = (json!({ "stretch": true }), vec![], vec![]);
-    let (mut json_out, mut table) = (false, false);
-    let mut args = args.iter();
-    while let Some(a) = args.next() {
-        let mut next = || args.next().cloned().ok_or_else(|| (format!("{a} needs a value"), 2));
-        match a.as_str() {
-            "--json" => json_out = true,
-            "--table" => table = true,
-            "--demo" => o["demo"] = json!(true),
-            "--no-stretch" => o["stretch"] = json!(false),
-            "--reference" => refs.push(next()?),
-            "--from" | "--to" => { let v = next()?; o[&a[2..]] = json!(v.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or((format!("{a} needs a number"), 2))?) }
-            "--signal" => { let v = next()?; o["signal"] = v.parse::<u32>().map_or(json!(v), |n| json!(n)) }
-            "--time-unit" => { let v = next()?; if v != "minutes" && v != "seconds" { return Err(("--time-unit is minutes or seconds".into(), 2)) } o["time_unit"] = json!(v) }
-            _ if a.starts_with("--") => return Err((format!("there is no option {a}"), 2)),
-            _ => list.push(a.clone()),
-        }
-    }
-    if list.is_empty() && o["demo"] != true {
-        return Ok(format!("{HELP}\n"));
-    }
-    (o["files"], o["reference"]) = (json!(list), json!(refs));
+/// `isocratic together`: what to print.
+pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, String> {
+    let mut o = o.clone();
+    (o["files"], o["stretch"]) = (json!(files), json!(o["no_stretch"] != true));
     let mut s = Session { time_unit: o["time_unit"].clone(), ..Session::default() };
-    let mut v = study(&mut s, &o).map_err(|e| (e, 1))?;
-    if table {
+    let mut v = study(&mut s, &o)?;
+    if o["table"] == true && !json_out {
         return Ok(csv(&grid(&v)));
     }
     if json_out {
@@ -167,6 +117,7 @@ pub fn command(args: &[String]) -> Result<String, (String, i32)> {
     let b = brief(&v);
     let mut out = format!("{}\n", b["verdict"].as_str().unwrap_or(""));
     out += &format!("Reference: {} runs, {}\n", b["reference_runs"], b["reference"].as_str().unwrap_or(""));
+    if let Some(t) = b["not_judged"].as_str() { out += &format!("Not judged: {t}\n") }
     for r in b["differ"].as_array().into_iter().flatten() {
         let what: Vec<&str> = r["what"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         out += &format!("\n  {}\n    {}\n", r["run"].as_str().unwrap_or(""), what.join("\n    "));
@@ -179,18 +130,6 @@ pub fn command(args: &[String]) -> Result<String, (String, i32)> {
         out += &format!("Not read: {f}\n");
     }
     Ok(out)
-}
-
-/// `isocratic together` from start to end.
-pub fn run(args: &[String]) {
-    use std::io::Write;
-    match command(args) {
-        Ok(text) => { let _ = std::io::stdout().lock().write_all(text.as_bytes()); }
-        Err((e, code)) => {
-            if args.iter().any(|a| a == "--json") && code == 1 { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}{}", if code == 2 { ". Try isocratic together" } else { "" }) }
-            std::process::exit(code)
-        }
-    }
 }
 
 /// What the agent tool `compare_runs` takes.

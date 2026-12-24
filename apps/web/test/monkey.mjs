@@ -27,7 +27,7 @@ async function one(seed) {
   page.on('console', (m) => { if (m.type() === 'error') note(`CONSOLE ${m.text()}`, last()); });
   page.on('crash', () => note('CRASH', last()));
   page.on('dialog', (d) => d.dismiss().catch(() => {}));
-  await page.goto(`file://${at('dist/isocratic.html')}#demo`);
+  await page.goto(`file://${process.env.ISOCRATIC_PAGE ?? at('dist/isocratic.html')}#demo`);
   await page.waitForSelector('#chart');
   // Every second page starts with a plan for a gradient.
   if (seed % 2) { await page.keyboard.press('ControlOrMeta+k'); await page.keyboard.type('scouting'); await page.keyboard.press('Enter'); await page.waitForSelector('#plan-map'); }

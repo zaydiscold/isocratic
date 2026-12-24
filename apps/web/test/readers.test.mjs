@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { at, big, check, cli, download, open, out, pick, press, rows, save, tab, toast, trace } from './page.mjs';
 
 const file = (name) => at(`crates/core/tests/fixtures/${name}`);
@@ -168,11 +169,58 @@ check('a Waters folder is one run, with its spectra, and its mass spectra are no
   assert.match(await page.locator('.run').innerText(), /tea/);
 });
 
+/** A workbook the way Excel lays it out, with nothing packed. `sheets` maps each name to its rows. */
+function workbook(name, sheets) {
+  const cell = (v) => (typeof v === 'number' ? `<c><v>${v}</v></c>` : `<c t="inlineStr"><is><t>${v}</t></is></c>`), all = Object.entries(sheets), each = (f) => all.map(([n, rows], i) => f(i + 1, n, rows)).join('');
+  const parts = [['xl/workbook.xml', `<workbook><sheets>${each((i, n) => `<sheet name="${n}" sheetId="${i}" r:id="r${i}"/>`)}</sheets></workbook>`], ['xl/_rels/workbook.xml.rels', `<Relationships>${each((i) => `<Relationship Id="r${i}" Target="worksheets/sheet${i}.xml"/>`)}</Relationships>`],
+    ...all.map(([, rows], i) => [`xl/worksheets/sheet${i + 1}.xml`, `<worksheet><sheetData>${rows.map((r) => `<row>${r.map(cell).join('')}</row>`).join('')}</sheetData></worksheet>`])];
+  const files = [], list = [];
+  let at = 0;
+  for (const [n, text] of parts) {
+    const body = Buffer.from(text), about = Buffer.alloc(26);
+    about.writeUInt16LE(20, 0); about.writeUInt32LE(crc32(body), 10); about.writeUInt32LE(body.length, 14); about.writeUInt32LE(body.length, 18); about.writeUInt16LE(n.length, 22);
+    const place = Buffer.alloc(14); place.writeUInt32LE(at, 10);
+    files.push(Buffer.from('PK\x03\x04'), about, Buffer.from(n), body);
+    list.push(Buffer.from('PK\x01\x02\x14\x00'), about, place, Buffer.from(n));
+    at += 30 + n.length + body.length;
+  }
+  const end = Buffer.alloc(22); end.write('PK\x05\x06'); end.writeUInt16LE(parts.length, 8); end.writeUInt16LE(parts.length, 10); end.writeUInt32LE(Buffer.concat(list).length, 12); end.writeUInt32LE(at, 16);
+  const path = join(out, name); writeFileSync(path, Buffer.concat([...files, ...list, end])); return path;
+}
+
+check('a workbook opens as one run for each sheet, and is passed over beside the runs of a folder', '', async (page) => {
+  const rows = (c) => [['Time (min)', 'mAU'], ...Array.from({ length: 900 }, (_, i) => [i / 100, 60 * Math.exp(-0.5 * ((i / 100 - c) / 0.05) ** 2)])];
+  const book = workbook('week.xlsx', { Notes: [['Column 4.6 x 150']], 'Tea 1': rows(3), 'Tea 2': rows(4) });
+  await open(page, book);
+  const box = page.locator('.choice');
+  assert.match(await box.innerText(), /week\.xlsx holds 2 runs[\s\S]*Tea 1[\s\S]*Tea 2/);
+  await box.getByRole('button', { name: 'Open', exact: true }).click();
+  await page.locator('.run').nth(1).waitFor();
+  assert.deepEqual((await page.locator('.run .name').allInnerTexts()).map((n) => n.trim()), ['Tea 1', 'Tea 2']);
+  await page.locator('.run').nth(1).click();
+  await page.locator('.table tbody tr').first().click();
+  assert.equal(await big(page), '4.000min');
+  await page.reload(); await page.waitForSelector('.start');
+  await drop(page, { 'day/a.csv': trace('a.csv', [[2, 80]]), 'day/week.xlsx': book });
+  await page.waitForSelector('#chart');
+  assert.equal(await page.locator('.run').count(), 1);
+});
+
+check('a table from OpenChrom opens on its signal, not on its empty column', '', async (page) => {
+  const path = join(out, 'tea.csv');
+  writeFileSync(path, `RT(milliseconds),RT(minutes) - NOT USED BY IMPORT,RI,TIC\n${Array.from({ length: 1200 }, (_, i) => `${i * 500},${(i / 120).toFixed(6)},0.0,${(1e5 * Math.exp(-0.5 * ((i / 120 - 5) / 0.05) ** 2)).toFixed(3)}`).join('\n')}\n`);
+  await open(page, path);
+  await page.waitForSelector('#chart');
+  assert.equal((await rows(page)).length, 1);
+  await page.locator('.table tbody tr').first().click();
+  assert.equal(await big(page), '5.000min');
+});
+
 check('a Waters folder with nothing to show gets one word, not one for every file in it', '', async (page) => {
   const csv = file('chemstation/REPORT01.CSV');
   await drop(page, { 'day/tea.raw/_CHRO001.DAT': csv, 'day/tea.raw/_HEADER.TXT': csv, 'day/tea.raw/_FUNC001.DAT': csv, 'day/tea.raw/_extern.inf': csv });
   await page.waitForSelector('.toast');
-  assert.match(await toast(page), /^tea\.raw: damaged file: nothing in this run can be read: Channel 1 \(it is not laid out as expected\)/);
+  assert.match(await toast(page), /^tea\.raw: nothing in this run can be read: Channel 1 \(it is not laid out as expected\)/);
 });
 
 check('ninety runs leave room for the chart, and a click finds the right one', '', async (page) => {

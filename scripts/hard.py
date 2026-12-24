@@ -168,7 +168,7 @@ def moved(seed):
                     line["of"] += x is not None
                     if a["peak"] is None:
                         line["none"] += 1
-                    elif x is not None and abs(run["peaks"][a["peak"]]["retention_min"] - x) < 0.4 * w:
+                    elif x is not None and abs(run["peaks"][a["peak"] - 1]["retention_min"] - x) < 0.4 * w:
                         line["right"] += 1
                     else:
                         line["wrong"] += 1

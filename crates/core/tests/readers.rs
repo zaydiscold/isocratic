@@ -1,5 +1,5 @@
 //! Files as instrument software writes them, made up here so that every number is known.
-use isocratic_core::{engine::Engine, io::{masslynx, table::read_table}, model::Run};
+use isocratic_core::{engine::Engine, io::{masslynx, table::read_table, zip::pack}, model::Run};
 use serde_json::{json, Value};
 
 fn bell(t: f64) -> f64 {
@@ -58,7 +58,7 @@ fn missing_rows_are_bridged_and_named() {
 #[test]
 fn a_peak_table_alone_is_refused_and_so_is_an_unclear_comma() {
     let table = "RT,Area\n1.2,100\n2.3,200\n3.1,50\n4.4,70\n5.0,80\n5.5,10\n6.0,3\n6.6,9\n7.0,1\n7.7,2\n8.0,3\n8.5,5\n";
-    assert!(read_table(table.as_bytes(), None).is_err_and(|e| e.to_string().contains("too few")));
+    assert!(read_table(table.as_bytes(), None).is_err_and(|e| e.to_string().contains("table of peaks")));
     // "1,234" with nothing to tell a thousand from a little over one.
     let text = format!("Time\tSignal\n{}", (0..200).map(|i| format!("{i}\t{},{:03}\n", 1 + i % 9, 100 + i)).collect::<String>());
     assert!(read_table(text.as_bytes(), None).is_err_and(|e| e.to_string().contains("could mean")));
@@ -262,6 +262,40 @@ fn a_labsolutions_file_with_only_spectra_opens_on_a_trace_of_them() {
     assert_eq!((r.signals.len(), r.signals[0].name.as_str()), (1, "254 nm, 4 nm wide"));
     let mean = |i: usize| [252.35, 253.6, 254.85].iter().map(|nm| rows[i][s.column_at(*nm)]).sum::<f64>() / 3.0;
     (0..60).for_each(|i| close(r.signals[0].values[i], mean(i), 1e-4));
+}
+
+/// The same bytes with some of them changed for others, as many times as they are there.
+fn swapped(b: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let (mut out, mut n) = (b.to_vec(), 0);
+    for i in 0..b.len() - from.len() {
+        if b[i..].starts_with(from) {
+            out[i..i + to.len()].copy_from_slice(to);
+            n += 1;
+        }
+    }
+    assert!(n > 0, "{} is not there", String::from_utf8_lossy(from));
+    out
+}
+
+/// Two real files that strangers posted were laid out like these, and were called damaged.
+#[test]
+fn spectra_from_a_greek_computer_and_from_an_older_labsolutions_open_too() {
+    let whole = include_bytes!("fixtures/diodes.lcd");
+    let read = |b: &[u8]| isocratic_core::io::shimadzu::read(b).unwrap().spectra.unwrap();
+    let right = read(whole);
+    // LabSolutions translates its units. The Greek letter for m looks like the sign for a millionth.
+    let greek = swapped(&swapped(whole, b"<Unit>mAU</Unit>", b"<Unit>\xECAU</Unit>"), b"<Unit>nm</Unit>", b"<Unit>\xED\xEC</Unit>");
+    // Older versions describe the spectra only as text within the text, and give the wavelengths no axis.
+    let older = swapped(&swapped(whole, b"<DII ", b"<DIX "), b"Axis ID=\"2\"", b"Axis ID=\"9\"");
+    for (what, b) in [("Greek", greek), ("older", older)] {
+        let s = read(&b);
+        assert_eq!((s.units.as_str(), s.times, s.wavelengths, s.step_min), ("mAU", right.times, right.wavelengths, right.step_min), "{what}");
+        assert!(s.values == right.values && s.nms == right.nms && s.nm(100) == right.nm(100), "{what}");
+    }
+    // A layout nobody has seen is refused, and nobody is told that the file is broken.
+    let e = open("a.lcd", &swapped(whole, b"<Rate>640</Rate>", b"<Rate>641</Rate>"), json!({})).unwrap_err();
+    assert!(e.contains("how far apart") && e.contains("Export Data") && !e.contains("damaged"), "{e}");
 }
 
 /// The trace files of a made-up MassLynx run: their list, then one file for each. The layout is the one
@@ -534,4 +568,536 @@ fn miniz_zeros() -> Vec<u8> {
     put(0, 7);
     put(0, 8);
     out
+}
+
+// One run, written in the ways people and programs write it -------------------------------------
+
+/// The run behind all of these: 1,201 points, one a second, a peak of 1,500.25 at 6 min and one of
+/// 310.5 at 9 min on a level of -2.75.
+fn known(i: usize) -> f64 {
+    let (t, bell) = (i as f64 / 60.0, |t: f64, at: f64, width: f64| (-0.5 * ((t - at) / width).powi(2)).exp());
+    1500.25 * bell(t, 6.0, 0.08) + 310.5 * bell(t, 9.0, 0.1) - 2.75
+}
+
+fn lines(line: impl Fn(usize) -> String) -> String {
+    (0..1201).map(|i| line(i) + "\n").collect()
+}
+
+/// Opens the text and compares every point of a signal with the run it was written from.
+fn is_known(what: &str, b: &[u8], signal: usize, name: &str, units: &str) -> Run {
+    let r = open("run.txt", b, json!({})).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let s = &r.signals[signal];
+    assert_eq!((s.name.as_str(), s.units.as_str(), s.values.len()), (name, units, 1201), "{what}");
+    assert!(s.start_min.abs() < 0.001 && (s.step_min - 1.0 / 60.0).abs() < 1e-5, "{what}: {} {}", s.start_min, s.step_min);
+    let worst = s.values.iter().enumerate().map(|(i, v)| (v - known(i)).abs()).fold(0.0, f64::max);
+    assert!(worst < 0.001, "{what}: off by {worst}");
+    r
+}
+
+/// A number with a sign between its thousands and one before its decimals.
+fn grouped(v: f64, group: &str, point: &str) -> String {
+    let s = format!("{:.4}", v.abs());
+    let (whole, rest) = s.split_once('.').unwrap();
+    let whole = if whole.len() > 3 { format!("{}{group}{}", &whole[..whole.len() - 3], &whole[whole.len() - 3..]) } else { whole.into() };
+    format!("{}{whole}{point}{rest}", if v < 0.0 { "-" } else { "" })
+}
+
+#[test]
+fn numbers_are_read_however_they_are_written() {
+    let comma = |s: String| s.replace('.', ",");
+    let minute = |i: usize| i as f64 / 60.0;
+    let head = "Time (min);Signal (mAU)\n";
+    // A plain space between thousands used to cut the top off a peak.
+    for (what, group) in [("space", " "), ("narrow space", "\u{202f}"), ("full stop", ".")] {
+        is_known(what, format!("{head}{}", lines(|i| format!("{};{}", comma(format!("{:.5}", minute(i))), grouped(known(i), group, ",")))).as_bytes(), 0, "Signal", "mAU");
+    }
+    for (what, group) in [("apostrophe", "'"), ("comma", ",")] {
+        is_known(what, format!("{head}{}", lines(|i| format!("{:.5};{}", minute(i), grouped(known(i), group, ".")))).as_bytes(), 0, "Signal", "mAU");
+    }
+    is_known("exponents with a comma", format!("{head}{}", lines(|i| comma(format!("{:.7E};{:.7E}", minute(i), known(i))))).as_bytes(), 0, "Signal", "mAU");
+    is_known("a typographic minus", format!("{head}{}", lines(|i| format!("{:.5};{:.4}", minute(i), known(i)).replace('-', "\u{2212}"))).as_bytes(), 0, "Signal", "mAU");
+    // Commas for both cannot be told apart, and used to open as three signals of nonsense.
+    let both = format!("Time (min),Signal (mAU)\n{}", lines(|i| comma(format!("{:.5}", minute(i))) + "," + &comma(format!("{:.4}", known(i)))));
+    assert!(open("a.csv", both.as_bytes(), json!({})).unwrap_err().contains("comma stands both"));
+}
+
+#[test]
+fn text_is_read_in_any_encoding_and_with_any_line_end() {
+    let text = format!("Time (min)\tSignal (mAU)\r\n{}", lines(|i| format!("{:.5}\t{:.4}", i as f64 / 60.0, known(i))).replace('\n', "\r\n"));
+    let two = |high_first: bool| -> Vec<u8> { text.encode_utf16().flat_map(|u| if high_first { u.to_be_bytes() } else { u.to_le_bytes() }).collect() };
+    let marked = |mark: &[u8], b: Vec<u8>| [mark.to_vec(), b].concat();
+    for (what, b) in [
+        ("UTF-8", text.clone().into_bytes()), ("UTF-8 with a mark", marked(b"\xEF\xBB\xBF", text.clone().into_bytes())),
+        ("UTF-16", two(false)), ("UTF-16, high byte first", two(true)), ("UTF-16 with a mark", marked(b"\xFF\xFE", two(false))), ("the other mark", marked(b"\xFE\xFF", two(true))),
+        ("old Mac line ends", text.replace("\r\n", "\r").into_bytes()), ("Unix line ends", text.replace("\r\n", "\n").into_bytes()),
+    ] {
+        is_known(what, &b, 0, "Signal", "mAU");
+    }
+    // One byte a letter, as older programs write "µ".
+    let old: Vec<u8> = text.replace("mAU", "\u{b5}V").chars().map(|c| c as u8).collect();
+    is_known("Latin-1", &old, 0, "Signal", "\u{b5}V");
+}
+
+#[test]
+fn headings_are_understood_on_one_line_or_three_and_in_other_languages() {
+    let plain = |head: &str, sep: &str| format!("{head}\n{}", lines(|i| format!("{:.5}{sep}{:.4}", i as f64 / 60.0, known(i))));
+    for (what, head, sep, name) in [
+        ("units on their own line", "Time;Signal\n[min];[mAU]", ";", "Signal"), ("nothing but units", "min;mAU", ";", "Signal"),
+        ("Origin", "Time\tAbsorbance\nmin\tmAU\n\tMix 0.5 mM", "\t", "Mix 0.5 mM"), ("a heading Excel broke in two", "\"Time\n(min)\",\"Signal\n(mAU)\"", ",", "Signal"),
+        ("an inch in a name", "Column 5\" C18,batch 2\nTime (min),Signal (mAU)", ",", "Signal"), ("a line for Excel", "sep=;\nTime (min);Signal (mAU)", ";", "Signal"),
+        ("German", "Retentionszeit (Minuten);Signal (mAU)", ";", "Signal"), ("French", "Temps (minutes);Signal (mAU)", ";", "Signal"), ("Spanish", "Tiempo (minutos);Se\u{f1}al (mAU)", ";", "Se\u{f1}al"),
+        ("Japanese", "\u{6642}\u{9593} (\u{5206});\u{5f37}\u{5ea6} (mAU)", ";", "\u{5f37}\u{5ea6}"), ("Chinese", "\u{65f6}\u{95f4} (\u{5206}\u{949f});\u{4fe1}\u{53f7} (mAU)", ";", "\u{4fe1}\u{53f7}"),
+        ("Italian", "Tempo (minuti);Segnale (mAU)", ";", "Segnale"), ("Portuguese", "Tempo (minutos);Sinal (mAU)", ";", "Sinal"), ("Dutch", "Tijd (minuten);Signaal (mAU)", ";", "Signaal"), ("Korean", "\u{c2dc}\u{ac04} (\u{bd84});\u{c2e0}\u{d638} (mAU)", ";", "\u{c2e0}\u{d638}"),
+    ] {
+        let r = is_known(what, plain(head, sep).as_bytes(), 0, name, "mAU");
+        assert!(r.notes.is_empty(), "{what}: {:?}", r.notes);
+    }
+    // The time need not come first, and saying it twice makes no second signal.
+    let other = |head: &str, line: &dyn Fn(usize) -> String| format!("{head}\n{}", lines(line));
+    let at = |i: usize| i as f64 / 60.0;
+    is_known("text first", other("Sample;Time (min);Signal (mAU)", &|i| format!("Tablet;{:.5};{:.4}", at(i), known(i))).as_bytes(), 0, "Signal", "mAU");
+    is_known("time in the middle", other("UV (mAU);Time (min);FLD (LU)", &|i| format!("{:.4};{:.5};{i}", known(i), at(i))).as_bytes(), 0, "UV", "mAU");
+    let r = is_known("minutes and seconds", other("Time (min),Time (s),Signal (mAU)", &|i| format!("{:.5},{i},{:.4}", at(i), known(i))).as_bytes(), 0, "Signal", "mAU");
+    assert_eq!(r.signals.len(), 1);
+    let r = open("a.csv", other("ml,min,UV (mAU)", &|i| format!("{:.5},{:.5},{:.4}", at(i), 2.0 * at(i), known(i))).as_bytes(), json!({})).unwrap();
+    assert_eq!((r.signals.len(), r.signals[0].axis.as_deref(), r.signals[0].name.as_str()), (1, Some("ml"), "UV"));
+    // A second or a tenth of one is no tenth of a minute: 1,200 minutes would be a day of running.
+    let r = open("a.csv", format!("Time,Signal\n{}", (0..12001).map(|i| format!("{:.1},{}\n", i as f64 / 10.0, i % 7)).collect::<String>()).as_bytes(), json!({})).unwrap();
+    assert!((r.signals[0].step_min * 12000.0 - 20.0).abs() < 1e-6 && r.notes[0].contains("as seconds"));
+}
+
+/// As Origin and many a spreadsheet hold them: every trace with its own times beside it.
+#[test]
+fn traces_side_by_side_keep_their_own_times() {
+    let (long, short) = (|i: usize| format!("{:.5}\t{:.4}", i as f64 / 60.0, known(i)), |i: usize| if i < 900 { format!("{:.5}\t{:.4}", i as f64 / 60.0 + 0.004, 90.0 - i as f64 / 10.0) } else { "\t".into() });
+    let check = |r: &Run, long: usize| {
+        let (a, b) = (&r.signals[long], &r.signals[1 - long]);
+        assert_eq!((r.signals.len(), a.values.len(), b.values.len()), (2, 1201, 900));
+        assert!(a.values.iter().enumerate().all(|(i, v)| (v - known(i)).abs() < 0.001));
+        assert!((b.start_min - 0.004).abs() < 1e-6 && (b.values[899] - 0.1).abs() < 1e-3, "{} {}", b.start_min, b.values[899]);
+    };
+    let head = "Time\tAbs\tTime\tAbs\nmin\tmAU\tmin\tmAU\n\tFirst\t\tSecond\n";
+    let r = is_known("side by side", format!("{head}{}", lines(|i| format!("{}\t{}", long(i), short(i)))).as_bytes(), 0, "First", "mAU");
+    check(&r, 0);
+    assert!(r.notes.is_empty() && r.signals[1].name == "Second", "{:?}", r.notes);
+    // The first one ends early. The second must not end with it.
+    let r = is_known("the shorter one first", format!("{head}{}", lines(|i| format!("{}\t{}", short(i), long(i)))).as_bytes(), 1, "Second", "mAU");
+    check(&r, 1);
+    check(&is_known("without a heading", lines(|i| format!("{}\t{}", long(i), short(i))).as_bytes(), 0, "Signal 1", "units"), 0);
+}
+
+#[test]
+fn a_column_for_every_wavelength_becomes_spectra() {
+    let nm: Vec<f64> = (0..51).map(|j| 200.0 + 4.0 * j as f64 + 0.6 * (j as f64).sin()).collect();
+    let head = |first: &str| format!("{first}\t{}\n", nm.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join("\t"));
+    let body = lines(|i| format!("{:.5}\t{}", i as f64 / 60.0, (0..51).map(|j| format!("{:.4}", known(i) * j as f64 / 50.0)).collect::<Vec<_>>().join("\t")));
+    // Diodes do not stand at even steps, and Waters writes "Time" on a line of its own.
+    for text in [head("Time (min)") + &body, format!("\"Channel Id\"\t\"Channel Description\"\t\"Det. Units\"\n12\t\"2998 (200-400)nm\"\t\"AU\"\n{}Time\n{body}", head("Wavelength"))] {
+        // Asked of the reader, as the engine keeps the many numbers to itself.
+        let r = read_table(text.as_bytes(), None).unwrap();
+        let s = r.spectra.as_ref().expect("spectra");
+        assert_eq!((s.times, s.wavelengths), (1201, 51));
+        assert!((s.nm(17) - nm[17]).abs() < 0.001 && (s.row(360)[50] as f64 - known(360)).abs() < 0.01);
+    }
+}
+
+#[test]
+fn what_is_no_trace_is_refused_with_a_reason() {
+    let at = |i: usize| i as f64 / 60.0;
+    let peaks: String = (0..45).map(|i| format!("{:.3};{};{}\n", 1.0 + i as f64 * 0.4, 100 + 7 * i, 5 + i)).collect();
+    for (what, text, says) in [
+        ("a peak table", format!("Time;Area;Height\n{peaks}"), "table of peaks"), ("one in German", format!("Zeit;Fl\u{e4}che;H\u{f6}he\n{peaks}"), "table of peaks"),
+        ("a spectrum", format!("Wavelength (nm),Abs\n{}", (200..800).map(|i| format!("{i},{}\n", i % 9)).collect::<String>()), "a wavelength, not a time"),
+        ("one column", lines(|i| format!("{:.4}", known(i))), "no times"), ("nothing", String::new(), "empty"), ("blank lines", " \n;;;\n".into(), "empty"),
+        ("backwards", lines(|i| format!("{:.5},{:.4}", at(1200 - i), known(i))), "backwards"),
+        ("one step back", lines(|i| format!("{:.5},{:.4}", at(if i == 700 { 690 } else { i }), known(i))), "goes back from"),
+        ("two samples in one column", format!("Time (min),Sample,Signal\n{}", lines(|i| format!("{0:.5},S1,{1:.4}\n{0:.5},S2,5", at(i), known(i)))), "told apart by the column \"Sample\""),
+    ] {
+        let e = open("a.txt", text.as_bytes(), json!({})).err().unwrap_or_else(|| panic!("{what} opened"));
+        assert!(e.contains(says), "{what}: {e}");
+    }
+}
+
+/// Agilent writes the number of spectra when a run ends. A run that was broken off has none, and all
+/// it recorded until then.
+#[test]
+fn an_agilent_run_that_was_broken_off_keeps_its_spectra() {
+    let make = |finished: bool| {
+        let mut b = vec![0u8; 4096];
+        b[..4].copy_from_slice(b"\x03131");
+        let ends = |n: usize| 4096 + n * (22 + 2 * 21);
+        b[0x108..0x10C].copy_from_slice(&9u32.to_be_bytes());
+        b[0xC0D..0xC15].copy_from_slice(&0.5f64.to_be_bytes());
+        if finished {
+            b[0x104..0x108].copy_from_slice(&(ends(100) as u32).to_be_bytes());
+            b[0x116..0x11A].copy_from_slice(&100u32.to_be_bytes());
+        }
+        for i in 0..100u32 {
+            // Kind, length, time in ms, first and last wavelength and step in twentieths of a nm.
+            b.extend([67u16.to_le_bytes(), 64u16.to_le_bytes()].concat());
+            b.extend((i * 400).to_le_bytes());
+            b.extend([4000u16, 4800, 40].iter().flat_map(|v| v.to_le_bytes()));
+            b.extend([0; 8]);
+            (0..21).for_each(|j| b.extend((if j == 0 { 10 * i as i16 } else { 2 }).to_le_bytes()));
+        }
+        b
+    };
+    let whole = open("DAD1.UV", &make(true), json!({})).unwrap();
+    let mut cut = make(false);
+    // In the middle of the last spectrum.
+    cut.truncate(cut.len() - 30);
+    let r = open("DAD1.UV", &cut, json!({})).unwrap();
+    assert_eq!((whole.spectra.unwrap().times, r.spectra.as_ref().unwrap().times), (100, 99));
+    assert!(r.notes[0].contains("never finished") && r.notes[0].contains("All 99"), "{:?}", r.notes);
+    // The strongest is the last, 240 nm, taken together with 238: (500 + 38) / 2 and (500 + 40) / 2.
+    assert_eq!((r.signals[0].band.unwrap().nm, r.signals[0].values[50]), (240.0, 269.5));
+    endures("DAD1.UV", &cut);
+}
+
+/// A German Excel turns 5.01 into a day in January. The table goes on after such a cell.
+#[test]
+fn a_cell_that_became_a_date_costs_one_point_and_not_the_run() {
+    for column in [0, 1] {
+        let text = format!("Time (min);Signal (mAU)\n{}", lines(|i| {
+            let mut c = [format!("{:.5}", i as f64 / 60.0), format!("{:.4}", known(i))];
+            if i == 1000 {
+                c[column] = "05. Jan".into();
+            }
+            c.join(";")
+        }));
+        let r = is_known("a date", text.as_bytes(), 0, "Signal", "mAU");
+        let g = &r.signals[0].gaps;
+        assert!(g.len() == 1 && (g[0][0] - 999.0 / 60.0).abs() < 1e-4 && (g[0][1] - 1001.0 / 60.0).abs() < 1e-4, "{g:?}");
+    }
+}
+
+/// Times printed with too few digits come in steps of 0.003 and 0.004 min. The pace is neither, and a
+/// break in the run must be filled at the true one, or every point after it lands beside its place.
+#[test]
+fn a_break_in_a_run_with_rounded_times_leaves_every_value_alone() {
+    let pace = 0.0036667;
+    let text = lines(|i| if (500..568).contains(&i) { String::new() } else { format!("{:.3},{:.4}", i as f64 * pace, if i == 900 { 1500.0 } else { i as f64 / 100.0 }) });
+    let r = open("rounded.csv", format!("Time (min),mV\n{text}").as_bytes(), json!({})).unwrap();
+    let s = &r.signals[0];
+    assert_eq!((s.values.len(), s.gaps.len()), (1201, 1), "{:?}", s.gaps);
+    // One point as high as this has no width, so any drawing anew would cut it down.
+    assert_eq!((s.values[900], s.values[899], s.values[1200]), (1500.0, 8.99, 12.0));
+    close(s.step_min, pace, 1e-6);
+}
+
+/// OpenChrom's own CSV: milliseconds, minutes, a retention index that is mostly 0, then the signal.
+#[test]
+fn a_table_from_openchrom_opens_on_its_signal_and_not_on_the_retention_index() {
+    let table = |heads: &str, more: &dyn Fn(usize) -> String| format!("RT(milliseconds),RT(minutes) - NOT USED BY IMPORT,RI,{heads}\r\n{}", (0..1201).map(|i| format!("{},{},0.0,{}\r\n", i * 1000, i as f64 / 60.0, more(i))).collect::<String>());
+    for (heads, name) in [("1", "Signal"), ("300", "Signal"), ("TIC", "TIC")] {
+        let r = is_known(heads, table(heads, &|i| known(i).to_string()).as_bytes(), 0, name, "units");
+        assert_eq!((r.signals.len(), r.format.as_str(), r.notes.len()), (1, "OpenChrom text", 0), "{:?}", r.notes);
+    }
+    // One column for every mass. As wavelengths they would be nonsense, so they are only added up.
+    let heads: Vec<String> = (200..240).map(|m| m.to_string()).collect();
+    let r = is_known("masses", table(&heads.join(","), &|i| vec![(known(i) / 40.0).to_string(); 40].join(",")).as_bytes(), 0, "Signal", "units");
+    assert!(r.signals.len() == 1 && r.spectra.is_none() && r.notes.iter().any(|n| n.contains("40 columns") && n.contains("from 200 to 239")), "{:?}", r.notes);
+}
+
+/// A file we cannot read is not a broken one, and people throw broken files away.
+#[test]
+fn a_refusal_names_the_file_and_calls_nothing_damaged_that_is_whole() {
+    let text = |s: String| s.into_bytes();
+    let head = |at: usize, s: &[u8]| { let mut b = vec![0u8; 700]; b[at..at + s.len()].copy_from_slice(s); b };
+    let ch = include_bytes!("fixtures/chemstation/DAD1A.ch");
+    let at = 512 * (u32::from_be_bytes(ch[0x108..0x10C].try_into().unwrap()) as usize - 1);
+    let asc = include_str!("fixtures/ezchrom.asc");
+    let first = asc.lines().position(|l| l.trim().parse::<f64>().is_ok()).unwrap();
+    for (what, b, says) in [
+        ("a run of no length", [&ch[..at], &[0, 0], &ch[at + 2..]].concat(), "holds no points"), ("an AIA file of nothing", cdf(0, &[], &[("ordinate_values", "mAU", vec![]), ("raw_data_retention", "", vec![])]), "Export the run again"),
+        ("flat channels", asc.lines().enumerate().map(|(i, l)| format!("{}\r\n", if i < first { l } else { "5" })).collect::<String>().into_bytes(), "one flat line"),
+        ("times that go back", text(format!("Time (min),mV\n{}", lines(|i| format!("{:.4},{i}", if i > 600 { i as f64 / 90.0 } else { i as f64 / 60.0 })))), "go"),
+        ("few rows", text(format!("Time (min),mV\n{}", (0..25).map(|i| format!("{i},5\n")).collect::<String>())), "too few for a trace"),
+        ("peaks as OpenChrom lists them", text(format!("RT(milliseconds)',RT(minutes) NOT USED BY IMPORT',RI'\r\n{}", (0..10).map(|i| format!("{},,6.{i}\r\n", 331_200 + 70_000 * i)).collect::<String>())), "too few for a trace"),
+        ("files nobody here can read", pack(&[("w/a.wiff".into(), b"x".to_vec()), ("w/a.wiff.scan".into(), b"x".to_vec())], true).unwrap(), "a.wiff and a.wiff.scan"),
+        ("headings alone", text("time,mz,intensity\r\n".into()), "no numbers"),
+        ("names of compounds", text(format!("Chromatogram Name,Target,Retention Time\n{}", (0..12).map(|i| format!("a,Alanine,{}.5\n", i)).collect::<String>())), "table of peaks"),
+        ("Hitachi", head(0, b"\x09\0D7000DAD\0\x01"), "Hitachi"), ("AKTA start", [&[0; 0x26][..], b"00000000000002002131Result05", &[0; 90]].concat(), "KTA start"),
+        ("its list", head(0, b"GEHCELLC"), "list of results"), ("TotalChrom", head(0, b"PENX\0\0\0\x01"), "TotalChrom"), ("Saturn", head(0, b"\x1C\0\x09\x03\0\0\x28\0SATURNWS"), "Saturn"),
+        ("Agilent masses", head(0, b"\x012\0\0\x11GC / MS Data File\0"), "mass spectra"), ("rar", head(0, b"Rar!\x1A\x07\x01\0"), "Unpack"), ("7z", head(0, b"7z\xBC\xAF\x27\x1C"), "Unpack"), ("gzip", head(0, &[0x1F, 0x8B, 8, 0]), "Unpack"),
+        ("GAML", text(format!("<?xml version=\"1.0\"?>\n<GAML version=\"1.00\">{}", "<x/>".repeat(200))), "GAML"), ("mzML", text(format!("<?xml version=\"1.0\"?><mzML id=\"a\">{}", "<x/>".repeat(200))), "mzML"),
+        ("Allotrope", text(format!("{{\"$asm.manifest\":\"http://purl.allotrope.org/manifests/x\",\"peak area\":[{}1]}}", "1,".repeat(300))), "Allotrope"), ("an older Clarity", head(0, &[0x5A, 0xA5, 0, 2]), "Clarity"),
+        ("masses in a folder", pack(&[("a.D/data.ms".into(), b"x".to_vec()), ("a.D/acqmeth.txt".into(), b"x".to_vec())], true).unwrap(), "only mass spectra"),
+    ] {
+        let e = open("a", &b, json!({})).err().unwrap_or_else(|| panic!("{what} opened"));
+        assert!(e.contains(says) && !e.contains("damaged"), "{what}: {e}");
+    }
+    // Cut short in the middle is another matter.
+    for (name, b) in [("a.prm", clarity(1)), ("a.zip", pack(&[("a.D/DAD1A.ch".into(), include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())], true).unwrap()), ("a.ch", include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())] {
+        assert!(open(name, &b[..b.len() / 2], json!({})).unwrap_err().contains("damaged"), "{name}");
+    }
+}
+
+// Excel workbooks -------------------------------------------------------------------------------
+
+/// One cell: its type, its style and what stands in it.
+fn cell(at: &str, kind: &str, style: usize, holds: &str) -> String {
+    if kind == "inlineStr" { format!("<c r=\"{at}\" t=\"{kind}\"><is><t>{holds}</t></is></c>") } else { format!("<c r=\"{at}\" s=\"{style}\" t=\"{kind}\"><v>{holds}</v></c>") }
+}
+
+fn row(i: usize, cells: &[String]) -> String {
+    format!("<row r=\"{i}\">{}</row>", cells.concat())
+}
+
+/// A workbook as Excel lays it out. Styles: 0 a number, 1 a clock, 2 a day, 3 a clock of its own kind.
+fn workbook(sheets: &[(&str, &str, String)], strings: &[&str]) -> Vec<u8> {
+    let of = |f: &dyn Fn(usize, &(&str, &str, String)) -> String| sheets.iter().enumerate().map(|(i, s)| f(i + 1, s)).collect::<String>();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
+        ("xl/workbook.xml".into(), format!("<?xml version=\"1.0\"?><workbook><sheets>{}</sheets></workbook>", of(&|i, s| format!("<sheet name=\"{}\" sheetId=\"{i}\" state=\"{}\" r:id=\"rId{i}\"/>", s.0, s.1))).into()),
+        ("xl/_rels/workbook.xml.rels".into(), format!("<Relationships>{}</Relationships>", of(&|i, _| format!("<Relationship Id=\"rId{i}\" Type=\"worksheet\" Target=\"worksheets/sheet{i}.xml\"/>"))).into()),
+        ("xl/styles.xml".into(), "<styleSheet><numFmts><numFmt numFmtId=\"170\" formatCode=\"[h]:mm:ss.000;@\"/></numFmts><cellStyleXfs><xf numFmtId=\"14\"/></cellStyleXfs><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"21\"/><xf numFmtId=\"14\"/><xf numFmtId=\"170\"/></cellXfs></styleSheet>".into()),
+        ("xl/sharedStrings.xml".into(), format!("<sst>{}</sst>", strings.iter().map(|s| format!("<si>{s}</si>")).collect::<String>()).into()),
+    ];
+    parts.extend(sheets.iter().enumerate().map(|(i, s)| (format!("xl/worksheets/sheet{}.xml", i + 1), format!("<worksheet><sheetData>{}</sheetData></worksheet>", s.2).into())));
+    pack(&parts, true).unwrap()
+}
+
+/// The known run as rows of a sheet, below a row with the headings.
+fn sheet(head: [&str; 2], line: impl Fn(usize) -> [String; 2]) -> String {
+    row(1, &[cell("B1", "inlineStr", 0, head[0]), cell("D1", "inlineStr", 0, head[1])]) + &(0..1201).map(|i| row(i + 2, &line(i))).collect::<String>()
+}
+
+#[test]
+fn an_excel_sheet_reads_like_the_text_saved_from_it() {
+    let at = |i: usize| i as f64 / 60.0;
+    let numbers = |i: usize| [cell(&format!("B{}", i + 2), "n", 0, &format!("{:e}", at(i))), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))];
+    let plain = sheet(["Time (min)", "UV &amp; 254 nm (mAU)"], numbers);
+    let r = is_known("numbers", &workbook(&[("Sheet1", "visible", plain.clone())], &[]), 0, "UV & 254 nm", "mAU");
+    assert_eq!((r.format.as_str(), r.notes.len()), ("Excel workbook", 0), "{:?}", r.notes);
+    // Headings among the shared words, in pieces, with a hint how to say them.
+    let words = ["not this", "<r><t>Time</t></r><r><t xml:space=\"preserve\"> (min)</t></r>", "<t>FID (pA)</t><rPh><t>efu ai di</t></rPh>"];
+    let shared = row(1, &[cell("B1", "s", 0, "1"), cell("D1", "s", 0, "2")]) + &(0..1201).map(|i| row(i + 2, &numbers(i))).collect::<String>();
+    is_known("shared words", &workbook(&[("a", "visible", shared)], &words), 0, "FID", "pA");
+    // A clock is a share of a day. As a plain number, 6 min would read 0.0042.
+    for style in [1, 3] {
+        let clock = sheet(["Time", "FID (pA)"], |i| [cell(&format!("B{}", i + 2), "", style, &format!("{}", at(i) / 1440.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))]);
+        is_known("a clock", &workbook(&[("a", "visible", clock)], &[]), 0, "FID", "pA");
+    }
+    // Excel took one value for a day in January. That costs one point, and is said.
+    let dated = sheet(["Time (min)", "FID (pA)"], |i| if i == 1000 { [numbers(i)[0].clone(), cell("D1002", "", 2, "46027")] } else { numbers(i) });
+    let r = is_known("a date", &workbook(&[("a", "visible", dated)], &[]), 0, "FID", "pA");
+    assert_eq!(r.signals[0].gaps.len(), 1);
+}
+
+#[test]
+fn every_sheet_with_a_trace_is_a_run_and_hidden_ones_stay_hidden() {
+    let run = |up: f64| sheet(["Time (min)", "mV"], move |i| [cell(&format!("B{}", i + 2), "", 0, &format!("{}", i as f64 / 60.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i) + up))]);
+    let about = row(1, &[cell("A1", "inlineStr", 0, "Notes")]) + &row(2, &[cell("A2", "inlineStr", 0, "Column 4.6 x 150")]);
+    let b = workbook(&[("About", "visible", about.clone()), ("Blank", "visible", run(1.0)), ("Old", "hidden", run(2.0)), ("Std 1", "visible", run(3.0))], &[]);
+    let list = Engine::default().call("inside", json!({}), &b).unwrap();
+    assert_eq!(list["injections"].as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap(), x["empty"] == true)).collect::<Vec<_>>(), [("About", true), ("Blank", false), ("Std 1", false)]);
+    let e = open("a.xlsx", &b, json!({})).unwrap_err();
+    assert!(e.contains("Std 1"), "{e}");
+    let r = open("a.xlsx", &b, json!({ "injection": 3 })).unwrap();
+    assert_eq!((r.sample.as_str(), r.injection), ("Std 1", Some(3)));
+    assert!(r.notes.iter().any(|n| n.contains("hidden") && n.contains("Old")), "{:?}", r.notes);
+    close(r.signals[0].values[360], known(360) + 3.0, 1e-9);
+    // Some programs leave out where a cell stands. It follows the one before, which may be empty.
+    let bare: String = (0..1201).map(|i| format!("<row><c><v>{}</v></c><c/><c><v>{}</v></c></row>", i as f64 / 60.0, known(i))).collect();
+    let b = workbook(&[("Trace", "visible", format!("<row><c t=\"inlineStr\"><is><t>Time (min)</t></is></c><c/><c t=\"inlineStr\"><is><t>Signal (mV)</t></is></c></row>{bare}"))], &[]);
+    is_known("cells without a place", &b, 0, "Signal", "mV");
+    // Only one sheet holds a trace: no question to ask.
+    let one = workbook(&[("About", "visible", about.clone()), ("Trace", "visible", run(0.0))], &[]);
+    is_known("one of two", &one, 0, "Signal", "mV");
+    let e = open("a.xlsx", &workbook(&[("About", "visible", about.clone()), ("More", "visible", about.clone())], &[]), json!({})).unwrap_err();
+    assert!(e.contains("none of the 2 sheets"), "{e}");
+    let e = open("a.xlsx", &workbook(&[("About", "visible", about)], &[]), json!({})).unwrap_err();
+    assert!(!e.contains("damaged"), "{e}");
+}
+
+#[test]
+fn other_and_broken_workbooks_get_an_answer() {
+    let zip = |names: &[&str]| pack(&names.iter().map(|n| (n.to_string(), b"<x/>".to_vec())).collect::<Vec<_>>(), true).unwrap();
+    for (names, says) in [(vec!["xl/workbook.bin", "xl/styles.bin"], ".xlsb"), (vec!["mimetype", "content.xml"], "OpenDocument"), (vec!["xl/workbook.xml"], "no sheet")] {
+        let e = open("a", &zip(&names), json!({})).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+    // A cell far outside the sheet must not make a line of a billion gaps.
+    let e = open("a.xlsx", &workbook(&[("a", "visible", row(1, &[cell("ZZZZ1", "", 0, "1")]))], &[]), json!({})).unwrap_err();
+    assert!(e.contains("outside its sheet"), "{e}");
+    let small = workbook(&[("a", "visible", sheet(["Time (min)", "mV"], |i| [cell(&format!("B{}", i + 2), "", 0, &i.to_string()), cell(&format!("D{}", i + 2), "s", 0, &i.to_string())])), ("b", "visible", "<row><c><v>1</v>".into())], &["<t>7</t>"]);
+    endures("a.xlsx", &small);
+}
+
+/// Two run folders packed together are two samples, not one run with the traces of both.
+#[test]
+fn an_archive_of_run_folders_keeps_the_samples_apart() {
+    let ch = include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec();
+    let part = |n: &str, b: &[u8]| (n.to_string(), b.to_vec());
+    let day = pack(&[part("day/b_2.D/DAD1A.ch", &ch), part("day/b_2.D/RUN.LOG", b"x"), part("day/a_1.D/DAD1A.ch", &ch), part("__MACOSX/day/a_1.D/._DAD1A.ch", b"shadow")], true).unwrap();
+    let list = Engine::default().call("inside", json!({}), &day).unwrap();
+    assert_eq!(list["injections"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a_1.D", "b_2.D"]);
+    assert!(open("day.zip", &day, json!({})).unwrap_err().contains("holds 2 injections"));
+    let r = open("day.zip", &day, json!({ "injection": 2 })).unwrap();
+    assert_eq!((r.signals.len(), r.format.as_str()), (1, "Agilent ChemStation"));
+    // One folder, with what a Mac leaves beside every file.
+    let one = pack(&[part("a_1.D/DAD1A.ch", &ch), part("__MACOSX/a_1.D/._DAD1A.ch", b"shadow")], true).unwrap();
+    assert_eq!(open("one.zip", &one, json!({})).unwrap().signals.len(), 1);
+    for (names, says) in [(vec!["w/a.csv", "w/b.csv", "w/c.pdf"], "2 files that may be runs"), (vec!["a.cdf"], "open the file inside"), (vec!["a.pdb", "b.doc"], "no run in this archive")] {
+        let e = open("a.zip", &pack(&names.iter().map(|n| part(n, b"x")).collect::<Vec<_>>(), true).unwrap(), json!({})).unwrap_err();
+        assert!(e.contains(says), "{e}");
+    }
+}
+
+// Clarity ----------------------------------------------------------------------------------------
+
+/// Text as Clarity stores it: a mark, a length that grows when it has to, then two bytes a letter.
+fn said(s: &str) -> Vec<u8> {
+    let wide: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let n = wide.len() / 2;
+    let len = if n < 0xFF { vec![n as u8] } else { [&[0xFF][..], &(n as u16).to_le_bytes()].concat() };
+    [&b"\xFF\xFE\xFF"[..], &len, &wide].concat()
+}
+
+/// Points packed as gzip packs them, here without making them any smaller.
+fn gz(v: &[f32]) -> Vec<u8> {
+    let raw: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut out = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 10];
+    for (i, c) in raw.chunks(60_000).enumerate() {
+        out.push(((i + 1) * 60_000 >= raw.len()) as u8);
+        out.extend((c.len() as u16).to_le_bytes());
+        out.extend((!(c.len() as u16)).to_le_bytes());
+        out.extend(c);
+    }
+    let crc = !raw.iter().fold(!0u32, |n, b| (0..8).fold(n ^ *b as u32, |n, _| if n & 1 == 1 { n >> 1 ^ 0xEDB8_8320 } else { n >> 1 }));
+    out.extend(crc.to_le_bytes());
+    out.extend((raw.len() as u32).to_le_bytes());
+    out
+}
+
+enum Leaf<'a> { Whole(i32), Number(f64), Text(&'a str), Points(&'a [f32]) }
+use Leaf::*;
+
+fn branch(name: &str, inside: &[Vec<u8>], values: &[(&str, Leaf)]) -> Vec<u8> {
+    let mut out = [said(name), (inside.len() as u32).to_le_bytes().into(), (values.len() as u32).to_le_bytes().into(), inside.concat()].concat();
+    for (name, v) in values {
+        out.push(name.len() as u8);
+        out.extend(name.as_bytes());
+        let (kind, body) = match v {
+            Whole(v) => (1, v.to_le_bytes().to_vec()), Number(v) => (2, v.to_le_bytes().to_vec()), Text(v) => (3, said(v)),
+            Points(v) => { let z = gz(v); (5, [&(z.len() as u32).to_le_bytes()[..], &z].concat()) }
+        };
+        out.push(kind);
+        out.extend(body);
+    }
+    out
+}
+
+/// A Clarity file with the known run on a diode array detector at 254 nm, and a converter beside it.
+fn clarity(step: i32) -> Vec<u8> {
+    let (run, other): (Vec<f32>, Vec<f32>) = ((0..1201).map(|i| known(i) as f32).collect(), (0..601).map(|i| i as f32 / 8.0).collect());
+    let spectra: Vec<f32> = (0..1201).flat_map(|i| (0..11).map(move |j| known(i) as f32 * j as f32 / 10.0)).collect();
+    let trace = |k: usize, name: &'static str, v: &[f32], per_min: f64| branch(&format!("Detector{k}"), &[], &[("RAWData6", Points(v)), ("RAWSize", Whole(v.len() as i32)), ("DStep", Whole(step)), ("MinTicks", Number(per_min)), ("DetName", Text(name))]);
+    let method = format!("&lt;Note&gt;{}&lt;/Note&gt;&lt;Signal&gt;&lt;ID&gt;SigA&lt;/ID&gt;&lt;Wavelength&gt;254&lt;/Wavelength&gt;", "long ".repeat(80));
+    let set = |k: usize, name: &'static str| {
+        let own = branch("Config 0", &[branch("m_Units", &[], &[("strBaseUnit", Text("V")), ("nCoefToBase", Number(0.001))])], &[("Name", Text(name))]);
+        branch(&format!("Detector{k}"), &[branch("NewConfig", &[own], &[("m_sMethodXML", Text(&method))])], &[])
+    };
+    let mut b = vec![0x5A, 0xA5, 0, 8, 15, 4, 0xEA, 0x47, 9, 59, 18, 0];
+    b.resize(256, 0);
+    b.extend(branch("Root", &[
+        branch("AcquisitionMethodFileInfo", &[], &[("MethodFileName", Text("C:\\Methods\\Purity - #3;   15/04/2026"))]),
+        branch("PDA", &[], &[("WaveFrom", Number(200.0)), ("WaveTo", Number(300.0)), ("SampleRate", Number(1.0)), ("SPoints", Whole(11)), ("TPoints", Whole(1201)), ("AbsorbanceMultiplier", Number(1.0)), ("DataFloat", Points(&spectra))]),
+        branch("Method", &[branch("Method0", &[branch("Method", &[branch("Instrument", &[set(1, "DAD: Signal A"), set(2, "Colibrick - 1")], &[])], &[])], &[])], &[]),
+        branch("Data", &[trace(1, "DAD: Signal A", &run, 60.0), trace(2, "Colibrick - 1", &other, 30.0)], &[("Detectors", Whole(2))]),
+    ], &[("Sample", Text("Čaj 1")), ("Analyst", Text("Eva"))]));
+    b.extend([0; 40]);
+    b
+}
+
+#[test]
+fn a_clarity_file_opens_with_its_units_wavelengths_and_spectra() {
+    let r = is_known("Clarity", &clarity(1), 0, "DAD: Signal A, 254 nm", "mAU");
+    assert_eq!((r.format.as_str(), r.sample.as_str(), r.operator.as_str(), r.method.as_str(), r.acquired.as_str()), ("DataApex Clarity", "Čaj 1", "Eva", "Purity - #3", "2026-04-15 18:59:09"));
+    let other = &r.signals[1];
+    assert_eq!((r.signals.len(), other.name.as_str(), other.units.as_str(), other.values.len(), other.values[600]), (2, "Colibrick - 1", "mV", 601, 75.0));
+    close(other.step_min, 1.0 / 30.0, 1e-12);
+    let s = isocratic_core::io::clarity::read(&clarity(1)).unwrap().spectra.unwrap();
+    assert_eq!((s.times, s.wavelengths, s.nm(5), s.nm(10)), (1201, 11, 250.0, 300.0));
+    close(s.row(360)[10] as f64, known(360), 1e-3);
+    // Points that stand for several each would come out at the wrong times.
+    let e = open("a.prm", &clarity(4), json!({})).unwrap_err();
+    assert!(e.contains("thinned out") && e.contains(".cdf"), "{e}");
+}
+
+#[test]
+fn damaged_clarity_files_get_an_answer() {
+    let b = clarity(1);
+    endures("a.prm", &b);
+    // A branch in a branch in a branch, without end.
+    let mut deep = b[..256].to_vec();
+    (0..200_000).for_each(|_| deep.extend(b"\xFF\xFE\xFF\x01a\0\x01\0\0\0\0\0\0\0"));
+    // A long name in front of a million short ones, which would fill the memory if all were kept.
+    let long = "x".repeat(60_000);
+    let many = [&b[..256], &branch("Root", &[branch(&long, &vec![branch("", &[], &[]); 1_000_000], &[])], &[])].concat();
+    // A kind of value that nobody has seen, as a later Clarity might bring.
+    let new = [&b[..256], &branch("Root", &[], &[("a", Whole(1))])[..22], b"\x07", &[0; 40]].concat();
+    for (what, b) in [("deep", deep), ("many", many), ("new", new)] {
+        let e = open("a.prm", &b, json!({})).unwrap_err();
+        assert!(e.contains("does not know") && e.contains("AIA") && !e.contains("damaged"), "{what}: {e}");
+    }
+    // Two traces that each say they are 400 MB: together that is more than one file may unpack to.
+    let huge = |k: usize| branch(&format!("Detector{k}"), &[], &[("RAWData6", Points(&[1.0; 50])), ("RAWSize", Whole(100_000_000)), ("MinTicks", Number(60.0))]);
+    let e = open("a.prm", &[&b[..256], &branch("Root", &[branch("Data", &[huge(1), huge(2)], &[("Detectors", Whole(2))])], &[])].concat(), json!({})).unwrap_err();
+    assert!(e.contains("100000000 points and has 50") && e.contains("larger than any trace"), "{e}");
+    // One bit turned over among the points.
+    let mut wrong = b.clone();
+    let at = b.windows(10).rposition(|w| w == b"\x08RAWData6\x05").unwrap() + 2000;
+    wrong[at] ^= 4;
+    let r = open("a.prm", &wrong, json!({})).unwrap();
+    assert!(r.signals.len() == 1 && r.notes.iter().any(|n| n.contains("Colibrick - 1") && n.contains("checksum")), "{:?}", r.notes);
+}
+
+// AIA files -------------------------------------------------------------------------------------
+
+/// A classic netCDF file of growing variables, with the number of records it claims.
+fn cdf(claims: u32, about: &[(&str, &[u8])], vars: &[(&str, &str, Vec<f64>)]) -> Vec<u8> {
+    let word = |v: u32| v.to_be_bytes().to_vec();
+    let padded = |b: &[u8]| { let mut v = word(b.len() as u32); v.extend(b); v.resize(v.len().next_multiple_of(4), 0); v };
+    let mut head = [b"CDF\x01".to_vec(), word(claims), word(10), word(1), padded(b"points"), word(0), word(if about.is_empty() { 0 } else { 12 }), word(about.len() as u32)].concat();
+    for (k, v) in about {
+        head.extend([padded(k.as_bytes()), word(2), padded(v)].concat());
+    }
+    head.extend([word(11), word(vars.len() as u32)].concat());
+    let own = |unit: &str| if unit.is_empty() { [word(0), word(0)].concat() } else { [word(12), word(1), padded(b"units"), word(2), padded(unit.as_bytes())].concat() };
+    let whole = head.len() + vars.iter().map(|(n, u, _)| padded(n.as_bytes()).len() + 8 + own(u).len() + 12).sum::<usize>();
+    for (k, (name, unit, _)) in vars.iter().enumerate() {
+        head.extend([padded(name.as_bytes()), word(1), word(0), own(unit), word(6), word(8), word((whole + 8 * k) as u32)].concat());
+    }
+    for i in 0..vars[0].2.len() {
+        vars.iter().for_each(|v| head.extend(v.2[i].to_be_bytes()));
+    }
+    head
+}
+
+#[test]
+fn an_aia_file_written_as_it_was_measured_has_no_count_of_points() {
+    let vars = [("ordinate_values", "mAU", (0..1201).map(known).collect()), ("raw_data_retention", "", (0..1201).map(|i| i as f64).collect())];
+    // "µV" in one byte a letter, as Windows programs write it.
+    let about: [(&str, &[u8]); 2] = [("detector_name", b"Kanal \xB5"), ("sample_name", b"Tablet")];
+    let counted = cdf(1201, &about, &vars);
+    for claims in [1201, u32::MAX] {
+        let r = is_known("AIA", &cdf(claims, &about, &vars), 0, "Kanal \u{b5}", "mAU");
+        assert_eq!(r.sample, "Tablet");
+    }
+    // A count that is only wrong still means that the end is missing.
+    assert!(open("a.cdf", &cdf(1300, &about, &vars), json!({})).unwrap_err().contains("ends too early"));
+    endures("a.cdf", &counted);
+    endures("a.cdf", &cdf(u32::MAX, &about, &vars));
+}
+
+#[test]
+fn a_mass_spectrometers_aia_file_opens_on_its_total_ion_current() {
+    let time: Vec<f64> = (0..1201).map(|i| i as f64).collect();
+    let b = cdf(1201, &[("experiment_title", b"Blank 3")], &[("total_intensity", "Arbitrary Intensity Units", (0..1201).map(known).collect()), ("scan_acquisition_time", "", time.clone())]);
+    let r = is_known("ANDI/MS", &b, 0, "TIC", "counts");
+    assert!(r.sample == "Blank 3" && r.notes[0].contains("total ion current"), "{:?}", r.notes);
+    // The standard's word for "not known" is no time and no signal.
+    let b = cdf(1201, &[], &[("total_intensity", "", vec![-9999.0; 1201]), ("scan_acquisition_time", "", time)]);
+    assert!(open("a.cdf", &b, json!({})).unwrap_err().contains("without their times"));
 }

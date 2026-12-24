@@ -25,7 +25,7 @@
 A chromatograph draws a line. Turning that line into "41 mg of caffeine per litre" usually takes software that is sold with the instrument, licensed per seat, and gone when you leave the lab. Isocratic does that part for free, shows its working, and never sends your files anywhere.
 
 - **Nothing to set up.** Drop a folder in. Noise, peak width and baseline are measured from each run, and you only touch a setting to overrule it.
-- **Reads what you already have.** The files of seven instrument programs, text from two more, CSV, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
+- **Reads what you already have.** The files of eight instrument programs, text from two more, CSV, Excel, and AIA/ANDI `.cdf`, the exchange format nearly every other program can write. [The whole list](#what-it-opens) is below.
 - **Counts in the unit you ran in.** A protein purification is measured in millilitres. Its axis, widths and areas stay in millilitres, and it is never quietly mixed with runs in minutes.
 - **The raw trace is never touched.** Moving a baseline, splitting a peak or leaving out a standard is stored as an instruction and replayed on top, so everything can be undone and seen later.
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
@@ -85,19 +85,25 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 ```sh
 cargo install --git https://github.com/zaydiscold/isocratic isocratic
 
-isocratic demo                              # process the built-in sequence
-isocratic peaks run.cdf                     # find and measure peaks
-isocratic spectra run.D                     # does each peak keep one spectrum?
-isocratic compare run.D                     # our areas beside ChemStation's
-isocratic peaks week.cmbx --injection 8     # one run out of an archive
-isocratic together runs/                    # which run differs from the rest, and where
+# These work as they stand, on a made-up sequence that is built in
+isocratic demo                              # peaks, calibration, amounts, checks
+isocratic explain demo --run "Filter coffee" --compound Caffeine   # how one number came about
+isocratic look demo --run 9 coffee.png      # a picture with every baseline
+isocratic together --demo                   # which run differs from the rest, and where
 isocratic plan demo                         # what another gradient would do, from three runs
-isocratic explain new.isocratic --run "Filter coffee" --compound Caffeine   # how one number came about
-isocratic help project                      # how to describe a whole sequence
-isocratic process project.json              # peaks, calibration, amounts, checks
-isocratic save project.json new.isocratic   # the same as a sealed file for the app
+isocratic save demo new.isocratic           # a sealed file for the app
 isocratic export new.isocratic results.xlsx # Excel with live formulas. Also .csv and AIA .cdf
 isocratic verify new.isocratic              # was it changed outside the app?
+
+# These take your own files
+isocratic run.cdf                           # find and measure peaks
+isocratic peaks data/ --csv > peaks.csv     # the same for thousands of runs, as one table
+isocratic watch data/                       # measure each new run as it lands
+isocratic peaks week.cmbx --injection 8     # one run out of an archive
+isocratic spectra run.D                     # does each peak keep one spectrum?
+isocratic compare run.D                     # our areas beside ChemStation's
+isocratic help project > project.json       # a sequence to start from: put your own names in
+isocratic process project.json              # and work it through, like the demo
 ```
 
 Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
@@ -114,7 +120,8 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 | Cytiva UNICORN 6 and 7 | exported result (`.zip`), text |
 | Waters MassLynx | `.raw` folders, also zipped |
 | Waters Empower | text |
-| Any other | AIA/ANDI `.cdf`, CSV |
+| DataApex Clarity | `.prm` |
+| Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
 
@@ -124,9 +131,9 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 
 - It does not control instruments.
 - It is **not validated for regulated work** (GMP, GLP, 21 CFR Part 11). The audit trail shows casual changes. It is not an electronic signature.
-- It does not read the native files of Empower, Thermo Xcalibur `.raw`, Clarity `.prm`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
+- It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
-- It reads the diode array spectra of Agilent, Shimadzu and Waters MassLynx ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
+- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
 Other programs do some of these. [Which, and when to use them instead](docs/compare.md).
 

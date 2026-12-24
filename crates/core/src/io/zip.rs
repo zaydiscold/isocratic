@@ -5,6 +5,7 @@ use super::{le, ReadError};
 /// The most one member may unpack to. Real traces are far smaller, a zip bomb is not.
 const LIMIT: usize = 256 << 20;
 
+#[derive(Clone)]
 pub struct Part<'a> {
     pub name: String,
     /// How long it is unpacked, as the archive says.
@@ -35,8 +36,8 @@ impl Part<'_> {
         let most = LIMIT.min(*room);
         let out = match self.method {
             0 if self.packed.len() <= most => self.packed.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, most).map_err(|e| ReadError::Damaged(format!("{} {}", self.base(), if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput { "is larger than any trace" } else { "does not unpack" })))?,
-            0 => return Err(ReadError::Damaged(format!("{} is larger than any trace", self.base()))),
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, most).map_err(|e| if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput { ReadError::NotThisFormat(format!("{} is larger than any trace", self.base())) } else { ReadError::Damaged(format!("{} does not unpack", self.base())) })?,
+            0 => return Err(ReadError::NotThisFormat(format!("{} is larger than any trace", self.base()))),
             n => return Err(ReadError::NotThisFormat(format!("{} is packed in a way this version cannot unpack (method {n})", self.base()))),
         };
         if crc(&out) != self.check {
@@ -45,6 +46,20 @@ impl Part<'_> {
         *room -= out.len();
         Ok(out)
     }
+}
+
+/// One packed member of the kind gzip writes, no longer than `most`.
+pub(super) fn gunzip(b: &[u8], most: usize) -> Result<Vec<u8>, ReadError> {
+    let bad = |what: &str| ReadError::Damaged(format!("packed data {what}"));
+    // Without a name or notes after its head, which only the program of that name writes.
+    if !b.starts_with(&[0x1F, 0x8B, 8, 0]) || b.len() < 18 {
+        return Err(bad("does not start as it should"));
+    }
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(&b[10..], most).map_err(|_| bad("does not unpack"))?;
+    if le(b, b.len() - 8, 4) != Some(crc(&out) as usize) {
+        return Err(bad("does not match its checksum"));
+    }
+    Ok(out)
 }
 
 /// The checksum zip keeps of every member.
@@ -143,7 +158,11 @@ fn list(b: &[u8]) -> Option<Vec<Part<'_>>> {
             more = &more[4 + len..];
         }
         let from = head.checked_add(30)?.checked_add(le(b, head.checked_add(26)?, 2)?)?.checked_add(le(b, head.checked_add(28)?, 2)?)?;
-        out.push(Part { name: String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned(), size, check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
+        let name_ = String::from_utf8_lossy(b.get(at + 46..at + 46 + name)?).into_owned();
+        // A Mac adds a shadow of every file when it packs a folder.
+        if !name_.starts_with("__MACOSX/") && !name_.rsplit('/').next().is_some_and(|n| n.starts_with("._")) {
+            out.push(Part { name: name_, size, check: le(b, at + 16, 4)? as u32, packed: b.get(from..from.checked_add(packed)?)?, method, locked: flags & 1 == 1 });
+        }
         at += 46 + name + extra + note;
     }
     Some(out)

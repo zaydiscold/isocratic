@@ -134,7 +134,7 @@ check('a run less itself leaves nothing to judge', '', async (page) => {
   const twin = join(out, 'Blank.uv'); copyFileSync(PAIR, twin);
   await open(page, [PAIR, twin]); await page.waitForSelector('#chart'); await tab(page, 'Spectra');
   assert.equal(await words(page).then((w) => w.filter((x) => x !== 'Too small').length), 3);
-  await page.getByLabel('Take away').selectOption({ index: 1 });
+  await page.getByLabel('Subtract').selectOption({ index: 1 });
   assert.equal(await words(page).then((w) => w.filter((x) => x !== 'Too small').length), 0);
 });
 

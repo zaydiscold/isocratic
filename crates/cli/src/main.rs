@@ -1,8 +1,10 @@
 mod brief;
 mod changes;
+mod cli;
 mod folder;
 mod live;
 mod look;
+mod many;
 mod export;
 mod explain;
 mod mcp;
@@ -13,77 +15,13 @@ mod spectra;
 mod table;
 mod tools;
 mod together;
+mod words;
 
+use cli::{command, Command, Takes, COMMANDS};
+use many::Form;
 use serde_json::{json, Value};
-use session::Session;
-use std::process::exit;
-
-const HELP: &str = "isocratic: review and process chromatography data
-
-  isocratic folder <folder>         The runs in a folder, and what each one probably is
-  isocratic read <file>             What a file holds
-  isocratic peaks <file> [options]  Find and measure peaks
-  isocratic trace <file>            The trace as CSV
-  isocratic spectra <file>          Whether each peak keeps one spectrum across its width
-        [--at min] [--nm nm] [--width nm] [--blank file]
-                                    The spectrum at a time, the peaks at a wavelength
-  isocratic compare <file>          Our peaks beside the instrument software's, for every signal
-                                    that came with a peak table (.D folder, .cdf, LabSolutions text)
-  isocratic together <files or folder>
-                                    Many runs side by side: which differ from the rest, and where
-  isocratic plan <plan.json>        When everything would leave under another gradient, from two or
-                                    more runs with different ones. isocratic help plan shows one
-  isocratic process <project.json>  Run a whole sequence: peaks, calibration, amounts, checks
-  isocratic explain <project> --run <name> --compound <name>
-                                    One result: how it came about, how steady it is, what would
-                                    move it. Without --run and --compound, a word for every result
-  isocratic save <project.json> <new.isocratic>
-                                    The same, kept as one sealed file that opens in the app
-  isocratic export <file or project> <new file>
-                                    For other programs. The ending says what it becomes: .xlsx with
-                                    live formulas, .csv with one row per run and compound, or .cdf
-                                    for chromatography software, one file per run
-  isocratic table <project> <what> <new.csv>
-                                    Results as a table: amounts, peaks, checks or calibration
-  isocratic look <file or project> <new.png or .svg>
-                                    A picture of a run or a peak with its baselines
-  isocratic verify <project>        Check the audit trail and the file fingerprints
-  isocratic demo                    Process the built-in demo sequence
-  isocratic mcp                     Serve these tools to an agent over stdin and stdout
-  isocratic help project            A project.json to start from
-
-A file is AIA/ANDI .cdf, Agilent .ch, .uv, .dx, a .D folder or an OpenLab .sirslt or .rslt folder,
-Shimadzu .lcd or .gcd, a Waters MassLynx .raw folder, Chromeleon .cmbx, a UNICORN result .zip, or
-text from LabSolutions, Chromeleon, Empower, UNICORN, EZChrom or a spreadsheet.
-
-A run from UNICORN is measured in millilitres. Everything about it is then in ml, options too, and
-its areas are signal times ml.
-
-Options for peaks, compare and the export of a single run. Whatever you leave out is measured from the run itself:
-  --signal <n or name>   Which detector signal, from 0
-  --injection <n or name>  Which run in a file or folder that holds several, from 1.
-                         Also works for read and trace. read without it lists them
-  --from <min>  --to <min>          Ignore peaks outside this time
-  --width <min>          Width at half height of the narrowest peak
-  --widening <v>         How much wider peaks get with every minute. 0 for a gradient
-  --slope <v>            Slope that starts a peak, per minute
-  --min-height <v>       Smallest height to keep
-  --overlap <word>       Merged peaks: auto fits curves where a cut misplaces area,
-                         drop always cuts at the valley, fit always fits
-  --dips                 Count what goes below the baseline as peaks too, as with
-                         refractive index or indirect UV
-  --void <min>           Void time, for retention factors
-
-Options for look: --signal, --from and --to as above, and
-  --run <n>              Which run of the project, from 1
-  --compound <name>  --peak <n>     Zoom to one peak
-  --panels <word>        both, full (the whole height) or baseline (only the bottom)
-
-A text file that does not say whether its times are minutes or seconds is noted as such. Settle it
-with --time-unit seconds, which also works for read, trace, look and export.
-
-Add --json for machine-readable output. Exit codes: 0 fine, 1 could not be done,
-2 wrong usage, 3 process ran and some checks failed.";
+use session::{tidy, Session};
+use std::{path::Path, process::exit};
 
 const EXAMPLE: &str = r#"{
   "method": {
@@ -114,8 +52,8 @@ Also possible, all optional:
                        bracketing: each uses the standards before and after a sample, which takes
                        out drift. overall wants standards on both sides and pools them all
   method.integration   peak_width_min, widening, slope, min_height, from_min, to_min,
-                       overlap: auto, drop or fit. Measured from the standards when left out.
-                       dips: true counts what goes below the baseline as peaks too
+                       overlap: auto, drop or fit. dips: true counts what goes below the
+                       baseline as peaks. Measured from the standards when left out
   method.fixed_windows true keeps the time windows in place in a run that came early or late
   method.void_min      Void time, for retention factors
   method.limits        min_resolution, min_tailing, max_tailing, min_plates,
@@ -147,148 +85,204 @@ For runs measured in millilitres, such as those from UNICORN, every value that e
 ";
 
 fn main() {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "together") && !args.iter().any(|a| a == "--help" || a == "-h") {
-        return together::run(&args[1..]);
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.into_string().unwrap_or_else(|a| usage(&format!("{} holds characters that are not text. Rename the file", a.to_string_lossy())))).collect();
+    let json = args.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let asks = |list: &[&str]| args.iter().take_while(|a| *a != "--").any(|a| list.contains(&a.as_str()));
+    // Options may stand in front of the command.
+    let at = first_word(&args);
+    let word = at.map(|i| args[i].as_str()).unwrap_or("");
+    let rest: Vec<String> = args.iter().enumerate().filter(|(i, _)| Some(*i) != at).map(|(_, a)| a.clone()).collect();
+    if asks(&["--help", "-h", "-?", "/?"]) || word == "help" {
+        let topic = if word == "help" { rest.iter().find(|a| !a.starts_with('-')).map_or("", String::as_str) } else { command(word).map_or("", |c| c.name) };
+        let (text, beside) = if topic.is_empty() { (cli::short(), String::new()) } else { cli::help(topic, json).unwrap_or_else(|e| usage(&e)) };
+        say(&text);
+        eprint!("{beside}");
+        return;
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        return say(&format!("{HELP}\n"));
+    if word == "version" || word.is_empty() && asks(&["--version", "-V", "-v"]) {
+        say(&format!("isocratic {}\n", isocratic_core::VERSION));
+        return;
     }
-    if args.first().is_some_and(|a| a == "spectra") {
-        return spectra::run(&args[1..]);
-    }
-    let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
-    if args.first().is_some_and(|a| a == "explain") {
-        return explain::run(&args[1..], json);
-    }
-    let mut flags = serde_json::Map::new();
-    while let Some(i) = args.iter().position(|a| a.starts_with("--") && a != "--version") {
-        let key = args.remove(i);
-        if key == "--dips" {
-            flags.insert("dips".into(), json!(true));
-            continue;
+    if let Some(c) = command(word) { return start(c, &rest) }
+    if word.is_empty() {
+        match args.iter().find(|a| !["--json", "--"].contains(&a.as_str())) {
+            Some(a) => usage(&format!("there is no option {a} without a command")),
+            None => { say(&cli::short()); return }
         }
-        let word = (i < args.len()).then(|| args.remove(i)).unwrap_or_default();
-        let number = word.parse::<f64>().ok().filter(|v| v.is_finite());
-        let value = match (key.as_str(), number) {
-            ("--overlap", _) if ["auto", "drop", "fit"].contains(&word.as_str()) => json!(word),
-            ("--signal" | "--injection", None) if !word.is_empty() => json!(word),
-            ("--time-unit", _) if ["minutes", "seconds"].contains(&word.as_str()) => json!(word),
-            ("--time-unit", _) => usage("--time-unit is minutes or seconds"),
-            ("--panels", _) if ["both", "full", "baseline"].contains(&word.as_str()) => json!(word),
-            ("--panels", _) => usage("--panels is both, full or baseline"),
-            ("--compound", _) if !word.is_empty() => json!(word),
-            ("--run" | "--peak", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
-            ("--run" | "--peak", _) => usage(&format!("{key} needs a whole number from 1")),
-            ("--injection", Some(v)) if v >= 1.0 && v.fract() == 0.0 => json!(v as u64),
-            ("--injection", _) => usage("--injection is a number from 1, or a name"),
-            ("--signal" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", Some(v)) => json!(v),
-            ("--overlap", _) => usage("--overlap is auto, drop or fit"),
-            ("--signal" | "--compound" | "--width" | "--widening" | "--from" | "--to" | "--min-height" | "--slope" | "--void", _) => usage(&format!("{key} needs a value")),
-            _ => usage(&format!("there is no option {key}")),
-        };
-        flags.insert(key[2..].replace('-', "_"), value);
     }
-    let mut s = Session::default();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if words.first().is_some_and(|w| ["read", "peaks", "trace", "compare", "export"].contains(w)) {
-        s.time_unit = flags.remove("time_unit").unwrap_or(Value::Null);
-        s.injection = flags.remove("injection").unwrap_or(Value::Null);
+    // No command, but a file or a folder: what most people want to see of it.
+    let path = Path::new(word);
+    let several = args.iter().filter(|a| Path::new(a).exists()).count() > 1;
+    let looks_like_a_file = word == "-" || word.contains(['.', '/', '\\', '*', '?']);
+    if !path.exists() && !looks_like_a_file {
+        let whole = args.iter().filter(|a| !a.starts_with("--")).cloned().collect::<Vec<_>>().join(" ");
+        usage(&if Path::new(&whole).exists() { cli::in_quotes(&whole) } else { cli::unknown(word) })
     }
-    // An option that would do nothing is a slip, and says so.
-    let takes: &[&str] = match words.first() {
-        Some(&"peaks") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "dips", "void"],
-        Some(&"compare") => &["from", "to", "width", "widening", "slope", "min_height", "overlap", "dips"],
-        Some(&"trace") => &["signal"],
-        Some(&"export") => &["signal", "from", "to", "width", "widening", "slope", "min_height", "overlap", "dips", "void"],
-        Some(&"look") => &["signal", "from", "to", "run", "compound", "peak", "panels", "time_unit"],
-        _ => &[],
-    };
-    if let Some(k) = flags.keys().find(|k| !takes.contains(&k.as_str())) {
-        usage(&format!("--{} does nothing here", k.replace('_', "-")));
+    let run = path.extension().is_some_and(|x| session::RUN_FOLDERS.iter().any(|e| x.eq_ignore_ascii_case(e)));
+    let name = if export::is_project(word) { "process" } else if path.is_dir() && !run && !several && rest.iter().all(|a| a == "--json") { "folder" } else { "peaks" };
+    command(name).into_iter().for_each(|c| start(c, &args))
+}
+
+/// Where the first word is that is neither an option nor the value of one.
+fn first_word(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "-" || !a.starts_with('-') { return Some(i) }
+        let value = COMMANDS.iter().flat_map(|c| c.options).any(|o| a.strip_prefix("--") == Some(o.name) && o.takes != Takes::Nothing);
+        i += if value { 2 } else { 1 };
     }
-    let flags = Value::Object(flags);
-    let result = match words[..] {
-        ["read", f] => s.open(f),
-        ["peaks", f] => s.peaks(f, &flags),
-        ["trace", f] => match s.trace(f, &flags["signal"]) {
-            Ok(t) => return say(&t),
-            Err(e) => Err(e),
-        },
-        ["process", f] => s.process_file(f),
-        ["save", f, to] => Session::project(f).and_then(|p| s.save(&p, folder_of(f), to, None, &Value::Null)),
-        ["export", f, to] => export::file(&mut s, f, to, &flags),
-        ["compare", f] => s.compare(f, &flags),
-        ["folder", f] => folder::read(&mut s, &json!({ "folder": f, "most": 500 })).map(|v| listing(v, json)),
-        ["table", f, what, to] => {
-            let tables = ["amounts", "peaks", "checks", "calibration"];
-            if !tables.contains(&what) { usage(&format!("a table is {}", tables.join(", "))) }
-            session::may_write(to, &table::ENDINGS).and_then(|_| Session::project(f)).and_then(|p| { let v = s.process(&p, folder_of(f))?; table::write(&p, &v, what, to) })
-        }
-        ["look", f, to] => {
-            let mut a = flags.clone();
-            let project = f == "demo" || [".json", ".isocratic"].iter().any(|e| f.to_lowercase().ends_with(e));
-            (a[if project { "project_file" } else { "file" }], a["save_as"], a["allow_outside"]) = (json!(f), json!(to), json!(true));
-            look::tool(&mut s, &a).map(|mut v| { v.as_object_mut().map(|o| o.remove("picture")); v })
-        }
-        ["plan", f] => plan::file(&mut s, f, json),
-        ["verify", f] => s.verify_file(f),
-        ["demo"] => s.demo(),
-        ["mcp"] => return mcp::serve(),
-        ["--version"] => return println!("isocratic {}", isocratic_core::VERSION),
-        [] | ["help"] => return say(&format!("{HELP}\n")),
-        ["help", "plan"] => return say(plan::EXAMPLE),
-        ["help", "project"] if json => return say(EXAMPLE),
-        ["help", "project"] => return say(&format!("{EXAMPLE}{ABOUT_PROJECT}")),
-        _ => usage("unknown command"),
-    };
-    match result {
-        Ok(mut v) => {
-            session::in_its_unit(&mut v);
-            if json {
-                say(&format!("{}\n", quiet(&v.to_string())));
-            } else {
-                session::tidy_all(&mut v);
-                say(&session::plain(&v));
-            }
-            if words[0] == "process" && v["failed_checks"].as_array().is_some_and(|f| !f.is_empty()) {
-                exit(3)
-            }
-        }
+    None
+}
+
+fn start(c: &'static Command, args: &[String]) {
+    let mut a = cli::parse(c, args).unwrap_or_else(|e| usage(&format!("{e}. isocratic help {} says more", c.name)));
+    if c.words.1 > 3 { a.words = wild(&a.words).unwrap_or_else(|e| fail(&e, a.json)) }
+    // A fault here is ours, and must not look like one of the data.
+    std::panic::set_hook(Box::new(|_| {}));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(c.name, &a.words, a.flags, a.json))).unwrap_or_else(|_| Err("this went wrong inside Isocratic. That is a mistake in Isocratic, not in your data".into()));
+    match done {
+        Ok((text, code)) => { say(&text); exit(code) }
         Err(e) => {
-            if json { say(&format!("{}\n", quiet(&json!({ "error": e }).to_string()))) } else { eprintln!("isocratic: {}", session::tidy(&e)) }
-            exit(1)
+            // A name with spaces falls apart unless it is quoted.
+            let whole = a.words.join(" ");
+            fail(&if a.words.len() > 1 && Path::new(&whole).exists() { cli::in_quotes(&whole) } else { e }, a.json)
         }
     }
+}
+
+/// Windows hands *.cdf on as it stands. Every other system has looked the names up already.
+fn wild(words: &[String]) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    for w in words {
+        let path = Path::new(w);
+        let pattern = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !pattern.contains(['*', '?']) || path.exists() { out.push(w.clone()); continue }
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let mut hits: Vec<String> = std::fs::read_dir(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.') && fits(&pattern, &n.to_lowercase())).collect();
+        if hits.is_empty() { return Err(format!("{w}: nothing here has a name like that")) }
+        hits.sort_by_cached_key(|n| (folder::counted(n), n.clone()));
+        out.extend(hits.into_iter().map(|n| folder.join(n).to_string_lossy().into_owned()));
+    }
+    Ok(out)
+}
+
+/// Whether a name fits a pattern with * for anything and ? for one letter.
+fn fits(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Where the last star stood, and how much of the name it has taken so far.
+    let (mut i, mut k, mut star) = (0, 0, None);
+    while k < n.len() {
+        if i < p.len() && p[i] == '*' { star = Some((i, k)); i += 1 }
+        else if i < p.len() && (p[i] == '?' || p[i] == n[k]) { i += 1; k += 1 }
+        else if let Some((s, from)) = star { star = Some((s, from + 1)); i = s + 1; k = from + 1 }
+        else { return false }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+/// Runs one command. Gives what to print and the exit code.
+fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(String, i32), String> {
+    let mut s = Session { time_unit: o["time_unit"].clone(), injection: o["injection"].clone(), ..Session::default() };
+    let form = if json { Form::Json } else if o["csv"] == true { Form::Csv } else { Form::Words };
+    let word = |i: usize| words.get(i).map_or("", String::as_str);
+    let f = word(0);
+    // What a command found, for programs or for people.
+    let shown = |v: Value, people: &dyn Fn(&Value) -> String| (if json { let mut v = v; session::outward(&mut v); format!("{}\n", quiet(&v.to_string())) } else { words::safe(&people(&v)) }, 0);
+    let plainly = |v: &Value| { let mut v = v.clone(); session::in_its_unit(&mut v); session::tidy_all(&mut v); session::plain(&v) };
+    Ok(match name {
+        "peaks" => (String::new(), many::peaks(words, &o, form)?),
+        "watch" => (String::new(), many::watch(f, &o, form)?),
+        "read" => shown(s.open(f)?, &words::read),
+        "trace" => (s.trace(f, &o["signal"])?, 0),
+        "spectra" => shown(spectra::read(&mut s, f, &o)?, &|v| words::folded(&spectra::words(v))),
+        "compare" => shown(s.compare(f, &o)?, &words::instrument),
+        "folder" => shown(folder::read(&mut s, &json!({ "folder": f, "most": 5000 }))?, &words::folder),
+        "together" if words.is_empty() && o["demo"] != true => usage("together needs files or a folder: isocratic together data/"),
+        "together" => { let t = together::command(words, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else if o["table"] == true { words::safe(&t) } else { words::folded(&words::safe(&t)) }, 0) }
+        "explain" => { let t = explain::command(f, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else { words::folded(&words::safe(&t)) }, 0) }
+        "process" | "demo" => {
+            let f = if name == "demo" { "demo" } else { f };
+            let p = Session::project(f)?;
+            let mut v = s.process(&p, folder_of(f))?;
+            let failed = name == "process" && v["failed_checks"].as_array().is_some_and(|f| !f.is_empty());
+            let text = match o["run"].as_u64() {
+                Some(n) => {
+                    let one = words::one_run(&v, n as usize)?;
+                    if json { let run = v["runs"][n as usize - 1].take(); v["runs"] = json!([run]); shown(v, &plainly).0 } else { words::safe(&one) }
+                }
+                None => { let unit = p["method"]["calibration"]["unit"].as_str().unwrap_or(""); shown(v, &|v| words::sequence(v, unit, &quoted(f))).0 }
+            };
+            (text, if failed { 3 } else { 0 })
+        }
+        "table" => {
+            let (what, to) = (word(1), word(2));
+            if !table::KINDS.contains(&what) { usage(&format!("a table is {}, not \"{}\"", table::KINDS.join(", "), tidy(what))) }
+            if !to.is_empty() { session::may_write(to, &table::ENDINGS)? }
+            let p = Session::project(f)?;
+            let v = s.process(&p, folder_of(f))?;
+            if to.is_empty() && !json { return Ok((table::text(&p, &v, what), 0)) }
+            if to.is_empty() {
+                let mut rows = table::rows(&p, &v, what);
+                return Ok(shown(json!({ "columns": rows.remove(0), "rows": rows }), &plainly))
+            }
+            shown(table::write(&p, &v, what, to)?, &|v| format!("Saved {} with {} rows\n", to, v["rows"]))
+        }
+        "export" => shown(export::file(&mut s, f, word(1), &o)?, &|v| v["saved"].as_array().into_iter().flatten().chain(v["notes"].as_array().into_iter().flatten()).enumerate().map(|(i, t)| format!("{}{}\n", if i < v["saved"].as_array().map_or(0, Vec::len) { "Saved " } else { "" }, t.as_str().unwrap_or(""))).collect()),
+        "save" => { let p = Session::project(f)?; shown(s.save(&p, folder_of(f), word(1), None, &Value::Null)?, &|v| format!("Saved {} with {} inside. It opens in the app\nChecks passed: {}, failed: {}\n", word(1), if v["runs"] == 1 { "1 run".into() } else { format!("{} runs", v["runs"]) }, v["passed"], v["failed"])) }
+        "look" => {
+            let to = if words.len() > 1 { word(1).to_string() } else { format!("{}.png", Path::new(f).file_stem().map_or("run".into(), |n| n.to_string_lossy().into_owned())) };
+            (o[if export::is_project(f) { "project_file" } else { "file" }], o["save_as"], o["allow_outside"]) = (json!(f), json!(to), json!(true));
+            let mut v = look::tool(&mut s, &o).map_err(|e| if words.len() < 2 && e.contains("already exists") { format!("{to} already exists. Name another: isocratic look {} new.png", quoted(f)) } else { e })?;
+            v.as_object_mut().map(|o| o.remove("picture"));
+            shown(v, &words::picture)
+        }
+        "plan" => shown(plan::file(&mut s, f, json)?, &|v| words::folded(&plainly(v))),
+        "verify" => shown(s.verify_file(f)?, &plainly),
+        "completions" => (cli::completions(f).unwrap_or_else(|e| usage(&e)), 0),
+        _ => { mcp::serve(); (String::new(), 0) }
+    })
 }
 
 /// JSON in which no character can steer a terminal. They are written as codes, so nothing is lost.
-fn quiet(text: &str) -> String {
+pub fn quiet(text: &str) -> String {
     text.chars().map(|c| if session::steers(c) { format!("\\u{:04x}", c as u32) } else { c.into() }).collect()
 }
 
-/// The rows of a folder as things with names, which `plain` lays out as a table.
-fn listing(mut v: Value, json: bool) -> Value {
-    if !json {
-        let rows: Vec<Value> = v["rows"].as_array().into_iter().flatten().map(|r| json!({ "file": r[0], "sample": r[1], "role": r[2], "amount": r[3], "unit": r[4], "why": r[5], "signals": r[6], "minutes": r[7], "injection": r[8] })).collect();
-        v["rows"] = json!(rows);
-        v.as_object_mut().map(|o| o.remove("columns"));
-    }
-    v
+/// A name as it has to be typed.
+pub fn quoted(name: &str) -> String {
+    if name.chars().all(|c| c.is_alphanumeric() || "._-/\\:".contains(c)) { name.into() } else { format!("\"{name}\"") }
 }
 
 /// Prints, and stops without fuss when whatever reads the output has seen enough.
-fn say(text: &str) {
+pub fn say(text: &str) -> bool {
     let mut out = std::io::stdout().lock();
-    let _ = std::io::Write::write_all(&mut out, text.as_bytes()).and_then(|_| std::io::Write::flush(&mut out));
+    std::io::Write::write_all(&mut out, text.as_bytes()).and_then(|_| std::io::Write::flush(&mut out)).is_ok()
 }
 
 /// Where a project's file names start from.
-fn folder_of(file: &str) -> &std::path::Path {
-    std::path::Path::new(file).parent().unwrap_or(std::path::Path::new("."))
+fn folder_of(file: &str) -> &Path {
+    Path::new(file).parent().unwrap_or(Path::new("."))
+}
+
+fn fail(e: &str, json: bool) -> ! {
+    if json { say(&format!("{}\n", quiet(&json!({ "error": e }).to_string()))); }
+    eprintln!("isocratic: {}", tidy(e));
+    exit(1)
 }
 
 fn usage(why: &str) -> ! {
-    eprintln!("isocratic: {}. Try isocratic --help", session::tidy(why));
+    eprintln!("isocratic: {}", tidy(why));
     exit(2)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn patterns_fit_as_in_a_shell() {
+        for (p, n, yes) in [("*.cdf", "a.cdf", true), ("*.cdf", "a.cdf.txt", false), ("run?.csv", "run1.csv", true), ("run?.csv", "run10.csv", false), ("*a*b*", "xxaxxbxx", true), ("*a*b", "ab", true), ("*", "", true), ("a*", "b", false)] {
+            assert_eq!(super::fits(p, n), yes, "{p} {n}");
+        }
+        // Many stars and no hit must not take for ever.
+        assert!(!super::fits(&"*a".repeat(40), &"a".repeat(39)));
+    }
 }

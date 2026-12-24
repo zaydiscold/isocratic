@@ -232,7 +232,7 @@ pub fn read(z: &Zip, k: usize) -> Result<Read, ReadError> {
     if out.signals.is_empty() && out.spectra.is_none() {
         let holds: Vec<String> = [masses.then_some("mass spectra"), (!own.is_empty()).then_some("traces of the instrument itself")].into_iter().flatten().map(String::from).collect();
         return Err(if !bad.is_empty() {
-            ReadError::Damaged(format!("nothing in this run can be read: {}", listed(&bad)))
+            super::none_read("nothing in this run can be read", &bad, "In MassLynx, export the chromatogram as AIA/ANDI (.cdf) or text and open that")
         } else if holds.is_empty() {
             ReadError::NotThisFormat("this run of Waters MassLynx holds no trace".into())
         } else {

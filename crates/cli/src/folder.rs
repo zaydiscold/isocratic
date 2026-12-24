@@ -1,5 +1,5 @@
 //! What lies in a folder of runs, and what each run probably is.
-use crate::session::{tidy, Session, RUNS, RUN_FOLDERS};
+use crate::session::{tidy, trouble, Session, RUNS, RUN_FOLDERS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -97,7 +97,7 @@ pub fn guess(name: &str) -> Guess {
 }
 
 /// Orders names as a person would: 5 before 10.
-fn counted(name: &str) -> Vec<(u8, u64, String)> {
+pub fn counted(name: &str) -> Vec<(u8, u64, String)> {
     let mut out: Vec<(u8, u64, String)> = vec![];
     for c in name.to_lowercase().chars() {
         match (c.to_digit(10), out.last_mut()) {
@@ -110,19 +110,52 @@ fn counted(name: &str) -> Vec<(u8, u64, String)> {
     out
 }
 
+/// The part a run plays: as the file says, or else by the name of its sample or its file.
+pub fn part(sample: &str, file: &str, said: &Value) -> Guess {
+    let from_sample = guess(sample);
+    // The name of the file helps out where the sample's says nothing.
+    let g = if from_sample.role == "unknown" && from_sample.why.ends_with("else") { guess(file) } else { from_sample };
+    match said.as_str().filter(|x| *x != "sample" && *x != g.role) {
+        Some(role) => Guess { role: ["standard", "check", "blank"].into_iter().find(|x| *x == role).unwrap_or("unknown"), why: "the file says so".into(), ..g },
+        None => g,
+    }
+}
+
 // The folder ------------------------------------------------------------
+
+/// The files a person or an agent named. A folder stands for the runs inside it, in the order of
+/// their names, 2 before 10: a drift from run to run shows only in the right order.
+pub fn expand(from: &[String]) -> Result<Vec<String>, String> {
+    let ends = |p: &Path, list: &[&str]| p.extension().is_some_and(|x| list.iter().any(|e| x.eq_ignore_ascii_case(e)));
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut out = vec![];
+    for one in from {
+        let path = Path::new(one);
+        if !path.is_dir() || ends(path, &RUN_FOLDERS) {
+            out.push(one.clone());
+            continue;
+        }
+        let mut inside: Vec<PathBuf> = std::fs::read_dir(path).map_err(|e| format!("{one}: {}", trouble(&e)))?.flatten().map(|e| e.path()).filter(|p| (ends(p, &RUNS) || ends(p, &RUN_FOLDERS)) && !name(p).starts_with('.')).collect();
+        inside.sort_by_cached_key(|p| (counted(&name(p)), name(p)));
+        if inside.is_empty() {
+            return Err(format!("{one}: no run inside that this version can read"));
+        }
+        out.extend(inside.into_iter().map(|p| p.to_string_lossy().into_owned()));
+    }
+    Ok(out)
+}
 
 pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
     let folder = a["folder"].as_str().unwrap_or(".");
     let home = Path::new(folder);
     if !home.is_dir() {
-        return Err(if home.exists() { format!("{}: this is a file. Use read_run", tidy(folder)) } else { format!("{}: there is no such folder", tidy(folder)) });
+        return Err(if home.exists() { format!("{}: this is a file, not a folder. {}", tidy(folder), s.instead("read_run", "read")) } else { format!("{}: there is no such folder", tidy(folder)) });
     }
     if home.extension().is_some_and(|x| x.eq_ignore_ascii_case("d") || x.eq_ignore_ascii_case("raw")) {
-        return Err(format!("{}: this folder is one run. Use read_run", tidy(folder)));
+        return Err(format!("{}: this folder is one run. {}", tidy(folder), s.instead("read_run", "read")));
     }
     let most = a["most"].as_f64().unwrap_or(100.0) as usize;
-    let mut names: Vec<PathBuf> = std::fs::read_dir(home).map_err(|e| format!("{folder}: {e}"))?.flatten().map(|e| e.path()).take(NAMES + 1).collect();
+    let mut names: Vec<PathBuf> = std::fs::read_dir(home).map_err(|e| format!("{folder}: {}", trouble(&e)))?.flatten().map(|e| e.path()).take(NAMES + 1).collect();
     let cut = names.len() > NAMES;
     names.truncate(NAMES);
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -150,28 +183,24 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
     }
     let several = all.iter().any(|x| !x.1.is_null());
     let (total, mut rows, mut bad, mut notes, mut seen) = (all.len(), vec![], vec![], Vec::<(String, Vec<String>)>::new(), Vec::<(String, String)>::new());
-    for (p, injection) in all.iter().take(most) {
+    for (n, (p, injection)) in all.iter().take(most).enumerate() {
+        s.step(n, total.min(most))?;
         // Every run is let go again, or a large folder would fill the memory.
-        *s = Session { agent: s.agent.take(), injection: injection.clone(), ..Session::default() };
+        s.fresh();
+        s.injection = injection.clone();
         let r = match s.open(&p.to_string_lossy()) {
             Ok(r) => r,
             Err(e) => { bad.push(json!([name(p), e.replace(&*p.to_string_lossy(), "").trim_start_matches(": ")])); continue }
         };
-        let within = |p: &Path| if injection.is_null() { name(p) } else { format!("{}, injection {injection}", name(p)) };
+        let within = |p: &Path| if injection.is_null() { name(p) } else { format!("{} injection {injection}", name(p)) };
         let (file, sample) = (name(p), r["sample"].as_str().unwrap_or("").to_string());
-        let from_sample = guess(&sample);
-        // The name of the file helps out where the sample's says nothing.
-        let from_file = guess(&file);
-        let mut g = if from_sample.role == "unknown" && from_sample.why.ends_with("else") { from_file } else { from_sample };
-        if let Some(role) = r["hints"]["role"].as_str().filter(|x| *x != "sample") {
-            if role != g.role { g = Guess { role: ["standard", "check", "blank"].into_iter().find(|x| *x == role).unwrap_or("unknown"), why: "the file says so".into(), ..g } }
-        }
+        let g = part(&sample, &file, &r["hints"]["role"]);
         let signals: Vec<&Value> = r["signals"].as_array().into_iter().flatten().collect();
         let first = signals.first().copied().unwrap_or(&Value::Null);
         let same = sample == file || file.strip_suffix(&format!(".{}", end(p))).is_some_and(|f| f == sample);
-        rows.push(json!([file, if same { Value::Null } else { json!(sample) }, g.role, g.amount, g.unit, g.why, signals.len(), if first["measured_in"].is_string() { Value::Null } else { crate::brief::sig(&json!((first["end_min"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0)) }]));
+        rows.push(json!([file, if same { Value::Null } else { json!(sample) }, g.role, g.amount, g.unit, g.why, signals.len(), if first["measured_in"] != "min" { Value::Null } else { crate::brief::sig(&json!((first["end_min"].as_f64().unwrap_or(0.0) * 100.0).round() / 100.0)) }]));
         if several { rows.last_mut().and_then(Value::as_array_mut).into_iter().for_each(|r| r.push(injection.clone())) }
-        if let Some(u) = first["measured_in"].as_str() { notes.push((format!("measured in {u}, not in minutes, up to {} {u}", crate::brief::sig(&first["end_min"])), vec![within(p)])) }
+        if let Some(u) = first["measured_in"].as_str().filter(|u| *u != "min") { notes.push((format!("measured in {u}, not in minutes, up to {} {u}", crate::brief::sig(&first["end_min"])), vec![within(p)])) }
         for n in r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             match notes.iter_mut().find(|(t, _)| t == n) { Some((_, l)) => l.push(within(p)), None => notes.push((n.into(), vec![within(p)])) }
         }
@@ -196,6 +225,30 @@ pub fn read(s: &mut Session, a: &Value) -> Result<Value, String> {
     crate::brief::lean(&mut o);
     o["runs"] = json!(total);
     Ok(o)
+}
+
+/// The runs of a whole folder for a sequence, with the part each plays read from its name, for a
+/// call that names a folder and no runs. What was guessed goes into the answer of that call.
+pub fn as_runs(s: &mut Session, p: &mut Value, folder: &str) -> Result<(), String> {
+    let v = read(s, &json!({ "folder": folder, "most": 1000 }))?;
+    s.fresh();
+    if !v["not_opened"].is_null() { return Err(format!("{folder}: more than 1000 runs. List the ones you want in project.runs")) }
+    if !v["units_differ"].is_null() { return Err(format!("{folder}: the names state amounts in different units. List the runs in project.runs, with amounts in one unit")) }
+    let rows = || v["rows"].as_array().into_iter().flatten();
+    if rows().next().is_none() { return Err(format!("{folder}: no run inside that this version can read")) }
+    p["runs"] = rows().map(|r| {
+        let mut o = json!({ "file": r[0], "role": r[2], "amount": r[3], "injection": r[8] });
+        o.as_object_mut().into_iter().for_each(|o| o.retain(|_, x| !x.is_null()));
+        o
+    }).collect();
+    if let Some(unit) = rows().find_map(|r| r[4].as_str()).filter(|_| p["method"]["calibration"]["unit"].is_null()) { p["method"]["calibration"]["unit"] = json!(unit) }
+    let named = |role: &str| {
+        let all: Vec<String> = rows().filter(|r| r[2] == role).map(|r| format!("{}{}{}", r[0].as_str().unwrap_or(""), r[8].as_u64().map_or(String::new(), |i| format!(" injection {i}")), if r[3].is_null() { String::new() } else { format!(" = {}", r[3]) })).collect();
+        if all.len() > 40 { format!("{} and {} more", all[..40].join(", "), all.len() - 40) } else { all.join(", ") }
+    };
+    s.guessed = json!({ "note": "Roles and amounts are guesses from the names. Check them and pass them on as guesses. Where a name misleads, list the runs in project.runs", "standards": named("standard"), "checks": named("check"), "blanks": named("blank"), "could_not_read": v["could_not_read"] });
+    s.guessed.as_object_mut().into_iter().for_each(|o| o.retain(|_, x| !x.is_null() && x != ""));
+    Ok(())
 }
 
 #[cfg(test)]

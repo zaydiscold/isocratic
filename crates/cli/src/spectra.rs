@@ -1,50 +1,9 @@
 //! Diode-array spectra from the terminal and for agents.
-use crate::{schema::{above_zero, injection, number, text}, session::{settings, tidy, Session}};
+use crate::{schema::{above_zero, injection, number, text}, session::{settings, Session}};
 use serde_json::{json, Value};
-use std::process::exit;
-
-const USE: &str = "isocratic spectra <file> [--at min] [--nm nm] [--width nm] [--blank file] [--json]
-
-  Without options: whether each peak keeps one spectrum from front to tail.
-  --at <min>      The spectrum at this time, less the background under its peak
-  --nm <nm>       The peaks as measured at this wavelength
-  --width <nm>    How many nm around it to average. 4 when left out
-  --blank <file>  A run of the solvent alone. Its spectra are taken away first";
-
-pub fn run(args: &[String]) {
-    let (mut o, mut files, mut machine, mut i) = (json!({}), vec![], false, 0);
-    while let Some(a) = args.get(i) {
-        i += 1;
-        match a.as_str() {
-            "--json" => machine = true,
-            "--at" | "--nm" | "--width" => match args.get(i).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) {
-                Some(v) => (o[&a[2..]], i) = (json!(v), i + 1),
-                None => wrong(&format!("{a} needs a number")),
-            },
-            "--blank" => match args.get(i) {
-                Some(v) => (o["blank"], i) = (json!(v), i + 1),
-                None => wrong("--blank needs a file"),
-            },
-            _ if a.starts_with("--") => wrong(&format!("there is no option {a} here")),
-            _ => files.push(a.as_str()),
-        }
-    }
-    let [file] = files[..] else { wrong("name one file") };
-    match read(&mut Session::default(), file, &o) {
-        Ok(v) => {
-            use std::io::Write;
-            let text = if machine { format!("{}\n", crate::quiet(&v.to_string())) } else { words(&v).split('\n').map(tidy).collect::<Vec<_>>().join("\n") };
-            let _ = std::io::stdout().write_all(text.as_bytes());
-        }
-        Err(e) => {
-            eprintln!("isocratic: {}", tidy(&e));
-            exit(1);
-        }
-    }
-}
 
 /// The answer for a person: a few lines, then one per peak.
-fn words(v: &Value) -> String {
+pub fn words(v: &Value) -> String {
     let n = |x: &Value, d: usize| x.as_f64().map_or("-".into(), |f| format!("{f:.d$}"));
     let nm = |x: &Value| x.as_f64().map_or("-".into(), |f| ((f * 100.0).round() / 100.0).to_string());
     let t = |x: &Value| x.as_str().unwrap_or("").to_string();
@@ -83,11 +42,6 @@ fn words(v: &Value) -> String {
     out
 }
 
-fn wrong(what: &str) -> ! {
-    eprintln!("isocratic: {what}\n\n{USE}");
-    exit(2)
-}
-
 pub const ABOUT: &str = "Look at the diode-array spectra of a run. For each peak it says whether the spectrum keeps one shape from front to tail: Even, Uneven, Mixed (more than one substance seems to come out) or Too small to say, with the reason. Pass on the reason and cannot_see with the word. Even is not proof that a peak is one substance. With \"at\" it gives the spectrum at that time, with \"nm\" the peaks measured at that wavelength.";
 pub fn takes() -> Value {
     let archive = json!({ "type": ["integer", "string"], "minimum": 1, "description": "Which run of the blank's file, when that holds several" });
@@ -124,7 +78,10 @@ pub fn read(s: &mut Session, file: &str, o: &Value) -> Result<Value, String> {
     } else if !o["width"].is_null() {
         return Err("a width needs a wavelength to go with it".into());
     }
-    let mut v = s.engine.call("process", json!({ "method": { "integration": settings(o) }, "runs": [{ "id": id, "signal": signal }] }), &[])?;
+    // The width given here is one of wavelengths. As a width of peaks it would lose every one of them.
+    let mut set = settings(o);
+    set.as_object_mut().map(|o| o.remove("peak_width_min"));
+    let mut v = s.engine.call("process", json!({ "method": { "integration": set }, "runs": [{ "id": id, "signal": signal }] }), &[])?;
     let peaks = v["runs"][0]["peaks"].take();
     if let Some(at) = o["at"].as_f64() {
         // The background is the straight line under the peak, when there is one at this time.

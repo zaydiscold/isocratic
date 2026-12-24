@@ -539,3 +539,14 @@ fn a_slow_wave_is_no_row_of_peaks() {
     }
     assert!(f.notes.iter().any(|n| n.contains("a room") || n.contains("A room")), "{:?}", f.notes);
 }
+
+/// The outline of a peak that carries others follows its tail below them, and comes back along the
+/// baseline, so that what is coloured in is what is counted.
+#[test]
+fn what_is_drawn_of_a_carrying_peak_is_what_is_counted() {
+    let sig = run(6.0, 0.13, |t| 1000.0 * tailed(t, 1.2, 2.0, 0.15, 0.6) + bell(t, 3.0, 15.96, 0.05));
+    let f = auto(&sig);
+    let line = f.peaks[0].outline.as_ref().unwrap();
+    let twice: f64 = line.iter().zip(line.iter().cycle().skip(1)).map(|(a, b)| (b[0] - a[0]) * (a[1] + b[1])).sum();
+    near(&f.peaks[0], twice / 2.0 * 60.0, 0.002);
+}

@@ -1,7 +1,7 @@
 //! One result, taken apart: for a person at the terminal and for an agent.
-use crate::{schema::*, session::{in_its_unit, plain, Session}, tools::sequence_of};
+use crate::{brief::{along, lean, sig}, export::is_project, schema::*, session::{in_its_unit, Session}, tools::sequence_of};
 use serde_json::{json, Value};
-use std::{fmt::Write, process::exit};
+use std::fmt::Write;
 
 pub const ABOUT: &str = "Take one result apart: every step from the trace to the amount with its numbers, the standards behind it, how steady it is when measured in other reasonable ways, and what each other choice would give. Also says when a standard seems to be labelled wrongly, with the evidence. It changes nothing. Name a run and a compound, or a run and the time of a peak. Leave both out for one word on every result: steady, moves (a little) or hangs (on choices). That word is not an error bar and cannot see a hidden peak.";
 
@@ -15,27 +15,75 @@ pub fn takes() -> Value {
     })
 }
 
-/// Answers the agent tool `explain_result`.
+/// Answers the agent tool `explain_result`, in few enough words to read.
 pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
-    let mut v = answer(s, a)?;
-    // One word for every peak of a long sequence is more than anyone reads.
-    if v["runs"].is_array() && v.to_string().len() > crate::tools::LONG {
-        let mut gone = 0;
-        for r in v["runs"].as_array_mut().into_iter().flatten() {
-            if let Some(list) = r["peaks"].as_array_mut() {
-                let all = list.len();
-                list.retain(|p| p["steady"] != "steady");
-                gone += all - list.len();
-            }
-        }
-        v["runs"].as_array_mut().into_iter().for_each(|l| l.retain(|r| r["peaks"].as_array().is_some_and(|p| !p.is_empty())));
-        v["left_out"] = json!(format!("{gone} results called steady, to keep this short"));
+    let v = answer(s, a)?;
+    Ok(if v["runs"].is_array() { doubtful(&v) } else { short(v) })
+}
+
+/// One result without what is said twice, and with six digits.
+fn short(mut v: Value) -> Value {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let table = |rows: Vec<Value>, columns: &[&str]| json!({ "columns": columns, "rows": rows.iter().map(|r| columns.iter().map(|k| sig(&r[*k])).collect::<Vec<_>>()).collect::<Vec<_>>() });
+    let ways = list(&v["moves"]["ways"]);
+    let cut: Vec<&Value> = ways.iter().filter(|w| w["counts"] == false).map(|w| &w["what"]).collect();
+    if !cut.is_empty() { v["moves"]["not_in_the_range"] = json!({ "ways": cut, "because": "they cut real area away" }) }
+    v["moves"]["ways"] = table(ways, &["what", "value", "change_percent"]);
+    let standards = list(&v["standards"]);
+    let left: Vec<String> = standards.iter().filter(|q| q["used"] == false).map(|q| format!("run {}: {}", q["run"], q["why_not"].as_str().unwrap_or("left out"))).collect();
+    if !left.is_empty() { v["standards_left_out"] = json!(left) }
+    v["standards"] = if standards.is_empty() { Value::Null } else { table(standards, &["run", "sample", "amount", "back", "error_percent", "response"]) };
+    v["steps"] = list(&v["steps"]).iter().map(|s| format!("{}. {}{}", s["title"].as_str().unwrap_or(""), s["text"].as_str().unwrap_or(""), s["sum"].as_str().map_or(String::new(), |t| format!(" {t}")))).collect();
+    // Said only when the steps do not lead to the number, which must never happen in silence.
+    let v_agrees = v["agrees"] == true;
+    if let Some(o) = v.as_object_mut() { if v_agrees { o.remove("agrees"); } ["sha256", "checks", "role"].iter().for_each(|k| { o.remove(*k); }) }
+    // The range may be one of areas where the result is an amount. Then it has to say so.
+    let same = v["steadiness"]["of"] == v["of"];
+    if let Some(o) = v["steadiness"].as_object_mut() { o.remove("value"); if same { o.remove("of"); } }
+    // Whatever is left with sixteen digits, the label included.
+    fn six(v: &mut Value) {
+        match v { Value::Array(a) => a.iter_mut().for_each(six), Value::Object(o) => o.values_mut().for_each(six), Value::Number(_) => *v = sig(v), _ => {} }
     }
-    Ok(v)
+    six(&mut v);
+    lean(&mut v);
+    v
+}
+
+/// One word for every result. The steady ones are counted, the others listed with the reason.
+fn doubtful(v: &Value) -> Value {
+    const MOST: usize = 150;
+    let runs = || v["runs"].as_array().into_iter().flatten();
+    // Runs in several units cannot share a column that is named after one.
+    let mut units: Vec<&str> = runs().map(along).collect();
+    units.dedup();
+    let one = units.len() < 2;
+    let (mut all, mut rows) = (0, vec![]);
+    for r in runs() {
+        for p in r["peaks"].as_array().into_iter().flatten() {
+            all += 1;
+            if p["steady"] == "steady" { continue }
+            let at = if one { sig(&p["retention_min"]) } else { json!(format!("{} {}", sig(&p["retention_min"]), along(r))) };
+            let value = if p["amount"].is_null() { &p["area"] } else { &p["amount"] };
+            rows.push(json!([r["run"], r["sample"], p["compound"], at, sig(value), if p["amount"].is_null() { "area" } else { "amount" }, p["steady"], sig(&p["spread_percent"]), p["why"]]));
+        }
+    }
+    let listed = rows.len();
+    let failed = v["failed"].as_u64().filter(|n| *n > 0);
+    rows.truncate(MOST);
+    let mut o = json!({
+        "steady": format!("{} of {all} results", all - listed), "measured_in": units.first().filter(|_| one),
+        "columns": ["run", "sample", "compound", if one { "retention_min" } else { "at" }, "value", "of", "steady", "spread_percent", "why"], "rows": rows,
+        "not_listed": (listed > MOST).then(|| format!("{} more that are not steady. isocratic explain lists them all", listed - MOST)),
+        "failed_checks": failed.map(|n| format!("{n} check{} of this sequence failed. Steady does not speak about those. process_sequence lists them", if n == 1 { "" } else { "s" })),
+        "next": "Name a run with a compound, or with at, for every step of one result",
+    });
+    if listed == 0 { o.as_object_mut().map(|o| o.remove("columns")); }
+    lean(&mut o);
+    o
 }
 
 fn answer(s: &mut Session, a: &Value) -> Result<Value, String> {
-    let (p, home) = sequence_of(a)?;
+    let (p, home) = sequence_of(s, a)?;
     let batch = s.ready(&p, &home)?;
     about(s, batch, &a["run"], a["compound"].as_str(), a["at"].as_f64())
 }
@@ -46,7 +94,9 @@ fn about(s: &mut Session, mut batch: Value, run: &Value, compound: Option<&str>,
     (batch["peak_width_min"], batch["widening"]) = (out["peak_width_min"].clone(), out["widening"].clone());
     let runs = out["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if run.is_null() && compound.is_none() && at.is_none() {
-        return every(s, &batch, runs);
+        let mut v = every(s, &batch, runs)?;
+        v["failed"] = out["failed"].clone();
+        return Ok(v);
     }
     let k = if run.is_null() && runs.len() == 1 { 0 } else { which(runs, run)? };
     batch["run"] = runs[k]["id"].clone();
@@ -112,32 +162,37 @@ fn every(s: &mut Session, batch: &Value, runs: &[Value]) -> Result<Value, String
 }
 
 /// `isocratic explain <project or run> [--run name] [--compound name] [--at min]`
-pub fn run(args: &[String], as_json: bool) {
-    let wrong = |why: &str| -> ! { eprintln!("isocratic: {why}. Try isocratic --help"); exit(2) };
-    let (mut file, mut a) = (None, json!({}));
-    let mut rest = args.iter();
-    while let Some(word) = rest.next() {
-        if !word.starts_with("--") {
-            if file.replace(word.as_str()).is_some() { wrong("explain takes one project or run") }
-            continue;
-        }
-        let value = rest.next().filter(|v| !v.is_empty()).unwrap_or_else(|| wrong(&format!("{word} needs a value")));
-        match word.as_str() {
-            "--run" | "--compound" | "--signal" | "--time-unit" | "--injection" => a[word[2..].replace('-', "_")] = json!(value),
-            "--at" => a["at"] = json!(value.parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or_else(|| wrong("--at needs a time"))),
-            _ => wrong(&format!("there is no option {word}")),
-        }
-    }
-    let file = file.unwrap_or_else(|| wrong("explain what? Give a project or a run"));
-    let lower = file.to_lowercase();
-    a[if lower.ends_with(".json") || lower.ends_with(".isocratic") || file == "demo" { "project_file" } else { "file" }] = json!(file);
+pub fn command(file: &str, o: &Value, as_json: bool) -> Result<String, String> {
+    let mut a = o.clone();
+    a[if is_project(file) { "project_file" } else { "file" }] = json!(file);
+    // A person who types the name of a project trusts it.
+    a["allow_outside"] = json!(true);
     let mut s = Session { time_unit: a["time_unit"].clone(), injection: a["injection"].clone(), ..Session::default() };
-    match answer(&mut s, &a) {
-        Ok(mut v) if as_json => { in_its_unit(&mut v); crate::say(&format!("{v}\n")) }
-        Ok(v) if v["steps"].is_array() => crate::say(&written(&v)),
-        Ok(mut v) => { in_its_unit(&mut v); crate::say(&plain(&v)) }
-        Err(e) => { if as_json { println!("{}", json!({ "error": e })) } else { eprintln!("isocratic: {e}") } exit(1) }
+    let mut v = answer(&mut s, &a)?;
+    if !as_json && v["steps"].is_array() { return Ok(written(&v)) }
+    in_its_unit(&mut v);
+    Ok(if as_json { format!("{v}\n") } else { everything(&v) })
+}
+
+/// Every result with its word. The reason stands below, once for all it holds for.
+fn everything(v: &Value) -> String {
+    let mut t = String::new();
+    let (mut all, mut fine) = (0, 0);
+    for r in v["runs"].as_array().into_iter().flatten() {
+        let unit = along(r);
+        let mut lines = String::new();
+        for p in r["peaks"].as_array().into_iter().flatten() {
+            all += 1;
+            if p["steady"] == "steady" { fine += 1; continue }
+            let at = ["retention_min", "retention_ml", "retention_cv", "retention_ul"].iter().find_map(|k| p[*k].as_f64()).unwrap_or(0.0);
+            let (what, value) = if p["amount"].is_null() { ("area", &p["area"]) } else { ("amount", &p["amount"]) };
+            let _ = writeln!(lines, "    {} at {at:.3} {unit}, {what} {}: {}", p["compound"].as_str().unwrap_or("Peak"), four(value), word(&p["steady"]).to_lowercase());
+            if let Some(why) = p["why"].as_str() { let _ = writeln!(lines, "      {why}"); }
+        }
+        if !lines.is_empty() { let _ = writeln!(t, "  {}. {}\n{lines}", r["run"], r["sample"].as_str().unwrap_or("")); }
     }
+    let failed = v["failed"].as_u64().filter(|n| *n > 0).map_or(String::new(), |n| format!("But {n} of the checks of this sequence failed. Steady does not speak about those: see isocratic process.\n"));
+    format!("{fine} of {all} results are steady: reasonable ways of measuring give the same number.\n{failed}{}{t}Add --run and --compound, or --run and --at, to see every step of one result.\n", if fine < all { "\nThe others\n" } else { "" })
 }
 
 fn word(class: &Value) -> &'static str {
@@ -158,7 +213,7 @@ fn written(v: &Value) -> String {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let unit = text(&v["unit"]);
     let mut t = String::new();
-    let _ = writeln!(t, "{} in {}: {} {unit}", v["compound"].as_str().map_or_else(|| format!("Peak at {:.3} {}", v["retention_min"].as_f64().unwrap_or(0.0), crate::brief::along(v)), String::from), text(&v["sample"]), four(&v["value"]));
+    let _ = writeln!(t, "{} in {}: {} {unit}", v["compound"].as_str().map_or_else(|| format!("Peak at {:.3} {}", v["retention_min"].as_f64().unwrap_or(0.0), along(v)), String::from), text(&v["sample"]), four(&v["value"]));
     if let Some(n) = v["note"].as_str() { let _ = writeln!(t, "Note: {n}."); }
     let _ = writeln!(t, "\n{}. {}\n{}", word(&v["steadiness"]["steady"]), text(&v["steadiness"]["why"]), text(&v["limits_of_this"]));
     if let Some(c) = v["curve_moves"].as_str() { let _ = writeln!(t, "{c}"); }
@@ -172,7 +227,7 @@ fn written(v: &Value) -> String {
     if let Some(list) = v["standards"].as_array().filter(|l| !l.is_empty()) {
         let _ = writeln!(t, "\nThe standards behind it");
         for q in list {
-            let _ = writeln!(t, "  {:<28} stated {:>8}   found {:>8}   {:>8}{}", text(&q["sample"]), four(&q["amount"]), four(&q["back"]), q["error_percent"].as_f64().map_or(String::new(), |e| format!("{e:+.2}%")), q["why_not"].as_str().map_or(String::new(), |w| format!("   {w}")));
+            let _ = writeln!(t, "  {}{} stated {:>8}   found {:>8}   {:>8}{}", text(&q["sample"]), " ".repeat(28usize.saturating_sub(crate::session::cells(&text(&q["sample"])))), four(&q["amount"]), four(&q["back"]), q["error_percent"].as_f64().map_or(String::new(), |e| format!("{e:+.2}%")), q["why_not"].as_str().map_or(String::new(), |w| format!("   {w}")));
         }
     }
     let _ = writeln!(t, "\nWhat other choices give, from {} to {} {unit}", four(&v["moves"]["low"]), four(&v["moves"]["high"]));

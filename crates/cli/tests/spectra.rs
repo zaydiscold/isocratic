@@ -31,7 +31,7 @@ fn the_terminal_says_whether_peaks_are_even() {
 
 #[test]
 fn slips_are_named() {
-    for (args, code, says) in [(vec!["spectra"], 2, "one file"), (vec!["spectra", PAIR, "--at"], 2, "needs a number"), (vec!["spectra", PAIR, "--red"], 2, "no option"), (vec!["spectra", PAIR, "--nm", "900"], 1, "220 to 460"), (vec!["spectra", PAIR, "--width", "8"], 1, "wavelength"), (vec!["spectra", concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/agilent_hplc.cdf")], 1, "holds no spectra")] {
+    for (args, code, says) in [(vec!["spectra"], 2, "needs a file"), (vec!["spectra", PAIR, "--at"], 2, "needs a value"), (vec!["spectra", PAIR, "--red"], 2, "no option"), (vec!["spectra", PAIR, "--nm", "900"], 1, "220 to 460"), (vec!["spectra", PAIR, "--width", "8"], 1, "wavelength"), (vec!["spectra", concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/agilent_hplc.cdf")], 1, "holds no spectra")] {
         let r = run(&args);
         assert!(r.0 == code && r.2.contains(says), "{args:?}: {} {}", r.0, r.2);
     }

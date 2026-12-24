@@ -851,7 +851,8 @@ fn skim(sig: &Signal, found: &mut Found) {
         p.kind = format!("{}{}", &p.kind[..1], &end.kind[1..]);
         // The trace, and under each rider the tail.
         let under = |i: usize| own.iter().filter(|q| sig.time(i) > q.start_min && sig.time(i) < q.end_min).filter_map(|q| q.baseline_curve.is_some().then(|| drawn(q, sig.time(i)))).next().unwrap_or(y[i]);
-        p.outline = Some(traced(sig, a, b, &under));
+        let (by, line) = (((b - a) / 600).max(1), p.baseline_curve.clone().unwrap_or(vec![[p.start_min, p.baseline[0]], [p.end_min, p.baseline[1]]]));
+        p.outline = Some(line[..1].iter().copied().chain((a..b).step_by(by).chain([b]).map(|i| [sig.time(i), under(i)])).chain(line.iter().rev().copied()).collect());
         if big == 0 {
             p.peak_to_valley = None;
         }

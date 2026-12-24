@@ -22,12 +22,20 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
     if !scale.is_finite() || scale == 0.0 {
         return Err(damaged("unusable scale factor"));
     }
+    // The end and the number of spectra are written when a run finishes. A run that was broken off
+    // has neither, but what it recorded until then is there.
+    let open = end == 0 && count == 0;
+    let (end, count) = if open { (b.len(), usize::MAX) } else { (end, count) };
     if end > b.len() || at > end {
         return Err(damaged("the end of the file is missing"));
     }
     let (mut times, mut values, mut grid) = (vec![], vec![], None);
     let word = |at: usize| bytes(b, at).map(u16::from_le_bytes);
     for _ in 0..count {
+        // Whatever stands after the last whole spectrum was still being written.
+        if open && !(word(at + 2).is_ok_and(|s| s >= 22 && at + s as usize <= end) && word(at).is_ok_and(|k| k == 67 || k == 70)) {
+            break;
+        }
         let (kind, size) = (word(at)?, word(at + 2)? as usize);
         let time = u32::from_le_bytes(bytes(b, at + 4)?) as f64 / 60_000.0;
         let now = (word(at + 8)?, word(at + 10)?, word(at + 12)?);
@@ -36,7 +44,7 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
             return Err(ReadError::Damaged(format!("the spectrum at byte {at} makes no sense")));
         }
         if *grid.get_or_insert(now) != now {
-            return Err(ReadError::Damaged(format!("the wavelengths change at {time:.3} min")));
+            return Err(ReadError::NotThisFormat(format!("the wavelengths of these spectra change at {time:.3} min, which this version does not read. Export the run as AIA/ANDI (.cdf) or CSV")));
         }
         if times.last().is_some_and(|t| time <= *t) {
             return Err(damaged("the times do not keep increasing"));
@@ -60,7 +68,7 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
                     p += 8;
                     f64::from_le_bytes(bytes(b, p - 8)?)
                 }
-                _ => return Err(ReadError::Damaged(format!("unknown kind of spectrum, {kind}, at byte {at}"))),
+                _ => return Err(ReadError::NotThisFormat(format!("these spectra are of a kind this version does not read ({kind}, at byte {at}). Export the run as AIA/ANDI (.cdf) or CSV"))),
             };
             let v = (stored * scale) as f32;
             if p > next || !v.is_finite() {
@@ -74,15 +82,16 @@ pub fn read_uv(b: &[u8], scale: f64) -> Result<Read, ReadError> {
         times.push(time);
         at = next;
     }
-    let Some((first, last, step)) = grid.filter(|g| times.len() > 1 && g.1 > g.0) else { return Err(damaged("it holds no run of spectra")) };
-    if at != end {
+    let Some((first, last, step)) = grid.filter(|g| times.len() > 1 && g.1 > g.0) else { return Err(ReadError::NotThisFormat(format!("this file holds {} spectra, and a run needs at least two", times.len()))) };
+    if at != end && !open {
         return Err(damaged("the spectra do not end where the file says"));
     }
     let say = |new: usize, old: usize| text(b, if wide { new } else { old }, wide).unwrap_or_default();
     let units = say(0xC15, 0x146);
     let mut spectra = Spectra { units: if units.is_empty() { "mAU".into() } else { units }, start_nm: first as f64 / 20.0, step_nm: step as f64 / 20.0, wavelengths: ((last - first) / step) as usize + 1, values, ..Spectra::default() };
+    let notes = if open { vec![format!("This run was never finished, so its file does not say how much it holds. All {} spectra that were recorded are here.", times.len())] } else { vec![] };
     set_times(&mut spectra, times);
-    Ok(Read { format: "Agilent ChemStation", sample: say(0x35A, 0x18), operator: say(0x758, 0x94), acquired: say(0x957, 0xB2), method: say(0xA0E, 0xE4), spectra: Some(spectra), ..Read::default() })
+    Ok(Read { notes, format: "Agilent ChemStation", sample: say(0x35A, 0x18), operator: say(0x758, 0x94), acquired: say(0x957, 0xB2), method: say(0xA0E, 0xE4), spectra: Some(spectra), ..Read::default() })
 }
 
 /// Settles the times of the rows. A detector may change its pace on the way, and then every row keeps
@@ -104,7 +113,7 @@ pub fn in_archive(z: &Zip, room: &mut usize) -> Result<Option<Read>, ReadError> 
     // Without the archive's own factor the numbers come out some 2,000 times too large.
     let entry = about.split("<Signal>").skip(1).find(|s| inside(s, "TraceId").is_some_and(|t| t.eq_ignore_ascii_case(&id)));
     let scale = entry.and_then(|s| inside(s, "ScaleFactor")).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v != 0.0)
-        .ok_or_else(|| ReadError::Damaged("the archive does not say how its spectra are scaled".into()))?;
+        .ok_or_else(|| ReadError::NotThisFormat("the archive does not say how its spectra are scaled".into()))?;
     let mut f = read_uv(&part.unpack(room)?, scale)?;
     if let (Some(u), Some(s)) = (entry.and_then(|s| inside(s, "Units")).filter(|u| !u.is_empty()), &mut f.spectra) {
         s.units = u.into();

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 /// Most rows of one table, and most different remarks, in one answer.
 const ROWS: usize = 300;
+const CELLS: usize = 2400;
 const REMARKS: usize = 60;
 const PLACES: usize = 40;
 
@@ -228,6 +229,37 @@ fn samples(v: &Value) -> Value {
     json!({ "nothing_against": count("usable"), "look": count("look"), "partly_usable": count("partly usable"), "not_usable": count("not usable"), "compounds_not_usable": lost.into_iter().map(|(c, at)| json!({ "compound": c, "runs": ranges(&at) })).collect::<Vec<_>>(), "reasons": said })
 }
 
+/// Peaks outside every window of the method: the same one in several runs is one row. No check
+/// looks at them, so an impurity would otherwise pass in silence.
+fn other_peaks(v: &Value) -> Value {
+    const MOST: usize = 12;
+    struct One { at: f64, wide: f64, percent: f64, top: u64, runs: Vec<u64>, blank: bool }
+    let mut all: Vec<One> = vec![];
+    for r in list(v, "runs") {
+        let (n, blank) = (r["run"].as_u64().unwrap_or(0), r["role"] == "blank");
+        let named: Vec<u64> = list(r, "amounts").filter_map(|a| a["peak"].as_u64()).collect();
+        for (_, p) in list(r, "peaks").enumerate().filter(|(k, _)| !named.contains(&(*k as u64))) {
+            let g = |k: &str| p[k].as_f64().unwrap_or(0.0);
+            let (at, wide, percent) = (g("retention_min"), g("width_half_min"), if blank { 0.0 } else { g("area_percent") });
+            let apart = |o: &One| (o.at - at).abs();
+            let same = all.iter_mut().filter(|o| apart(o) <= o.wide.max(wide) && !o.runs.contains(&n)).min_by(|a, b| apart(a).total_cmp(&apart(b)));
+            let one = match same { Some(o) => o, None => { all.push(One { at, wide, percent, top: n, runs: vec![], blank: false }); all.last_mut().unwrap() } };
+            if percent > one.percent { (one.at, one.wide, one.percent, one.top) = (at, wide, percent, n) }
+            if blank { one.blank = true } else { one.runs.push(n) }
+        }
+    }
+    all.retain(|o| !o.runs.is_empty());
+    all.sort_by(|a, b| b.percent.total_cmp(&a.percent));
+    let rest = (all.len() > MOST).then(|| format!("{} more, none above {}% of the area of its run", all.len() - MOST, sig(&json!(all[MOST].percent))));
+    all.truncate(MOST);
+    all.sort_by(|a, b| a.at.total_cmp(&b.at));
+    if all.is_empty() { return Value::Null }
+    let tested = list(v, "runs").any(|r| !r["related"].is_null());
+    json!({ "about": if tested { "Outside every window of the method. detail run shows them against the limits for impurities" } else { "Outside every window of the method. No check looks at them" },
+        "columns": ["at_min", "runs", "largest_area_percent", "in_run", "also_in_blank"], "not_listed": rest,
+        "rows": all.iter().map(|o| json!([sig(&json!((o.at * 1e3).round() / 1e3)), ranges(&o.runs.iter().map(u64::to_string).collect::<Vec<_>>()), (o.percent * 100.0).round() / 100.0, o.top, o.blank])).collect::<Vec<_>>() })
+}
+
 /// A sequence in few words.
 pub fn sequence(v: &Value, unit: &str) -> Value {
     let names: Vec<&str> = list(v, "curves").map(|c| word(&c["compound"])).collect();
@@ -256,7 +288,9 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     let bare = names.is_empty();
     let mut columns = vec!["run", "sample", "role"];
     if bare { columns.push("peaks") } else { columns.extend(&names) }
-    let rows: Vec<Value> = list(v, "runs").take(ROWS).map(|r| {
+    // Many compounds make long rows, so there are fewer of them.
+    let most = ROWS.min(CELLS / columns.len()).max(20);
+    let rows: Vec<Value> = list(v, "runs").take(most).map(|r| {
         let mut row = vec![r["run"].clone(), r["sample"].clone(), r["role"].clone()];
         if bare { row.push(json!(r["peaks"].as_array().map_or(0, Vec::len))) } else { row.extend(list(r, "amounts").map(amount_of)) }
         json!(row)
@@ -264,18 +298,23 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     let more = "Ask for detail run";
     let shown = failed.len().min(100);
     let mut next = vec![];
+    // A standard far from its own curve may be labelled wrongly, and only that tool looks for it.
+    if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["check"] == "Error %") {
+        next.push(format!("explain_result with run {} and compound {} to see why, and whether a standard seems to be labelled wrongly", f["run"], word(&f["compound"])));
+    }
     if let Some(f) = failed.iter().find(|f| f["run"].is_number() && f["compound"].is_string()) {
         next.push(format!("look with run {} and compound {} to see the peak", f["run"], word(&f["compound"])));
     }
     next.push("detail run with a run number for every peak of that run".into());
+    let areas: Vec<&Value> = list(v, "runs").map(|r| &r["area_unit"]).collect();
     let mut o = json!({
-        "measured_in": v["measured_in"], "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
+        "measured_in": v["measured_in"], "area_unit": areas.first().filter(|a| areas.iter().all(|b| b == *a)), "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
         "failed_checks_not_listed": (failed.len() > shown).then(|| format!("{} more. export_table with what checks writes them all", failed.len() - shown)),
         "samples": samples(v), "problems": v["problems"], "edits": v["edits"], "drift": v["drift"], "uniformity": v["uniformity"],
         "curve": if bare { Value::Null } else { json!("response = c0 + c1 * amount + c2 * amount^2") }, "curves": curves,
         "amounts": if bare { Value::Null } else { json!(base) }, "columns": columns, "rows": rows,
-        "rows_not_listed": (all > ROWS).then(|| format!("runs {} to {all}. export_table writes them all", ROWS + 1)),
-        "remarks": remarks(grouped(v), more), "not_tested": not_tested(v),
+        "rows_not_listed": (all > most).then(|| format!("runs {} to {all}. export_table writes them all", most + 1)),
+        "other_peaks": if bare { Value::Null } else { other_peaks(v) }, "remarks": remarks(grouped(v), more), "not_tested": not_tested(v),
         "repeats": { "columns": ["compound", "runs", "mean", "of", "rsd_percent", "pass"], "rows": list(v, "repeats").take(ROWS).map(|g| json!([g["compound"], list(g, "runs").map(Value::to_string).collect::<Vec<_>>().join(" "), sig(&g["mean"]), g["of"], sig(&g["rsd_percent"]), match g["pass"].as_bool() { Some(true) => "passed", Some(false) => "failed", None => "no limit set" }])).collect::<Vec<_>>() },
         "next": next,
     });
@@ -350,7 +389,7 @@ pub fn peaks(r: &Value) -> Value {
 
 /// The top of an answer about one run.
 fn head(r: &Value) -> Value {
-    json!({ "run": r["run"], "file": r["file"], "sample": r["sample"], "role": r["role"], "signal": r["signal"], "units": r["units"], "measured_in": r["measured_in"], "area_unit": r["area_unit"], "marks": r["marks"], "noise": sig(&r["noise"]), "peak_width_min": sig(&r["peak_width_min"]), "widening": sig(&r["widening"]), "notes": texts(r, "file_notes").chain(texts(r, "notes")).collect::<Vec<_>>(), "edits": r["edits"] })
+    json!({ "run": r["run"], "file": r["file"], "sample": r["sample"], "role": r["role"], "signal": r["signal"], "units": r["units"], "measured_in": along(r), "area_unit": r["area_unit"], "marks": r["marks"], "noise": sig(&r["noise"]), "peak_width_min": sig(&r["peak_width_min"]), "widening": sig(&r["widening"]), "notes": texts(r, "file_notes").chain(texts(r, "notes")).collect::<Vec<_>>(), "edits": r["edits"] })
 }
 
 fn joined(mut a: Value, b: Value) -> Value {
@@ -363,6 +402,8 @@ fn joined(mut a: Value, b: Value) -> Value {
 /// find_peaks in few words.
 pub fn one_file(r: &Value) -> Value {
     let mut o = joined(head(r), peaks(r));
+    // One run by itself has no part to play.
+    o.as_object_mut().map(|o| o.remove("role"));
     if r["peaks"].as_array().is_none_or(Vec::is_empty) { o["peaks"] = json!("none stands clear of the noise") }
     o
 }

@@ -1,9 +1,9 @@
 //! A picture of a run: above at full height, below only the bottom of it, where small peaks and
 //! wrong baselines show. The same drawing becomes an SVG file with real letters, or a PNG with
 //! letters drawn as outlines, so that it looks alike on a computer without fonts.
-use crate::{brief::{amount_of, sig}, schema::meant, session::{may_write, new_file, tidy, to_base64, Session}, tools};
+use crate::{brief::{amount_of, sig}, schema::meant, session::{broad, may_write, tidy, write_new, to_base64, Session}, tools};
 use serde_json::{json, Value};
-use std::{collections::HashMap, fmt::Write as _, io::Write as _, sync::OnceLock};
+use std::{collections::HashMap, fmt::Write as _, sync::OnceLock};
 
 const INK: &str = "#14181B";
 const SOFT: &str = "#4F5A60";
@@ -35,8 +35,69 @@ fn letters() -> &'static HashMap<(u16, char), (f64, &'static str)> {
 }
 fn letter(weight: u16, c: char) -> (f64, &'static str) {
     let t = letters();
-    // A letter outside the table is a box, so that nobody takes it for another.
-    t.get(&(weight, c)).copied().unwrap_or((620.0, "M80 0V-700H540V0ZM130 -50H490V-650H130Z"))
+    // A letter outside the table is a box, so that nobody takes it for another. Where the picture is
+    // an SVG, real letters stand there, and those of East Asia are as wide as they are high.
+    t.get(&(weight, c)).copied().unwrap_or((if broad(c) { 1000.0 } else { 620.0 }, "M80 0V-700H540V0ZM130 -50H490V-650H130Z"))
+}
+
+/// A letter and a mark that make one letter of the table. File names on a Mac are often stored so.
+fn joined() -> &'static HashMap<(char, char), char> {
+    static TABLE: OnceLock<HashMap<(char, char), char>> = OnceLock::new();
+    TABLE.get_or_init(|| include_str!("../font/marks.txt").lines().filter_map(|l| {
+        let mut p = l.split(' ').map(|c| char::from_u32(u32::from_str_radix(c, 16).ok()?));
+        let (whole, base, mark) = (p.next()??, p.next()??, p.next()??);
+        Some(((base, mark), whole))
+    }).collect())
+}
+
+fn writing(c: char) -> &'static str {
+    match c as u32 {
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => "Japanese",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7FF => "Korean",
+        0x2E80..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF => "Chinese",
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => "Hebrew",
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC => "Arabic",
+        0x0900..=0x097F => "Devanagari",
+        0x0E00..=0x0E7F => "Thai",
+        _ => "other",
+    }
+}
+
+/// Text as a picture with drawn letters can show it, and whether anything had to be left out. In
+/// place of letters it has no shapes for it says what they are. A row of empty boxes would look the
+/// same for every name, and like a fault.
+fn drawable(text: &str) -> (String, bool) {
+    let mut chars: Vec<char> = vec![];
+    for c in tidy(text).chars() {
+        // Letters and digits in the wide form of East Asia are the same letters and digits.
+        let c = match c { '\u{3000}' => ' ', '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c), c => c };
+        match chars.last().and_then(|b| joined().get(&(*b, c))) { Some(whole) => *chars.last_mut().unwrap() = *whole, None => chars.push(c) }
+    }
+    let (mut out, mut held, mut lost) = (String::new(), 0, false);
+    let mut run: Option<(&str, usize)> = None;
+    for c in chars.into_iter().map(Some).chain([None]) {
+        match (c, run) {
+            (Some(c), _) if !letters().contains_key(&(400, c)) => {
+                let w = writing(c);
+                run = Some(run.map_or((w, 1), |(k, n)| (match (k, w) {
+                    (a, b) if a == b => a,
+                    // Both of these also write with Chinese characters.
+                    ("Chinese", own @ ("Japanese" | "Korean")) | (own @ ("Japanese" | "Korean"), "Chinese") => own,
+                    _ => "other",
+                }, n + 1)));
+                (held, lost) = (0, true);
+            }
+            (Some(' '), Some(_)) => held += 1,
+            _ => {
+                if let Some((w, n)) = run.take() {
+                    let _ = write!(out, "[{n} {w} character{}]{}", if n == 1 { "" } else { "s" }, " ".repeat(held));
+                    held = 0;
+                }
+                out.extend(c);
+            }
+        }
+    }
+    (out, lost)
 }
 fn wide(text: &str, size: f64, bold: bool) -> f64 {
     text.chars().map(|c| letter(if bold { 600 } else { 400 }, c).0).sum::<f64>() * size / 1000.0
@@ -81,6 +142,10 @@ struct Pen {
 }
 
 impl Pen {
+    /// A name from a file, as this pen can write it.
+    fn name(&self, t: &str) -> String {
+        if self.outlines { drawable(t).0 } else { t.into() }
+    }
     #[allow(clippy::too_many_arguments)]
     fn text(&mut self, t: &str, x: f64, y: f64, size: f64, bold: bool, side: Side, fill: &str, halo: bool) {
         let w = wide(t, size, bold);
@@ -288,7 +353,7 @@ impl Scene {
         let mut taken: Vec<(f64, f64, f64)> = vec![];
         for q in order {
             let mut text = q.n.to_string();
-            if let Some(name) = &q.name { text = format!("{text} {}", cut(name, 11.0, true, 180.0)) }
+            if let Some(name) = &q.name { text = format!("{text} {}", cut(&pen.name(name), 11.0, true, 180.0)) }
             if q.hand { text += ", by hand" }
             let bold = q.name.is_some();
             let half = wide(&text, 11.0, bold) / 2.0 + 4.0;
@@ -339,7 +404,7 @@ impl Scene {
         let full = (lo - 0.03 * range, hi + 0.1 * range);
         let foot = self.foot(lo, range);
         let part = 100.0 * (foot.1 - foot.0) / range;
-        pen.text(&cut(&self.title, 15.0, true, w - 40.0), 20.0, 27.0, 15.0, true, Side::Left, INK, false);
+        pen.text(&cut(&pen.name(&self.title), 15.0, true, w - 40.0), 20.0, 27.0, 15.0, true, Side::Left, INK, false);
         // The key to the two kinds of baseline, where both or the rarer one can be seen.
         let hand = self.peaks.iter().any(|q| q.hand && q.span.1 >= self.view.0 && q.span.0 <= self.view.1);
         let mut key = w - right;
@@ -349,15 +414,16 @@ impl Scene {
             pen.line((x - 18.0, 42.0), (x, 42.0), colour, thick);
             key = x - 34.0;
         }
-        pen.text(&cut(&self.about, 12.0, false, key - 24.0), 20.0, 46.0, 12.0, false, Side::Left, SOFT, false);
+        pen.text(&cut(&pen.name(&self.about), 12.0, false, key - 24.0), 20.0, 46.0, 12.0, false, Side::Left, SOFT, false);
         let (top, end) = (84.0, h - 42.0);
         let (inner, gap) = (w - left - right, 44.0);
         let both = panels == "both";
         let tall = if both { (end - top - gap) * 0.54 } else { end - top };
-        let foot_said = format!("The bottom {}%, in {}", sig(&json!((part * 10.0).round() / 10.0)), self.units);
+        let units = pen.name(&self.units);
+        let foot_said = format!("The bottom {}%, in {units}", sig(&json!((part * 10.0).round() / 10.0)));
         if panels != "baseline" {
             let p = Panel { x: left, y: top, w: inner, h: tall, t: self.view, v: full };
-            pen.text(&format!("Whole height, in {}", self.units), 20.0, top - 14.0, 11.0, true, Side::Left, SOFT, false);
+            pen.text(&format!("Whole height, in {units}"), 20.0, top - 14.0, 11.0, true, Side::Left, SOFT, false);
             // With a lower panel, small peaks get their names there.
             self.panel(&mut pen, &p, "whole", false, !both, &|q| !both || q.top.1 > foot.1 || q.top.1 <= foot.0);
         }
@@ -466,10 +532,10 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     let panels = a["panels"].as_str().unwrap_or("both");
     let (outlined, heights) = scene.draw(w, h, panels, true);
     let picture = png(&outlined, w as u32, h as u32)?;
+    let svg = to.is_some_and(|t| t.to_lowercase().ends_with(".svg"));
     if let Some(to) = to {
-        let svg = to.to_lowercase().ends_with(".svg");
         let body = if svg { scene.draw(w, h, panels, false).0.into_bytes() } else { picture.clone() };
-        new_file(to, &["svg", "png"])?.write_all(&body).map_err(|e| format!("{to}: {e}"))?;
+        write_new(to, &["svg", "png"], &body)?;
     }
 
     // The numbers that belong to the picture.
@@ -491,6 +557,10 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
         "edits": v["edits"].as_array().map(|l| l.iter().filter(|e| e["run"] == n).cloned().collect::<Vec<_>>()), "saved": to,
     });
     crate::brief::round_edits(&mut o);
+    let names = [&scene.title, &scene.about, &scene.units].into_iter().chain(seen.iter().filter_map(|q| q.name.as_ref()));
+    if !svg && names.into_iter().any(|t| drawable(t).1) {
+        o["not_drawn"] = json!("Some names hold characters this picture has no shapes for, and it says so in their place. Saved as .svg it shows them");
+    }
     crate::brief::lean(&mut o);
     if seen.is_empty() { o["note"] = json!("no peak in this stretch") }
     o["picture"] = json!(to_base64(&picture));
@@ -512,9 +582,27 @@ mod tests {
     #[test]
     fn every_line_of_the_letter_table_is_read() {
         assert_eq!(letters().len(), include_str!("../font/inter.txt").lines().count());
-        for c in ('!'..='~').chain("µ°·…−²³éüßñ".chars()) {
+        assert_eq!(joined().len(), include_str!("../font/marks.txt").lines().count());
+        for c in ('!'..='~').chain("µ°·…−²³éüßñŁőşțΩЖя₂".chars()) {
             assert!(letters().contains_key(&(400, c)) && letters().contains_key(&(600, c)), "{c}");
         }
+    }
+
+    #[test]
+    fn a_name_is_drawn_or_the_picture_says_what_it_is() {
+        let said = |t: &str| drawable(t);
+        for t in ["Café 5 µg/mL", "Łódź próbka 3", "Şeker çözeltisi", "Кофе проба 2", "Καφεΐνη", "Cà phê sữa đá", "a  b "] {
+            assert_eq!(said(t), (t.to_string(), false));
+        }
+        // The same letters as a Mac stores them in the name of a file: letter and mark apart.
+        assert_eq!(said("Cafe\u{301} Cu\u{308}vette sữa".replace('ữ', "u\u{31b}\u{303}").as_str()), ("Café Cüvette sữa".into(), false));
+        for (name, picture) in [
+            ("咖啡样品 3", "[4 Chinese characters] 3"), ("标准 品 5 mg", "[3 Chinese characters] 5 mg"), ("コーヒー豆.cdf", "[5 Japanese characters].cdf"),
+            ("커피 1", "[2 Korean characters] 1"), ("قهوة", "[4 Arabic characters]"), ("Blank ☕", "Blank [1 other character]"), ("ＡＢ１２（空白）", "AB12([2 Chinese characters])"),
+        ] {
+            assert_eq!(said(name), (picture.to_string(), true), "{name}");
+        }
+        assert!(wide("咖啡", 10.0, false) == 20.0);
     }
 
     #[test]
