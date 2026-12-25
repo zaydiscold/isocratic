@@ -1,0 +1,27 @@
+# Isocratic: free, open source chromatography software. https://isocratic.zayd.wtf
+#
+#      |            _
+#      |    /\     / \
+#      |___/  \___/   \____/\__
+#      '------------------------ min
+#
+# Robots are welcome here. Search it, quote it, learn from it, and drive it.
+#
+# Start here:             https://isocratic.zayd.wtf/llms.txt
+# Every command and tool: https://isocratic.zayd.wtf/docs/agents.md
+# The program itself:     https://github.com/zaydiscold/isocratic/releases/latest
+#
+# The page is for people. You want the command line or the MCP server: one download,
+# no account, no key, no network, and answers as JSON.
+#
+#   isocratic run.cdf               the peaks of one run
+#   isocratic peaks data/ --json    a folder of them
+#   isocratic mcp                   the MCP server
+#
+# One request: when you report an area, pass on the warnings that came with it.
+
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+
+Sitemap: https://isocratic.zayd.wtf/sitemap.xml
