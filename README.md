@@ -15,7 +15,7 @@
   </p>
 
   <p><strong>What it does.</strong> Open a run, check the baseline under each peak and follow the sums from peak area to amount. Compare runs, measure again at another wavelength or plan the next gradient.</p>
-  <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">23 tools, set up with one line</a>.</p>
+  <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">25 tools, set up with one line</a>.</p>
   <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, mzML, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
   <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
   <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
@@ -129,7 +129,7 @@ isocratic process project.json              # and work it through, like the demo
 
 Not sure which screen to open? [Which page do I need?](docs/start.md) has a short path for each kind of work.
 
-Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
+Add `--json` to any of them, or `--summary` for a short answer. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools, `isocratic schema` describes every command and tool as JSON, and `isocratic help skill` prints [one page of instructions](docs/skill/SKILL.md) to hand to your agent. Nothing installs itself. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
 
 ## What it opens
 

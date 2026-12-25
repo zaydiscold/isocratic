@@ -8,6 +8,9 @@
 - **Hand baselines** that measure several peaks as one say so on the peak.
 - **Numbers no detector gives:** one reading near 1e308 hid every peak. It is now named and bridged like any other stray reading.
 - **Times counted from long ago,** such as minutes since 1970, made the program run without end when two peaks overlapped.
+- **For agents and scripts:** `isocratic schema` describes every command, option, exit code and tool as JSON, and `isocratic call` runs any of the 25 tools from a shell. `--summary` gives the short answer for `peaks`, `watch`, `compare`, `process`, `demo`, `explain`, `diff`, `together` and `plan`. `isocratic try` shows what a change would do before anything is saved, `isocratic report` writes a page to print, and `isocratic help skill` prints one page of instructions to hand to an agent. `trace`, `help` and `version` take `--json`, and a project or a plan can come through a pipe. [Command line and agents](docs/agents.md)
+- **One rule for files in every tool:** a file you name is opened wherever it lies. A file that a project names is opened only inside the folder of that project, links followed first, unless the call says `allow_outside: true`. A link inside a run folder could lead out of it before, and `verify_project` did not ask. Both are closed.
+- **Units and next steps:** short answers name the unit of every area, time and amount. `compare_two_runs` called the unit of the signal the unit of the area. An unknown command, a wrong argument and a standard without an amount in its name now say what to do next.
 - **The website speaks to programs:** [robots.txt](https://isocratic.zayd.wtf/robots.txt), [llms.txt](https://isocratic.zayd.wtf/llms.txt) and every page of the documentation as plain text.
 - **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
 
