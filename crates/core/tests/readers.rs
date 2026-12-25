@@ -79,9 +79,11 @@ fn the_head_of_a_new_page_does_not_end_the_run() {
 }
 
 #[test]
-fn a_number_no_detector_gives_is_named() {
-    let text = format!("Time (min),Signal (mAU)\n{}", rows(|t, y| format!("{t:.5},{}\n", if t == 3.0 { "1e308".into() } else { format!("{y:.4}") })));
-    assert!(read_table(text.as_bytes(), None).unwrap_err().to_string().contains("1e308"));
+fn a_number_no_detector_gives_hides_nothing() {
+    let with = |odd: fn(usize) -> bool| -> String { (0..1800).map(|i| { let t = i as f64 / 300.0; format!("{t:.5},{}\n", if odd(i) { "1e308".into() } else { format!("{:.4}", bell(t)) }) }).collect() };
+    let s = read_table(format!("Time (min),Signal (mAU)\n{}", with(|i| i == 1500)).as_bytes(), None).unwrap().signals.remove(0);
+    assert_eq!(isocratic_core::integrate::strays(&s), [1500]);
+    assert!(read_table(format!("Time (min),Signal (mAU)\n{}", with(|i| i % 50 == 0)).as_bytes(), None).unwrap_err().to_string().contains("no detector gives"));
 }
 
 #[test]

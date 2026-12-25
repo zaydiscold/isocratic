@@ -211,7 +211,8 @@ pub fn strays(sig: &Signal) -> Vec<usize> {
         return vec![];
     }
     let all = |odd: &[(usize, usize, f64)]| odd.iter().flat_map(|o| o.0..o.0 + o.1).collect::<Vec<_>>();
-    let floor = noise(y).max(least_of(y, &all(&odd)));
+    // A reading near the largest number there is makes the noise endless.
+    let floor = Some(noise(y)).filter(|v| v.is_finite()).unwrap_or(0.0).max(least_of(y, &all(&odd)));
     odd.retain(|o| o.2 > FAR * floor);
     if odd.len() > (n / 250).clamp(3, 20) {
         return vec![];

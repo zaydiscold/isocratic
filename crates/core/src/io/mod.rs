@@ -169,9 +169,9 @@ pub fn drawn(time: &[f64], y: &[f64], per: f64) -> Result<Signal, ReadError> {
     if time.windows(2).any(|w| w[1] < w[0]) || time.first() >= time.last() {
         return Err(ReadError::NotThisFormat("the times in this file do not keep increasing. Check its time column, or export the run again".into()));
     }
-    // Squares of anything beyond this no longer fit a number, and no detector comes near it.
-    if let Some(v) = y.iter().find(|v| v.abs() > 1e100) {
-        return Err(ReadError::Damaged(format!("the signal holds {v:e}, which no detector gives. Take that row out, or export the run again")));
+    // A few of these are stray readings, which are named and bridged later on. This is no detector.
+    if y.iter().filter(|v| v.abs() > 1e300).count() > 20 {
+        return Err(ReadError::Damaged("the signal holds numbers beyond 1e300, which no detector gives. Export the run again".into()));
     }
     let mut steps: Vec<f64> = time.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
     let mid = steps.len() / 2;

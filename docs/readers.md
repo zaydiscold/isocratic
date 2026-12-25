@@ -25,6 +25,8 @@ Three rules hold for all of them. A file that cannot be read with certainty is r
 
 **Text and sheets.** Time in one column, signals after it. Each signal may have a time column of its own. Points or commas as decimal marks and clock times such as 1:05.2 are understood, and so are the text encodings of Windows and Excel. The heading of the time column may be in English, German, French, Spanish, Italian, Portuguese, Dutch, Chinese, Japanese or Korean. When a time could be minutes or seconds and nothing says which, a note tells you what was assumed.
 
+When a printed page header or a comment stands in the middle of a trace and the time goes on in step after it, the run is read on to its end. A cell with a formula whose result was never saved is not guessed: the workbook is refused with the name of the cell. Open it in Excel or LibreOffice, save it, and it opens.
+
 Drop files or whole folders on the page, or choose them. Settings, logs and reports that lie beside a run are passed over. So are workbooks in a folder that also holds runs: they are mostly somebody's report. An archive, a zip of several run folders or a workbook with several runs shows a list, and you tick the ones you want. On the command line, `isocratic read week.cmbx` prints the list and `--injection 8` takes one, by number or by name.
 
 A project saved from an archive holds the archive once, however many of its runs are open.

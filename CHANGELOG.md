@@ -3,6 +3,11 @@
 ## After 1.0.0
 
 - **Opens mzML:** the chromatograms in it, from a UV detector, the total ion current, single ions and transitions, numpress included. Not the spectra. [What is read](docs/readers.md)
+- **Runs that were cut in two:** a page header of four lines or more in the middle of a text file ended the run there, and only the longer part was read. The run now goes on after it. A colon in such a header made the times count as minutes, whatever the heading said. It no longer does.
+- **Excel:** a formula whose result was never saved left a hole in the trace, and a straight line stood in for it. The file is now refused, with the name of the cell. A workbook that holds one sheet twice is refused too. Units and headings written in every way XML allows are read, such as `&#181;AU`.
+- **Hand baselines** that measure several peaks as one say so on the peak.
+- **Numbers no detector gives:** one reading near 1e308 hid every peak. It is now named and bridged like any other stray reading.
+- **Times counted from long ago,** such as minutes since 1970, made the program run without end when two peaks overlapped.
 - **The website speaks to programs:** [robots.txt](https://isocratic.zayd.wtf/robots.txt), [llms.txt](https://isocratic.zayd.wtf/llms.txt) and every page of the documentation as plain text.
 - **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
 

@@ -106,6 +106,10 @@ impl Curve {
         let (mut a, mut b) = (self.centre - self.sigma, self.centre + 2.0 * self.sigma + self.tau);
         while b - a > 1e-7 * self.sigma {
             let (c, d) = (a + (b - a) / 3.0, b - (b - a) / 3.0);
+            // Far from zero, times cannot be told apart any finer than this.
+            if c <= a || d >= b {
+                break;
+            }
             if self.at(c) < self.at(d) { a = c } else { b = d }
         }
         ((a + b) / 2.0, self.at((a + b) / 2.0))

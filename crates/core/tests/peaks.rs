@@ -40,6 +40,16 @@ fn says(p: &Peak, what: &str) {
 }
 
 #[test]
+fn times_counted_from_long_ago_change_no_area() {
+    let two = |from: f64| { let mut s = run(4.0, 0.001, |t| bell(t, 1.5, 1.0, 0.02) + bell(t, 1.5525, 1.0, 0.02)); s.start_min = from; auto(&s) };
+    let (here, there) = (two(0.0), two(29_600_000.0));
+    assert_eq!((here.peaks.len(), there.peaks.len()), (2, 2));
+    for (a, b) in here.peaks.iter().zip(&there.peaks) {
+        assert!((b.area / a.area - 1.0).abs() < 1e-3 && (b.retention_min - 29_600_000.0 - a.retention_min).abs() < 1e-6, "{} {}", a.area, b.area);
+    }
+}
+
+#[test]
 fn a_crowded_run_keeps_all_its_peaks() {
     for n in [3, 10, 20, 30] {
         let sig = run(20.0, 0.05, |t| (0..n).map(|k| bell(t, 1.0 + k as f64 * 18.0 / n as f64, 100.0, 0.05)).sum());
