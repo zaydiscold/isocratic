@@ -26,7 +26,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "process_sequence", about: "Work a whole sequence through: peaks, a calibration curve per compound, amounts, repeats and checks. Give project, project_file, or a folder to begin with. Saved once with save_project, a sequence need not be sent again. The summary holds every failed check and remark. Pass them on with the numbers.", takes: || with(json!({ "project": project() }), &[detail(true), json!({ "run": run() })]), needs: &[], acts: true, run: process_sequence },
     Tool { name: "try_changes", about: "Try hand edits, other settings or other time windows on a sequence or one file, and get back only what differs, before and after. Saves nothing.", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "changes": changes() }), &[]), needs: &["changes"], acts: false, run: try_changes },
     Tool { name: "look", about: "A picture of a run, a stretch of it or one peak, with its baselines: above at full height, below only the bottom, where small peaks and wrong baselines show. Judge shapes from the picture, take numbers from the text.", takes: look_takes, needs: &[], acts: true, run: look::tool },
-    Tool { name: "export_table", about: "Write results to a new .csv or .tsv file, one row per result: amounts, peaks, checks or calibration.", takes: || with(json!({ "what": one_of(&["amounts", "peaks", "checks", "calibration"], "Which table"), "save_as": to_file("ending in .csv or .tsv"), "changes": same_changes() }), &[]), needs: &["what", "save_as"], acts: true, run: export_table },
+    Tool { name: "export_table", about: "Read amounts, peaks, checks or calibration, or save all rows as a new .csv or .tsv file.", takes: || with(json!({ "what": one_of(&table::KINDS, "Which table"), "save_as": to_file("ending in .csv or .tsv"), "start": {"type":"integer","minimum":1,"description":"First row to return without save_as, from 1"}, "most": {"type":"integer","minimum":1,"maximum":100,"description":"Rows to return without save_as, default 20"}, "changes": same_changes() }), &[]), needs: &["what"], acts: true, run: export_table },
     Tool { name: "export_file", about: "Write results for other programs. The ending of save_as says what it becomes: .xlsx (a workbook with live formulas), .csv (one row per run and compound) or .cdf (AIA/ANDI for chromatography software, one numbered file per run).", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "save_as": to_file("ending in .xlsx, .csv or .cdf") }), &[]), needs: &["save_as"], acts: true, run: export_file },
     Tool { name: "save_project", about: "Write a sequence to a new .isocratic file with every source file inside and a sealed audit trail, for a person to open, check and correct in the app. The trail says that an agent made it.", takes: || with(json!({ "save_as": to_file("ending in .isocratic"), "for_person": { "type": "string", "maxLength": 100, "description": "Who asked for it. Written beside your name, never in place of it" }, "changes": same_changes() }), &[]), needs: &["save_as"], acts: true, run: save_project },
     Tool { name: "explain_result", about: explain::ABOUT, takes: || with(explain::takes(), &[]), needs: &[], acts: false, run: explain::tool },
@@ -34,6 +34,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "compare_two_runs", about: two::ABOUT, takes: two::takes, needs: &["reference", "run"], acts: false, run: two::tool },
     Tool { name: "plan_gradient", about: plan::ABOUT, takes: plan::takes, needs: &["dead_min", "dwell_min", "runs"], acts: false, run: plan::tool },
     Tool { name: "compare_with_instrument", about: "Our peaks beside the peak table the instrument software saved with the run. on_their_baseline_percent near zero means the arithmetic agrees, and any other difference is where the baseline goes.", takes: compare_takes, needs: &["file"], acts: false, run: |s, a| { let v = s.compare(word(a, "file"), a)?; Ok(brief::instrument(&v)) } },
+    Tool { name: "read_project", about: "Read the method, run settings or audit trail without the embedded files. Use verify_project to check the source files.", takes: || json!({ "project_file": project_file(), "section": one_of(&["method", "runs", "trail"], "Default method"), "start": {"type":"integer","minimum":1,"description":"First run or trail entry, from 1"}, "most": {"type":"integer","minimum":1,"maximum":100,"description":"Page length, default 20"} }), needs: &["project_file"], acts: false, run: read_project },
     Tool { name: "verify_project", about: "Was a saved project or a file in it changed outside Isocratic? Checks the audit trail, method, amounts, edits and every file's fingerprint.", takes: || json!({ "project_file": text("Path to a saved .isocratic file") }), needs: &["project_file"], acts: false, run: |s, a| s.verify_file(word(a, "project_file")) },
     Tool { name: "run_demo", about: "Work the built-in example coffee and tea sequence through, to learn the shape of an answer. One check fails on purpose.", takes: || with_detail(json!({ "run": run() }), true), needs: &[], acts: true, run: |s, a| { let v = s.demo()?; answer(&v, a, "mg/L") } },
     // The window a person has open in the Mac app. There is no tool that accepts a proposal.
@@ -43,6 +44,43 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "app_propose", about: "Suggest changes to the open sequence. The person sees before and after on a card and accepts or refuses. Nothing changes until they do, and no tool can accept.", takes: || live::takes(json!({ "state": text("state from app_status, so that the suggestion fits what is open"), "reason": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Why, for the person" }, "changes": same_changes() })), needs: &["state", "reason", "changes"], acts: true, run: |s, a| { check(&a["changes"], &changes(), "changes")?; live::ask(s, "propose", a) } },
     Tool { name: "app_proposal", about: "What became of a suggestion: waiting, accepted, refused, stale or withdrawn, with the person's note.", takes: || live::takes(json!({ "proposal": text("From app_propose"), "withdraw": yes("Take it back") })), needs: &["proposal"], acts: true, run: |s, a| live::ask(s, "proposal", a) },
 ];
+
+/// Both transports use exactly the tools advertised by tools/list. Start
+/// fresh for each call and never treat a tool's file path as protocol input.
+pub fn invoke(tool: &Tool, args: &Value, who: crate::session::Agent, watch: Option<crate::session::Watch>) -> Result<Value, String> {
+    check_call(args, &object((tool.takes)(), tool.needs), tool.name)?;
+    let mut s = Session { agent: Some(who), time_unit: args["time_unit"].clone(), injection: args["injection"].clone(), watch, ..Session::default() };
+    let mut v = (tool.run)(&mut s, args)?;
+    if !s.guessed.is_null() && v.is_object() { v["runs_from_names"] = s.guessed.take() }
+    Ok(v)
+}
+
+/// Inspect a sealed project's settings without returning its embedded traces.
+/// A page of run records or audit entries is counted from 1.
+fn read_project(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let p = s.project(word(a, "project_file"))?;
+    check_project(&p, "project")?;
+    s.sealed(&p)?;
+    let section = a["section"].as_str().unwrap_or("method");
+    let count = |k: &str| p[k].as_array().map_or(0, Vec::len);
+    let mut v = json!({"name":p["name"], "run_count":count("runs"), "trail_entries":count("trail")});
+    if section == "method" {
+        if !a["start"].is_null() || !a["most"].is_null() { return Err("start and most go with section runs or trail".into()) }
+        v["method"] = p["method"].clone();
+    } else {
+        let first = a["start"].as_f64().unwrap_or(1.0) as usize;
+        let most = a["most"].as_f64().unwrap_or(20.0) as usize;
+        if first > count(section).max(1) { return Err(format!("{section} holds {} entries. Start at 1", count(section))) }
+        let rows: Vec<Value> = p[section].as_array().into_iter().flatten().skip(first - 1).take(most).map(|r| {
+            if section == "trail" { return r.clone() }
+            Value::Object(r.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "data" | "also" | "vendor" | "kept" | "demo" | "data_from")).map(|(k, v)| (k.clone(), v.clone())).collect())
+        }).collect();
+        v["start"] = json!(first);
+        if first + rows.len() <= count(section) { v["next"] = json!(first + rows.len()) }
+        v[section] = json!(rows);
+    }
+    Ok(v)
+}
 
 /// A text argument. The schema has made sure that it is one.
 pub fn word<'a>(a: &'a Value, k: &str) -> &'a str {
@@ -200,7 +238,7 @@ fn process_sequence(s: &mut Session, a: &Value) -> Result<Value, String> {
     answer(&v, a, unit_of(&p))
 }
 
-fn try_changes(s: &mut Session, a: &Value) -> Result<Value, String> {
+pub fn try_changes(s: &mut Session, a: &Value) -> Result<Value, String> {
     let (mut p, home) = sequence_of(s, a)?;
     let before = s.process(&p, &home)?;
     let made = changes::apply(&mut p, &a["changes"])?;
@@ -218,9 +256,21 @@ fn save_project(s: &mut Session, a: &Value) -> Result<Value, String> {
 }
 
 fn export_table(s: &mut Session, a: &Value) -> Result<Value, String> {
-    may_write(word(a, "save_as"), &table::ENDINGS)?;
+    let what = word(a, "what");
+    if let Some(to) = a["save_as"].as_str() {
+        if !a["start"].is_null() || !a["most"].is_null() { return Err("save_as writes all rows. Omit start and most".into()) }
+        may_write(to, &table::ENDINGS)?;
+        let (p, v) = changed(s, a)?.0;
+        return table::write(&p, &v, what, to);
+    }
     let (p, v) = changed(s, a)?.0;
-    table::write(&p, &v, word(a, "what"), word(a, "save_as"))
+    let rows = table::rows(&p, &v, what);
+    let start = a["start"].as_f64().unwrap_or(1.0) as usize;
+    let most = a["most"].as_f64().unwrap_or(20.0) as usize;
+    if start > (rows.len() - 1).max(1) { return Err(format!("{} rows. Start at 1", rows.len() - 1)) }
+    let end = (start + most).min(rows.len());
+    Ok(json!({"columns":rows[0],"rows":rows[start..end],"start":start,"total":rows.len()-1,
+        "next":(end < rows.len()).then_some(end),"verdict":brief::verdict(&v),"amount_unit":v["amount_unit"]}))
 }
 
 fn export_file(s: &mut Session, a: &Value) -> Result<Value, String> {

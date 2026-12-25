@@ -1,7 +1,7 @@
 //! A Model Context Protocol server: one JSON message per line, in and out. It speaks the revision
 //! without a handshake (2026-07-28) and the four before it, which begin with `initialize`.
 //! See https://modelcontextprotocol.io/specification/versioning
-use crate::{schema, session::{in_its_unit, tidy, tidy_all, Agent, Session, Watch}, tools};
+use crate::{schema, session::{in_its_unit, tidy, tidy_all, Agent, Watch}, tools};
 use serde_json::{json, Value};
 use std::{collections::HashSet, io::{BufRead, Read, Write}, sync::{atomic::{AtomicUsize, Ordering}, mpsc, Arc, Mutex}, time::{Duration, Instant}};
 
@@ -210,14 +210,7 @@ fn call(p: &Value, who: Agent, version: &str, watch: Watch) -> Result<Value, Ref
     };
     let none = json!({});
     let args = match &p["arguments"] { Value::Null => &none, a if a.is_object() => a, _ => return refuse(-32602, "arguments must be an object") };
-    let run = || {
-        schema::check_call(args, &schema::object((tool.takes)(), tool.needs), name)?;
-        // Each call starts clean, so results never depend on earlier calls.
-        let mut s = Session { agent: Some(who), time_unit: args["time_unit"].clone(), injection: args["injection"].clone(), watch: Some(watch), ..Session::default() };
-        let mut v = (tool.run)(&mut s, args)?;
-        if !s.guessed.is_null() && v.is_object() { v["runs_from_names"] = s.guessed.take() }
-        Ok(v)
-    };
+    let run = || tools::invoke(tool, args, who, Some(watch));
     // A fault in one tool must not take the others down with it.
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err(format!("{name} stopped on a fault of its own. That is a mistake in Isocratic, not in your call. The other tools still work")));
     Ok(match done {

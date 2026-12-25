@@ -188,10 +188,35 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
     let form = if json { Form::Json } else if o["csv"] == true { Form::Csv } else { Form::Words };
     let word = |i: usize| words.get(i).map_or("", String::as_str);
     let f = word(0);
+    if let Some(changes) = o["changes"].as_str() {
+        if changes == "-" && f == "-" { usage("only one input can come from stdin. Give one file by name") }
+        let changes = s.json(changes, "changes")?;
+        schema::check(&changes, &schema::changes(), "changes")?;
+        o["changes"] = changes;
+    }
     // What a command found, for programs or for people.
     let shown = |v: Value, people: &dyn Fn(&Value) -> String| (if json { let mut v = v; session::outward(&mut v); format!("{}\n", quiet(&v.to_string())) } else { words::safe(&people(&v)) }, 0);
     let plainly = |v: &Value| { let mut v = v.clone(); session::in_its_unit(&mut v); session::tidy_all(&mut v); session::plain(&v) };
     Ok(match name {
+        "schema" => shown(cli::catalog(f).unwrap_or_else(|e| usage(&e)), &plainly),
+        "call" => {
+            let Some(tool) = tools::TOOLS.iter().find(|t| t.name == f) else {
+                usage(&format!("no tool named {}. Run isocratic schema for the list", tidy(f)));
+            };
+            let args = if words.len() == 1 { json!({}) } else { s.json(word(1), "tool arguments")? };
+            let who = session::Agent { name: "isocratic call".into(), version: isocratic_core::VERSION.into() };
+            let mut v = tools::invoke(tool, &args, who, None)?;
+            // Full tool results have already numbered peaks on the way out.
+            session::in_its_unit(&mut v);
+            (format!("{}\n", quiet(&v.to_string())), 0)
+        }
+        "try" => {
+            if f == "-" { usage("give the run or project by name. Use - for the changes") }
+            o[if export::is_project(f) { "project_file" } else { "file" }] = json!(f);
+            o["allow_outside"] = json!(true);
+            o["changes"] = s.json(word(1), "changes")?;
+            shown(tools::try_changes(&mut s, &o)?, &plainly)
+        }
         "peaks" => (String::new(), many::peaks(words, &o, form)?),
         "watch" => (String::new(), many::watch(f, &o, form)?),
         "read" => shown(s.open(f)?, &words::read),
@@ -227,8 +252,9 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             if !table::KINDS.contains(&what) { usage(&format!("a table is {}, not \"{}\"", table::KINDS.join(", "), tidy(what))) }
             let to = if to == "-" { "" } else { to };
             if !to.is_empty() { session::may_write(to, &table::ENDINGS)? }
-            let p = s.project(f)?;
-            let v = s.process(&p, folder_of(f))?;
+            o["project_file"] = json!(f);
+            o["allow_outside"] = json!(true);
+            let (p, v) = tools::changed(&mut s, &o)?.0;
             if to.is_empty() && !json { return Ok((table::text(&p, &v, what), 0)) }
             if to.is_empty() {
                 let mut rows = table::rows(&p, &v, what);
@@ -237,7 +263,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             shown(table::write(&p, &v, what, to)?, &|v| format!("Saved {} with {} rows\n", to, v["rows"]))
         }
         "export" => shown(export::file(&mut s, f, word(1), &o)?, &|v| v["saved"].as_array().into_iter().flatten().chain(v["notes"].as_array().into_iter().flatten()).enumerate().map(|(i, t)| format!("{}{}\n", if i < v["saved"].as_array().map_or(0, Vec::len) { "Saved " } else { "" }, t.as_str().unwrap_or(""))).collect()),
-        "save" => { let p = s.project(f)?; shown(s.save(&p, folder_of(f), word(1), None, &Value::Null)?, &|v| format!("Saved {} with {} inside. It opens in the app\nChecks passed: {}, failed: {}\n", word(1), if v["runs"] == 1 { "1 run".into() } else { format!("{} runs", v["runs"]) }, v["passed"], v["failed"])) }
+        "save" => { let p = s.project(f)?; shown(s.save(&p, folder_of(f), word(1), None, &o["changes"])?, &|v| format!("Saved {} with {} inside. It opens in the app\nChecks passed: {}, failed: {}\n", word(1), if v["runs"] == 1 { "1 run".into() } else { format!("{} runs", v["runs"]) }, v["passed"], v["failed"])) }
         "look" => {
             let to = if words.len() > 1 { word(1).to_string() } else { format!("{}.png", Path::new(f).file_stem().map_or("run".into(), |n| n.to_string_lossy().into_owned())) };
             (o[if export::is_project(f) { "project_file" } else { "file" }], o["save_as"], o["allow_outside"]) = (json!(f), json!(to), json!(true));
@@ -248,7 +274,8 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "plan" => shown(plan::file(&mut s, f, json && o["summary"] != true)?, &|v| words::folded(&plainly(v))),
         "verify" => shown(s.verify_file(f)?, &plainly),
         "completions" => (cli::completions(f).unwrap_or_else(|e| usage(&e)), 0),
-        _ => { mcp::serve(); (String::new(), 0) }
+        "mcp" => { mcp::serve(); (String::new(), 0) }
+        _ => unreachable!("command without a handler"),
     })
 }
 

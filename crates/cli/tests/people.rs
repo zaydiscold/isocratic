@@ -543,3 +543,43 @@ fn pipelines_keep_units_failures_and_points() {
     let r = p.ask(&[("process_sequence", json!({"project_file":"-"})), ("run_demo", json!({}))]);
     assert!(r[0]["isError"] == true && r[1]["isError"] == false);
 }
+
+#[test]
+fn discover_preview_and_save_without_touching_the_original() {
+    let p = Place::new("catalog");
+    let catalog = p.json(&["schema"]);
+    for c in catalog["commands"].as_array().unwrap() {
+        assert_eq!(p.json(&["schema", c["name"].as_str().unwrap()]), *c);
+    }
+    assert!(catalog["tools"].as_array().unwrap().iter().all(|t| !t.as_str().unwrap().contains("accept")));
+    assert_eq!(p.json(&["schema", "tool:app_propose"])["inputSchema"]["required"], json!(["state","reason","changes"]));
+    assert_eq!(p.run(&["call", "app_accept"]).0, 2);
+    assert_eq!(p.run(&["save","demo","old.isocratic"]).0, 0);
+    let bytes = fs::read(p.at("old.isocratic")).unwrap();
+    let changes = json!([{"run":9,"edit":{"kind":"set","start_min":8.2,"end_min":8.7}}]);
+    let (code, trial) = pipe(&p, &["try","old.isocratic","-"], &changes);
+    assert_eq!(code, 0, "{trial}");
+    assert_eq!(trial["amount_unit"], "mg/L");
+    assert_eq!(trial["saved"], false);
+    let args = json!({"project_file":"old.isocratic","changes":changes});
+    assert_eq!(pipe(&p, &["call","try_changes","-"], &args).1, trial);
+    assert_eq!(p.ask(&[("try_changes",args)])[0]["structuredContent"], trial);
+    let result = pipe(&p, &["save","-o","new.isocratic","old.isocratic","--changes","-","--json"], &changes);
+    assert_eq!(result.0, 0, "{result:?}");
+    assert_eq!(fs::read(p.at("old.isocratic")).unwrap(), bytes);
+    assert!(p.json(&["verify","new.isocratic","--json"])["intact"] == true);
+    let a = p.ask(&[
+        ("read_project", json!({"project_file":"new.isocratic","section":"runs","start":9,"most":1})),
+        ("read_project", json!({"project_file":"new.isocratic","section":"trail"})),
+        ("export_table", json!({"project_file":"new.isocratic","what":"amounts","most":1})),
+        ("read_project", json!({"project_file":"new.isocratic"})),
+    ]);
+    let run = &a[0]["structuredContent"]["runs"][0];
+    assert!(run["data"].is_null() && run["edits"][0]["kind"] == "set", "{run}");
+    assert_eq!(a[0]["structuredContent"]["next"], 10);
+    assert!(a[1]["structuredContent"]["trail"].as_array().unwrap().iter().any(|e| e["entry"]["action"] == "Change"));
+    assert_eq!(a[2]["structuredContent"]["next"], 2);
+    assert_eq!(a[3]["structuredContent"]["method"]["calibration"]["unit"], "mg/L");
+    assert_eq!(pipe(&p, &["save","demo","bad.isocratic","--changes","-","--json"], &json!({})).0, 1);
+    assert!(!p.0.join("bad.isocratic").exists());
+}

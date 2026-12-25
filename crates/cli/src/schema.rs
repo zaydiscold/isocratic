@@ -261,7 +261,7 @@ fn walk(v: &Value, schema: &Value, at: &str, top: bool) -> Result<(), String> {
 }
 
 /// What the app and `save` add to each run of a project. An agent never writes these.
-const KEPT: [&str; 7] = ["path", "sha256", "data", "also", "kept", "vendor", "demo"];
+const KEPT: [&str; 8] = ["data_from", "path", "sha256", "data", "also", "kept", "vendor", "demo"];
 
 /// Holds a project to its schema and its names to each other. A sealed project was checked when it
 /// was made, and may remember compounds that were taken out since.

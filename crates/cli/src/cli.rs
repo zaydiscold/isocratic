@@ -49,6 +49,7 @@ const OVERLAP: Opt = opt("overlap", Takes::Words(&["auto", "drop", "fit"]), "<wo
 const DIPS: Opt = opt("dips", Takes::Nothing, "", "Count what goes below the baseline as peaks");
 const VOID: Opt = opt("void", Takes::Number, "<min>", "Void time, for retention factors");
 const CSV: Opt = opt("csv", Takes::Nothing, "", "One table for all runs, one row per peak");
+const CHANGES: Opt = opt("changes", Takes::Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin");
 const SUMMARY: Opt = opt("summary", Takes::Nothing, "", "Short JSON, with the checks and remarks");
 const RUN: Opt = opt("run", Takes::Count, "<n>", "Which run of the project, from 1");
 const COMPOUND: Opt = opt("compound", Takes::Text, "<name>", "Which compound");
@@ -82,7 +83,7 @@ pub const COMMANDS: &[Command] = &[
         options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV],
         more: MEASURED, examples: &["isocratic peaks run.cdf", "isocratic peaks run.cdf --from 2 --signal 1", "isocratic peaks data/ --csv > peaks.csv", "curl -s https://example.org/run.csv | isocratic peaks -"] },
     Command { name: "look", usage: "<file or project> [new.png or new.svg]", about: "Draw a run or a peak with its baselines", part: ONE, words: (1, 2), needs: "a file",
-        options: &[SIGNAL, INJECTION, FROM, TO, RUN, COMPOUND, opt("peak", Takes::Count, "<n>", "Zoom to this peak, from 1"), opt("panels", Takes::Words(&["both", "full", "baseline"]), "<word>", "both, full (whole height) or baseline (the bottom)"), TIME_UNIT],
+        options: &[CHANGES, SIGNAL, INJECTION, FROM, TO, RUN, COMPOUND, opt("peak", Takes::Count, "<n>", "Zoom to this peak, from 1"), opt("panels", Takes::Words(&["both", "full", "baseline"]), "<word>", "both, full (whole height) or baseline (the bottom)"), TIME_UNIT],
         more: "Without a name for the picture it gets the name of the run, in the folder you are in.", examples: &["isocratic look run.cdf", "isocratic look run.cdf --peak 3 figure.svg", "isocratic look project.json --run 5 --compound Caffeine"] },
     Command { name: "read", usage: "<file>", about: "What a file holds: sample, signals, how long", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, TIME_UNIT], more: "", examples: &["isocratic read run.D", "isocratic read week.cmbx --injection 8"] },
     Command { name: "trace", usage: "<file>", about: "Every point as CSV, or a short trace as JSON", part: ONE, words: (1, 1), needs: "a file", options: &[SIGNAL, INJECTION, TIME_UNIT, FROM, TO, opt("points", Takes::Count, "<n>", "With --json, about 10 to 2000 points (default 400)")], more: "CSV gives every point. JSON keeps high and low points in the chosen stretch.", examples: &["isocratic trace run.cdf > trace.csv"] },
@@ -107,12 +108,16 @@ pub const COMMANDS: &[Command] = &[
         options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
         more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.", examples: &["isocratic watch data/", "isocratic watch data/ --csv > peaks.csv"] },
     Command { name: "plan", usage: "<plan.json>", about: "The next gradient, from two or more runs", part: RUNS, words: (1, 1), needs: "a plan", options: &[SUMMARY], more: "", examples: &["isocratic plan demo", "isocratic plan plan.json"] },
-    Command { name: "table", usage: "<project> <amounts, peaks, checks or calibration> [new.csv]", about: "Results as a table, printed or in a new file", part: KEEP, words: (2, 3), needs: "a project, and which table: amounts, peaks, checks or calibration", options: &[], more: "", examples: &["isocratic table project.json amounts", "isocratic table project.json checks checks.csv"] },
+    Command { name: "try", usage: "<file or project> <changes.json>", about: "Preview baseline or method changes without saving", part: RUNS, words: (2, 2), needs: "a run or project and a JSON list of changes", options: &[SIGNAL, INJECTION, TIME_UNIT],
+        more: "Use - for changes on standard input. See isocratic schema tool:try_changes.", examples: &["isocratic try demo changes.json"] },
+    Command { name: "table", usage: "<project> <amounts, peaks, checks or calibration> [new.csv]", about: "Results as a table, printed or in a new file", part: KEEP, words: (2, 3), needs: "a project, and which table: amounts, peaks, checks or calibration", options: &[CHANGES], more: "", examples: &["isocratic table project.json amounts", "isocratic table project.json checks checks.csv"] },
     Command { name: "export", usage: "<file or project> <new file>", about: "For Excel (.xlsx), scripts (.csv) and other software (.cdf)", part: KEEP, words: (2, 2), needs: "a run or a project, and a name for the new file",
         options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT], more: "The ending says what it becomes: .xlsx with live formulas, .csv with one row per run and compound,\nor .cdf (AIA/ANDI), one file per run. The options are for a single run. A project has its own.", examples: &["isocratic export project.json results.xlsx", "isocratic export run.ch run.cdf"] },
-    Command { name: "save", usage: "<project> <new.isocratic>", about: "One sealed file with every run inside, for the app", part: KEEP, words: (2, 2), needs: "a project, and a name for the new file", options: &[], more: "", examples: &["isocratic save project.json new.isocratic"] },
+    Command { name: "save", usage: "<project> <new.isocratic>", about: "One sealed file with every run inside, for the app", part: KEEP, words: (2, 2), needs: "a project, and a name for the new file", options: &[CHANGES], more: "", examples: &["isocratic save project.json new.isocratic"] },
     Command { name: "verify", usage: "<project>", about: "Was a saved project changed outside Isocratic?", part: KEEP, words: (1, 1), needs: "a saved project", options: &[], more: "", examples: &["isocratic verify new.isocratic"] },
     Command { name: "demo", usage: "", about: "Work the built-in example sequence through", part: REST, words: (0, 0), needs: "", options: &[RUN, SUMMARY], more: "\"demo\" also stands for a project: isocratic explain demo", examples: &["isocratic demo", "isocratic demo --run 9"] },
+    Command { name: "schema", usage: "[command or tool:name]", about: "Commands, options and exit codes as JSON", part: REST, words: (0, 1), needs: "", options: &[], more: "Use tool:name for one tool and its argument schema.", examples: &["isocratic schema", "isocratic schema tool:process_sequence"] },
+    Command { name: "call", usage: "<tool> [arguments.json]", about: "Call one agent tool and print its JSON answer", part: REST, words: (1, 2), needs: "a tool name", options: &[], more: "Omit the file for an empty object. Use - to read JSON from standard input.", examples: &["isocratic call run_demo", "isocratic call process_sequence -"] },
     Command { name: "mcp", usage: "", about: "Serve the same tools to an agent", part: REST, words: (0, 0), needs: "", options: &[], more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.", examples: &["claude mcp add isocratic -- isocratic mcp"] },
     Command { name: "completions", usage: "<bash, zsh, fish or powershell>", about: "Let the Tab key finish commands", part: REST, words: (1, 1), needs: "the name of your shell: bash, zsh, fish or powershell", options: &[], more: "Prints a script. Put it where your shell looks for such scripts, or load it at the start.",
         examples: &["echo 'eval \"$(isocratic completions zsh)\"' >> ~/.zshrc", "echo 'eval \"$(isocratic completions bash)\"' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $PROFILE"] },
@@ -126,6 +131,58 @@ const ALSO: [(&str, &str); 22] = [
 
 pub fn command(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.name == name)
+}
+
+/// This is the parser's own table. Keep the full tool schemas behind a name so
+/// a caller need not read every project field just to discover a command.
+pub fn catalog(topic: &str) -> Result<Value, String> {
+    let describe = |c: &Command| {
+        let mut options: Vec<Value> = c.options.iter().map(|o| {
+            let mut v = match o.takes {
+                Takes::Nothing => json!({"type":"boolean"}),
+                Takes::Number => json!({"type":"number"}),
+                Takes::Count => json!({"type":"integer","minimum":1}),
+                Takes::CountOrName => json!({"type":["integer","string"],"minimum":1}),
+                Takes::PlaceOrName => json!({"type":["integer","string"],"minimum":0}),
+                Takes::Text => json!({"type":"string"}),
+                Takes::MaybeText => json!({"type":["boolean","string"],"optional_value":true}),
+                Takes::Texts => json!({"type":"string","repeatable":true}),
+                Takes::Words(list) => json!({"type":"string","enum":list}),
+            };
+            if o.name == "points" { v["minimum"] = json!(10); v["maximum"] = json!(2000) }
+            v["name"] = json!(format!("--{}", o.name));
+            v["description"] = json!(o.about);
+            v
+        }).collect();
+        if supports_json(c) { options.push(json!({"name":"--json","type":"boolean","description":"Print JSON"})) }
+        if output_option(c) { options.push(json!({"name":"--output","aliases":["-o","--out"],"type":"string","description":"Name of the new file"})) }
+        json!({"name":c.name,"usage":c.usage,"description":c.about,"options":options,
+            "min_args":c.words.0,"max_args":(c.words.1 != MANY).then_some(c.words.1),
+            "examples":c.examples,"notes":c.more})
+    };
+    if !topic.is_empty() {
+        if let Some(t) = topic.strip_prefix("tool:") {
+            return crate::tools::listed().into_iter().find(|v| v["name"] == t)
+                .ok_or_else(|| format!("no tool named {t}. Run isocratic schema for the list"));
+        }
+        return command(topic).map(describe).ok_or_else(|| unknown(topic));
+    }
+    Ok(json!({
+        "schema_version":1, "version":isocratic_core::VERSION,
+        "commands":COMMANDS.iter().map(describe).collect::<Vec<_>>(),
+        "help":{"usage":"help [command | project | files | scripts]","aliases":["--help","-h","-?","/?"]},
+        "version_command":{"name":"version","aliases":["--version","-V","-v"]},
+        "exit_codes":{"0":"success","1":"operation or input failed","2":"usage error","3":"process completed with failed checks"},
+        "tools":crate::tools::TOOLS.iter().map(|t| t.name).collect::<Vec<_>>(),
+        "tool_schema":"isocratic schema tool:<name>",
+        "table_kinds":table::KINDS,
+        "stdin":"Use - for one run, project, plan, change list or tool argument object. Relative paths start in the working directory.",
+        "stdout":"JSON is one object, or one per run for peaks and watch. --summary implies JSON."
+    }))
+}
+
+fn output_option(c: &Command) -> bool {
+    c.usage.contains("[new") || c.usage.contains("<new")
 }
 
 /// What to say about a command that does not exist.
@@ -149,6 +206,7 @@ fn supports_json(c: &Command) -> bool {
 
 pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
     let (mut words, mut flags, mut json) = (vec![], Map::new(), false);
+    let mut output = None;
     let mut args = args.iter().peekable();
     let mut plain = false;
     while let Some(a) = args.next() {
@@ -170,8 +228,9 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
             continue;
         }
         // Many programs name the new file this way.
-        if ["-o", "--out", "--output"].contains(&a.as_str()) && c.usage.contains("[new") | c.usage.contains("<new") {
-            words.push(args.next().cloned().ok_or(format!("{a} needs the name of the new file"))?);
+        if ["-o", "--out", "--output"].contains(&a.as_str()) && output_option(c) {
+            if output.is_some() { return Err("give just one output file".into()) }
+            output = Some(args.next().filter(|v| !v.starts_with("--") && !v.is_empty()).cloned().ok_or(format!("{a} needs the name of the new file"))?);
             continue;
         }
         let Some(o) = c.options.iter().find(|o| a.starts_with("--") && o.name == name) else {
@@ -224,6 +283,8 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
         };
         flags.insert(name.replace('-', "_"), value);
     }
+    words.extend(output);
+    if matches!(c.name, "call" | "schema" | "try") { json = true }
     if json && !supports_json(c) { return Err(format!("{} does not take --json", c.name)) }
     if flags.contains_key("summary") { json = true }
     if json && (flags.contains_key("csv") || flags.contains_key("table")) {
@@ -269,7 +330,7 @@ fn spoken(list: &[&str]) -> String {
 
 /// Few enough lines for a small window.
 pub fn short() -> String {
-    let mut t = "isocratic opens, measures and checks chromatography data\n\n  isocratic run.cdf        finds and measures its peaks\n  isocratic data/          lists the runs in a folder\n".to_string();
+    let mut t = "isocratic opens, measures and checks chromatography data\n  isocratic run.cdf        finds and measures its peaks\n  isocratic data/          lists the runs in a folder\n".to_string();
     for part in [ONE, RUNS, KEEP, REST] {
         let _ = writeln!(t, "\n{part}");
         for c in COMMANDS.iter().filter(|c| c.part == part) { let _ = writeln!(t, "  {:<12} {}", c.name, c.about); }
@@ -283,7 +344,8 @@ pub fn about(c: &Command) -> String {
     t.push('\n');
     let shown = |o: &Opt| format!("--{} {}", o.name, o.value);
     for o in c.options { let _ = writeln!(t, "  {:<26} {}", shown(o), o.about); }
-    if supports_json(c) { let _ = writeln!(t, "  {:<26} For programs: everything, as JSON", "--json"); }
+    if output_option(c) { let _ = writeln!(t, "  {:<26} Name of the new file", "-o, --out, --output"); }
+    if supports_json(c) { let _ = writeln!(t, "  {:<26} For programs: JSON", "--json"); }
     if !c.examples.is_empty() { let _ = writeln!(t, "\nFor example\n{}", c.examples.iter().map(|e| format!("  {e}")).collect::<Vec<_>>().join("\n")); }
     if c.name == "peaks" { t += "\nA single dash reads the run from standard input.\n" }
     t

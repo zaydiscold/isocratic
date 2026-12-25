@@ -550,7 +550,7 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
         json!([q.n, q.name, sig(&full["retention_min"]), sig(&full["area"]), sig(&full["height"]), x.map(amount_of)])
     }).collect();
     let mut o = json!({
-        "run": n, "sample": r["sample"], "file": r["file"], "signal": sig_["name"], "units": sig_["units"], "measured_in": r["measured_in"], "area_unit": r["area_unit"], "from": sig(&json!(view.0)), "to": sig(&json!(view.1)), "heights": heights, "not_found": missing,
+        "amount_unit": v["amount_unit"], "run": n, "sample": r["sample"], "file": r["file"], "signal": sig_["name"], "units": sig_["units"], "measured_in": r["measured_in"], "area_unit": r["area_unit"], "from": sig(&json!(view.0)), "to": sig(&json!(view.1)), "heights": heights, "not_found": missing,
         "columns": ["peak", "compound", "retention_min", "area", "height", "amount"], "rows": rows,
         "peaks_not_listed": (seen.len() > LISTED).then(|| format!("{} more in this stretch. Look at a shorter one", seen.len() - LISTED)),
         "remarks": remarks.into_iter().map(|(t, at)| json!({ "text": t, "peaks": at.join(", ") })).collect::<Vec<_>>(),

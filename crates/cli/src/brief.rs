@@ -445,6 +445,7 @@ pub fn run(v: &Value, n: usize) -> Result<Value, String> {
     let all = v["runs"].as_array().map_or(0, Vec::len);
     let r = v["runs"].get(n.wrapping_sub(1)).ok_or_else(|| format!("there is no run {n}. The sequence has {all}"))?;
     let mut o = joined(head(r), peaks(r));
+    o["amount_unit"] = v["amount_unit"].clone();
     o["edits"] = json!(list(v, "edits").filter(|e| e["run"] == n).collect::<Vec<_>>());
     round_edits(&mut o);
     o["problems"] = json!(list(v, "problems").filter(|e| e["run"] == n).collect::<Vec<_>>());
