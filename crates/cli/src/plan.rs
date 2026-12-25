@@ -148,7 +148,7 @@ pub fn file(s: &mut Session, f: &str, full: bool) -> Result<Value, String> {
     if f == "demo" {
         return demo(s).map(|v| if full { v } else { brief(&v) });
     }
-    let a = Session::json(f, "plan")?;
+    let a = s.json(f, "plan")?;
     check(&a, &object(takes(), &["dead_min", "dwell_min", "runs"]), f)?;
     let v = work(s, &a, Path::new(f).parent().unwrap_or(Path::new("")))?;
     Ok(if full { v } else { brief(&v) })

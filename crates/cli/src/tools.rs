@@ -106,7 +106,7 @@ pub fn sequence_of(s: &mut Session, a: &Value) -> Result<(Value, PathBuf), Strin
     match given[..] {
         ["project_file"] => {
             let file = word(a, "project_file");
-            let (p, home) = (Session::project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")).to_path_buf());
+            let (p, home) = (s.project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")).to_path_buf());
             if a["allow_outside"] != true {
                 stays_inside(&p, &home)?;
             }

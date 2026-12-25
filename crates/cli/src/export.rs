@@ -28,7 +28,7 @@ pub fn file(s: &mut Session, from: &str, to: &str, o: &Value) -> Result<Value, S
             return Err("a project holds its own settings, so options do nothing here".into());
         }
         let home = Path::new(from).parent().unwrap_or(Path::new("."));
-        return project(s, &Session::project(from)?, home, to);
+        return project(s, &s.project(from)?, home, to);
     }
     let mut run = json!({ "file": from, "path": Path::new(from).file_name().map(|n| n.to_string_lossy().into_owned()), "signal": o["signal"] });
     if !s.time_unit.is_null() {

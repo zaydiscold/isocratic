@@ -195,6 +195,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "peaks" => (String::new(), many::peaks(words, &o, form)?),
         "watch" => (String::new(), many::watch(f, &o, form)?),
         "read" => shown(s.open(f)?, &words::read),
+        "trace" if json => shown(s.sketch(f, &o)?, &plainly),
         "trace" => (s.trace(f, &o["signal"])?, 0),
         "spectra" => shown(spectra::read(&mut s, f, &o)?, &|v| words::folded(&spectra::words(v))),
         "compare" => shown(s.compare(f, &o)?, &words::instrument),
@@ -206,11 +207,13 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "explain" => { let t = explain::command(f, &o, json)?; (if json { quiet(t.trim_end()) + "\n" } else { words::folded(&words::safe(&t)) }, 0) }
         "process" | "demo" => {
             let f = if name == "demo" { "demo" } else { f };
-            let p = Session::project(f)?;
+            let p = s.project(f)?;
             let mut v = s.process(&p, folder_of(f))?;
             let failed = name == "process" && v["failed_checks"].as_array().is_some_and(|f| !f.is_empty());
             let unit = p["method"]["calibration"]["unit"].as_str().unwrap_or("");
             let text = match o["run"].as_u64() {
+                Some(n) if o["summary"] == true => shown(brief::run(&v, n as usize)?, &plainly).0,
+                None if o["summary"] == true => shown(brief::sequence(&v, unit), &plainly).0,
                 Some(n) => {
                     let one = words::one_run(&v, unit, n as usize)?;
                     if json { let run = v["runs"][n as usize - 1].take(); v["runs"] = json!([run]); shown(v, &plainly).0 } else { words::safe(&one) }
@@ -222,8 +225,9 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "table" => {
             let (what, to) = (word(1), word(2));
             if !table::KINDS.contains(&what) { usage(&format!("a table is {}, not \"{}\"", table::KINDS.join(", "), tidy(what))) }
+            let to = if to == "-" { "" } else { to };
             if !to.is_empty() { session::may_write(to, &table::ENDINGS)? }
-            let p = Session::project(f)?;
+            let p = s.project(f)?;
             let v = s.process(&p, folder_of(f))?;
             if to.is_empty() && !json { return Ok((table::text(&p, &v, what), 0)) }
             if to.is_empty() {
@@ -233,7 +237,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             shown(table::write(&p, &v, what, to)?, &|v| format!("Saved {} with {} rows\n", to, v["rows"]))
         }
         "export" => shown(export::file(&mut s, f, word(1), &o)?, &|v| v["saved"].as_array().into_iter().flatten().chain(v["notes"].as_array().into_iter().flatten()).enumerate().map(|(i, t)| format!("{}{}\n", if i < v["saved"].as_array().map_or(0, Vec::len) { "Saved " } else { "" }, t.as_str().unwrap_or(""))).collect()),
-        "save" => { let p = Session::project(f)?; shown(s.save(&p, folder_of(f), word(1), None, &Value::Null)?, &|v| format!("Saved {} with {} inside. It opens in the app\nChecks passed: {}, failed: {}\n", word(1), if v["runs"] == 1 { "1 run".into() } else { format!("{} runs", v["runs"]) }, v["passed"], v["failed"])) }
+        "save" => { let p = s.project(f)?; shown(s.save(&p, folder_of(f), word(1), None, &Value::Null)?, &|v| format!("Saved {} with {} inside. It opens in the app\nChecks passed: {}, failed: {}\n", word(1), if v["runs"] == 1 { "1 run".into() } else { format!("{} runs", v["runs"]) }, v["passed"], v["failed"])) }
         "look" => {
             let to = if words.len() > 1 { word(1).to_string() } else { format!("{}.png", Path::new(f).file_stem().map_or("run".into(), |n| n.to_string_lossy().into_owned())) };
             (o[if export::is_project(f) { "project_file" } else { "file" }], o["save_as"], o["allow_outside"]) = (json!(f), json!(to), json!(true));
@@ -241,7 +245,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             v.as_object_mut().map(|o| o.remove("picture"));
             shown(v, &words::picture)
         }
-        "plan" => shown(plan::file(&mut s, f, json)?, &|v| words::folded(&plainly(v))),
+        "plan" => shown(plan::file(&mut s, f, json && o["summary"] != true)?, &|v| words::folded(&plainly(v))),
         "verify" => shown(s.verify_file(f)?, &plainly),
         "completions" => (cli::completions(f).unwrap_or_else(|e| usage(&e)), 0),
         _ => { mcp::serve(); (String::new(), 0) }
@@ -276,6 +280,9 @@ fn fail(e: &str, json: bool) -> ! {
 }
 
 fn usage(why: &str) -> ! {
+    if std::env::args_os().take_while(|a| a != "--").any(|a| a == "--json" || a == "--summary") {
+        say(&format!("{}\n", quiet(&json!({ "error": why }).to_string())));
+    }
     eprintln!("isocratic: {}", tidy(why));
     exit(2)
 }

@@ -49,6 +49,7 @@ const OVERLAP: Opt = opt("overlap", Takes::Words(&["auto", "drop", "fit"]), "<wo
 const DIPS: Opt = opt("dips", Takes::Nothing, "", "Count what goes below the baseline as peaks");
 const VOID: Opt = opt("void", Takes::Number, "<min>", "Void time, for retention factors");
 const CSV: Opt = opt("csv", Takes::Nothing, "", "One table for all runs, one row per peak");
+const SUMMARY: Opt = opt("summary", Takes::Nothing, "", "Short JSON, with the checks and remarks");
 const RUN: Opt = opt("run", Takes::Count, "<n>", "Which run of the project, from 1");
 const COMPOUND: Opt = opt("compound", Takes::Text, "<name>", "Which compound");
 
@@ -84,20 +85,20 @@ pub const COMMANDS: &[Command] = &[
         options: &[SIGNAL, INJECTION, FROM, TO, RUN, COMPOUND, opt("peak", Takes::Count, "<n>", "Zoom to this peak, from 1"), opt("panels", Takes::Words(&["both", "full", "baseline"]), "<word>", "both, full (whole height) or baseline (the bottom)"), TIME_UNIT],
         more: "Without a name for the picture it gets the name of the run, in the folder you are in.", examples: &["isocratic look run.cdf", "isocratic look run.cdf --peak 3 figure.svg", "isocratic look project.json --run 5 --compound Caffeine"] },
     Command { name: "read", usage: "<file>", about: "What a file holds: sample, signals, how long", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, TIME_UNIT], more: "", examples: &["isocratic read run.D", "isocratic read week.cmbx --injection 8"] },
-    Command { name: "trace", usage: "<file>", about: "The trace itself as CSV", part: ONE, words: (1, 1), needs: "a file", options: &[SIGNAL, INJECTION, TIME_UNIT], more: "Every point as it was measured, time in the first column.", examples: &["isocratic trace run.cdf > trace.csv"] },
+    Command { name: "trace", usage: "<file>", about: "Every point as CSV, or a short trace as JSON", part: ONE, words: (1, 1), needs: "a file", options: &[SIGNAL, INJECTION, TIME_UNIT, FROM, TO, opt("points", Takes::Count, "<n>", "With --json, about 10 to 2000 points (default 400)")], more: "CSV gives every point. JSON keeps high and low points in the chosen stretch.", examples: &["isocratic trace run.cdf > trace.csv"] },
     Command { name: "spectra", usage: "<file>", about: "Does each peak keep one spectrum from front to tail?", part: ONE, words: (1, 1), needs: "a file",
-        options: &[opt("at", Takes::Number, "<min>", "The spectrum at this time, less the background"), opt("nm", Takes::Number, "<nm>", "The peaks as measured at this wavelength"), opt("width", Takes::Number, "<nm>", "How many nm around it to average, 4 if left out"), opt("blank", Takes::Text, "<file>", "A run of the solvent alone, taken away first"), FROM, TO, INJECTION],
+        options: &[opt("at", Takes::Number, "<min>", "The spectrum at this time, less the background"), opt("nm", Takes::Number, "<nm>", "The peaks as measured at this wavelength"), opt("width", Takes::Number, "<nm>", "How many nm around it to average, 4 if left out"), opt("blank", Takes::Text, "<file>", "A run of the solvent alone, taken away first"), opt("blank-injection", Takes::CountOrName, "<n or name>", "Which injection of the blank, from 1"), FROM, TO, INJECTION],
         more: "For files with diode array spectra.", examples: &["isocratic spectra run.D", "isocratic spectra run.D --nm 280"] },
     Command { name: "compare", usage: "<file>", about: "Our peaks beside the instrument software's", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, TIME_UNIT],
         more: "Works where the instrument software saved a peak table with the run: .D folders, .cdf and\nLabSolutions text.", examples: &["isocratic compare run.D"] },
     Command { name: "folder", usage: "<folder>", about: "The runs in a folder, and what each one probably is", part: RUNS, words: (1, 1), needs: "a folder", options: &[], more: "Standards, checks, blanks and amounts are read from the names. They are guesses.", examples: &["isocratic folder data/"] },
     Command { name: "together", usage: "<files or folders>", about: "Which runs differ from the rest, and where", part: RUNS, words: (0, MANY), needs: "files or a folder",
-        options: &[opt("reference", Takes::Texts, "<text>", "Runs that show what is usual: text in their name"), FROM, TO, SIGNAL, TIME_UNIT, opt("no-stretch", Takes::Nothing, "", "Only move runs, never stretch them evenly"), opt("table", Takes::Nothing, "", "Every peak in every run as CSV"), opt("demo", Takes::Nothing, "", "Use the built-in thirty example injections")],
+        options: &[SUMMARY, opt("reference", Takes::Texts, "<text>", "Runs that show what is usual: text in their name"), FROM, TO, SIGNAL, TIME_UNIT, opt("no-stretch", Takes::Nothing, "", "Only move runs, never stretch them evenly"), opt("table", Takes::Nothing, "", "Every peak in every run as CSV"), opt("demo", Takes::Nothing, "", "Use the built-in thirty example injections")],
         more: "Lines the runs up in time, in the order of their names. --reference can be given again for more.\nWithout it all samples and checks are the reference. Nothing is judged by fewer than five. Use\n--from to skip the solvent front. In the table an empty cell means not found, not zero.", examples: &["isocratic together data/ --from 1.5", "isocratic together --demo"] },
     Command { name: "diff", usage: "<reference> <run>", about: "One run against another, peak by peak: new, gone, more, less", part: RUNS, words: (0, 2), needs: "two runs",
         options: &[opt("over", Takes::Number, "<percent>", "Smallest change to remark on, 5 if left out"), FROM, TO, SIGNAL, opt("injections", Takes::Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), TIME_UNIT, opt("no-line-up", Takes::Nothing, "", "Compare at the times as recorded"), opt("keep-size", Takes::Nothing, "", "Do not take out a larger or smaller injection"), CSV, opt("demo", Takes::MaybeText, "<name>", "An example pair, such as \"Peptide, heat stress\"")],
         more: "The second run is moved, and stretched evenly, until its peaks lie on those of the first.\nA peak that noise or a larger neighbour could hide is called \"not sure\", never \"gone\".\nWithout files it shows an example peptide.", examples: &["isocratic diff fresh.cdf stressed.cdf", "isocratic diff week.cmbx --injections 3,8 --from 1.5", "isocratic diff --demo \"Seized methamphetamine, two bags\""] },
-    Command { name: "process", usage: "<project>", about: "A whole sequence: peaks, calibration, amounts, checks", part: RUNS, words: (1, 1), needs: "a project", options: &[RUN],
+    Command { name: "process", usage: "<project>", about: "A whole sequence: peaks, calibration, amounts, checks", part: RUNS, words: (1, 1), needs: "a project", options: &[RUN, SUMMARY],
         more: "The exit code is 3 when it ran and some checks failed. How to write a project:\nisocratic help project", examples: &["isocratic help project > project.json", "isocratic process project.json", "isocratic process project.json --run 5"] },
     Command { name: "explain", usage: "<project or file>", about: "How one number came about, and what would move it", part: RUNS, words: (1, 1), needs: "a project or a run",
         options: &[opt("run", Takes::CountOrName, "<n or name>", "Which run: its place from 1, its sample or its file"), COMPOUND, opt("at", Takes::Number, "<min>", "Time of a peak without a name"), SIGNAL, INJECTION, TIME_UNIT],
@@ -105,13 +106,13 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "watch", usage: "<folder>", about: "Measure each new run as it lands in a folder", part: RUNS, words: (1, 1), needs: "a folder",
         options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
         more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.", examples: &["isocratic watch data/", "isocratic watch data/ --csv > peaks.csv"] },
-    Command { name: "plan", usage: "<plan.json>", about: "The next gradient, from two or more runs", part: RUNS, words: (1, 1), needs: "a plan", options: &[], more: "", examples: &["isocratic plan demo", "isocratic plan plan.json"] },
+    Command { name: "plan", usage: "<plan.json>", about: "The next gradient, from two or more runs", part: RUNS, words: (1, 1), needs: "a plan", options: &[SUMMARY], more: "", examples: &["isocratic plan demo", "isocratic plan plan.json"] },
     Command { name: "table", usage: "<project> <amounts, peaks, checks or calibration> [new.csv]", about: "Results as a table, printed or in a new file", part: KEEP, words: (2, 3), needs: "a project, and which table: amounts, peaks, checks or calibration", options: &[], more: "", examples: &["isocratic table project.json amounts", "isocratic table project.json checks checks.csv"] },
     Command { name: "export", usage: "<file or project> <new file>", about: "For Excel (.xlsx), scripts (.csv) and other software (.cdf)", part: KEEP, words: (2, 2), needs: "a run or a project, and a name for the new file",
         options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT], more: "The ending says what it becomes: .xlsx with live formulas, .csv with one row per run and compound,\nor .cdf (AIA/ANDI), one file per run. The options are for a single run. A project has its own.", examples: &["isocratic export project.json results.xlsx", "isocratic export run.ch run.cdf"] },
     Command { name: "save", usage: "<project> <new.isocratic>", about: "One sealed file with every run inside, for the app", part: KEEP, words: (2, 2), needs: "a project, and a name for the new file", options: &[], more: "", examples: &["isocratic save project.json new.isocratic"] },
     Command { name: "verify", usage: "<project>", about: "Was a saved project changed outside Isocratic?", part: KEEP, words: (1, 1), needs: "a saved project", options: &[], more: "", examples: &["isocratic verify new.isocratic"] },
-    Command { name: "demo", usage: "", about: "Work the built-in example sequence through", part: REST, words: (0, 0), needs: "", options: &[RUN], more: "\"demo\" also stands for a project: isocratic explain demo", examples: &["isocratic demo", "isocratic demo --run 9"] },
+    Command { name: "demo", usage: "", about: "Work the built-in example sequence through", part: REST, words: (0, 0), needs: "", options: &[RUN, SUMMARY], more: "\"demo\" also stands for a project: isocratic explain demo", examples: &["isocratic demo", "isocratic demo --run 9"] },
     Command { name: "mcp", usage: "", about: "Serve the same tools to an agent", part: REST, words: (0, 0), needs: "", options: &[], more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.", examples: &["claude mcp add isocratic -- isocratic mcp"] },
     Command { name: "completions", usage: "<bash, zsh, fish or powershell>", about: "Let the Tab key finish commands", part: REST, words: (1, 1), needs: "the name of your shell: bash, zsh, fish or powershell", options: &[], more: "Prints a script. Put it where your shell looks for such scripts, or load it at the start.",
         examples: &["echo 'eval \"$(isocratic completions zsh)\"' >> ~/.zshrc", "echo 'eval \"$(isocratic completions bash)\"' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $PROFILE"] },
@@ -140,6 +141,10 @@ pub struct Asked {
     /// The options by name, with "_" for "-", as the tools for agents call them.
     pub flags: Value,
     pub json: bool,
+}
+
+fn supports_json(c: &Command) -> bool {
+    !matches!(c.name, "mcp" | "completions")
 }
 
 pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
@@ -219,6 +224,22 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
         };
         flags.insert(name.replace('-', "_"), value);
     }
+    if json && !supports_json(c) { return Err(format!("{} does not take --json", c.name)) }
+    if flags.contains_key("summary") { json = true }
+    if json && (flags.contains_key("csv") || flags.contains_key("table")) {
+        return Err("choose one output format, CSV or JSON".into());
+    }
+    if c.name == "trace" {
+        if !json && ["from", "to", "points"].iter().any(|k| flags.contains_key(*k)) {
+            return Err("add --json for a shorter trace, or omit --from, --to and --points for all points as CSV".into());
+        }
+        if flags.get("points").and_then(Value::as_u64).is_some_and(|n| !(10..=2000).contains(&n)) {
+            return Err("--points takes a whole number from 10 to 2000".into());
+        }
+    }
+    if flags.contains_key("blank_injection") && !flags.contains_key("blank") {
+        return Err("--blank-injection needs --blank <file>".into());
+    }
     if words.len() < c.words.0 {
         return Err(format!("{} needs {}: isocratic {} {}", c.name, c.needs, c.name, c.usage));
     }
@@ -262,7 +283,7 @@ pub fn about(c: &Command) -> String {
     t.push('\n');
     let shown = |o: &Opt| format!("--{} {}", o.name, o.value);
     for o in c.options { let _ = writeln!(t, "  {:<26} {}", shown(o), o.about); }
-    if !["mcp", "completions", "trace"].contains(&c.name) { let _ = writeln!(t, "  {:<26} For programs: everything, as JSON", "--json"); }
+    if supports_json(c) { let _ = writeln!(t, "  {:<26} For programs: everything, as JSON", "--json"); }
     if !c.examples.is_empty() { let _ = writeln!(t, "\nFor example\n{}", c.examples.iter().map(|e| format!("  {e}")).collect::<Vec<_>>().join("\n")); }
     if c.name == "peaks" { t += "\nA single dash reads the run from standard input.\n" }
     t
@@ -291,13 +312,14 @@ each program: https://github.com/zaydiscold/isocratic/blob/main/docs/get-your-fi
 
 const SCRIPTS: &str = "For scripts
 
-  --json             After any command: one JSON object. peaks writes one line per run, in the order
+  --json             One JSON object. peaks and watch write one line per run, in the order
                      you named them, folders sorted by name with 2 before 10
   --csv              With peaks and watch: one table for all runs, one row per peak. The columns are
                      always the same. A run without a peak, or that does not open, has a row too
   isocratic table project.json amounts     the same for a sequence
   isocratic trace run.cdf                  every point as it was measured
-  -                  In place of a file name: standard input
+  --summary          Short JSON for process, demo, together or plan
+  -                  Read a run, project or plan from standard input. Paths start here
 
 Exit codes
   0   Fine
@@ -330,7 +352,7 @@ pub fn help(topic: &str, json: bool) -> Result<(String, String), String> {
 /// A script that lets the Tab key finish commands, options and file names.
 pub fn completions(shell: &str) -> Result<String, String> {
     let names = || COMMANDS.iter().map(|c| c.name).chain(["help"]).collect::<Vec<_>>().join(" ");
-    let options = |c: &Command| c.options.iter().map(|o| format!("--{}", o.name)).chain(["--json".into()]).collect::<Vec<_>>();
+    let options = |c: &Command| c.options.iter().map(|o| format!("--{}", o.name)).chain(supports_json(c).then(|| "--json".into())).collect::<Vec<_>>();
     let words = |c: &Command| match c.name { "table" => table::KINDS.join(" "), "completions" => "bash zsh fish powershell".into(), _ => String::new() };
     let each = |line: &dyn Fn(&Command) -> String| COMMANDS.iter().map(line).collect::<Vec<_>>().join("\n");
     Ok(match shell {
@@ -339,7 +361,8 @@ pub fn completions(shell: &str) -> Result<String, String> {
             COMMANDS.iter().map(|c| format!("'{}:{}'", c.name, c.about.replace('\'', "").replace(':', " "))).collect::<Vec<_>>().join(" "), each(&|c| format!("    {}) more=({} {});;", c.name, options(c).join(" "), words(c))), names()),
         "fish" => format!("complete -c isocratic -n __fish_use_subcommand -a help -d 'Help on a command'\n{}\n", each(&|c| {
             let seen = format!("complete -c isocratic -n '__fish_seen_subcommand_from {}'", c.name);
-            let mut t = format!("complete -c isocratic -n __fish_use_subcommand -a {} -d '{}'\n{seen} -l json -d 'For programs'", c.name, c.about.replace('\'', ""));
+            let mut t = format!("complete -c isocratic -n __fish_use_subcommand -a {} -d '{}'", c.name, c.about.replace('\'', ""));
+            if supports_json(c) { let _ = write!(t, "\n{seen} -l json -d 'For programs'"); }
             for o in c.options { let _ = write!(t, "\n{seen} -l {} -d '{}'{}", o.name, o.about.replace('\'', ""), match o.takes { Takes::Nothing => String::new(), Takes::Words(l) => format!(" -xa '{}'", l.join(" ")), Takes::Text if o.name == "blank" => " -r".into(), _ => " -x".into() }); }
             if !words(c).is_empty() { let _ = write!(t, "\n{seen} -a '{}'", words(c)); }
             t

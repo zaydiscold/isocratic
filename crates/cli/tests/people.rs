@@ -512,3 +512,34 @@ fn a_file_that_does_not_fit_leaves_nothing_behind() {
         assert!(code == 1 && err.contains(name) && !p.0.join(name).exists(), "{args}: {code} {out}{err}");
     }
 }
+
+fn pipe(p: &Place, args: &[&str], input: &Value) -> (i32, Value) {
+    let mut c = Command::new(BIN).args(args).current_dir(&p.0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    writeln!(c.stdin.take().unwrap(), "{input}").unwrap();
+    let (code, out, err) = told(c.wait_with_output().unwrap());
+    (code, serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out} {err}")))
+}
+
+#[test]
+fn pipelines_keep_units_failures_and_points() {
+    let p = Place::new("pipes");
+    p.write("peak.csv", trace(&[(3.0, 100.0)]));
+    let project = json!({"method":{"compounds":[{"name":"X","retention_min":3}],"calibration":{"unit":"mg/L"},"limits":{"min_plates":999999}}, "runs":[{"file":"peak.csv","role":"standard","amount":1}]});
+    let (code, full) = pipe(&p, &["process", "-", "--json"], &project);
+    assert_eq!(code, 3, "{full}");
+    assert_eq!(full["amount_unit"], "mg/L");
+    let (code, short) = pipe(&p, &["process", "-", "--summary"], &project);
+    assert_eq!(code, 3);
+    assert!(short["failed_checks"].as_array().unwrap().iter().any(|x| x["check"] == "Plates"), "{short}");
+    assert!(short["amounts"].as_str().unwrap().contains("mg/L"));
+    assert!(p.run(&["demo", "--summary"]).1.len() < 8000);
+    let t = p.json(&["trace", "peak.csv", "--from", "2", "--to", "4", "--points", "40", "--json"]);
+    assert!(t["points"].as_array().unwrap().iter().any(|xy| xy[1].as_f64().unwrap() > 18.0));
+    assert!(t["points"].as_array().unwrap().len() <= 42);
+    for args in [&["trace", "peak.csv", "--points", "9", "--json"][..], &["read", "bad", "--width", "1", "--json"], &["peaks", "peak.csv", "--json", "--csv"]] {
+        assert_eq!(p.run(args).0, 2);
+        assert!(p.json(args)["error"].is_string());
+    }
+    let r = p.ask(&[("process_sequence", json!({"project_file":"-"})), ("run_demo", json!({}))]);
+    assert!(r[0]["isError"] == true && r[1]["isError"] == false);
+}

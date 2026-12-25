@@ -111,6 +111,7 @@ pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, St
         return Ok(csv(&grid(&v)));
     }
     if json_out {
+        if o["summary"] == true { v = brief(&v) }
         in_its_unit(&mut v);
         return Ok(format!("{v}\n"));
     }
@@ -138,6 +139,7 @@ pub fn takes() -> Value {
         "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Paths of the runs, or of a folder with runs, in the order they were injected" },
         "reference": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Runs that show what is usual: text that their file or sample name holds. All samples and checks when left out" },
         "signal": signal(), "time_unit": time_unit(), "from": number("Start, in the unit of the runs. Use it to skip the solvent front"), "to": number("End"),
+        "stretch": yes("Allow an even stretch while lining up runs. Default true"),
         "table": { "type": "boolean", "description": "Also give the area of every peak in every run. null means not found, not zero" },
     })
 }

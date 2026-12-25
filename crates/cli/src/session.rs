@@ -110,6 +110,14 @@ fn masslynx_files(path: &Path) -> Vec<(String, usize)> {
     if masslynx::is_run(all.iter().map(|f| f.0.as_str())) { all } else { vec![] }
 }
 
+fn stdin_bytes() -> Result<Vec<u8>, String> {
+    let mut bytes = vec![];
+    std::io::stdin().lock().take(LARGEST + 1).read_to_end(&mut bytes).map_err(|e| format!("standard input: {}", trouble(&e)))?;
+    if bytes.is_empty() { return Err("standard input: nothing came in. Pipe one file to the command or give its path".into()) }
+    if bytes.len() as u64 > LARGEST { return Err(format!("standard input: more than {} MB", LARGEST / 1_000_000)) }
+    Ok(bytes)
+}
+
 fn load(path: &Path) -> Result<Vec<u8>, String> {
     if path.is_dir() {
         let files = masslynx_files(path);
@@ -444,10 +452,7 @@ impl Session {
     fn raw_in(&mut self, file: &str, unit: &Value, injection: &Value) -> Result<Value, String> {
         // Only for a person at a terminal. The input of the server belongs to its protocol.
         if file == "-" && self.agent.is_none() {
-            let mut bytes = vec![];
-            std::io::stdin().lock().take(LARGEST + 1).read_to_end(&mut bytes).map_err(|e| format!("standard input: {}", trouble(&e)))?;
-            if bytes.is_empty() { return Err("standard input: nothing came in".into()) }
-            if bytes.len() as u64 > LARGEST { return Err(format!("standard input: more than {} MB", LARGEST / 1_000_000)) }
+            let bytes = stdin_bytes()?;
             return self.engine.call("open", json!({ "name": "standard input", "time_unit": unit, "injection": injection }), &bytes).map_err(|e| format!("standard input: {e}"));
         }
         if [".isocratic", ".json"].iter().any(|e| file.to_lowercase().ends_with(e)) {
@@ -692,6 +697,9 @@ impl Session {
             v["edits"] = json!(edits);
         }
         v["failed_checks"] = json!(brief::failed_checks(&v));
+        if let Some(unit) = p["method"]["calibration"]["unit"].as_str() {
+            v["amount_unit"] = json!(unit);
+        }
         Ok((v, ids))
     }
 
@@ -805,15 +813,18 @@ impl Session {
     }
 
     /// A project from a file, or the built-in one when that is called for and no such file is there.
-    pub fn project(file: &str) -> Result<Value, String> {
+    pub fn project(&self, file: &str) -> Result<Value, String> {
         if file == "demo" && !Path::new(file).exists() {
             return Self::demo_project();
         }
-        Self::json(file, "project")
+        self.json(file, "project")
     }
 
     /// A project or a plan. Both are JSON written by a person or a program.
-    pub fn json(file: &str, what: &str) -> Result<Value, String> {
+    pub fn json(&self, file: &str, what: &str) -> Result<Value, String> {
+        if file == "-" && self.agent.is_none() {
+            return serde_json::from_slice(&stdin_bytes()?).map_err(|e| format!("standard input: expected JSON for {what}: {e}"));
+        }
         let path = Path::new(file);
         let run = path.extension().is_some_and(|x| RUNS.iter().chain(&RUN_FOLDERS).any(|e| x.eq_ignore_ascii_case(e)));
         if path.is_dir() || run && path.exists() {
@@ -823,7 +834,7 @@ impl Session {
     }
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
-        let p = Self::project(file)?;
+        let p = self.project(file)?;
         if lost_trail(&p) {
             return Err("cannot vouch for this project: Isocratic saved it with an audit trail, and that is gone".into());
         }
