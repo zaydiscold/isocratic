@@ -136,7 +136,7 @@ fn notes(v: &Value, out: &mut String) {
 }
 
 /// One failed check in words.
-fn failure(f: &Value) -> String {
+pub fn failure(f: &Value) -> String {
     let run = if f["run"].is_null() { text(&f["runs"]).trim_matches(['[', ']']).replace(',', ", ") } else { line_of(&[text(&f["run"]), text(&f["sample"])]).replace("   ", " ") };
     let what = [if run.is_empty() { String::new() } else { format!("Run {run}") }, text(&f["compound"])].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
     let value = digits(&f["value"], 4);

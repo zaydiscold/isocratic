@@ -583,3 +583,24 @@ fn discover_preview_and_save_without_touching_the_original() {
     assert_eq!(pipe(&p, &["save","demo","bad.isocratic","--changes","-","--json"], &json!({})).0, 1);
     assert!(!p.0.join("bad.isocratic").exists());
 }
+
+#[test]
+fn report_uses_the_same_measurements_and_never_interprets_sample_names() {
+    let p = Place::new("paper");
+    p.write("peak.csv", trace(&[(3.0, 100.0)]));
+    let project = json!({"method":{"compounds":[{"name":"A&B","retention_min":3}],"calibration":{"unit":"mg/L"},"limits":{"min_plates":999999}}, "runs":[{"file":"peak.csv","sample":"</td><script>1</script>","role":"standard","amount":1}]});
+    p.write("p.json", project.to_string());
+    let (code, html, err) = p.run(&["report","p.json"]);
+    assert_eq!(code, 0, "{err}");
+    for t in ["A&amp;B","&lt;script&gt;","mg/L","Plates","checks failed","data:image/svg+xml;base64,","System suitability","100"] {
+        assert!(html.contains(t), "{t}");
+    }
+    assert!(!html.contains("<script>"));
+    let args = json!({"project_file":"p.json","save_as":"new.html"});
+    let r = p.ask(&[("export_report",args.clone()),("export_report",args)]);
+    assert_eq!(r[0]["structuredContent"]["saved"], "new.html", "{r:?}");
+    assert_eq!(r[1]["isError"], true);
+    assert_eq!(fs::read_to_string(p.at("new.html")).unwrap(), html);
+    assert_eq!(p.run(&["report","p.json","new.html"]).0, 1);
+    assert!(!p.run(&["report","p.json","--no-charts"]).1.contains("data:image/"));
+}

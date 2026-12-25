@@ -103,7 +103,7 @@ fn wide(text: &str, size: f64, bold: bool) -> f64 {
     text.chars().map(|c| letter(if bold { 600 } else { 400 }, c).0).sum::<f64>() * size / 1000.0
 }
 
-fn escaped(text: &str) -> String {
+pub fn escaped(text: &str) -> String {
     let mut out = String::new();
     for c in tidy(text).chars() {
         match c {
@@ -446,22 +446,8 @@ fn png(svg: &str, w: u32, h: u32) -> Result<Vec<u8>, String> {
     map.encode_png().map_err(|e| sorry(e.to_string()))
 }
 
-/// The tool: chooses the run and the stretch, draws, and lists the peaks in view.
-pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
-    let to = a["save_as"].as_str();
-    if let Some(to) = to { may_write(to, &["svg", "png"])? }
-    let given = |k: &str| !a[k].is_null();
-    let stretch = given("from") || given("to");
-    if [given("compound"), given("peak"), stretch].iter().filter(|x| **x).count() > 1 {
-        return Err("choose one: compound, peak, or a stretch with from and to".into());
-    }
-    let ((p, v), ids) = tools::changed(s, a)?;
-    let n = match a["run"].as_f64() {
-        Some(n) if n as usize > ids.len() => return Err(format!("there is no run {n}. The sequence has {}", ids.len())),
-        Some(n) => n as usize,
-        None if ids.len() == 1 => 1,
-        None => return Err(format!("say which run, from 1 to {}", ids.len())),
-    };
+/// Choose the run and the stretch, keeping the original peak indices for drawing.
+fn scene(s: &Session, p: &Value, v: &Value, ids: &[u32], n: usize, a: &Value) -> Result<(Scene, Option<String>), String> {
     let (r, item) = (&v["runs"][n - 1], &p["runs"][n - 1]);
     let i = s.engine.which(ids[n - 1], &item["signal"])?;
     let sig_ = &s.signals[&ids[n - 1]][i];
@@ -527,6 +513,35 @@ pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     if lo > hi || !(hi - lo).is_finite() || (hi - lo) > 1e300 {
         return Err("the values in this stretch cannot be drawn".into());
     }
+    Ok((scene, missing))
+}
+
+/// Each chart is its own SVG so its clip paths belong to that chart alone.
+pub fn chart(s: &Session, p: &Value, v: &Value, ids: &[u32], n: usize) -> Result<String, String> {
+    let (scene, _) = scene(s, p, v, ids, n, &Value::Null)?;
+    Ok(to_base64(scene.draw(980.0, 460.0, "both", false).0.as_bytes()))
+}
+
+pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let to = a["save_as"].as_str();
+    if let Some(to) = to { may_write(to, &["svg", "png"])? }
+    let given = |k: &str| !a[k].is_null();
+    let stretch = given("from") || given("to");
+    if [given("compound"), given("peak"), stretch].iter().filter(|x| **x).count() > 1 {
+        return Err("choose one: compound, peak, or a stretch with from and to".into());
+    }
+    let ((p, v), ids) = tools::changed(s, a)?;
+    let n = match a["run"].as_f64() {
+        Some(n) if n as usize > ids.len() => return Err(format!("there is no run {n}. The sequence has {}", ids.len())),
+        Some(n) => n as usize,
+        None if ids.len() == 1 => 1,
+        None => return Err(format!("say which run, from 1 to {}", ids.len())),
+    };
+    let (scene, missing) = scene(s, &p, &v, &ids, n, a)?;
+    let r = &v["runs"][n - 1];
+    let sig_ = &s.signals[&ids[n - 1]][s.engine.which(ids[n - 1], &p["runs"][n - 1]["signal"])?];
+    let view = scene.view;
+    let named = |k: usize| r["amounts"].as_array().into_iter().flatten().find(|x| x["peak"].as_u64() == Some(k as u64));
     let size = |k: &str, other: f64| a[k].as_f64().unwrap_or(other);
     let (w, h) = (size("width", 1200.0), size("height", 640.0));
     let panels = a["panels"].as_str().unwrap_or("both");

@@ -10,6 +10,7 @@ mod explain;
 mod mcp;
 mod names;
 mod plan;
+mod report;
 mod schema;
 mod session;
 mod spectra;
@@ -246,6 +247,18 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
                 None => shown(v, &|v| words::sequence(v, unit, &quoted(f))).0,
             };
             (text, if failed { 3 } else { 0 })
+        }
+        "report" => {
+            o["project_file"] = json!(f);
+            o["allow_outside"] = json!(true);
+            o["charts"] = json!(o["no_charts"] != true);
+            if words.len() == 1 || word(1) == "-" {
+                if json { usage("give a new .html file with --json, or omit --json to print the report") }
+                (report::html(&mut s, &o)?.0, 0)
+            } else {
+                o["save_as"] = json!(word(1));
+                shown(report::save(&mut s, &o)?, &|v| format!("Saved {}. {}\n", word(1), tools::word(v, "verdict")))
+            }
         }
         "table" => {
             let (what, to) = (word(1), word(2));
