@@ -18,7 +18,7 @@ def hold(what, true, r):
     done += 1
     if not true:
         bad += 1
-        print(f"  {what}: exit {r.returncode}\n    {r.stdout[-300:]}\n    {r.stderr[-600:]}")
+        print(f"  {what}: exit {r.returncode}\n    {r.stdout[:300]}\n    {r.stderr[-600:]}")
 
 
 with tempfile.TemporaryDirectory() as t:
@@ -46,10 +46,12 @@ with tempfile.TemporaryDirectory() as t:
     def project(name):
         p = base / "p.json"
         p.write_text(json.dumps({"method": {}, "runs": [{"file": "a.cdf", "path": name, "sample": "a", "role": "sample"}]}), encoding="utf-8")
-        return run("process", p, "--json")
+        (base / "ask.json").write_text(json.dumps({"project_file": str(p)}), encoding="utf-8")
+        return run("call", "process_sequence", base / "ask.json")
 
     r = project("run 1.cdf"); hold("a project opens the file beside it", r.returncode == 0, r)
     r = project(os.path.join("in", "run 2.cdf")); hold("and one in a folder below", r.returncode == 0, r)
+    r = run("process", base / "p.json", "--json"); hold("the person's own command", r.returncode == 0, r)
     outside = [os.path.join("..", "secret.cdf"), os.path.join("in", "..", "..", "secret.cdf"), str(base.parent / "secret.cdf")]
     if os.name == "nt":
         drive = str(base)[:2]
