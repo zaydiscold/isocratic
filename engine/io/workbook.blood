@@ -1,0 +1,392 @@
+namespace iso.io
+
+pub struct Sheet { pub name: str, pub part: u64, pub hidden: bool }
+pub struct Book {
+    pub sheets: Vec<Sheet>, pub hidden: Vec<str>
+    priv strings: Vec<str>, priv looks: Vec<u8>
+    priv blank: Option<str> = .None
+    priv room: u64, priv all: u64 = 1073741824, priv cells: u64 = 16000000, priv letters: u64 = 67108864
+}
+
+priv fn too_much() -> ReadError {
+    unsupported("this workbook unfolds to far more cells and text than a trace needs. Save the sheet with the trace as CSV and open that")
+}
+
+priv fn part_index(parts: [Part], path: str) -> Option<u64> {
+    for i in 0..parts.len() {
+        let n = parts[i].name.len()
+        if n < path.len() { continue }
+        let j: u64 = 0
+        while j < n && parts[i].name.byte(j) == 47 { j += 1 }
+        if n-j == path.len() && ends(parts[i].name,path) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn is_workbook(parts: [Part]) -> bool {
+    let content = false
+    let mime = false
+    for p in parts {
+        let n = p.name.ascii_lower_str()
+        if n == "xl/workbook.xml" || n == "xl/workbook.bin" { return true }
+        if p.name == "content.xml" { content = true }
+        if p.name == "mimetype" { mime = true }
+    }
+    content && mime
+}
+
+@derive(Copy)
+priv struct Markup { start: u64, first: u64, last: u64, end: u64 }
+
+priv fn mark(x: str, mut at: u64) -> Option<Markup> {
+    while at < x.len() {
+        let .Ok(start) = try x.find_from("<",at) else { return .None }
+        let end = xml_end(x,start)?
+        at = end+1
+        let first = start+1
+        let lead = x.byte(first)
+        if lead == 47 || lead == 63 || lead == 33 { continue }
+        let last = first
+        while last < end {
+            let c = x.byte(last)
+            if c == 47 || c == 32 || between(c,9,13) { break }
+            if c == 58 { first = last+1 }
+            last += 1
+        }
+        return .Some(Markup { start, first, last, end: at })
+    }
+    .None
+}
+
+priv fn text_at(x: str, at: u64) -> str {
+    let end = x.find_from("<",at) ?? at
+    plain(x[at..end].clone())
+}
+
+priv fn book_xml(b: [u8], p: Part, mut room: u64) -> str fails { ReadError } {
+    let bytes = unpack(b,p,mut room)?
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(s) { return told(move s) }
+    xml_decode(bytes)
+}
+
+priv fn optional_part(b: [u8], parts: [Part], path: str, mut room: u64) -> str fails { ReadError } {
+    let .Some(i) = part_index(parts,path) else { return "" }
+    book_xml(b,parts[i],mut room)?
+}
+
+priv fn shared_strings(x: str) -> Vec<str> fails { ReadError } {
+    let out: Vec<str> = []
+    let sound = false
+    let at: u64 = 0
+    while mark(x,mut at) is .Some(m) {
+        let name = x[m.first..m.last]
+        if name == "si" {
+            if out.len() >= 16000000 { fail too_much() }
+            out.push("")
+            sound = false
+        } else if name == "r" { sound = false }
+        else if name == "rPh" { sound = true }
+        else if name == "t" && !sound && !out.is_empty() {
+            let i = out.len()-1
+            out[i].push(text_at(x,at))
+        }
+    }
+    out
+}
+
+// 0 is a number, 1 a time, 2 a date.
+priv fn look(code: str) -> u8 {
+    let quoted = false
+    let skip = false
+    let bracket = false
+    let letters: str = ""
+    let group: str = ""
+    for c in code.chars() {
+        if skip { skip = false; continue }
+        if bracket {
+            if c == 93 {
+                if group.trim_matches("hHmMsS").is_empty() { letters.push(group) }
+                bracket = false
+            } else { std.text.push_scalar(mut group,c) }
+        } else if c == 34 { quoted = !quoted }
+        else if !quoted {
+            if c == 92 || c == 95 || c == 42 { skip = true }
+            else if c == 91 { bracket = true; group = "" }
+            else { std.text.push_scalar(mut letters,c) }
+        }
+    }
+    if bracket && group.trim_matches("hHmMsS").is_empty() { letters.push(group) }
+    let s = letters.ascii_lower_str()
+    if s.contains("general") { return 0 }
+    if s.contains("d") || s.contains("y") { return 2 }
+    if s.contains("h") || s.contains("s") { return 1 }
+    0
+}
+
+priv fn style_id(tag: str, name: str) -> u64 {
+    let .Some(s) = attribute(tag,name) else { return std.u64.MAX }
+    std.num.parse_u64(s) ?? std.u64.MAX
+}
+
+priv fn styles(x: str) -> Vec<u8> fails { ReadError } {
+    let own: Vec<(u64,u8)> = []
+    let at: u64 = 0
+    while mark(x,mut at) is .Some(m) {
+        if x[m.first..m.last] != "numFmt" { continue }
+        let tag = x[m.start..at]
+        let id = style_id(tag,"numFmtId")
+        if id > 0xffffffff { continue }
+        if attribute(tag,"formatCode") is .Some(code) {
+            if own.len() >= 65536 { fail too_much() }
+            own.push((id,look(code)))
+        }
+    }
+    let inside = false
+    let out: Vec<u8> = []
+    at = 0
+    while mark(x,mut at) is .Some(m) {
+        let name = x[m.first..m.last]
+        if name == "cellXfs" { inside = true }
+        else if name == "cellStyles" || name == "dxfs" || name == "cellStyleXfs" { inside = false }
+        else if inside && name == "xf" {
+            let i = style_id(x[m.start..at],"numFmtId")
+            let l: u8 = 0
+            if i >= 14 && i <= 17 || i == 22 || i >= 27 && i <= 31 || i == 36 || i >= 50 && i <= 58 { l = 2 }
+            else if i >= 18 && i <= 21 || i >= 32 && i <= 35 || i >= 45 && i <= 47 { l = 1 }
+            else {
+                for pair in own { if pair.0 == i { l = pair.1; break } }
+            }
+            out.push(l)
+        }
+    }
+    out
+}
+
+priv fn sheet_id(tag: str) -> Option<str> {
+    if attribute(tag,"r:id") is .Some(s) { return .Some(move s) }
+    let .Ok(i) = try tag.find(":id=\"") else { return .None }
+    let end = tag.find_from("\"",i+5) ?? tag.len()
+    .Some(tag[i+5..end].clone())
+}
+
+pub fn workbook(b: [u8], parts: [Part]) -> Book fails { ReadError } {
+    let room: u64 = 67108864
+    for p in parts {
+        room = std.num.min(536870912,room+200*std.num.min(p.packed,536870912))
+        if p.name == "content.xml" { fail unsupported("this is an OpenDocument spreadsheet. Save it as .xlsx or CSV and open that") }
+    }
+    let names: Vec<(str,u64)> = []
+    for k in 0..parts.len() {
+        let name = parts[k].name.clone()
+        let start: u64 = 0
+        while start < name.len() && name.byte(start) == 47 { start += 1 }
+        names.push((name[start..name.len()].clone().ascii_lower_str(),k))
+    }
+    names.sort()
+    let duplicate = parts.len()
+    for k in 1..names.len() {
+        if names[k].0 == names[k-1].0 { duplicate = std.num.min(duplicate,names[k].1) }
+    }
+    if duplicate < parts.len() {
+        let path = parts[duplicate].name.clone()
+        fail damaged("this workbook holds $path twice, and the two may differ. Open it in Excel, save it again and open that")
+    }
+    let .Some(i) = part_index(parts,"xl/workbook.xml") else { fail unsupported("this is a binary Excel workbook (.xlsb). Save it as .xlsx or CSV and open that") }
+    let x = book_xml(b,parts[i],mut room)?
+    let at: u64 = 0
+    let pages: Vec<Markup> = []
+    while mark(x,mut at) is .Some(m) {
+        if x[m.first..m.last] == "sheet" {
+            pages.push(m)
+            if pages.len() > 1000 { fail unsupported("this workbook has more than 1000 sheets. Save the one with the trace as CSV and open that") }
+        }
+    }
+    let links = optional_part(b,parts,"xl/_rels/workbook.xml.rels",mut room)?
+    let targets: Vec<(str,str)> = []
+    at = 0
+    while mark(links,mut at) is .Some(m) {
+        if links[m.first..m.last] != "Relationship" { continue }
+        let tag = links[m.start..at]
+        let .Some(id) = attribute(tag,"Id") else { continue }
+        let .Some(path) = attribute(tag,"Target") else { continue }
+        if targets.len() >= 100000 { fail too_much() }
+        targets.push((move id,move path))
+    }
+    let all: Vec<Sheet> = []
+    let visible = false
+    for m in pages {
+        let tag = x[m.start..m.end]
+        let .Some(id) = sheet_id(tag) else { continue }
+        let k = targets.len()
+        while k > 0 && targets[k-1].0 != id { k -= 1 }
+        if k == 0 { continue }
+        let t = targets[k-1].1.clone()
+        let path = if t.starts_with("/") { t[1..t.len()].clone() } else { "xl/$t" }
+        if path.contains("chartsheets") { continue }
+        let .Some(index) = part_index(parts,path) else { continue }
+        for prev in all { if prev.part == index { fail damaged("two sheets of this workbook are one and the same") } }
+        let hidden = (attribute(tag,"state") ?? "visible") != "visible"
+        if !hidden { visible = true }
+        all.push(Sheet { name: attribute(tag,"name") ?? "", part: index, hidden })
+    }
+    let hidden: Vec<str> = []
+    let sheets: Vec<Sheet> = []
+    for page in all {
+        if visible && page.hidden { hidden.push(page.name.clone()) }
+        else { sheets.push(page.clone()) }
+    }
+    let strings = shared_strings(optional_part(b,parts,"xl/sharedStrings.xml",mut room)?)?
+    let looks = styles(optional_part(b,parts,"xl/styles.xml",mut room)?)?
+    if sheets.is_empty() { fail unsupported("this workbook names no sheet with cells") }
+    Book { sheets: move sheets, hidden: move hidden, strings: move strings, looks: move looks, room }
+}
+
+priv fn column(s: str, fallback: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(4u64,s.len()) {
+        let c = std.text.ascii_lower(s.byte(i))
+        if !between(c,97,122) { break }
+        n = n*26+c.to_u64()-96
+    }
+    if n == 0 { fallback } else { n-1 }
+}
+
+priv fn pad(n: u64, width: u64) -> str {
+    let s = "$n"
+    if s.len() >= width { return s }
+    let out: str = ""
+    for _ in s.len()..width { out.push("0") }
+    out.push(s)
+    out
+}
+
+priv fn display(raw: str, kind: str, style: u8, strings: [str], room: u64) -> str fails { ReadError } {
+    if kind == "s" {
+        let i = std.num.parse_u64(raw.trim()) ?? std.u64.MAX
+        if i >= strings.len() { return "" }
+        if strings[i].len() > room { fail too_much() }
+        return strings[i].clone()
+    }
+    if style != 0 && (kind == "" || kind == "n") {
+        if (try std.num.parse_f64(raw.trim())) is .Ok(v) {
+            if style == 1 && v >= 0.0 && v < 1000.0 {
+                let ms = (v*86400000.0).round().to_u64()
+                let h = ms/3600000
+                let m = pad(ms/60000%60,2)
+                let s = pad(ms/1000%60,2)
+                let part = pad(ms%1000,3)
+                return "$h:$m:$s.$part"
+            }
+            return "date"
+        }
+    }
+    raw.clone()
+}
+
+pub fn sheet_text(mut book: Book, b: [u8], parts: [Part], k: u64, rows: u64) -> str fails { ReadError } {
+    let count = book.sheets.len()
+    if k >= count { fail unsupported("this workbook has $count sheets") }
+    let index = book.sheets[k].part
+    if index >= parts.len() { fail damaged("the archive is incomplete") }
+    let room = std.num.min(book.room,book.all)
+    let x = book_xml(b,parts[index],mut room)?
+    book.all -= std.num.min(book.all,x.len())
+    let left = book.cells+x.len()/16
+    let letters = book.letters+4*x.len()
+    let at: u64 = 0
+    let seen: u64 = 0
+    let wide: u64 = 0
+    let next: u64 = 0
+    let here: u64 = 16384
+    let kind: str = ""
+    let style: u8 = 0
+    let out: str = ""
+    let formula: Option<str> = .None
+    let address: str = "?"
+    book.blank = .None
+    while mark(x,mut at) is .Some(m) {
+        let name = x[m.first..m.last]
+        if name == "row" || name == "c" {
+            if book.blank.is_none() { book.blank = formula.clone() }
+            formula = .None
+        }
+        if name == "row" {
+            if seen == rows { break }
+            seen += 1
+            out.push("\n")
+            wide = 0
+            next = 0
+            here = 16384
+        } else if name == "c" {
+            let tag = x[m.start..at]
+            address = attribute(tag,"r") ?? "?"
+            here = std.num.max(next,column(address,next))
+            if here >= 16384 { fail damaged("a cell of this workbook lies outside its sheet") }
+            next = here+1
+            let i = style_id(tag,"s")
+            style = if i < book.looks.len() { book.looks[i] } else { 0 }
+            kind = attribute(tag,"t") ?? ""
+        } else if name == "f" { formula = .Some(address.clone()) }
+        else if here < 16384 && (name == "v" || name == "t") {
+            let raw = text_at(x,at)
+            if kind == "str" || !raw.trim().is_empty() { formula = .None }
+            let shown = display(raw,kind,style,book.strings,letters)?
+            let n = here-std.num.min(wide,here)
+            if n > left || shown.len() > letters { fail too_much() }
+            left -= n
+            letters -= shown.len()
+            for _ in 0..n { out.push("\t") }
+            wide = std.num.max(wide,here)
+            for c in shown.chars() {
+                if c == 9 || c == 10 || c == 13 { out.push(" ") }
+                else if c == 34 { out.push("'") }
+                else { std.text.push_scalar(mut out,c) }
+            }
+        }
+    }
+    if book.blank.is_none() { book.blank = move formula }
+    book.cells = std.num.min(book.cells,left)
+    book.letters = std.num.min(book.letters,letters)
+    out
+}
+
+priv fn stored_part(mut b: Vec<u8>, mut parts: Vec<Part>, name: str, s: str) {
+    parts.push(Part { name: name.clone(), start: b.len(), size: s.len(), packed: s.len(), method: 0, locked: false, check: std.hash.crc32(s) })
+    b.append_copy(std.bytes.of_str(s))
+}
+
+test "workbook relationships, hidden sheets, strings, styles and sparse rows" {
+    let b: Vec<u8> = []
+    let parts: Vec<Part> = []
+    stored_part(mut b,mut parts,"xl/workbook.xml","<sheet name=\"Run\" r:id=\"a\"/><sheet name=\"Notes\" state=\"hidden\" r:id=\"b\"/>")
+    stored_part(mut b,mut parts,"xl/_rels/workbook.xml.rels","<Relationship Id=\"a\" Target=\"run.xml\"/><Relationship Id=\"b\" Target=\"/xl/n.xml\"/>")
+    stored_part(mut b,mut parts,"xl/sharedStrings.xml","<si><t>A &amp; </t><r><t>B</t></r><rPh><t>hidden</t></rPh></si>")
+    stored_part(mut b,mut parts,"xl/styles.xml","<numFmt numFmtId=\"196\" formatCode=\"[h]:mm:ss\"/><cellXfs><xf numFmtId=\"196\"/><xf numFmtId=\"14\"/>")
+    stored_part(mut b,mut parts,"xl/run.xml","<row><c t=\"s\"><v>0</v></c><c r=\"C1\" s=\"0\"><v>0.5</v></c></row><row><c s=\"1\"><v>12000</v></c></row>")
+    stored_part(mut b,mut parts,"xl/n.xml","")
+    let book = workbook(b,parts)?
+    assert book.sheets.len() == 1 && book.hidden.len() == 1 && book.hidden[0] == "Notes"
+    assert sheet_text(mut book,b,parts,0,2)? == "\nA & B\t\t12:00:00.000\ndate"
+    assert column("XFD1",0) == 16383 && column("XFE1",0) == 16384
+    assert (try display("0","s",0,book.strings,2)).is_err()
+}
+
+priv fn sheet_run(mut book: Book, b: [u8], parts: [Part], k: u64, rows: u64, unit: str) -> Read fails { ReadError } {
+    let text = sheet_text(mut book,b,parts,k,rows)?
+    let result = try read_table(text,unit)
+    if book.blank is .Some(cell) {
+        let missing = result.is_err()
+        if result is .Ok(r) { for s in r.signals { if !s.gaps.is_empty() { missing = true; break } } }
+        if missing { fail unsupported("the result of the formula in cell $cell was never saved in this workbook. Open it in Excel or LibreOffice, save it, and open it here again") }
+    }
+    match result { .Ok(r) => r, .Err(e) => fail e }
+}
+
+test "a workbook cannot carry two copies of a part" {
+    let parts: Vec<Part> = []
+    let b: Vec<u8> = []
+    stored_part(mut b,mut parts,"xl/workbook.xml","<workbook/>")
+    stored_part(mut b,mut parts,"/XL/workbook.xml","")
+    let .Err(e) = try workbook(b,parts) else { assert false; return }
+    assert e.message.contains("/XL/workbook.xml twice")
+}

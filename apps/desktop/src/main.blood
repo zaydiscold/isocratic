@@ -1,0 +1,11 @@
+namespace desktop
+
+/// Each system has its own window. What it decides, `Shell` and `Door`, is the same everywhere.
+pub fn main() {
+    match std.os.target() {
+        .MacOs => provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } { start_mac(live_folder(), files_named()) }
+        .Linux => provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } { start_linux(live_folder(), files_named(), PAGE_ON_LINUX) }
+        .Windows => provide { std.Unsafe } { provide { std.sys.Host, std.os.Libc, Win, Com } { start_windows(files_named()) } }
+        .Wasm => {}
+    }
+}

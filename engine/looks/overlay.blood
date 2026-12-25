@@ -1,0 +1,43 @@
+namespace iso.looks
+
+priv fn overlay_row(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let w = window(e, p)?
+    let shape = background(mut w, p)?
+    let half = shape.heights[shape.at] / 2.0
+    let (left, right) = (shape.at, shape.at)
+    while left > w.wings && shape.heights[left] > half { left -= 1 }
+    while right + w.wings + 1 < w.times.len() && shape.heights[right] > half { right += 1 }
+    if shape.heights[left] > half || shape.heights[right] > half {
+        fail iso.engine.Refused { why: "The window hides a half-height crossing" }
+    }
+    if left + 1 < shape.at && shape.heights[left + 1] - half < half - shape.heights[left] { left += 1 }
+    if right > shape.at + 1 && shape.heights[right - 1] - half < half - shape.heights[right] { right -= 1 }
+    let o = iso.json.Object.new()
+    let keys = ["front", "apex", "tail"]
+    let scans = [left, shape.at, right]
+    for j in 0..3u64 {
+        let at = scans[j]
+        let row = iso.json.Object.new()
+        let m = w.nm.len()
+        row.put("time_min", iso.json.float(w.times[at]))
+        row.put("corrected", iso.json.floats(w.data[at * m..(at + 1) * m]))
+        row.put("values", iso.json.floats(scan(w, shape, at)?.values))
+        o.put(keys[j].clone(), .Object(move row))
+    }
+    o.put("nm", iso.json.floats(w.nm))
+    .Object(move o)
+}
+
+pub fn overlay(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let peaks = list(p, "peaks")?
+    if peaks.len() < 1 || peaks.len() > 2 { fail iso.engine.Refused { why: "Choose one or two peaks" } }
+    let rows: Vec<iso.json.Value> = Vec.new()
+    for peak in peaks { rows.push(overlay_row(e, peak)?) }
+    iso.engine.one("peaks", .Array(move rows))
+}
+
+test "look: overlays take one or two windows" {
+    let e = iso.engine.Engine.new()
+    let p = iso.engine.one("peaks", .Array(Vec.new()))
+    assert (try overlay(e, p)) is .Err(_)
+}

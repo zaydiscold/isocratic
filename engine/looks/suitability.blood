@@ -1,0 +1,74 @@
+namespace iso.looks
+
+priv fn metric(mut out: iso.json.Object, key: str, value: Option<f64>, formula: str, window: Option<[f64; 2]>) {
+    let m = iso.json.Object.new()
+    m.put("value", match value { .Some(x) => iso.json.float(x), .None => .Null })
+    m.put("formula", .Str(formula.clone()))
+    m.put("noise_window", match window { .Some(w) => iso.json.floats(w), .None => .Null })
+    out.put(key.clone(), .Object(move m))
+}
+
+priv fn point(s: iso.model.Signal, t: f64) -> u64 {
+    iso.maths.max(0.0, ((t - s.start_min) / s.step_min).round()).to_u64()
+}
+
+/// A common line avoids dividing by zero after valley-to-valley integration.
+priv fn ratio(s: iso.model.Signal, l: iso.model.Peak, r: iso.model.Peak) -> Option<f64> {
+    if l.dip || r.dip || l.end_min != r.start_min { return .None }
+    let (a, b) = (point(s, l.retention_min), point(s, r.retention_min))
+    if b >= s.values.len() || b <= a + 1 || !(l.start_min < r.end_min) { return .None }
+    let low = 1e300f64
+    let h = 1e300f64
+    for i in a..b + 1 {
+        if s.bridged(i) { return .None }
+        let x = (s.time(i) - l.start_min) / (r.end_min - l.start_min)
+        let y = s.values[i] - (l.baseline[0] + x * (r.baseline[1] - l.baseline[0]))
+        if i == a || i == b { h = iso.maths.min(h, y) } else { low = iso.maths.min(low, y) }
+    }
+    if low > 0.0 && h > low && (h / low).is_finite() { .Some(h / low) } else { .None }
+}
+
+priv fn measures(sig: iso.model.Signal, peaks: [iso.model.Peak], k: u64) -> iso.json.Value {
+    let p = peaks[k]
+    let o = iso.json.Object.new()
+    o.put("retention_min", iso.json.float(p.retention_min))
+    metric(mut o, "plates", p.plates, "5.54 (retention / width at half height)^2", .None)
+    metric(mut o, "width_half_min", p.width_half_min, "Front + back distances at 50%, doubling a lone visible side", .None)
+    metric(mut o, "tailing", p.tailing, "Width at 5% / (2 times front distance at 5%)", .None)
+    metric(mut o, "asymmetry", p.asymmetry, "Back / front distance at 10%", .None)
+    metric(mut o, "resolution", p.resolution, "1.18 times separation from previous apex / sum of half-height widths", .None)
+    metric(mut o, "retention_factor", p.retention_factor, "(retention - void time) / void time", .None)
+    metric(mut o, "signal_to_noise", p.signal_to_noise, "2 times height / peak-to-peak range after least-squares line removal", p.noise_span)
+    metric(mut o, "noise_widths", p.noise_widths, "Requested window in half-height widths before sample limits", p.noise_span)
+    let pair: Option<f64> = if k > 0 { ratio(sig, peaks[k - 1], p) } else { .None }
+    metric(mut o, "peak_to_valley", pair, "Lower sampled apex / minimum between adjacent tops above the common outer line, with the previous peak", .None)
+    .Object(move o)
+}
+
+pub fn suitability(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let batch = iso.engine.checked_batch(p)?
+    let got = e.measure(batch)?
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for row in got.rows {
+        let sig = iso.peaks.preview_signal(e.searched(row))
+        let peaks: Vec<iso.json.Value> = Vec.new()
+        for k in 0..row.peaks.len() { peaks.push(measures(sig, row.peaks, k)) }
+        let run = iso.json.Object.new()
+        units(mut run, sig)
+        run.put("id", .Uint(batch.runs[row.item].id.to_u64()))
+        run.put("row", .Uint(row.item))
+        run.put("peaks", .Array(move peaks))
+        runs.push(.Object(move run))
+    }
+    iso.engine.one("runs", .Array(move runs))
+}
+
+test "look: a shared valley and no valley" {
+    let s = iso.model.Signal.default()
+    s.step_min = 1.0
+    s.values = [1.0, 5.0, 11.0, 5.0, 3.0, 4.0, 6.0, 4.0, 1.0]
+    let .Ok(ps) = try iso.peaks.comparison(s, 0.0, 8.0, .Some(4.0), 3) else { assert false; return }
+    assert ratio(s, ps[0], ps[1]) == .Some(2.5)
+    s.values[4] = 1.0
+    assert ratio(s, ps[0], ps[1]) is .None
+}

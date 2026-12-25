@@ -1,6 +1,6 @@
 # From areas to a result you can defend
 
-What happens after the peaks are measured: preparations, one-point standards, drift, impurities, content uniformity, and a word on every sample. The code is in `assay.rs`, `related.rs` and `sums.rs` under `crates/core/src`. None of it shows in the app until a method or a run uses it.
+What happens after the peaks are measured: preparations, one-point standards, drift, impurities, content uniformity, and a word on every sample. The code is in `engine/numbers`. None of it shows in the app until a method or a run uses it.
 
 ## A weighed standard and a tablet
 
@@ -57,7 +57,7 @@ For 10 or 30 single units, each with a volume and a label claim and without a we
 
 ## How it was tested
 
-The expected numbers come from NumPy sums or from published answers, never from this program. `crates/core/tests/sums.rs` and `apps/web/test/sums.test.mjs` hold them.
+The expected numbers come from NumPy sums or from published answers, never from this program. `apps/web/page/test/sums.test.mjs` and the recorded answers hold them.
 
 | Case | Expected | Got |
 |---|---|---|

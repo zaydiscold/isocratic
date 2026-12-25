@@ -1,0 +1,229 @@
+// What lies in a folder of runs, and what each run probably is. Ported from folder.rs. The reading
+// of names is in the package iso.names.
+namespace iso.cli
+
+/// Most names to look at in one folder.
+const NAMES: u64 = 5000
+
+priv fn low_ending(path: str) -> str { std.text.lower(extension(path) ?? "") }
+
+/// The files a person or an agent named. A folder stands for the runs inside it, in the order of
+/// their names, 2 before 10: a drift from run to run shows only in the right order.
+pub fn expand(from: [str]) -> Vec<str> needs { std.sys.Host } fails { Stop } {
+    let out: Vec<str> = Vec.new()
+    for one in from {
+        if !is_dir(one) || ends_in(one, run_folders()) {
+            out.push(one.clone())
+            continue
+        }
+        let listed = std.sys.Fs.list(one) catch { e => fail no("$one: ${trouble(e)}") }
+        let inside: Vec<str> = Vec.new()
+        for e in listed {
+            if (ends_in(e.name, runs_endings()) || ends_in(e.name, run_folders())) && !e.name.starts_with(".") { inside.push(e.name.clone()) }
+        }
+        inside.sort_by { a, b => iso.names.by_count_and_name(a, b) }
+        if inside.len() == 0 { fail no("$one: no run inside that this version can read") }
+        for n in inside { out.push(joined(one, n)) }
+    }
+    out
+}
+
+/// A remark of the files, and the runs it was made about.
+struct Noted { text: str, files: Vec<str> }
+
+pub fn folder_read(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let folder = a.str_at("folder") ?? "."
+    if !is_dir(folder) {
+        fail no(if exists(folder) { "${tidy(folder)}: this is a file, not a folder. ${s.instead("read_run", "read")}" } else { "${tidy(folder)}: there is no such folder" })
+    }
+    if ends_in(folder, ["d", "raw"]) { fail no("${tidy(folder)}: this folder is one run. ${s.instead("read_run", "read")}") }
+    let most = as_count(f_or(a, "most", 100.0))
+    let listed = std.sys.Fs.list(folder) catch { e => fail no("$folder: ${trouble(e)}") }
+    let cut = listed.len() > NAMES
+    let names: Vec<str> = Vec.new()
+    for i in 0..lower(listed.len(), NAMES) { if !listed[i].name.starts_with(".") { names.push(listed[i].name.clone()) } }
+    names.sort_by { x, y => iso.names.by_count(x, y) }
+    let runs: Vec<str> = Vec.new()
+    let projects: Vec<str> = Vec.new()
+    let folders: Vec<str> = Vec.new()
+    let other: u64 = 0
+    for n in names {
+        let p = joined(folder, n)
+        let e = low_ending(n)
+        if is_dir(p) {
+            if one_of_words(e, run_folders()) { runs.push(p) } else { folders.push(n.clone()) }
+        } else if e == "isocratic" { projects.push(n.clone()) } else if one_of_words(e, runs_endings()) { runs.push(p) } else { other += 1 }
+    }
+    // An archive stands for every injection in it that holds something.
+    let all: Vec<(str, iso.json.Value)> = Vec.new()
+    for p in runs {
+        let list: Option<iso.json.Value> = .None
+        if all.len() < most {
+            let found = try s.inside(p)
+            if found is .Ok(.Some(v)) { list = .Some(v) }
+        }
+        match list {
+            .Some(v) => { for i in list_at(v, "injections") { if i.null_at("note") { all.push((p.clone(), at(i, "injection"))) } } }
+            .None => all.push((p.clone(), .Null)),
+        }
+    }
+    let several = false
+    for x in all { if !(x.1 is .Null) { several = true } }
+    let total = all.len()
+    let rows: Vec<iso.json.Value> = Vec.new()
+    let bad: Vec<iso.json.Value> = Vec.new()
+    let notes: Vec<Noted> = Vec.new()
+    let seen: Vec<(str, str)> = Vec.new()
+    for n in 0..lower(total, most) {
+        let p = all[n].0.clone()
+        let injection = all[n].1.clone()
+        s.step(n, lower(total, most))?
+        // Every run is let go again, or a large folder would fill the memory.
+        s.fresh()
+        s.injection = injection.clone()
+        let file = file_name(p) ?? ""
+        let opened = try s.open(p)
+        let r = match opened {
+            .Ok(r) => r,
+            .Err(stop) => {
+                let said = std.text.replace(stop.why, p, "")
+                while said.starts_with(": ") { said = said[2..].clone() }
+                let pair: Vec<iso.json.Value> = Vec.new()
+                pair.push(.Str(file))
+                pair.push(.Str(said))
+                bad.push(.Array(pair))
+                continue
+            }
+        }
+        let here = if injection is .Null { file.clone() } else { "$file injection ${shown_json(injection)}" }
+        let sample = word_at(r, "sample")
+        let g = iso.names.part(sample, file, at(r, "hints").str_at("role"))
+        let signals = list_at(r, "signals")
+        let first: iso.json.Value = if signals.len() > 0 { signals[0].clone() } else { .Null }
+        let ending = ".${low_ending(p)}"
+        let same_name = sample == file || (file.ends_with(ending) && file[0..file.len() - ending.len()] == sample)
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(.Str(file.clone()))
+        row.push(if same_name { .Null } else { .Str(sample.clone()) })
+        row.push(.Str(g.role.clone()))
+        row.push(match g.amount {
+            .Some(x) => iso.json.float(x),
+            .None => .Null,
+        })
+        row.push(match g.unit {
+            .Some(u) => iso.json.Value.Str(u),
+            .None => .Null,
+        })
+        row.push(.Str(g.why.clone()))
+        row.push(.Uint(signals.len()))
+        row.push(if !is_at(first, "measured_in", "min") { .Null } else { sig(iso.json.float(std.f64.round(f_or(first, "end_min", 0.0) * 100.0) / 100.0)) })
+        if several { row.push(injection.clone()) }
+        rows.push(.Array(row))
+        if first.str_at("measured_in") is .Some(u) {
+            if u != "min" { notes.push(Noted { text: "measured in $u, not in minutes, up to ${shown_json(sig_at(first, "end_min"))} $u", files: list([here.clone()]) }) }
+        }
+        for t in words_at(r, "notes") {
+            let found = false
+            for i in 0..notes.len() {
+                if !found && notes[i].text == t {
+                    notes[i].files.push(here.clone())
+                    found = true
+                }
+            }
+            if !found { notes.push(Noted { text: t.clone(), files: list([here.clone()]) }) }
+        }
+        let hash = "${word_at(r, "sha256")} ${shown_json(injection)}"
+        let before: Option<str> = .None
+        for q in seen { if (before is .None) && q.0 == hash { before = .Some(q.1.clone()) } }
+        match before {
+            .Some(was) => notes.push(Noted { text: "holds exactly the same data as $was", files: list([here.clone()]) }),
+            .None => seen.push((hash, here.clone())),
+        }
+    }
+    let mixed = false
+    let unit: iso.json.Value = .Null
+    for r in rows {
+        let u = idx(r, 4)
+        if u is .Null { continue }
+        if unit is .Null { unit = u } else if !same(u, unit) { mixed = true }
+    }
+    let said: Vec<iso.json.Value> = Vec.new()
+    for n in notes {
+        let files = if n.files.len() > 20 { "${std.text.join(list(n.files[0..20]), ", ")} and ${n.files.len() - 20} more" } else { std.text.join(n.files, ", ") }
+        said.push(j().s("text", n.text).s("files", files).done())
+    }
+    let columns: Vec<str> = list(["file", "sample, if not the file name", "role", "amount", "unit", "why", "signals", "minutes"])
+    if several { columns.push("injection") }
+    let o = j().s("folder", folder).n("runs", total).k("columns", texts(columns)).k("rows", .Array(rows))
+        .k("not_opened", if total > most { .Str("${total - most} more runs. Pass a larger most") } else { .Null })
+        .k("could_not_read", .Array(bad)).k("notes", .Array(said)).k("projects", texts(projects)).k("folders", texts(folders[0..lower(folders.len(), 50)]))
+        .k("more_folders", if folders.len() > 50 { .Uint(folders.len() - 50) } else { .Null }).n("other_files", other)
+        .k("names_not_looked_at", if cut { .Str("more than $NAMES names. The rest were left out") } else { .Null })
+        .k("units_differ", if mixed { .Str("The amounts are in different units. Bring them to one before calibrating") } else { .Null })
+        .s("roles_are", "guesses from the names").done()
+    lean(mut o)
+    set(mut o, "runs", .Uint(total))
+    o
+}
+
+priv fn named_as(rows: [iso.json.Value], role: str) -> str {
+    let all: Vec<str> = Vec.new()
+    for r in rows {
+        if !((idx(r, 2) is .Str(w)) && w == role) { continue }
+        let injection = match idx(r, 8).as_u64() {
+            .Some(i) => " injection $i",
+            .None => "",
+        }
+        let amount = if idx(r, 3) is .Null { "" } else { " = ${shown_json(idx(r, 3))}" }
+        all.push("${str_of(idx(r, 0))}$injection$amount")
+    }
+    if all.len() > 40 { "${std.text.join(list(all[0..40]), ", ")} and ${all.len() - 40} more" } else { std.text.join(all, ", ") }
+}
+
+/// The runs of a whole folder for a sequence, with the part each plays read from its name, for a
+/// call that names a folder and no runs. What was guessed goes into the answer of that call.
+pub fn as_runs(mut s: Session, mut p: iso.json.Value, folder: str) needs { std.sys.Host } fails { Stop } {
+    let v = folder_read(mut s, j().s("folder", folder).n("most", 1000).done())?
+    s.fresh()
+    if has(v, "not_opened") { fail no("$folder: more than 1000 runs. List the ones you want in project.runs") }
+    if has(v, "units_differ") { fail no("$folder: the names state amounts in different units. List the runs in project.runs, with amounts in one unit") }
+    let rows = list_at(v, "rows")
+    if rows.len() == 0 { fail no("$folder: no run inside that this version can read") }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let unit: Option<str> = .None
+    let bare: u64 = 0
+    for r in rows {
+        let o = object()
+        let names = ["file", "role", "amount", "injection"]
+        let places: [u64; 4] = [0, 2, 3, 8]
+        for k in 0..4 {
+            let x = idx(r, places[k])
+            if !(x is .Null) { set(mut o, names[k], x) }
+        }
+        runs.push(o)
+        if unit is .None { if idx(r, 4) is .Str(u) { unit = .Some(u) } }
+        let role = str_of(idx(r, 2))
+        if (role == "standard" || role == "check") && (idx(r, 3) is .Null) { bare += 1 }
+    }
+    set(mut p, "runs", .Array(runs))
+    if unit is .Some(u) {
+        if at2(at(p, "method"), "calibration", "unit") is .Null {
+            let method = at(p, "method")
+            let calibration = at(method, "calibration")
+            set(mut calibration, "unit", .Str(u))
+            set(mut method, "calibration", calibration)
+            set(mut p, "method", method)
+        }
+    }
+    // A standard whose name states no amount enters no curve. That is said, with what to do about it.
+    let guessed = j().s("note", "Roles and amounts are guesses from the names. Check them and pass them on as guesses. Where a name misleads, list the runs in project.runs")
+        .s("standards", named_as(rows, "standard")).s("checks", named_as(rows, "check")).s("blanks", named_as(rows, "blank"))
+        .k("no_amount", if bare > 0 { .Str("$bare of the standards and checks state no amount with a unit in their name, such as 10 mg per L. List the runs in project.runs, each with its amount") } else { .Null })
+        .k("could_not_read", at(v, "could_not_read")).done()
+    let kept = object()
+    for k in keys(guessed) {
+        let x = at(guessed, k)
+        if !(x is .Null) && !((x is .Str(t)) && t == "") { set(mut kept, k, x) }
+    }
+    s.guessed = kept
+}

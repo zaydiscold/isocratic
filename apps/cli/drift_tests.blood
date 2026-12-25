@@ -1,0 +1,328 @@
+// Holds the schema of a project to what the engine reads, field by field, so that a setting the
+// engine takes cannot be refused at the door of the command line and the tool server again.
+//
+// How it catches a change:
+//   a new field in a type of iso.model     `full_batch` below no longer compiles, since a value
+//                                          must name every field. A field that is declared with
+//                                          a value of its own compiles all the same, so
+//                                          tools/cli/settings.py reads the types and this
+//                                          file and fails for a field that is not named here
+//   a new kind of curve, weight, rule ...  the `match` in its `*_all` function no longer compiles
+//   a new word a run may say               the engine's own list (iso.engine.run_fields) has it
+// Whoever gets here then adds the setting to `with_project_additions` in own.blood (or to one of
+// the two short lists below, with the reason), sets it in `full_batch`, and the test passes again.
+namespace iso.cli
+
+/// A project with every field of every type set to something that is written out.
+priv fn full_batch() -> iso.model.Batch {
+    let compounds: Vec<iso.model.Compound> = Vec.new()
+    let some: Vec<iso.json.Value> = Vec.new()
+    some.push(js("{\"name\":\"x\"}"))
+    compounds.push(iso.model.Compound {
+        name: "A", retention_min: 1.0, window_min: 0.2, relative_response: .Some(1.1), limit_percent: .Some(0.5),
+        reference_spectrum: .Some(js("{\"name\":\"A\"}")), group: .None, qualifiers: some.clone(), internal: .Some("B"), curve: .Some("B"), factor: .Some(1.0),
+    })
+    // A group of peaks has no time of its own, and is written without one.
+    compounds.push(iso.model.Compound {
+        name: "all", retention_min: 0.0, window_min: 0.0, relative_response: .None, limit_percent: .None,
+        reference_spectrum: .None, group: .Some(js("{\"members\":[\"A\"]}")), qualifiers: Vec.new(), internal: .None, curve: .None, factor: .None,
+    })
+    let scouts: Vec<iso.model.Scout> = Vec.new()
+    let program: Vec<[f64; 2]> = Vec.new()
+    program.push([0.0, 5.0])
+    scouts.push(iso.model.Scout { name: "first", from: .Some("a.cdf"), program: program.clone() })
+    let seen: Vec<iso.model.Seen> = Vec.new()
+    let times: Vec<Option<f64>> = Vec.new()
+    times.push(.Some(1.0))
+    seen.push(iso.model.Seen { name: "A", at_min: times.clone(), width_half_min: times.clone() })
+    let rules: Vec<iso.json.Value> = Vec.new()
+    for rule in every_rule() { rules.push(js(rule)) }
+    let method = iso.model.Method {
+        integration: iso.model.Settings { peak_width_min: .Some(0.1), widening: .Some(1.5), slope: .Some(2.0), min_height: .Some(3.0), from_min: .Some(0.5), to_min: .Some(9.0), overlap: .Fit, dips: true },
+        compounds: compounds,
+        fixed_windows: true,
+        // `spread` is no word of its own in a project: it is `weight` when that names a spread (below).
+        calibration: iso.model.Calibration { curve: .Cubic, weight: .X2, height: true, unit: "mg/L", internal: .Some("A"), bracketing: .Each, basis: .Some("area"), replicates: .Some("means"), spread: .None, source: .Some(js("{\"unit\":\"mg/L\"}")) },
+        void_min: .Some(0.8),
+        limits: iso.model.Limits {
+            min_resolution: .Some(1.0), min_tailing: .Some(0.7), max_tailing: .Some(2.0), min_plates: .Some(100.0), min_signal_to_noise: .Some(5.0), min_r2: .Some(0.9),
+            max_error_percent: .Some(10.0), max_rsd_percent: .Some(3.0), max_drift_percent: .Some(4.0), internal_range_percent: .Some([50.0, 150.0]), max_blank_percent: .Some(1.0),
+            max_factor_rsd_percent: .Some(20.0),
+        },
+        related: .Some(iso.model.Related {
+            main: "A", against: .Reference, reference: .Some(iso.model.Reference { sample: "diluted", percent: 1.0 }), threshold_percent: 0.1, round_first: true, decimals: .Some(3),
+            ignore_before_min: .Some(1.0), limit_percent: .Some(0.5), limit_total_percent: .Some(2.0),
+        }),
+        uniformity: .Some(iso.model.Uniformity { compound: "A", target_percent: 99.0 }),
+        plan: .Some(iso.model.Plan { dead_min: .Some(1.0), dwell_min: .Some(0.5), goal: 2.0, runs: scouts, compounds: seen, attempt: .Some(program) }),
+        blank: .Some("latest"),
+        rules: rules,
+        tests: some.clone(),
+        columns: some,
+    }
+    let amounts: Vec<iso.model.Named> = Vec.new()
+    amounts.push(iso.model.Named { name: "A", value: 2.0 })
+    let steps: Vec<iso.model.Step> = Vec.new()
+    steps.push(iso.model.Step.Flask(50.0))
+    let edits: Vec<iso.model.Edit> = Vec.new()
+    edits.push(iso.model.Edit.Split { at_min: 2.0 })
+    let skip: Vec<str> = Vec.new()
+    skip.push("A")
+    let runs: Vec<iso.model.Item> = Vec.new()
+    runs.push(iso.model.Item {
+        id: 1, signal: .Uint(1), role: "standard", amount: .Some(2.0), amounts: amounts.clone(), sample: .Some("s"), dilution: .Some(2.0),
+        prep: .Some(iso.model.Prep { weight: .Some(10.0), purity_percent: .Some(99.0), volumes: steps, unit_weight: .Some(0.5), label_claim: .Some(5.0), label_claims: amounts, recovery_percent: .Some(98.0) }),
+        edits: edits, skip: skip, repeat_group: .Some("g"), block: .Some("b"), blank: .Some(2),
+    })
+    iso.model.Batch { method: method, runs: runs, saved: true }
+}
+
+/// One rule of each kind with every setting it takes.
+priv fn every_rule() -> [str; 4] {
+    ["{\"kind\":\"leave_out\",\"stretches\":[[0,1.5]]}", "{\"kind\":\"smallest_area\",\"area\":1}", "{\"kind\":\"smallest_share\",\"percent\":2}",
+        "{\"kind\":\"flat\",\"start_min\":1,\"end_min\":2,\"level\":\"end\"}"]
+}
+
+// Every kind there is of each choice. A kind added to the model stops the `match` from compiling.
+
+priv fn curves_all() -> Vec<iso.model.Curve> {
+    let all: Vec<iso.model.Curve> = Vec.new()
+    for c in [iso.model.Curve.Linear, .LinearZero, .Quadratic, .OnePoint, .Cubic, .Power, .PointToPoint, .Average] {
+        let _known: u8 = match c { .Linear => 0, .LinearZero => 1, .Quadratic => 2, .OnePoint => 3, .Cubic => 4, .Power => 5, .PointToPoint => 6, .Average => 7 }
+        all.push(c)
+    }
+    all
+}
+
+priv fn kinds_of_choices() -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = Vec.new()
+    let curves: Vec<str> = Vec.new()
+    for c in curves_all() { curves.push(c.name()) }
+    out.push(("project.method.calibration.curve", curves))
+    let weights: Vec<str> = Vec.new()
+    for w in [iso.model.Weight.None, .X, .X2] {
+        let _known: u8 = match w { .None => 0, .X => 1, .X2 => 2 }
+        weights.push(w.name())
+    }
+    // A weight can also name the spread of the replicates, which the model keeps apart as `spread`.
+    for w in ["inverse_variance", "inverse_rsd"] {
+        let read = try iso.model.Calibration.from_json(js("{\"weight\":\"$w\"}"))
+        if (read is .Ok(c)) && c.spread == .Some(w.clone()) { weights.push(w.clone()) }
+    }
+    out.push(("project.method.calibration.weight", weights))
+    let brackets: Vec<str> = Vec.new()
+    for b in [iso.model.Bracketing.None, .Overall, .Each] {
+        let _known: u8 = match b { .None => 0, .Overall => 1, .Each => 2 }
+        brackets.push(b.name())
+    }
+    out.push(("project.method.calibration.bracketing", brackets))
+    let overlaps: Vec<str> = Vec.new()
+    for o in [iso.model.Overlap.Auto, .Drop, .Fit] {
+        let _known: u8 = match o { .Auto => 0, .Drop => 1, .Fit => 2 }
+        overlaps.push(o.name())
+    }
+    out.push(("project.method.integration.overlap", overlaps))
+    let against: Vec<str> = Vec.new()
+    for a in [iso.model.Against.Total, .Main, .Reference] {
+        let _known: u8 = match a { .Total => 0, .Main => 1, .Reference => 2 }
+        against.push(a.name())
+    }
+    out.push(("project.method.related.against", against))
+    let cuts: Vec<str> = Vec.new()
+    for k in [iso.model.CutKind.LeaveOut, .SmallestArea, .SmallestShare, .Flat] {
+        let _known: u8 = match k { .LeaveOut => 0, .SmallestArea => 1, .SmallestShare => 2, .Flat => 3 }
+        cuts.push(k.name())
+    }
+    out.push(("project.method.rules[].kind", cuts))
+    out
+}
+
+/// What the engine reads and a project still may not hold, each with its reason.
+priv fn kept_out(place: str) -> bool {
+    // 1.0 keeps a plan out of projects: `isocratic plan` reads it from a file of its own.
+    // A run gets its number from the command line, by its place in the list.
+    // `saved` is the engine's word for a project a program wrote: the command line sets it.
+    one_of_words(place, ["project.method.plan", "project.runs[].id", "project.saved"])
+}
+
+/// What a run may say that the command line takes care of itself, so that the engine's type for
+/// a run has no field for it: which file, which injection in it, how its times are read, the
+/// traces to make out of its spectra, and its part when runs are put side by side.
+priv fn for_the_shell(place: str) -> bool {
+    // The rules beside method and runs are worked out by engine/all before the engine measures.
+    one_of_words(place, ["project.rules", "project.runs[].file", "project.runs[].injection", "project.runs[].time_unit", "project.runs[].bands", "project.runs[].reference"])
+}
+
+/// The schema at a place such as project.method.calibration.curve or project.runs[].prep.
+priv fn schema_at(schema: iso.json.Value, place: str) -> iso.json.Value {
+    let s = schema.clone()
+    let first = true
+    for part in std.text.split(place, ".") {
+        if first {
+            first = false
+            continue
+        }
+        let name = if part.ends_with("[]") { part[..part.len() - 2].clone() } else { part.clone() }
+        s = at2(s, "properties", name)
+        if part.ends_with("[]") { s = at(s, "items") }
+    }
+    s
+}
+
+/// Sets what the engine wrote against the schema, both ways, at one place and below it.
+priv fn set_beside(written: iso.json.Value, schema: iso.json.Value, place: str, mut wrong: str) {
+    match written {
+        .Object(o) => {
+            // A map from names to numbers, or one of several shapes: nothing to hold by name.
+            if !(schema.get("properties") is .Some(.Object(_))) { return }
+            let takes = at(schema, "properties")
+            for m in o.members {
+                let here = "$place.${m.key}"
+                if kept_out(here) { continue }
+                if takes.null_at(m.key) {
+                    wrong.push("$here: the engine reads it and the schema refuses it\n")
+                    continue
+                }
+                set_beside(m.value, at(takes, m.key), here, mut wrong)
+            }
+            for k in keys(takes) {
+                let here = "$place.$k"
+                if !(o.get(k) is .Some(_)) && !for_the_shell(here) { wrong.push("$here: the schema lets it through and the engine has no field for it\n") }
+            }
+        }
+        .Array(items) => {
+            // The entries of a list are set against the schema as one: what any of them says.
+            if !(schema.get("items") is .Some(.Object(_))) { return }
+            let all = object()
+            for x in items { if x is .Object(o) { for m in o.members { if !holds(all, m.key) { set(mut all, m.key, m.value.clone()) } } } }
+            if keys(all).len() > 0 { set_beside(all, at(schema, "items"), "$place[]", mut wrong) }
+        }
+        _ => {}
+    }
+}
+
+test "a project may hold what the engine reads" {
+    let schema = project_schema(listed())
+    let b = iso.model.Batch.to_json(full_batch())
+    let wrong = ""
+    set_beside(b, schema_at(schema, "project"), "project", mut wrong)
+    // The rules of the method are values to the model, so the reader has the last word on them.
+    for rule in every_rule() { assert iso.model.Cut.read(js(rule)) is .Ok(_) }
+    let _every_field_of_a_rule = iso.model.Cut { kind: .Flat, size: 0.0, spans: Vec.new(), at_end: false }
+    // The engine's own list of what a run may say, against the schema and what a saved project keeps.
+    let runs = at(schema_at(schema, "project.runs[]"), "properties")
+    for f in iso.engine.run_fields() {
+        if runs.null_at(f) && !one_of_words(f, kept()) && f != "id" && f != "beside" { wrong.push("project.runs[].$f: the engine takes it and the schema refuses it\n") }
+    }
+    for k in keys(runs) { if !one_of_words(k, iso.engine.run_fields()) { wrong.push("project.runs[].$k: the schema lets it through and the engine refuses it\n") } }
+    assert wrong == ""
+}
+
+test "every kind the engine knows can be chosen, and no other" {
+    let schema = project_schema(listed())
+    let wrong = ""
+    for choice in kinds_of_choices() {
+        let allowed = words_at(schema_at(schema, choice.0), "enum")
+        for name in choice.1 { if !one_of_words(name, allowed) { wrong.push("${choice.0}: the engine knows $name and the schema refuses it\n") } }
+        for name in allowed { if !one_of_words(name, choice.1) { wrong.push("${choice.0}: the schema lets $name through and the engine does not know it\n") } }
+    }
+    // The names go both ways through the reader too.
+    for c in curves_all() { assert (try iso.model.Curve.from_json(.Str(c.name()))) is .Ok(back) && back.name() == c.name() }
+    // The roles are words to the engine: its own refusal names them.
+    let roles = words_at(schema_at(schema, "project.runs[].role"), "enum")
+    for r in roles { assert one_of_words(r, ["standard", "check", "unknown", "sample", "blank"]) }
+    // The one way of choosing a blank for a whole method, and what the engine says to another.
+    assert words_at(schema_at(schema, "project.method.blank"), "enum") == list(["latest"])
+    assert wrong == ""
+}
+
+test "the door lets the new settings through and still stops a slip" {
+    let tools = listed()
+    let fine = js("{\"method\":{\"blank\":\"latest\",\"rules\":[{\"kind\":\"leave_out\",\"stretches\":[[0,1.5]]},{\"kind\":\"flat\",\"start_min\":2,\"level\":\"end\"}],\"calibration\":{\"curve\":\"point_to_point\"},\"limits\":{\"max_factor_rsd_percent\":20}},\"rules\":[{\"kind\":\"only\",\"start_min\":1,\"end_min\":9}],\"runs\":[{\"file\":\"a.csv\",\"blank\":0},{\"file\":\"b.csv\",\"blank\":1}]}")
+    assert (try check_project(fine, "project", tools)) is .Ok(_)
+    for curve in ["cubic", "power", "average_factor", "point_to_point", "linear", "linear_zero", "quadratic", "one_point"] {
+        assert (try check_project(js("{\"method\":{\"calibration\":{\"curve\":\"$curve\"}},\"runs\":[{\"file\":\"a.csv\"}]}"), "project", tools)) is .Ok(_)
+    }
+    // What 1.0 wrote is taken as before, and a slip is named with what the place takes.
+    assert (try check_project(js("{\"method\":{\"calibration\":{\"curve\":\"linear\",\"weight\":\"1/x\"}},\"runs\":[{\"file\":\"a.csv\",\"role\":\"blank\"}]}"), "project", tools)) is .Ok(_)
+    assert (try check_project(js("{\"method\":{\"blanks\":\"latest\"},\"runs\":[{\"file\":\"a.csv\"}]}"), "project", tools)) is .Err(s) && s.why.starts_with("project.method has no option \"blanks\". Did you mean \"blank\"?")
+    assert (try check_project(js("{\"method\":{\"blank\":\"first\"},\"runs\":[{\"file\":\"a.csv\"}]}"), "project", tools)) is .Err(s) && s.why.starts_with("project.method.blank can be latest, not")
+    assert (try check_project(js("{\"method\":{\"rules\":[{\"kind\":\"shave\"}]},\"runs\":[{\"file\":\"a.csv\"}]}"), "project", tools)) is .Err(s) && s.why.contains("leave_out, smallest_area, smallest_share, flat")
+    assert (try check_project(js("{\"method\":{\"calibration\":{\"curve\":\"spline\"}},\"runs\":[{\"file\":\"a.csv\"}]}"), "project", tools)) is .Err(s) && s.why.contains("point_to_point")
+}
+
+test "what goes under a seal reads back as itself" {
+    // 180.47717787883641 is read one unit off, as serde_json reads it in 1.0. An entry of the trail
+    // sealed with it would not be found whole again.
+    let raw = iso.json.Value.Float(180.47717787883641)
+    assert iso.json.write(js(iso.json.write(raw))) != iso.json.write(raw)
+    let more: Vec<iso.json.Value> = Vec.new()
+    for x in [iso.json.Value.Float(1.0000000000032718), .Float(10.500000003039645), .Uint(7), .Str("180.47717787883641")] { more.push(x.clone()) }
+    let record = j().k("area", raw.clone()).k("runs", .Array(more)).done()
+    let text = iso.json.write(settled(record))
+    assert text == "{\"area\":180.4771778788364,\"runs\":[1.0000000000032718,10.500000003039643,7,\"180.47717787883641\"]}"
+    assert iso.json.write(js(text)) == text
+}
+
+test "numbers that move with every reading settle as well" {
+    // With an exponent some take more than eight readings until they stand.
+    let x: f64 = 2.084674563545964e-9
+    for i in 0..3000 {
+        x = x * 1.0173
+        let still = settled(iso.json.Value.Float(x))
+        let text = iso.json.write(still)
+        assert iso.json.write(js(text)) == text
+        assert std.f64.abs((still.as_f64() ?? 0.0) / x - 1.0) < 1e-12
+    }
+}
+
+test "whole numbers in an entry of the trail are written as a browser writes them" {
+    let record = js("{\"start_min\":2.0,\"low\":-3.0,\"zero\":-0.0,\"area\":0.25,\"runs\":[1,50.0,\"2.0\"]}")
+    assert iso.json.write(plain_numbers(record)) == "{\"area\":0.25,\"low\":-3,\"runs\":[1,50,\"2.0\"],\"start_min\":2,\"zero\":0}"
+}
+
+/// Every kind of hand edit with every setting it takes. A kind added to the model stops the
+/// `match` from compiling, and a setting added to a kind stops the value.
+priv fn edits_all() -> Vec<iso.model.Edit> {
+    let all: Vec<iso.model.Edit> = Vec.new()
+    for e in [iso.model.Edit.Set { start_min: 1.0, end_min: 2.0 }, .Remove { start_min: 1.0, end_min: 2.0 }, .Split { at_min: 1.5 }, .Integrate { start_min: 1.0, end_min: 2.0, valley_min: .Some(1.5), way: 0 }] {
+        let _known: u8 = match e {
+            .Set { .. } => 0,
+            .Remove { .. } => 1,
+            .Split { .. } => 2,
+            .Integrate { .. } => 3,
+        }
+        all.push(e)
+    }
+    all
+}
+
+test "every hand edit the engine reads goes through the door" {
+    let tools = listed()
+    // The two places that describe an edit: a run of a project, and a change that is tried.
+    let places: Vec<(str, iso.json.Value)> = Vec.new()
+    places.push(("a run", at(schema_at(project_schema(tools), "project.runs[].edits"), "items")))
+    places.push(("a change", edit_schema(tools)))
+    let wrong = ""
+    for place in places {
+        let forms = list_at(place.1, "oneOf")
+        if forms.len() != edits_all().len() { wrong.push("${place.0}: the schema has ${forms.len()} kinds of edit and the engine ${edits_all().len()}\n") }
+        for e in edits_all() {
+            let written = iso.model.Edit.to_json(e)
+            if !((try check(written, place.1, "edit")) is .Ok(_)) { wrong.push("${place.0}: the engine reads ${iso.json.write(written)} and the schema refuses it\n") }
+            for f in forms {
+                if !same(at2(at(f, "properties"), "kind", "const"), at(written, "kind")) { continue }
+                for k in keys(at(f, "properties")) { if !holds(written, k) { wrong.push("${place.0}: the schema lets $k through in ${word_at(written, "kind")} and the engine has no such setting\n") } }
+            }
+        }
+        // The ways of measuring touching peaks again, by the engine's own list.
+        for f in forms {
+            if !is_at(at(f, "properties"), "kind", "integrate") && !same(at2(at(f, "properties"), "kind", "const"), .Str("integrate")) { continue }
+            let ways = words_at(at2(f, "properties", "method"), "enum")
+            for w in iso.model.WAYS { if !one_of_words(w, ways) { wrong.push("${place.0}: the engine knows the method $w and the schema refuses it\n") } }
+            for w in ways { if !one_of_words(w, iso.model.WAYS) { wrong.push("${place.0}: the schema lets the method $w through and the engine does not know it\n") } }
+            if ways.len() == 0 { wrong.push("${place.0}: integrate names no methods\n") }
+        }
+    }
+    assert wrong == ""
+}

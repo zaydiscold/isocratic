@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+pub struct Run {
+    pub name: str
+    pub times: Vec<f64>
+    pub wavelengths: Vec<f64>
+    pub data: Vec<f64>
+    pub istd: f64 = 0.0
+    pub standards: Vec<Level> = []
+}
+
+pub struct Level {
+    pub name: str
+    pub concentration: f64
+}
+
+pub struct Compound {
+    pub name: str
+    pub time: f64
+    pub spectrum: Vec<f64>
+    pub width: f64
+    pub learned: bool = false
+}
+
+pub struct Settings {
+    pub width_scans: f64 = 6.0
+    pub void_until: Option<f64> = .None
+    pub detector_limit: f64 = 0.0
+    pub min_height: f64 = 0.0
+    pub max_shift: f64 = 0.15
+    pub min_cosine: f64 = 0.985
+    pub internal_standard: str = ""
+    pub offsets: Vec<f64> = []
+    pub discover: bool = true
+    pub max_windows: u64 = 128
+}
+
+@derive(Copy)
+pub struct Amount {
+    pub value: f64
+    pub lower: f64
+    pub upper: f64
+}
+
+pub struct Component {
+    pub peak: iso.split.Peak
+    pub identity: str = ""
+    pub start: u64
+    pub end: u64
+    pub warning: str = ""
+    pub identity_warning: str = ""
+    pub calibration_warning: str = ""
+    pub amount: Option<Amount> = .None
+}
+
+pub struct Analysis {
+    pub name: str
+    pub components: Vec<Component> = []
+    pub warning: str = ""
+    pub shift: f64 = 0.0
+    pub windows: u64 = 0
+    pub rejected: u64 = 0
+    pub istd: f64 = 0.0
+    pub standards: Vec<Level> = []
+}
+
+pub struct Series {
+    pub runs: Vec<Analysis> = []
+    pub compounds: Vec<Compound> = []
+    pub curves: Vec<Calibration> = []
+    pub warning: str = ""
+}
+
+pub fn cosine(a: [f64], b: [f64]) -> f64 {
+    if a.len() != b.len() { return 0.0 }
+    let s = iso.matrix.dot(a, a).sqrt() * iso.matrix.dot(b, b).sqrt()
+    if s <= 0.0 || !s.is_finite() { return 0.0 }
+    std.num.clamp(iso.matrix.dot(a, b) / s, -1.0, 1.0)
+}
+
+priv fn median(move v: Vec<f64>) -> f64 {
+    if v.is_empty() { return 0.0 }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    (v[(v.len() - 1) / 2] + v[v.len() / 2]) * 0.5
+}
+
+priv fn axis(a: [f64]) -> bool {
+    for i in 0..a.len() {
+        if !a[i].is_finite() || a[i].abs() > 1.0e20 || (i > 0 && a[i] <= a[i - 1]) { return false }
+    }
+    true
+}
+
+priv fn valid(r: Run, opt: Settings) -> bool {
+    let n = r.times.len()
+    let m = r.wavelengths.len()
+    if opt.void_until is .Some(end) && !end.is_finite() { return false }
+    if n < 25 || n > 1000000 || m < 2 || m > 1024 || n * m > 16000000 || r.data.len() != n * m { return false }
+    if !axis(r.times) || !axis(r.wavelengths) || !r.istd.is_finite() || r.istd < 0.0 { return false }
+    let step = (r.times[n - 1] - r.times[0]) / (n - 1).to_f64()
+    if step < 1.0e-15 { return false }
+    for i in 1..n { if ((r.times[i] - r.times[i - 1]) / step - 1.0).abs() > 0.1 { return false } }
+    if opt.offsets.len() != 0 && opt.offsets.len() != m { return false }
+    for v in opt.offsets { if !v.is_finite() || v.abs() > step { return false } }
+    for v in r.data { if !v.is_finite() || v.abs() > 1.0e20 { return false } }
+    for j in 0..r.standards.len() {
+        let s = r.standards[j]
+        if s.name.is_empty() || !s.concentration.is_finite() || s.concentration < 0.0 { return false }
+        for h in 0..j { if s.name == r.standards[h].name { return false } }
+    }
+    opt.width_scans >= 1.0 && opt.width_scans <= 100.0 && opt.max_windows >= 1 && opt.max_windows <= 512
+        && opt.min_height >= 0.0 && opt.min_height.is_finite() && opt.max_shift >= 0.0 && opt.max_shift.is_finite()
+        && opt.min_cosine >= 0.0 && opt.min_cosine <= 1.0 && opt.detector_limit.is_finite()
+}
+
+pub fn area_at(component: Component, channel: u64) -> Option<f64> {
+    if channel >= component.peak.spectrum.len() { return .None }
+    .Some(component.peak.area * component.peak.spectrum[channel])
+}
+
+pub fn area_percent(run: Analysis, channel: u64) -> Option<Vec<f64>> {
+    let total = 0.0f64
+    let values: Vec<f64> = []
+    for c in run.components {
+        let x = area_at(c, channel)?
+        values.push(x)
+        total += x
+    }
+    if total <= 0.0 { return .None }
+    for x in mut values { x *= 100.0 / total }
+    .Some(move values)
+}

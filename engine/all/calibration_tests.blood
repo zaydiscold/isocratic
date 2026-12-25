@@ -1,0 +1,121 @@
+namespace iso.all
+
+priv fn calculation(mut e: iso.engine.Engine, op: str, input: str) -> iso.json.Value {
+    let .Ok(s) = ask(mut e,op,input,"") else { assert false; return .Null }
+    let .Ok(v) = try iso.json.read(s) else { assert false; return .Null }
+    v
+}
+
+test "calibration: two internal standards, borrowing, and a failed marker" {
+    let e = engine()
+    let p = """
+        {"compounds":[{"name":"A","internal":"I"},{"name":"B","internal":"J"},
+         {"name":"C","internal":"I","curve":"A","factor":2}],
+         "standards":[
+          {"peaks":[{"name":"A","amount":1,"area":2},{"name":"I","amount":1,"area":1},{"name":"B","amount":1,"area":6},{"name":"J","amount":1,"area":2}]},
+          {"peaks":[{"name":"A","amount":2,"area":8},{"name":"I","amount":2,"area":4},{"name":"B","amount":2,"area":12},{"name":"J","amount":1,"area":2}]},
+          {"peaks":[{"name":"A","amount":3,"area":6},{"name":"I","amount":1,"area":1},{"name":"B","amount":3,"area":18},{"name":"J","amount":1,"area":2}]}],
+         "peaks":[{"name":"J","amount":1,"area":2},{"name":"C","area":12},{"name":"A","area":12},{"name":"B","area":18},{"name":"I","amount":1,"area":3}]}
+        """
+    let op = "internal_standards"
+    let rows = part(calculation(mut e,op,p),"amounts")
+    assert part(item(rows,0),"amount").as_f64() == .Some(2.0)
+    assert part(item(rows,1),"amount").as_f64() == .Some(3.0)
+    assert part(item(rows,2),"amount").as_f64() == .Some(1.0)
+    for change in [r#""failed":true,"area":3"#,r#""area":0"#,r#""area":1e-100"#] {
+        let bad = part(calculation(mut e,op,p.replace(r#""area":3"#,change)),"amounts")
+        assert item(bad,0).null_at("amount") && item(bad,0).get("why").is_some()
+        assert item(bad,2).null_at("amount") && !item(bad,1).null_at("amount")
+    }
+    assert iso.json.write(rows) == iso.json.write(part(calculation(mut e,op,p),"amounts"))
+}
+
+test "calibration: relative areas, measured weights and residual degrees of freedom" {
+    let e = engine()
+    let op = "calibration_options"
+    let p = """
+        {"basis":"relative_area","weight":"inverse_variance","sequence":"May","replicates":"means",
+         "standards":[{"amount":1,"area":9,"total_area":100},{"amount":1,"area":22,"total_area":200},
+          {"amount":2,"area":18,"total_area":100},{"amount":2,"area":20,"total_area":100},
+          {"amount":2,"area":22,"total_area":100},{"amount":3,"area":29,"total_area":100},
+          {"amount":3,"area":35,"total_area":100}],
+         "samples":[{"name":"new","area":50,"total_area":200}]}
+        """
+    let r = calculation(mut e,op,p)
+    let a = item(part(r,"amounts"),0)
+    assert ((num(part(a,"amount")) ?? 0.0) - 2.4439834024896263).abs() < 1e-10
+    assert a.str_at("sequence") == .Some("May") && r.u64_at("df") == .Some(1)
+    let all = calculation(mut e,op,p.replace("means","injections"))
+    assert all.u64_at("df") == .Some(5)
+    assert ask(mut e,op,p.replace(r#""area":9"#,r#""area":11"#),"") is .Err(_)
+    assert ask(mut e,op,p.replace(r#""area":9"#,r#""area":1e300"#),"") is .Err(_)
+    assert ask(mut e,op,p.replace(r#""amount":1,"area":9"#,r#""amount":4,"area":9"#),"") is .Err(_)
+}
+
+test "calibration: one apex sum across touching and overlapping windows" {
+    let e = engine()
+    let p = """
+        {"name":"impurities","curve":"main","windows":[{"start_min":0,"end_min":2},
+         {"start_min":2,"end_min":4},{"start_min":3,"end_min":5}],"members":["A"],
+         "peaks":[{"id":"1","name":"A","retention_min":2,"area":4},{"id":"2","retention_min":3.5,"area":6},
+          {"id":"3","retention_min":6,"area":80}],
+         "standards":[{"amount":1,"area":5},{"amount":2,"area":10},{"amount":3,"area":15}]}
+        """
+    let r = calculation(mut e,"calibrate_group",p)
+    assert r.u64_at("overlaps") == .Some(2) && part(r,"area").as_f64() == .Some(10.0)
+    assert part(r,"amount").as_f64() == .Some(2.0)
+    assert ask(mut e,"calibrate_group",p.replace(r#""id":"3""#,r#""id":"1""#),"") is .Err(_)
+}
+
+test "calibration: absent limits and missing values have no verdict" {
+    let e = engine()
+    let p = """
+        {"runs":[{"name":"x","peaks":[{"name":"A","retention_min":4,"width_half_min":0.2,"width_tangent_min":0.4},
+          {"name":"B","retention_min":5,"width_half_min":0.3,"width_tangent_min":0.6}]}],
+         "tests":[{"name":"N","metric":"plates_half","peak":"A","runs":["x"],"statistic":"value"},
+          {"name":"R","metric":"resolution_tangent","peak":"B","other":"A","runs":["x"],"statistic":"value","min":2},
+          {"name":"missing","metric":"area","peak":"C","runs":["x"],"statistic":"mean","max":10}]}
+        """
+    let rows = part(calculation(mut e,"suitability_tests",p),"tests")
+    let n = item(rows,0)
+    let r = item(rows,1)
+    assert !n.get("pass").is_some() && part(n,"value").as_f64() == .Some(2216.0)
+    assert part(part(n,"plates_tangent"),"value").as_f64() == .Some(1600.0)
+    assert part(r,"pass").as_bool() == .Some(true)
+    assert part(part(r,"resolution_half"),"value").as_f64() == .Some(2.36)
+    assert !item(rows,2).get("pass").is_some() && item(rows,2).get("why").is_some()
+}
+
+test "calibration: safe formula column with precedence, failure and depth bounds" {
+    let e = engine()
+    let op = "formula_column"
+    let p = """
+        {"formula":"peak.A.area / run.mass + 2 * sqrt(9)","runs":[
+         {"name":"a","values":{"mass":4},"peaks":[{"name":"A","area":12}]},
+         {"name":"b","values":{"mass":0},"peaks":[{"name":"A","area":12}]}]}
+        """
+    let rows = part(calculation(mut e,op,p),"rows")
+    assert part(item(rows,0),"value").as_f64() == .Some(9.0)
+    assert item(rows,1).str_at("why") == .Some("The formula divides by zero.")
+    let long = "1"
+    for i in 0..9 { long = "$long+$long" }
+    assert ask(mut e,op,p.replace("run.mass",long),"") is .Err(_)
+    for bad in ["peak.X.area","run.absent","sqrt(-1)","1e-999","1e300","(1e30 * 10)",
+                "-------------------------1","min(1)","(1","1 + 2 xyz","1.2.3","bad(2)"] {
+        let v = calculation(mut e,op,p.replace("run.mass",bad))
+        assert item(part(v,"rows"),0).get("why").is_some()
+    }
+}
+
+test "calibration: a large response offset must not shift the inverse" {
+    let e = engine()
+    let p = """
+        {"sequence":"s","replicates":"means","standards":[
+         {"amount":1,"area":10000000000000002},{"amount":2,"area":10000000000000004},
+         {"amount":4,"area":10000000000000008}],"samples":[{"name":"x","area":10000000000000004}]}
+        """
+    for mode in ["means","injections"] {
+        let r = calculation(mut e,"calibration_options",p.replace("means",mode))
+        assert part(item(part(r,"amounts"),0),"amount").as_f64() == .Some(2.0)
+    }
+}

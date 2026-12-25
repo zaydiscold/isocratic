@@ -1,0 +1,425 @@
+// Finder 2, step by step.
+//
+// The work is cut into four stages, and each one depends on less than the next:
+//   ready    the trace alone: strays bridged, noise measured
+//   laid     the trace and a peak width: thinned, baseline laid, smoothed
+//   seen     what stands out of the baseline, cut or fitted
+//   complete hand edits, then every measure that depends on neighbours
+// A caller that keeps the earlier stages pays only for what a new question changes.
+namespace iso.fast.find
+
+@derive(Copy, Eq)
+pub enum Overlap { Auto, Drop, Fit }
+
+pub struct Settings {
+    /// Width at half height of the narrowest peak, in minutes. Measured when absent.
+    width: Option<f64> = .None
+    widening: Option<f64> = .None
+    /// Smallest height kept. Nine times the noise when absent.
+    min_height: Option<f64> = .None
+    /// How fast the trace must climb to count as a peak, in signal units a minute. A peak then
+    /// starts and ends where it climbs or falls a third as fast. Not asked when absent.
+    slope: Option<f64> = .None
+    from: Option<f64> = .None
+    to: Option<f64> = .None
+    overlap: Overlap = Overlap.Auto
+    dips: bool = false
+}
+
+@derive(Copy)
+pub enum Edit {
+    Set { start: f64, end: f64 }
+    Remove { start: f64, end: f64 }
+    Split { at: f64 }
+}
+
+pub struct Peak {
+    start: f64 = 0.0
+    top: f64 = 0.0
+    end: f64 = 0.0
+    height: f64 = 0.0
+    area: f64 = 0.0
+    width: Option<f64> = .None
+    /// "BB" on its own, "BV", "VV" or "VB" where it was cut at a valley, "Fit" for a fitted curve, "MM" by hand.
+    kind: str = ""
+    /// The level of the baseline at the start and at the end.
+    base_start: f64 = 0.0
+    base_end: f64 = 0.0
+    /// The baseline under the peak where it bends: time and level.
+    curve: Vec<(f64, f64)> = []
+    manual: bool = false
+    plates: Option<f64> = .None
+    tailing: Option<f64> = .None
+    asymmetry: Option<f64> = .None
+    resolution: Option<f64> = .None
+    signal_to_noise: Option<f64> = .None
+    noise_widths: Option<f64> = .None
+    noise_span: Option<(f64, f64)> = .None
+    retention_factor: Option<f64> = .None
+    peak_to_valley: Option<f64> = .None
+    shoulders: Vec<f64> = []
+    area_percent: f64 = 0.0
+    dip: bool = false
+    warnings: Vec<str> = []
+    /// The fitted curve on its baseline: time and level.
+    outline: Vec<(f64, f64)> = []
+}
+
+pub struct Done { changed: bool, text: str, area_before: f64, area_after: f64 }
+
+pub struct Found {
+    peaks: Vec<Peak> = []
+    noise: f64 = 0.0
+    width: f64 = 0.0
+    widening: f64 = 0.0
+    notes: Vec<str> = []
+    done: Vec<Done> = []
+}
+
+/// A number with a set count of decimals, as it is written in a note. Rounded from the exact value
+/// of the number, and a tie goes to the even digit.
+pub fn fixed(x: f64, places: u64) -> str {
+    if !x.is_finite() { return "?" }
+    let scale = 1.0f64
+    for k in 0..places { scale *= 10.0 }
+    let size = x.abs()
+    // The product is rounded, so what is left of it is worked out exactly before choosing a side.
+    let all = std.f64.floor(size * scale)
+    if std.f64.fma(size, scale, 0.0 - all) < 0.0 { all -= 1.0 }
+    let past = std.f64.fma(size, scale, 0.0 - (all + 0.5))
+    if past > 0.0 || past == 0.0 && std.f64.floor(all / 2.0) * 2.0 != all { all += 1.0 }
+    let whole = std.f64.floor(all / scale)
+    let rest = (all - whole * scale).to_u64()
+    let out: str = ""
+    if x < 0.0 && all > 0.0 { out.push("-") }
+    if whole < 1e18 { std.text.push_u64(mut out, whole.to_u64()) } else { out.push("${whole}") }
+    if places > 0 {
+        out.push(".")
+        let tens: u64 = 1
+        for k in 1..places { tens *= 10 }
+        while tens > 0 {
+            std.text.push_u64(mut out, rest / tens % 10)
+            tens /= 10
+        }
+    }
+    out
+}
+
+/// A number with three digits that count, as it is written in a warning.
+fn short(v: f64) -> str {
+    if v == 0.0 { return "0" }
+    if !v.is_finite() { return "?" }
+    let digits = std.num.clamp(2 - std.f64.floor(std.f64.log10(v.abs())).to_i64(), 0, 12).to_u64()
+    let text = fixed(v, digits)
+    if !text.contains(".") { return text }
+    let keep = text.len()
+    while keep > 0 && text.byte(keep - 1) == 48 { keep -= 1 }
+    if keep > 0 && text.byte(keep - 1) == 46 { keep -= 1 }
+    text[0..keep].clone()
+}
+
+fn percent(part: f64) -> str { "${short(100.0 * part)}%" }
+
+/// `a - b`, and 0 where that would go below zero.
+@inline
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn swap(mut v: [f64], a: u64, b: u64) {
+    let t = v[a]
+    v[a] = v[b]
+    v[b] = t
+}
+
+/// Moves the values of `lo..=hi` that are under `p`, or with `too` also those equal to it, to the
+/// front, and says where the rest begins. Every value is moved whatever it is, so that the processor
+/// has nothing to guess: on noise it guesses a comparison wrong every other time.
+@inline
+fn front(mut v: [f64], lo: u64, hi: u64, p: f64, too: bool) -> u64 {
+    let at = lo
+    for i in lo..=hi {
+        let x = v[i]
+        v[i] = v[at]
+        v[at] = x
+        let goes = if too { x <= p } else { x < p }
+        at += if goes { 1 } else { 0 }
+    }
+    at
+}
+
+/// The value that would stand at `k` if `v` were sorted. Reorders `v`.
+pub fn nth(mut v: [f64], k: u64) -> f64 {
+    let lo: u64 = 0
+    let hi: u64 = v.len() - 1
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if v[mid] < v[lo] { swap(mut v, mid, lo) }
+        if v[hi] < v[lo] { swap(mut v, hi, lo) }
+        if v[hi] < v[mid] { swap(mut v, hi, mid) }
+        let p = v[mid]
+        let rest = front(mut v, lo, hi, p, false)
+        if k < rest {
+            hi = rest - 1
+        } else if rest > lo {
+            lo = rest
+        } else {
+            // Nothing was under p, so the stretch may be p many times over: a trace in whole
+            // numbers, or one that runs in straight lines. Those are set aside in one go.
+            let over = front(mut v, lo, hi, p, true)
+            if k < over { return p }
+            lo = over
+        }
+    }
+    v[k]
+}
+
+/// The middle value. Reorders `v`.
+pub fn median(mut v: [f64]) -> f64 {
+    if v.len() == 0 { return 0.0 }
+    let k = v.len() / 2
+    nth(mut v, k)
+}
+
+/// What one bend of the trace adds to the count of noise.
+struct Bends { all: Vec<f64>, bent: Vec<f64>, moving: u64 }
+
+@inline
+fn Bends.take(mut s: Bends, a: f64, b: f64, c: f64) {
+    let bend = (a - 2.0 * b + c).abs()
+    s.all.push(bend)
+    if a != c {
+        s.moving += 1
+        if bend > 1e-9 * ((b - a).abs() + (c - b).abs()) { s.bent.push(bend) }
+    }
+}
+
+/// Noise of one point from second differences, which leave a straight baseline at zero and do not
+/// see the few peaks. A long trace is looked at in 4,096 places spread over it.
+fn jitter(y: [f64]) -> f64 {
+    let n = y.len()
+    if n < 3 { return 0.0 }
+    // A trace drawn again from uneven times runs in straight lines from one old reading to the next.
+    // Along a line nothing bends, so most bends are zero and the middle one says no noise at all.
+    // Where more than half of the moving trace is straight like that, only the corners are asked.
+    let s = Bends { all: Vec.with_capacity<f64>(std.num.min(n, 262144)), bent: [], moving: 0 }
+    if n <= 262144 {
+        for i in 2..n { s.take(y[i - 2], y[i - 1], y[i]) }
+    } else {
+        let hop = (n - 66) / 4095
+        for k in 0..4096u64 {
+            let part = y[k * hop..k * hop + 66]
+            for i in 2..66u64 { s.take(part[i - 2], part[i - 1], part[i]) }
+        }
+    }
+    let lines = s.moving > s.all.len() / 10 && 2 * s.bent.len() < s.moving && s.bent.len() >= 8
+    let middle = if lines { median(mut s.bent) } else { median(mut s.all) }
+    middle / 0.6744897501960817 / 6.0f64.sqrt()
+}
+
+/// Noise of a trace that comes in whole steps, such as counts, and 0 where no steps are to be seen.
+fn grain(y: [f64]) -> f64 {
+    let n = y.len()
+    let hop: u64 = if n > 262144 { n / 131072 } else { 1 }
+    let moves: Vec<f64> = Vec.with_capacity<f64>(n / hop + 1)
+    let step = std.f64.MAX
+    let i: u64 = 1
+    while i < n {
+        let d = (y[i] - y[i - 1]).abs()
+        if d > 0.0 {
+            moves.push(d)
+            if d < step { step = d }
+        }
+        i += hop
+    }
+    if moves.len() == 0 { return 0.0 }
+    let whole: u64 = 0
+    for d in moves { if (std.f64.round(d / step) - d / step).abs() < 0.01 { whole += 1 } }
+    if whole < moves.len() * 99 / 100 { return 0.0 }
+    if median(mut moves) > 50.0 * step { return 0.0 }
+    let parts: Vec<f64> = []
+    let at: u64 = 0
+    while at + 3 <= n {
+        let to = std.num.min(at + 100, n)
+        if to - at > 2 {
+            let s = 0.0f64
+            for i in at + 2..to {
+                let d = y[i - 2] - 2.0 * y[i - 1] + y[i]
+                s += d * d
+            }
+            parts.push((s / (to - at - 2).to_f64() / 6.0).sqrt())
+        }
+        at += 100 * hop
+    }
+    std.num.max(median(mut parts), step / 12.0f64.sqrt())
+}
+
+pub struct Ready {
+    start: f64
+    step: f64
+    y: Vec<f64>
+    /// The readings were multiplied by this power of two to keep every sum in range.
+    scale: f64
+    noise: f64
+    floor: f64
+    grain: f64
+    notes: Vec<str>
+    /// Rows of bridged readings, first and last point.
+    bridged: Vec<(u64, u64)>
+}
+
+/// One or two readings far away from neighbours that agree with each other. No peak is that narrow.
+fn bridge(mut y: [f64], sigma: f64) -> Vec<u64> {
+    let n = y.len()
+    let bad: Vec<u64> = []
+    if n < 20 { return bad }
+    let i: u64 = 1
+    while i + 1 < n {
+        if (y[i] - y[i - 1]).abs() >= 12.0 * sigma {
+            for len in 1..=2u64 {
+                if i + len >= n { break }
+                // Two readings on each side must agree with each other. The top of a tall peak
+                // stands above its nearest neighbours too, but those next to them are lower still.
+                let low = std.f64.MAX
+                let high = std.f64.MIN
+                for j in less(i, 2)..std.num.min(i + len + 2, n) {
+                    if j < i || j >= i + len {
+                        low = std.num.min(low, y[j])
+                        high = std.num.max(high, y[j])
+                    }
+                }
+                let least = std.f64.MAX
+                let most = std.f64.MIN
+                for j in i..i + len {
+                    least = std.num.min(least, y[j])
+                    most = std.num.max(most, y[j])
+                }
+                let off = std.num.max(least - high, low - most)
+                if off > 12.0 * std.num.max(high - low, sigma) {
+                    for j in 0..len { bad.push(i + j) }
+                    i += len
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    // Where there are many of them they are the nature of the data and stay.
+    if bad.len() > std.num.clamp(n / 250, 3, 20) { bad.clear() }
+    let k: u64 = 0
+    while k < bad.len() {
+        let last = k
+        while last + 1 < bad.len() && bad[last + 1] == bad[last] + 1 { last += 1 }
+        let from = bad[k]
+        let len = last - k + 1
+        let a = y[from - 1]
+        let b = y[from + len]
+        for j in 0..len { y[from + j] = a + (b - a) * (j + 1).to_f64() / (len + 1).to_f64() }
+        k = last + 1
+    }
+    bad
+}
+
+/// The point of a trace nearest to a time.
+@inline
+fn nearest(t: f64, start: f64, step: f64, n: u64) -> u64 {
+    std.num.min(std.num.max(std.f64.round((t - start) / step), 0.0).to_u64(), less(n, 1))
+}
+
+/// The chosen part of a trace, made safe to add up, with its noise. Refuses a trace that holds a
+/// reading that is no number, or one beyond what a sum can hold.
+pub fn ready(values: [f64], start: f64, step: f64, from: Option<f64>, to: Option<f64>) -> Result<Ready, str> {
+    let n = values.len()
+    let a = if from is .Some(t) { nearest(t, start, step, n) } else { 0 }
+    let b = if to is .Some(t) { nearest(t, start, step, n) } else { less(n, 1) }
+    let out = Ready { start: start + a.to_f64() * step, step, y: [], scale: 1.0, noise: 0.0, floor: 0.0, grain: 0.0, notes: [], bridged: [] }
+    if n == 0 || b <= a { return .Ok(out) }
+    let most = 0.0f64
+    for i in a..=b {
+        let v = values[i]
+        if !v.is_finite() { return .Err("The reading at ${fixed(start + i.to_f64() * step, 3)} min is not a number, so nothing was measured") }
+        if v.abs() > most { most = v.abs() }
+    }
+    if most > 1e300 {
+        return .Err("The signal reaches ${most}, more than any detector gives, and sums of such readings cannot be told from infinity. Check the unit and the decimal sign of the file. Nothing was measured")
+    }
+    // A power of two changes no digit of a reading.
+    if most > 1e100 || most > 0.0 && most < 1e-100 {
+        let e = ((most.to_bits() >> 52) & 0x7ff).to_i64() - 1023
+        let e = std.num.clamp(e, -1000, 1000)
+        out.scale = std.f64.from_bits((1023 - e).to_u64() << 52)
+    }
+    out.y = Vec.with_capacity<f64>(b - a + 1)
+    for i in a..=b { out.y.push(values[i] * out.scale) }
+    let before = jitter(out.y)
+    let odd = bridge(mut out.y, before)
+    if odd.len() > 0 {
+        let at: str = ""
+        for k in 0..std.num.min(odd.len(), 4) {
+            if k > 0 { at.push(", ") }
+            at.push(fixed(out.start + odd[k].to_f64() * step, 3))
+        }
+        let what: str = if odd.len() == 1 { "One reading stands" } else { "${odd.len()} readings stand" }
+        let which = if odd.len() == 1 { "it" } else { "them" }
+        let more = if odd.len() > 4 { " and later" } else { "" }
+        out.notes.push("${what} far from the ones beside ${which} at ${at}${more} min. No peak is that narrow, so the line between the neighbours was used instead")
+    }
+    let k: u64 = 0
+    while k < odd.len() {
+        let first = k
+        while k + 1 < odd.len() && odd[k + 1] == odd[k] + 1 { k += 1 }
+        out.bridged.push((odd[first], odd[k]))
+        k += 1
+    }
+    out.grain = grain(out.y)
+    out.noise = std.num.max(jitter(out.y), out.grain)
+    let low = std.f64.MAX
+    let high = std.f64.MIN
+    for v in out.y {
+        if v < low { low = v }
+        if v > high { high = v }
+    }
+    // A computed trace has no noise. It gets a billionth of its range, so that nothing divides by zero.
+    out.floor = std.num.max(out.noise, 1e-9 * (high - low))
+    .Ok(out)
+}
+
+test "a number is written with its decimals" {
+    assert fixed(3.14159, 3) == "3.142"
+    assert fixed(-0.0004, 3) == "0.000"
+    assert fixed(-2.5, 0) == "-2"
+    assert fixed(12.0, 2) == "12.00"
+    assert fixed(0.05, 1) == "0.1"
+    assert fixed(0.25, 1) == "0.2"
+    assert fixed(0.125, 2) == "0.12"
+    assert fixed(2.5, 0) == "2"
+    assert fixed(1.005, 2) == "1.00"
+    assert fixed(29600000.0005, 3) == "29600000.001"
+    assert short(0.012345) == "0.0123"
+    assert short(1234.5) == "1234"
+    assert short(2.50) == "2.5"
+    assert short(40.0) == "40"
+    assert percent(0.0312) == "3.12%"
+}
+
+test "the middle value is found" {
+    let v: Vec<f64> = [5.0, 1.0, 4.0, 2.0, 3.0]
+    assert median(mut v) == 3.0
+}
+
+test "any place is found as sorting would find it, with many equal values too" {
+    let seed: u64 = 7
+    for kinds in [3u64, 40, 100000] {
+        for n in [1u64, 2, 3, 10, 257] {
+            let v: Vec<f64> = []
+            for _ in 0..n {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                v.push((seed % kinds).to_f64() - 20.0)
+            }
+            let sorted = v.clone()
+            sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+            for k in 0..n {
+                let w = v.clone()
+                assert nth(mut w, k) == sorted[k]
+            }
+        }
+    }
+}

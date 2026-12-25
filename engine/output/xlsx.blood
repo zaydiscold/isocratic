@@ -1,0 +1,241 @@
+// Port of xlsx.rs: a small writer for Excel workbooks, a zip of XML parts, with formulas that
+// carry their results.
+namespace iso.output
+
+/// What a workbook may hold at most, by its own rules.
+priv const ROWS: u64 = 1048576
+priv const TEXT: u64 = 32767
+
+@derive(Copy, Eq)
+pub enum Style {
+    Plain
+    Head
+    /// Three places.
+    Three
+    /// Two places, for percentages.
+    Two
+    Title
+}
+
+fn Style.code(s: Style) -> u8 {
+    match s {
+        .Plain => 0,
+        .Head => 1,
+        .Three => 2,
+        .Two => 3,
+        .Title => 4,
+    }
+}
+
+pub enum Cell {
+    Empty
+    /// Always shown as text, whatever it starts with.
+    Text(str, Style)
+    Number(f64, Style)
+    /// The formula, without "=", and what it comes to.
+    Formula(str, Option<f64>, Style)
+    Says(str, str)
+}
+
+pub fn text_cell(s: str) -> Cell {
+    if s.is_empty() { .Empty } else { .Text(s.clone(), .Plain) }
+}
+
+pub fn opt_cell(v: Option<f64>) -> Cell {
+    match v {
+        .Some(x) => .Number(x, .Three),
+        .None => .Empty,
+    }
+}
+
+pub fn head(names: [str]) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for n in names {
+        out.push(.Text(n.clone(), .Head))
+    }
+    out
+}
+
+pub struct Sheet {
+    pub name: str
+    /// Rows that stay in place while the rest scrolls.
+    pub frozen: u64
+    pub rows: Vec<Vec<Cell>>
+}
+
+/// The letters of a column, from 0.
+pub fn column(n_in: u64) -> str {
+    let n = n_in
+    let vals: Vec<u64> = []
+    while true {
+        vals.push(n % 26)
+        if n < 26 { break }
+        n = n / 26 - 1
+    }
+    let s = ""
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let i = vals.len()
+    while i > 0 {
+        i -= 1
+        let k = vals[i]
+        s.push(alpha[k..k + 1])
+    }
+    s
+}
+
+priv fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn utf8_len(c: u32) -> u64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+/// Text for XML. Leaves out what XML cannot hold, and keeps Excel from reading `_x0041_` as a letter.
+pub fn escaped(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let units: u64 = 0
+    for c in s.chars() {
+        let n = utf8_len(c)
+        units += if c > 0xffff { 2 } else { 1 }
+        if units > TEXT { break }
+        let look = i + 7 <= s.len() && s.byte(i) == '_' && s.byte(i + 1) == 'x' && s.byte(i + 6) == '_' && is_hex(s.byte(i + 2)) && is_hex(s.byte(i + 3)) && is_hex(s.byte(i + 4)) && is_hex(s.byte(i + 5))
+        if c == '&' { out.push("&amp;") }
+        else if c == '<' { out.push("&lt;") }
+        else if c == '>' { out.push("&gt;") }
+        else if c == '"' { out.push("&quot;") }
+        else if c == '_' && look { out.push("_x005F_") }
+        else if c == '\t' || c == '\n' { out.push(s[i..i + n]) }
+        else if c == '\r' { out.push("\n") }
+        else if c < 0x20 || (c >= 0x7f && c < 0xa0) || (c & 0xfffe) == 0xfffe { }
+        else { out.push(s[i..i + n]) }
+        i += n
+    }
+    out
+}
+
+priv fn chars_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+priv fn sheet(s: Sheet) -> str fails { Error } {
+    if s.rows.len() > ROWS {
+        fail Error { message: "${s.name} would need ${s.rows.len()} rows, and a sheet holds 1048576" }
+    }
+    let x = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    if s.frozen > 0 {
+        x.push("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"${s.frozen}\" topLeftCell=\"A${s.frozen + 1}\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>")
+    }
+    let wide: u64 = 0
+    for row in s.rows {
+        if row.len() > wide { wide = row.len() }
+    }
+    if wide > 0 {
+        x.push("<cols>")
+        let c: u64 = 0
+        while c < wide {
+            let most: u64 = 0
+            let limit = if s.rows.len() < 2000 { s.rows.len() } else { 2000 }
+            for ri in 0..limit {
+                let row = s.rows[ri]
+                if c < row.len() {
+                    let v = row[c]
+                    let w: u64 = match v {
+                        .Text(t, k) => if k != .Title { chars_count(t) } else { 0 },
+                        .Empty => 0,
+                        .Number(n, k) => if k == .Plain { if n.fract() == 0.0 { 6 } else { 12 } } else { 9 },
+                        .Says(_, t) => chars_count(t),
+                        .Formula(_, _, k) => if k == .Plain { 12 } else { 9 },
+                    }
+                    if w > most { most = w }
+                }
+            }
+            let m = if most < 7 { 7 } else if most > 48 { 48 } else { most }
+            x.push("<col min=\"${c + 1}\" max=\"${c + 1}\" width=\"${m + 2}\" customWidth=\"1\"/>")
+            c += 1
+        }
+        x.push("</cols>")
+    }
+    x.push("<sheetData>")
+    for i in 0..s.rows.len() {
+        let row = s.rows[i]
+        x.push("<row r=\"${i + 1}\">")
+        for c in 0..row.len() {
+            let v = row[c]
+            let at = "${column(c)}${i + 1}"
+            match v {
+                .Empty => {}
+                .Text(t, k) => {
+                    x.push("<c r=\"$at\" s=\"${k.code()}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">")
+                    x.push(escaped(t))
+                    x.push("</t></is></c>")
+                },
+                .Number(n, k) => {
+                    if n.is_finite() {
+                        x.push("<c r=\"$at\" s=\"${k.code()}\"><v>${rust_lower_exp(n)}</v></c>")
+                    }
+                },
+                .Says(f, t) => {
+                    x.push("<c r=\"$at\" s=\"0\" t=\"str\"><f>${escaped(f)}</f><v>${escaped(t)}</v></c>")
+                },
+                .Formula(f, n, k) => {
+                    let cached = ""
+                    match n {
+                        .Some(x) => if x.is_finite() { cached = "<v>${rust_lower_exp(x)}</v>" },
+                        .None => {}
+                    }
+                    x.push("<c r=\"$at\" s=\"${k.code()}\"><f>")
+                    x.push(escaped(f))
+                    x.push("</f>")
+                    x.push(cached)
+                    x.push("</c>")
+                },
+            }
+        }
+        x.push("</row>")
+    }
+    x.push("</sheetData></worksheet>")
+    x
+}
+
+priv const STYLES: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"0.000\"/></numFmts><fonts count=\"3\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"14\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style=\"thin\"><color indexed=\"64\"/></bottom><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"5\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\"/><xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/><xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/></cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+
+/// The bytes of a workbook with these sheets.
+pub fn workbook(sheets: [Sheet]) -> Vec<u8> fails { Error } {
+    let REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let PACK = "http://schemas.openxmlformats.org/package/2006/relationships"
+    let KIND = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    let start = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+    let types = ""
+    let list = ""
+    let links = ""
+    for i in 0..sheets.len() {
+        let n = i + 1
+        let s = sheets[i]
+        types.push("<Override PartName=\"/xl/worksheets/sheet$n.xml\" ContentType=\"${KIND}worksheet+xml\"/>")
+        list.push("<sheet name=\"${escaped(s.name)}\" sheetId=\"$n\" r:id=\"rId$n\"/>")
+        links.push("<Relationship Id=\"rId$n\" Type=\"$REL/worksheet\" Target=\"worksheets/sheet$n.xml\"/>")
+    }
+    links.push("<Relationship Id=\"rId${sheets.len() + 1}\" Type=\"$REL/styles\" Target=\"styles.xml\"/>")
+    let parts: Vec<(str, Vec<u8>)> = []
+    let ct = "${start}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"${KIND}sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"${KIND}styles+xml\"/>${types}</Types>"
+    parts.push(("[Content_Types].xml", std.bytes.of_str(ct)))
+    let rels = "${start}<Relationships xmlns=\"$PACK\"><Relationship Id=\"rId1\" Type=\"$REL/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    parts.push(("_rels/.rels", std.bytes.of_str(rels)))
+    // A program that opens this works every formula out again. The stored results serve those that do not.
+    let wb = "${start}<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"$REL\"><sheets>${list}</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>"
+    parts.push(("xl/workbook.xml", std.bytes.of_str(wb)))
+    let wb_rels = "${start}<Relationships xmlns=\"$PACK\">${links}</Relationships>"
+    parts.push(("xl/_rels/workbook.xml.rels", std.bytes.of_str(wb_rels)))
+    parts.push(("xl/styles.xml", std.bytes.of_str(STYLES)))
+    for i in 0..sheets.len() {
+        let n = i + 1
+        let body = sheet(sheets[i].clone())?
+        let name = "xl/worksheets/sheet$n.xml"
+        parts.push((name, std.bytes.of_str(body)))
+    }
+    pack(parts, true)?
+}

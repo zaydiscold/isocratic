@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.matrix
+
+priv fn restricted(a: Matrix, b: [f64], free: [bool]) -> Option<Vec<f64>> {
+    let cols: Vec<u64> = []
+    for j in 0..a.cols { if free[j] { cols.push(j) } }
+    let out = zeros(a.cols)
+    if cols.len() == 0 { return .Some(move out) }
+    let sub = dense(a.rows, cols.len())
+    for i in 0..a.rows {
+        for k in 0..cols.len() { sub.data[i * cols.len() + k] = a.data[i * a.cols + cols[k]] }
+    }
+    let z = least_squares(sub, b)?
+    for k in 0..cols.len() { out[cols[k]] = z[k] }
+    .Some(move out)
+}
+
+/// Non-negative least squares. Active set with QR subproblems and unit column scaling.
+pub fn nnls(a: Matrix, b: [f64]) -> Option<Vec<f64>> {
+    if !a.valid() || b.len() != a.rows { return .None }
+    for y in b { if !y.is_finite() { return .None } }
+    let n = a.cols
+    let h = a.clone()
+    let scales = normalize_columns(mut h)
+    let lengths = zeros(n)
+    let magnitude = scale_of(b)
+    let target = Vec.from_fn(a.rows) { i => b[i] / magnitude }
+    let free: Vec<bool> = []
+    for j in 0..n {
+        free.push(false)
+        let d = 0.0f64
+        for i in 0..a.rows { d = d.hypot(h.data[i * n + j]) }
+        if !d.is_finite() { return .None }
+        if d == 0.0 { d = 1.0 }
+        lengths[j] = d
+        for i in 0..a.rows { h.data[i * n + j] /= d }
+    }
+    let x = zeros(n)
+    let tol = 2.0e-15 * a.rows.to_f64()
+    let left = 10 * n + 10
+    while left > 0 {
+        let g = zeros(n)
+        let error = zeros(n)
+        for i in 0..a.rows {
+            let row = h.data[i * n..i * n + n]
+            let e = target[i] - dot(row, x)
+            let size = target[i].abs()
+            for j in 0..n { size += (row[j] * x[j]).abs() }
+            for j in 0..n {
+                g[j] += row[j] * e
+                error[j] += row[j].abs() * size
+            }
+        }
+        let best = 0.0f64
+        let enter = n
+        for j in 0..n {
+            if !free[j] && g[j] > best && g[j] > tol * error[j] {
+                best = g[j]
+                enter = j
+            }
+        }
+        if enter == n {
+            for j in 0..n {
+                x[j] = unscale(x[j] / lengths[j], magnitude, scales[j])
+                if !x[j].is_finite() { return .None }
+            }
+            return .Some(move x)
+        }
+        free[enter] = true
+        while left > 0 {
+            left -= 1
+            let z = restricted(h, target, free)?
+            let alpha = 1.0f64
+            let hit = n
+            for j in 0..n {
+                if free[j] && z[j] <= 0.0 {
+                    let t = if x[j] == 0.0 { 0.0 } else { x[j] / (x[j] - z[j]) }
+                    if t <= alpha {
+                        alpha = t
+                        hit = j
+                    }
+                }
+            }
+            if hit == n {
+                x = move z
+                break
+            }
+            for j in 0..n {
+                let old = x[j]
+                x[j] = std.num.max(0.0, old + alpha * (z[j] - old))
+            }
+            free[hit] = false
+            x[hit] = 0.0
+        }
+    }
+    .None
+}

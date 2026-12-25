@@ -1,0 +1,245 @@
+// Which peak is which compound. Each compound takes the nearest peak in its time window, and the
+// windows move along when several compounds show that the whole run came earlier or later.
+namespace iso.numbers.identify
+
+/// How far, in windows, a run may have moved.
+priv const REACH: f64 = 2.0
+/// A match counts as better when its peak is this many times larger.
+priv const BIGGER: f64 = 3.0
+/// Peaks below this part of the area around the compounds say nothing about where a run has moved.
+priv const SHARE: f64 = 0.005
+/// A peak this many times larger in the same window is worth a warning.
+pub const RIVAL: f64 = 5.0
+
+pub struct Matches {
+    /// The peak of each compound, by its place in the list.
+    pub peaks: Vec<Option<u64>>
+    /// Where each compound was looked for.
+    pub at: Vec<f64>
+    pub follows: bool
+}
+
+pub fn Matches.empty() -> Matches {
+    Matches { peaks: Vec.new(), at: Vec.new(), follows: false }
+}
+
+/// Says how far the windows moved, if they did.
+pub fn Matches.moved(m: Matches, compounds: [iso.model.Compound], along: str) -> Option<str> {
+    if !m.follows { return .None }
+    let least = std.f64.MAX
+    let most = 0.0f64
+    let sum = 0.0f64
+    for i in 0..m.at.len() {
+        if i >= compounds.len() { break }
+        if compounds[i].group.is_some() { continue }
+        let d = m.at[i] - compounds[i].retention_min
+        least = iso.maths.min(least, d.abs())
+        most = iso.maths.max(most, d.abs())
+        sum += d
+    }
+    let span = if most - least < 0.0051 {
+        iso.numbers.support.fixed(most, 2)
+    } else {
+        "${iso.numbers.support.fixed(least, 2)} to ${iso.numbers.support.fixed(most, 2)}"
+    }
+    let word = if sum > 0.0 { "later" } else { "earlier" }
+    .Some("Peaks come $span $along $word than the method says. Several compounds agree on it, so the time windows moved along in this run")
+}
+
+/// A peak is used once, and the closest pair goes first.
+priv fn nearest(compounds: [iso.model.Compound], peaks: [iso.model.Peak], at: [f64]) -> Vec<Option<u64>> {
+    let taken: Vec<bool> = Vec.new()
+    for _ in 0..peaks.len() { taken.push(false) }
+    let match_of: Vec<Option<u64>> = Vec.new()
+    for _ in 0..compounds.len() { match_of.push(.None) }
+    let pairs: Vec<(f64, u64, u64)> = Vec.new()
+    for c in 0..compounds.len() {
+        for k in 0..peaks.len() {
+            let d = (peaks[k].retention_min - at[c]).abs()
+            if d <= compounds[c].window_min { pairs.push((d, c, k)) }
+        }
+    }
+    iso.maths.stable(mut pairs) { a, b => iso.numbers.support.total_cmp(a.0, b.0) }
+    for p in pairs {
+        let c = p.1
+        let k = p.2
+        if match match_of[c] { .None => true, .Some(_) => false } && !taken[k] {
+            match_of[c] = .Some(k)
+            taken[k] = true
+        }
+    }
+    match_of
+}
+
+pub fn identify(compounds: [iso.model.Compound], peaks: [iso.model.Peak], fixed: bool) -> Matches {
+    for compound in compounds {
+        if compound.group.is_none() { continue }
+        let singles: Vec<iso.model.Compound> = []
+        for q in compounds { if q.group.is_none() { singles.push(q.clone()) } }
+        let picked = identify(singles,peaks,fixed)
+        let out = Matches.empty()
+        out.follows = picked.follows
+        let i: u64 = 0
+        for q in compounds {
+            if q.group.is_some() { out.peaks.push(.None); out.at.push(0.0) }
+            else { out.peaks.push(picked.peaks[i]); out.at.push(picked.at[i]); i += 1 }
+        }
+        return out
+    }
+    let home: Vec<f64> = Vec.new()
+    for c in compounds { home.push(c.retention_min) }
+    let still = nearest(compounds, peaks, home)
+    if !fixed {
+        match follow(compounds, peaks, home, still) {
+            .Some((at, found)) => return Matches { peaks: found, at, follows: true },
+            .None => {}
+        }
+    }
+    Matches { peaks: still, at: home, follows: false }
+}
+
+/// Looks for one move of the whole run that explains it better: the same time for every compound,
+/// as after a change in dead volume, or the same proportion, as after a change in flow.
+priv fn follow(compounds: [iso.model.Compound], peaks: [iso.model.Peak], home: Vec<f64>, still: Vec<Option<u64>>) -> Option<(Vec<f64>, Vec<Option<u64>>)> {
+    if compounds.len() < 2 { return .None }
+    let low = std.f64.MAX
+    let high = -std.f64.MAX
+    for c in compounds {
+        low = iso.maths.min(low, c.retention_min - REACH * c.window_min)
+        high = iso.maths.max(high, c.retention_min + REACH * c.window_min)
+    }
+    let least_total = 0.0f64
+    for p in peaks {
+        if p.retention_min >= low && p.retention_min <= high {
+            least_total += iso.maths.max(p.area, 0.0)
+        }
+    }
+    let least = SHARE * least_total
+    let found_best = false
+    let best_score = 0.0f64
+    let best_at: Vec<f64> = Vec.new()
+    let best_found: Vec<Option<u64>> = Vec.new()
+    for c in compounds {
+        let reach_c = REACH * c.window_min
+        for p in peaks {
+            let d = p.retention_min - c.retention_min
+            if d.abs() > reach_c || p.area < least || p.area <= 0.0 { continue }
+            for flow in [false, true] {
+                let at: Vec<f64> = Vec.new()
+                for t in home {
+                    if flow {
+                        at.push(t * p.retention_min / c.retention_min)
+                    } else {
+                        at.push(t + d)
+                    }
+                }
+                let far = false
+                for i in 0..at.len() {
+                    if i >= compounds.len() { break }
+                    if (at[i] - compounds[i].retention_min).abs() > 1.5 * REACH * compounds[i].window_min {
+                        far = true
+                        break
+                    }
+                }
+                if far { continue }
+                let found = nearest(compounds, peaks, at)
+                let score = 0.0f64
+                for i in 0..found.len() {
+                    match found[i] {
+                        .Some(k) => {
+                            let q = peaks[k]
+                            let rel = (q.retention_min - at[i]) / compounds[i].window_min
+                            let a = iso.maths.max(q.area, 0.0)
+                            score += a * (1.0 - iso.maths.powi(rel, 2))
+                        }
+                        .None => {}
+                    }
+                }
+                if !found_best || score > best_score * (1.0 + 1e-9) {
+                    found_best = true
+                    best_score = score
+                    best_at = at
+                    best_found = found
+                }
+            }
+        }
+    }
+    if !found_best { return .None }
+    let at = best_at
+    let found = best_found
+    let gain: u64 = 0
+    let closer: u64 = 0
+    let farther: u64 = 0
+    for c in 0..compounds.len() {
+        let q = compounds[c]
+        let was = still[c]
+        let is = found[c]
+        let was_area = match was { .Some(k) => iso.maths.max(peaks[k].area, 0.0), .None => 0.0 }
+        let is_area = match is { .Some(k) => iso.maths.max(peaks[k].area, 0.0), .None => 0.0 }
+        let was_large = was_area > 0.0 && was_area >= least
+        let is_large = is_area > 0.0 && is_area >= least
+        if was_large && was_area >= BIGGER * is_area { return .None }
+        if is_large && is_area >= BIGGER * was_area {
+            gain += 1
+        } else {
+            match is {
+                .Some(k) => {
+                    let same = match was { .Some(w) => w == k, .None => false }
+                    if same && is_large {
+                        let before = (peaks[k].retention_min - home[c]).abs() / q.window_min
+                        let after = (peaks[k].retention_min - at[c]).abs() / q.window_min
+                        if before >= 0.25 && after <= before / 2.0 { closer += 1 }
+                        if after >= 0.25 && before <= after / 2.0 { farther += 1 }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if gain >= 1 && gain + closer >= 2 && gain + closer > 2 * farther {
+        .Some((at, found))
+    } else {
+        .None
+    }
+}
+
+/// The largest other peak in the window of a compound that no other compound took, if it is much larger.
+pub fn rival(c: u64, compounds: [iso.model.Compound], peaks: [iso.model.Peak], m: Matches) -> Option<iso.model.Peak> {
+    let own_k = match m.peaks[c] { .Some(k) => k, .None => return .None }
+    let own = peaks[own_k]
+    let best: Option<u64> = .None
+    let best_area = 0.0f64
+    for k in 0..peaks.len() {
+        let p = peaks[k]
+        if (p.retention_min - m.at[c]).abs() > compounds[c].window_min { continue }
+        let used = false
+        for x in m.peaks {
+            match x { .Some(j) => if j == k { used = true }, .None => {} }
+        }
+        if used { continue }
+        if best is .None || iso.numbers.support.total_cmp(p.area, best_area) is .Greater || iso.numbers.support.total_cmp(p.area, best_area) is .Equal {
+            best = .Some(k)
+            best_area = p.area
+        }
+    }
+    match best {
+        .Some(k) => {
+            if own.area > 0.0 && peaks[k].area >= RIVAL * own.area { .Some(peaks[k].clone()) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+/// Reads what `to_json` of a test tape writes.
+pub fn Matches.from_json(v: iso.json.Value) -> Matches fails { iso.json.Bad } {
+    let peaks: Vec<Option<u64>> = Vec.new()
+    for x in iso.numbers.support.jvals(iso.numbers.support.jget(v, "peaks")) {
+        match x {
+            .Null => peaks.push(.None),
+            _ => peaks.push(.Some(iso.json.to_u64(x)?)),
+        }
+    }
+    let at = iso.json.to_f64s(iso.numbers.support.jget(v, "at"))?
+    let follows = iso.json.to_bool(iso.numbers.support.jget(v, "follows"))?
+    Matches { peaks, at, follows }
+}

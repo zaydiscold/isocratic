@@ -1,0 +1,171 @@
+// How noisy a trace is, measured several ways. Ported from integrate.rs of Isocratic 1.0, every
+// sum in the same order.
+namespace iso.peaks
+
+/// The largest and smallest doubles, as Rust's `f64::MAX`, `f64::MIN` and `f64::MIN_POSITIVE`.
+const MOST: f64 = std.f64.from_bits(0x7fefffffffffffff)
+const LEAST: f64 = std.f64.from_bits(0xffefffffffffffff)
+const TINY: f64 = std.f64.from_bits(0x0010000000000000)
+
+/// What turns a median absolute deviation into a standard deviation.
+const MAD: f64 = 0.6744897502
+
+/// The point of a trace nearest to a time.
+fn index(sig: iso.model.Signal, t: f64) -> u64 {
+    let i = iso.maths.max(((t - sig.start_min) / sig.step_min).round(), 0.0).to_u64()
+    let n = sig.values.len()
+    let last = if n > 0 { n - 1 } else { 0 }
+    if i < last { i } else { last }
+}
+
+/// Half the smoothing window for peaks of this width, in points.
+fn half_window(sig: iso.model.Signal, width_min: f64) -> u64 {
+    let h = (width_min / sig.step_min / 2.0).round().to_u64()
+    if h < 2 { 2 } else if h > 1000 { 1000 } else { h }
+}
+
+/// `a - b`, or nought where that would go below it.
+@inline
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+@inline
+fn least_of_two(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+@inline
+fn most_of_two(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// Noise as a standard deviation. A trace in whole numbers is at least as noisy as its rounding.
+pub fn noise(y: [f64]) -> f64 { iso.maths.max(jitter(y), grain(y)) }
+
+/// Noise from second differences, so drift and peaks barely count.
+fn jitter(y: [f64]) -> f64 {
+    let n = y.len()
+    if n < 3 { return 0.0 }
+    let d: Vec<f64> = Vec.with_capacity<f64>(n - 2)
+    for i in 0..n - 2 { d.push((y[i] - 2.0 * y[i + 1] + y[i + 2]).abs()) }
+    noise_of(move d)
+}
+
+fn noise_of(move d: Vec<f64>) -> f64 {
+    if d.len() == 0 { return 0.0 }
+    let mid = d.len() / 2
+    let m = nth(mut d, mid)
+    m / MAD / (6.0f64).sqrt()
+}
+
+/// Noise from fourth differences.
+fn rough_of(y: [f64]) -> f64 {
+    let n = y.len()
+    let d: Vec<f64> = Vec.with_capacity<f64>(less(n, 4))
+    if n >= 5 {
+        for i in 0..n - 4 { d.push((y[i] - 4.0 * y[i + 1] + 6.0 * y[i + 2] - 4.0 * y[i + 3] + y[i + 4]).abs()) }
+    }
+    median(move d) / MAD / (70.0f64).sqrt()
+}
+
+/// The least noise to assume. A computed or heavily filtered trace can have none at all, and then
+/// every slope would count as a rise and one peak would take the whole run. So it gets a millionth
+/// of its range. A trace with noise of its own does not need that, and one solvent peak a billion
+/// counts high would drown everything else in it.
+fn least_noise(y: [f64]) -> f64 {
+    let g = grain(y)
+    if g > 0.0 { return g }
+    let (top, bottom) = (LEAST, MOST)
+    for v in y {
+        top = iso.maths.max(top, v)
+        bottom = iso.maths.min(bottom, v)
+    }
+    let assumed = 1e-6 * (top - bottom)
+    // Real noise is as rough in its fourth differences as in its second. A smooth curve is not.
+    let j = jitter(y)
+    if j < assumed && rough_of(y) > 0.4 * j { 0.0 } else { assumed }
+}
+
+/// Noise of a trace that comes in whole steps, such as counts, and 0 where there are no steps to be
+/// seen. Rounding alone moves every value by the step over the root of twelve. Noise of less than a
+/// step moves only some values and by a whole step. Half of the differences are then 0 and say
+/// nothing, so it is measured by squares, in the calmer half of the run.
+fn grain(y: [f64]) -> f64 {
+    let n = y.len()
+    if n < 2 { return 0.0 }
+    let step = MOST
+    let count: u64 = 0
+    for i in 1..n {
+        let d = (y[i] - y[i - 1]).abs()
+        if d > 0.0 {
+            count += 1
+            if d < step { step = d }
+        }
+    }
+    if count == 0 { return 0.0 }
+    // The upper median is above the limit exactly when at most count/2
+    // positive differences are at or below it. No need to order the samples.
+    let limit = 50.0 * step
+    let small: u64 = 0
+    for i in 1..n {
+        let d = (y[i] - y[i - 1]).abs()
+        if d > 0.0 && d <= limit { small += 1 }
+    }
+    if small <= count / 2 { return 0.0 }
+    let whole: u64 = 0
+    for i in 1..n {
+        let d = (y[i] - y[i - 1]).abs()
+        if d > 0.0 && ((d / step).round() - d / step).abs() < 0.01 { whole += 1 }
+    }
+    if whole < count * 99 / 100 { return 0.0 }
+    let parts: Vec<f64> = Vec.with_capacity<f64>(n / 100 + 1)
+    let from: u64 = 0
+    while from < n {
+        let to = least_of_two(from + 100, n)
+        if to - from > 2 {
+            let sum = NEG_ZERO
+            for i in from..to - 2 {
+                let v = y[i] - 2.0 * y[i + 1] + y[i + 2]
+                sum += v * v
+            }
+            parts.push((sum / (to - from - 2).to_f64() / 6.0).sqrt())
+        }
+        from = to
+    }
+    iso.maths.max(median(move parts), step / (12.0f64).sqrt())
+}
+
+/// Part of the noise's variance that is left after smoothing.
+fn left(half: u64) -> f64 {
+    if half == 0 { return 1.0 }
+    let m = half.to_f64()
+    3.0 * (3.0 * m * m + 3.0 * m - 1.0) / ((2.0 * m - 1.0) * (2.0 * m + 1.0) * (2.0 * m + 3.0))
+}
+
+/// How much of the noise still counts when a peak has more points than anyone needs to see it. A
+/// detector that reads a hundred times a second is noisier from point to point, not blinder.
+fn share(half: u64) -> f64 {
+    iso.maths.min((24.0 / half.to_f64()).sqrt(), 1.0)
+}
+
+/// Sum of squares behind the slope of a smoothing window, which sets how much noise is left in it.
+fn squares(half: u64) -> f64 {
+    let h = half.to_f64()
+    h * (h + 1.0) * (2.0 * h + 1.0) / 3.0
+}
+
+/// Values where the whole stretch of `len` points after them is calm. Calm points come in long
+/// runs, and a run moves up in one go.
+fn pick(move v: Vec<f64>, calm: [bool], len: u64) -> Vec<f64> {
+    let (from, kept, total) = (0u64, 0u64, calm.len())
+    while from < total {
+        let to = from + 1
+        while to < total && calm[to] == calm[from] { to += 1 }
+        // A stretch cut short by the end of the trace counts too.
+        let end = if to == total { v.len() } else { least_of_two(v.len(), less(to + 1, len)) }
+        if calm[from] && from < end {
+            if kept != from {
+                for i in from..end { v[kept + i - from] = v[i] }
+            }
+            kept += end - from
+        }
+        from = to
+    }
+    v.truncate(kept)
+    v
+}

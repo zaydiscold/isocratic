@@ -1,0 +1,168 @@
+namespace iso.io
+
+priv fn has(parts: [Part], suffix: str) -> bool {
+    for p in parts { if ends(p.name,suffix) { return true } }
+    false
+}
+
+priv fn unique_sorted(move names: Vec<str>) -> Vec<str> {
+    names.sort()
+    let out: Vec<str> = []
+    for i in 0..names.len() {
+        if i == 0 || names[i] != names[i-1] { out.push(names[i].clone()) }
+    }
+    out
+}
+
+pub fn dx_folders(parts: [Part]) -> Vec<str> {
+    let names: Vec<str> = []
+    for p in parts {
+        if !ends(p.name,".ch") && !ends(p.name,".uv") { continue }
+        let lower = p.name.ascii_lower_str()
+        let i = lower.find(".d/") ?? (lower.find(".d\\") ?? lower.len())
+        let end = if i == lower.len() { lower.len()-base_name(lower).len() } else { i+3 }
+        names.push(p.name[0..end].clone())
+    }
+    unique_sorted(move names)
+}
+
+priv fn no_trace(parts: [Part]) -> str {
+    if has(parts,"injection.acmd") || has(parts,".acaml") {
+        if has(parts,".bin") { return "this OpenLab file holds only mass spectra, and no single-wavelength trace" }
+        return "no detector trace inside this archive"
+    }
+    if has(parts,"data.ms") { return "this Agilent run holds only mass spectra, and no trace of another detector. In the Agilent software, export it as AIA/ANDI (.cdf) and open that" }
+    let n: u64 = 0
+    let names: Vec<str> = []
+    for p in parts {
+        for ext in [".cdf",".dx",".lcd",".gcd",".cmbx",".csv",".txt",".tsv",".asc",".arw",".xlsx",".xlsm",".prm",".mzml",".zip",".raw"] {
+            if ends(p.name,ext) { n += 1; break }
+        }
+        let base = base_name(p.name)
+        if !base.is_empty() && !base.starts_with(".") { names.push(move base) }
+    }
+    if n > 1 { return "this is a packed folder with $n files that may be runs. Unpack it and open the folder" }
+    if n == 1 { return "this is a packed folder. Unpack it and open the file inside" }
+    if names.is_empty() { return "this archive is empty" }
+    let what = listed(names)
+    "there is no run in this archive that Isocratic can read. It holds $what. Export the run from the instrument software as AIA/ANDI (.cdf) or text and open that"
+}
+
+priv fn inside(x: str, tag: str) -> Option<str> {
+    let .Ok(i) = try x.find("<$tag>") else { return .None }
+    let from = i+tag.len()+2
+    let .Ok(to) = try x.find_from("</$tag>",from) else { return .None }
+    .Some(plain(x[from..to].trim()))
+}
+
+priv fn archived_uv(b: [u8], parts: [Part], mut room: u64) -> Read fails { ReadError } {
+    let k: u64 = 0
+    while k < parts.len() && !ends(parts[k].name,".uv") { k += 1 }
+    if k == parts.len() { return Read {} }
+    let about: str = ""
+    for p in parts {
+        if p.name.ascii_lower_str() == "injection.acmd" {
+            about = xml_decode(unpack(b,p,mut room)?)
+            break
+        }
+    }
+    let id = base_name(parts[k].name).split(".")[0].lower()
+    let entries = about.split("<Signal>")
+    for i in 1..entries.len() {
+        let .Some(trace_id) = inside(entries[i],"TraceId") else { continue }
+        if trace_id.ascii_lower_str() != id { continue }
+        let scale = finite(inside(entries[i],"ScaleFactor") ?? "") ?? 0.0
+        if scale == 0.0 { break }
+        let r = read_uv(unpack(b,parts[k],mut room)?,scale)?
+        let units = inside(entries[i],"Units") ?? ""
+        if !units.is_empty() {
+            if r.spectra is .Some(value) {
+                let s = value.clone()
+                s.units = move units
+                r.spectra = .Some(move s)
+            }
+        }
+        return r
+    }
+    fail unsupported("the archive does not say how its spectra are scaled")
+}
+
+priv fn dx_notes(b: [u8], parts: [Part], mut room: u64, mut notes: Vec<str>) {
+    if has(parts,".ms") || has(parts,".bin") || has(parts,".tic") { notes.push("The file also holds mass spectra, which are not shown.") }
+    let n: u64 = 0
+    for p in parts { if ends(p.name,".it") { n += 1 } }
+    if n == 1 { notes.push("The file also holds 1 trace of the instrument itself, such as pressure and temperature, which is not shown.") }
+    if n > 1 { notes.push("The file also holds $n traces of the instrument itself, such as pressure and temperature, which are not shown.") }
+    let gone: Vec<str> = []
+    for p in parts {
+        if !ends(p.name,"injection.acmd") { continue }
+        let .Ok(data) = try unpack(b,p,mut room) else { break }
+        let x = xml_decode(data)
+        let i: u64 = 0
+        while element(x,"Signal",mut i) is .Some(tag) {
+            let .Some(name) = xml_text(tag,"TraceId") else { continue }
+            let id = name.lower()
+            let prefix = "$id."
+            let there = false
+            for q in parts {
+                if base_name(q.name).lower().starts_with(prefix) { there = true; break }
+            }
+            if !there { gone.push(xml_text(tag,"Description") ?? id.clone()) }
+        }
+        break
+    }
+    if !gone.is_empty() {
+        let s = listed(gone)
+        notes.push("Named in the file, but without any points: $s.")
+    }
+}
+
+pub fn read_dx(b: [u8], parts: [Part]) -> Read fails { ReadError } {
+    let room: u64 = 536870912
+    let found: Vec<Read> = []
+    let folder = false
+    for p in parts {
+        if p.name.ascii_lower_str().contains(".d/") { folder = true }
+        if ends(p.name,".ch") { found.push(read_ch(unpack(b,p,mut room)?)?) }
+    }
+    iso.maths.stable(mut found, { a,z => if a.signals[0].name < z.signals[0].name { .Less } else if a.signals[0].name > z.signals[0].name { .Greater } else { .Equal } })
+    let notes: Vec<str> = []
+    let uv = archived_uv(b,parts,mut room) catch {
+        ReadError { message } => {
+            if found.is_empty() { fail ReadError { message: move message } }
+            notes.push("The spectra in this file could not be read: $message")
+            Read {}
+        },
+    }
+    dx_notes(b,parts,mut room,mut notes)
+    if found.is_empty() && uv.spectra.is_none() { fail unsupported(no_trace(parts)) }
+    let r = Read { format: if folder { "Agilent ChemStation" } else { "Agilent OpenLab" }, notes: move notes }
+    if found.is_empty() {
+        r.sample = move uv.sample
+        r.acquired = move uv.acquired
+        r.operator = move uv.operator
+        r.method = move uv.method
+    } else {
+        r.sample = found[0].sample.clone()
+        r.acquired = found[0].acquired.clone()
+        r.operator = found[0].operator.clone()
+        r.method = found[0].method.clone()
+        for f in mut found {
+            let .Ok(s) = try f.signals.pop() else { fail damaged(SHORT) }
+            r.signals.push(move s)
+        }
+    }
+    r.spectra = move uv.spectra
+    r
+}
+
+test "OpenLab distinguishes empty archives and packed runs" {
+    let parts: Vec<Part> = []
+    let .Err(e) = try read_dx([],parts) else { assert false; return }
+    assert e.message == "this archive is empty"
+    let bytes: Vec<u8> = []
+    stored_part(mut bytes,mut parts,"one.d/DAD1.ch","")
+    stored_part(mut bytes,mut parts,"one.d/DAD2.ch","")
+    stored_part(mut bytes,mut parts,"two.D/DAD1.ch","")
+    assert dx_folders(parts).len() == 2
+}

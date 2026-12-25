@@ -1,0 +1,162 @@
+// The map of gradients and the keyboard and pointer calculations.
+// Part: tools
+namespace page
+
+priv fn plan_place(list: [J], v: f64) -> Option<f64> {
+    let first = number_at(list, 0)
+    if v < first { return if v < first * 0.97 - 1e-9 { .None } else { .Some(0.0) } }
+    for i in 1..list.len() {
+        let here = number_at(list, i)
+        let before = number_at(list, i - 1)
+        if v <= here { return .Some((i - 1).to_f64() + (v - before) / larger(1e-9, here - before)) }
+    }
+    if v > number_at(list, list.len() - 1) * 1.03 { .None } else { .Some((list.len() - 1).to_f64()) }
+}
+
+priv fn plan_line(mut pen: Pen, x: f64, y: f64, x2: f64, y2: f64) {
+    pen_move(mut pen, x, y)
+    pen_line(mut pen, x2, y2)
+}
+
+priv fn plan_box(l: f64, r: f64, t: f64, b: f64) -> J {
+    plan_object(["l", "r", "t", "b"], [J.Num(l), .Num(r), .Num(t), .Num(b)])
+}
+
+priv fn plan_map(mut pen: Pen, w: f64, h: f64, m: J, goal: f64, program: J, c: J) -> J {
+    let minutes = listed(m, "minutes")
+    let start = listed(m, "start")
+    let nx = minutes.len()
+    let ny = start.len()
+    let words = listed(m, "words")
+    let rs = listed(m, "resolution")
+    if nx == 0 || ny == 0 || words.len() < nx * ny || rs.len() < nx * ny { return .Null }
+    let right = w - 2.0
+    let bottom = h - 36.0
+    let cw = (right - 54.0) / nx.to_f64()
+    let ch = (bottom - 4.0) / ny.to_f64()
+    let good = told(c, "good")
+    let warn = told(c, "warn")
+    let ink = told(c, "ink")
+    let safe: Vec<bool> = []
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for i in 0..(nx + 1) { xs.push(plan_round(54.0 + i.to_f64() * cw, 1.0)) }
+    for j in 0..(ny + 1) { ys.push(plan_round(bottom - j.to_f64() * ch, 1.0)) }
+    for k in 0..(nx * ny) {
+        let q = words[k].said()
+        safe.push(q == "safe")
+        if q == "beyond" || q == "none" { continue }
+        let ratio = to_number(rs[k]) / goal
+        pen_ink(mut pen, if q == "safe" { good.clone() } else if q == "maybe" { warn.clone() } else { ink.clone() })
+        pen_alpha(mut pen, if q == "safe" { 0.28 + 0.6 * smaller(1.0, (ratio - 1.0) / 1.5) } else if q == "maybe" { 0.2 } else { 0.05 + 0.13 * (1.0 - smaller(1.0, ratio)) })
+        let i = k % nx
+        let j = k / nx
+        pen_fill_rect(mut pen, xs[i], ys[j + 1], xs[i + 1] - xs[i], ys[j] - ys[j + 1])
+    }
+    pen_alpha(mut pen, 1.0)
+    pen_line_ink(mut pen, good)
+    pen_width(mut pen, 1.6)
+    pen_begin(mut pen)
+    for k in 0..safe.len() {
+        if !safe[k] { continue }
+        let i = k % nx
+        let j = k / nx
+        let x = xs[i]
+        let y = ys[j + 1]
+        let x2 = xs[i + 1]
+        let y2 = ys[j]
+        if i > 0 && !safe[k - 1] { plan_line(mut pen, x, y, x, y2) }
+        if i + 1 < nx && !safe[k + 1] { plan_line(mut pen, x2, y, x2, y2) }
+        if j + 1 < ny && !safe[k + nx] { plan_line(mut pen, x, y, x2, y) }
+        if j > 0 && !safe[k - nx] { plan_line(mut pen, x, y2, x2, y2) }
+    }
+    pen_stroke(mut pen)
+    pen_line_ink(mut pen, told(c, "axis"))
+    pen_width(mut pen, 1.0)
+    pen_stroke_rect(mut pen, 54.5, 4.5, right - 55.0, bottom - 5.0)
+    pen_font(mut pen, "400 11px $FONT")
+    pen_ink(mut pen, told(c, "soft"))
+    pen_align(mut pen, "center")
+    pen_baseline(mut pen, "top")
+    let end = -99.0f64
+    for t in [0.5f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 150.0, 200.0, 300.0, 500.0] {
+        if plan_place(minutes, t) is .Some(i) {
+            let x = 54.0 + (i + 0.5) * cw
+            if x - end > 26.0 { pen_text(mut pen, plain_number(t), x, bottom + 5.0); end = x }
+        }
+    }
+    pen_text(mut pen, "Length of the gradient (min)", (54.0 + right) / 2.0, bottom + 20.0)
+    pen_align(mut pen, "right")
+    pen_baseline(mut pen, "middle")
+    let ticks_y = ticks(number_at(start, 0), number_at(start, ny - 1), 5.0)
+    let labels = axis_text(ticks_y)
+    for k in 0..ticks_y.len() {
+        if plan_place(start, ticks_y[k]) is .Some(j) { pen_text(mut pen, "${labels[k]}%", 49.0, bottom - (j + 0.5) * ch) }
+    }
+    pen_save(mut pen)
+    pen_shift(mut pen, 8.0, (4.0 + bottom) / 2.0)
+    pen_turn(mut pen, -1.5707963267948966)
+    pen_align(mut pen, "center")
+    pen_text(mut pen, "Start", 0.0, 0.0)
+    pen_restore(mut pen)
+    let g = plan_list(program)
+    if g.len() == 2 && plan_coord(g[0], 0) == 0.0 && std.f64.abs(plan_coord(g[1], 1) - counted(m, "end")) < 0.5 {
+        if plan_place(minutes, plan_coord(g[1], 0)) is .Some(i) && plan_place(start, plan_coord(g[0], 1)) is .Some(j) {
+            let x = 54.0 + (i + 0.5) * cw
+            let y = bottom - (j + 0.5) * ch
+            pen_begin(mut pen); pen_arc(mut pen, x, y, 7.0, 0.0, 7.0)
+            pen_ink(mut pen, told(c, "card")); pen_fill(mut pen)
+            pen_width(mut pen, 2.5); pen_line_ink(mut pen, ink); pen_stroke(mut pen)
+            pen_begin(mut pen); pen_arc(mut pen, x, y, 2.4, 0.0, 7.0)
+            pen_ink(mut pen, ink); pen_fill(mut pen)
+        }
+    }
+    plan_object(["box", "cw", "ch", "nx", "ny"], [plan_box(54.0, right, 4.0, bottom), .Num(cw), .Num(ch), plan_number(nx), plan_number(ny)])
+}
+
+priv fn plan_nearest(values: [J], v: f64, step: f64) -> u64 {
+    let best = 0u64
+    for i in 0..values.len() {
+        if std.f64.abs(number_at(values, i) - v) < std.f64.abs(number_at(values, best) - v) { best = i }
+    }
+    larger(0.0, smaller(values.len().to_f64() - 1.0, best.to_f64() + step)).to_u64()
+}
+
+priv fn plan_move(args: [J]) -> J {
+    let minutes = plan_list(given(args, 0))
+    let start = plan_list(given(args, 1))
+    let end = number_at(args, 2)
+    let g = plan_list(given(args, 3))
+    let key = said_at(args, 4)
+    let t = if g.len() == 0 { number_at(minutes, 0) } else { plan_coord(g[g.len() - 1], 0) }
+    let b = if g.len() == 0 { number_at(start, 0) } else { plan_coord(g[0], 1) }
+    let i = plan_nearest(minutes, t, if key == "ArrowLeft" { -1.0 } else if key == "ArrowRight" { 1.0 } else { 0.0 })
+    let j = plan_nearest(start, b, if key == "ArrowDown" { -1.0 } else if key == "ArrowUp" { 1.0 } else { 0.0 })
+    let program = plan_ramp(number_at(start, j), end, number_at(minutes, i))
+    .List([program, plan_number(j * minutes.len() + i)])
+}
+
+priv fn plan_say(program: J, word: str) -> J {
+    let label = match word {
+        "safe" => "Safe", "maybe" => "Not sure", "no" => "Not separated",
+        "beyond" => "Too far from the runs", "none" => "Something never leaves", _ => "undefined",
+    }
+    .Str("${plan_words(program, false)}. $label")
+}
+
+priv fn plan_drag(args: [J]) -> J {
+    let next = plan_list(given(args, 0))
+    let k = place_at(args, 1) ?? next.len()
+    if k >= next.len() { return .Null }
+    let g = given(args, 2)
+    let box = under(g, "box")
+    let l = counted(box, "l")
+    let b = counted(box, "b")
+    let x1 = counted(g, "x1")
+    let t = plan_round((number_at(args, 3) - l) / (counted(box, "r") - l) * x1, 10.0)
+    let percent = plan_round((b - number_at(args, 4)) / (b - counted(box, "t")) * 100.0, 1.0)
+    let limit = if k + 1 < next.len() { plan_coord(next[k + 1], 0) } else { x1 + 0.1 }
+    let time = if k == 0 { plan_coord(next[k], 0) } else { larger(plan_coord(next[k - 1], 0) + 0.1, smaller(limit - 0.1, t)) }
+    next[k] = plan_step(time, larger(0.0, smaller(100.0, percent)))
+    .List(next)
+}

@@ -1,0 +1,119 @@
+// The operations 2.0 adds to the numbers (docs/inside/numbers.md), and what they share:
+// a quantity that is a number, a place in a processed batch, a result under its limit, or nothing.
+namespace iso.numbers.added
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+/// The operations of section D, or nothing when `op` is none of them. No reply of 1.0 comes
+/// from here.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, _data: [u8]) -> Option<iso.json.Value> fails { iso.numbers.support.Fault } {
+    if op == "interval" { return .Some(iso.numbers.interval.interval(params)?) }
+    if op == "intervals" { return .Some(iso.numbers.interval.intervals(mut e, params)?) }
+    if op == "standard_addition" { return .Some(iso.numbers.addition.standard_addition(mut e, params)?) }
+    if op == "recovery" {
+        let b = batch(mut e, params)?
+        return .Some(iso.numbers.recovery.recovery(params, b)?)
+    }
+    if op == "chiral" {
+        let b = batch(mut e, params)?
+        return .Some(iso.numbers.chiral.chiral(params, b)?)
+    }
+    if op == "balance" {
+        let b = batch(mut e, params)?
+        return .Some(iso.numbers.balance.balance(params, b)?)
+    }
+    .None
+}
+
+/// A quantity as it was given.
+pub enum Quantity {
+    Known(f64),
+    /// Under its reporting limit: somewhere from nought up to this.
+    Below(f64),
+    Missing,
+}
+
+/// What `process` answered, when the call names runs. Nothing when it gives numbers only.
+pub struct Batch { pub out: Option<iso.json.Value> }
+
+pub fn alone() -> Batch { Batch { out: .None } }
+
+/// Works the batch out once, when the call has runs.
+pub fn batch(mut e: iso.engine.Engine, p: iso.json.Value) -> Batch fails { iso.numbers.support.Fault } {
+    if get(p, "runs") is .Null { return alone() }
+    let asked = iso.json.Object.new()
+    asked.put("method", get(p, "method"))
+    asked.put("runs", get(p, "runs"))
+    Batch { out: .Some(iso.numbers.parts.process(mut e, .Object(asked))?) }
+}
+
+/// The amount or the area (`what`) of a compound in a run of the batch.
+pub fn from_run(b: Batch, id: iso.json.Value, name: str, what: str) -> Quantity fails { iso.numbers.support.Fault } {
+    let .Some(out) = b.out else { fail refuse("A quantity taken from a run needs the method and the runs, as process takes them") }
+    for row in iso.numbers.support.jvals(get(out, "runs")) {
+        if !iso.numbers.support.same_value(get(row, "id"), id) { continue }
+        for a in iso.numbers.support.jvals(get(row, "amounts")) {
+            if (iso.numbers.support.jstr(get(a, "compound")) ?? "") != name { continue }
+            if what == "area" {
+                let .Some(k) = iso.numbers.support.ju64(get(a, "peak")) else { return .Missing }
+                let peak = iso.numbers.support.jidx(get(row, "peaks"), k)
+                return match iso.numbers.support.jnum(get(peak, "area")) {
+                    .Some(v) => .Known(v),
+                    .None => .Missing,
+                }
+            }
+            return match iso.numbers.support.jnum(get(a, "amount")) {
+                .Some(v) => .Known(v),
+                .None => .Missing,
+            }
+        }
+        fail refuse("The method has no compound called ${name}")
+    }
+    fail refuse("that run is not in the sequence")
+}
+
+/// Reads a quantity: a number, `{"run": id, "compound": name}`, `{"below": limit}` or null.
+pub fn quantity(v: iso.json.Value, b: Batch, what: str) -> Quantity fails { iso.numbers.support.Fault } {
+    match v {
+        .Null => .Missing,
+        .Object(_) => {
+            if iso.numbers.support.jhas(v, "below") {
+                let .Some(limit) = iso.numbers.support.jnum(get(v, "below")) else { fail refuse("A limit is a number above zero") }
+                if !(limit > 0.0) || !limit.is_finite() { fail refuse("A limit is a number above zero") }
+                return .Below(limit)
+            }
+            let .Some(name) = iso.numbers.support.jstr(get(v, "compound")) else { fail refuse("A quantity is a number, a run with a compound, a limit, or null") }
+            from_run(b, get(v, "run"), name, what)?
+        }
+        _ => match iso.numbers.support.jnum(v) {
+            .Some(x) => {
+                if !x.is_finite() || x < 0.0 { fail refuse("A quantity cannot be below zero") }
+                .Known(x)
+            }
+            .None => fail refuse("A quantity is a number, a run with a compound, a limit, or null"),
+        },
+    }
+}
+
+/// Twice the difference of two numbers over their sum, in percent. None where the sum is not
+/// above zero or either is below it.
+pub fn apart(a: f64, b: f64) -> Option<f64> {
+    if a < 0.0 || b < 0.0 || !(a + b > 0.0) { return .None }
+    .Some(200.0 * (a - b).abs() / (a + b))
+}
+
+/// A number or null.
+pub fn shown(x: Option<f64>) -> iso.json.Value { iso.numbers.support.jopt_f(x) }
+
+/// How a number stands against a limit it must not pass: true, false, or null with no number.
+pub fn within(x: Option<f64>, most: Option<f64>) -> iso.json.Value {
+    match most {
+        .None => .Null,
+        .Some(m) => match x {
+            .Some(v) => .Bool(v.abs() <= m),
+            .None => .Null,
+        },
+    }
+}

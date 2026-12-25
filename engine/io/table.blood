@@ -1,0 +1,648 @@
+namespace iso.io
+
+priv const DIODES: str = "[PDA Multi Chromatogram"
+
+priv fn facts(lines: [str], sep: u8) -> Vec<Attribute> {
+    let out: Vec<Attribute> = []
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let l = lines[i].clone()
+        let j = std.bytes.find_byte(l,0,l.len(),sep)
+        if j == l.len() { continue }
+        let value = l[j+1..l.len()].trim().trim_matches("\"")
+        if value.is_empty() { continue }
+        let key = l[0..j].trim().trim_matches("\"")
+        let end = key.len()
+        while end > 0 && key.byte(end-1) == 58 { end -= 1 }
+        out.push(Attribute { name: key[0..end].lower(), value: move value })
+    }
+    out
+}
+
+priv fn get_fact(about: [Attribute], keys: [str]) -> str {
+    for key in keys { if attr(about,key) is .Some(v) { return v } }
+    ""
+}
+
+priv fn factor(about: [Attribute], keys: [str], point: u8) -> Option<f64> {
+    let x = number(get_fact(about,keys),point)?
+    if x > 0.0 && x != 1.0 { .Some(x) } else { .None }
+}
+
+priv fn guess(a: f64, b: f64, n: u64, mut notes: Vec<str>) -> f64 {
+    let step = (b-a)/(std.num.max(n,2)-1).to_f64()
+    let sec = step > 0.16 || step > 0.02 && b > 360.0
+    let per: f64 = if sec { 60.0 } else { 1.0 }
+    let unit = if sec { "seconds" } else { "minutes" }
+    let duration = std.text.fmt_f64_fixed_ties_even((b-a)/per,1)
+    notes.push("The file does not say whether its times are in minutes or seconds. They were read as $unit, so the run lasts $duration min.")
+    per
+}
+
+priv fn not_time(s: str) -> str {
+    let w = s.lower()
+    let terms = tokens(s)
+    if w.contains("wavelength") || w.contains("wellenl") || w.contains("longueur d") || w.contains("longitud de onda") || terms.contains("nm") || terms.contains("lambda") { return "a wavelength" }
+    if w.contains("m/z") { return "a mass" }
+    if w.contains("wavenumber") || w.contains("cm-1") || w.contains("ppm") { return "a place in a spectrum" }
+    ""
+}
+
+priv fn index_of(head: [str], key: str) -> u64 {
+    for i in 0..head.len() { if head[i] == key { return i } }
+    std.u64.MAX
+}
+
+priv fn peak_table(lines: [str], f: Layout, detector: str, times: f64) -> Vec<iso.model.VendorPeak> {
+    let out: Vec<iso.model.VendorPeak> = []
+    let at = lines.len()
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("[Peak Table(") { continue }
+        let .Ok(j) = try lines[i].find(")") else { continue }
+        if j < 12 { continue }
+        let n = lines[i][12..j].clone()
+        if n == detector || "$n-Ch1" == detector || n == "PDA-$detector" { at = i+1; break }
+    }
+    let end = std.num.min(at+3,lines.len())
+    while at < end && !lines[at].starts_with("Peak#") { at += 1 }
+    if at == end { return out }
+    let head = cells(lines[at],f.sep)
+    let time = index_of(head,"R.Time")
+    let area = index_of(head,"Area")
+    if time >= head.len() || area >= head.len() { return out }
+    let height = index_of(head,"Height")
+    let kind = index_of(head,"Mark")
+    let total: f64 = 0.0
+    for i in at+1..lines.len() {
+        let c = cells(lines[i],f.sep)
+        let id = std.num.parse_u64(at_cell(c,0)) ?? std.u64.MAX
+        if id > 0xffffffff { break }
+        let .Some(t) = number(at_cell(c,time),f.point) else { continue }
+        let .Some(a) = number(at_cell(c,area),f.point) else { continue }
+        out.push(iso.model.VendorPeak { number: id.to_u32(), retention_min: t, kind: at_cell(c,kind), area: a*times, height: (number(at_cell(c,height),f.point) ?? 0.0)*times,
+        width_min: 0.0, area_percent: 0.0, baseline: .None })
+        total += a*times
+    }
+    for p in mut out { p.area_percent = 100.0*p.area/total }
+    out
+}
+
+priv fn wavelengths(row: [str], point: u8) -> Option<Vec<f64>> {
+    if row.len() < 21 { return .None }
+    let nm: Vec<f64> = []
+    let factor: f64 = 1.0
+    for i in 1..row.len() {
+        if row[i].is_empty() { continue }
+        let end = row[i].len()
+        while end >= 2 && row[i].byte(end-2) == 110 && row[i].byte(end-1) == 109 { end -= 2 }
+        let n = number(row[i][0..end],point)?
+        if nm.is_empty() && n >= 10000.0 { factor = 100.0 }
+        let v = n/factor
+        if v < 100.0 || v > 1200.0 || !nm.is_empty() && v <= nm[nm.len()-1] { return .None }
+        nm.push(v)
+    }
+    if nm.len() < 20 { return .None }
+    .Some(move nm)
+}
+
+priv fn table_spectra(lines: [str], f: Layout, move nm: Vec<f64>, per: f64, scale: f64, move units: str) -> iso.model.Spectra fails { ReadError } {
+    let times: Vec<f64> = []
+    let values: Vec<f32> = []
+    for l in lines {
+        let row = cells(l,f.sep)
+        let first = at_cell(row,0)
+        let time = clock(first,f.point)
+        let before = values.len()
+        for i in 1..std.num.min(row.len(),nm.len()+1) {
+            let .Some(v) = number(row[i],f.point) else { break }
+            values.push((v*scale).to_f32())
+        }
+        if time.is_none() || values.len() != before+nm.len() {
+            fail unsupported("a value is missing on the line that starts with \"$first\", so the wavelengths after it cannot be told apart. Export the run again")
+        }
+        let t = (time ?? 0.0)/per
+        if !times.is_empty() && !(t > times[times.len()-1]) { fail unsupported(BACKWARDS.clone()) }
+        times.push(t)
+    }
+    spectrum(move nm,move times,move values,move units)
+}
+
+priv fn spectrum(move nm: Vec<f64>, move times: Vec<f64>, move values: Vec<f32>, move units: str) -> iso.model.Spectra {
+    let n = nm.len()
+    let step = (nm[n-1]-nm[0])/(n-1).to_f64()
+    let s = iso.model.Spectra { units: move units, start_nm: nm[0], step_nm: step, wavelengths: n, values: move values,
+        start_min: 0.0, step_min: 0.0, times: 0, at: [], nms: [] }
+    let uneven = false
+    for i in 0..n { if (nm[i]-nm[0]-step*i.to_f64()).abs() > 0.01*step { uneven = true; break } }
+    if uneven { s.nms = move nm }
+    set_times(mut s,move times)
+    s
+}
+
+priv fn picture(lines: [str], block: Block, f: Layout, unit: str, shim: bool, about: [Attribute], mut r: Read) fails { ReadError } {
+    let i = block.start
+    while i > 0 && block.start-i < 3 {
+        i -= 1
+        let head = cells(lines[i],f.sep)
+        let .Some(nm) = wavelengths(head,f.point) else { continue }
+        let per = per_minute(unit) ?? 0.0
+        if per == 0.0 && shim { per = 1.0 }
+        let volumes = false
+        for j in i+1..=block.start {
+            let title = if j == block.start { at_cell(head,0) } else { at_cell(cells(lines[j],f.sep),0) }
+            if per == 0.0 { per = per_minute(title) ?? 0.0 }
+            if volume(title).is_some() { volumes = true }
+        }
+        if per == 0.0 && r.format == "Empower text" { per = 1.0 }
+        if per == 0.0 && volumes { return }
+        if per == 0.0 { per = guess(time_in(lines[block.start],f) ?? 0.0,time_in(lines[block.end-1],f) ?? 0.0,block.end-block.start,mut r.notes) }
+        let units = if shim { "mAU" } else { attr(about,"det.units") ?? (attr(about,"signal unit") ?? "units") }
+        let spec = table_spectra(lines[block.start..block.end],f,move nm,per,if shim { 0.001 } else { 1.0 },move units)?
+        r.spectra = .Some(move spec)
+        break
+    }
+}
+
+priv struct Measure { per: f64 = 1.0, axis: Option<str> = .None }
+priv struct Column { c: u64, time: Vec<f64>, y: Vec<f64> }
+
+priv fn measure(lines: [str], f: Layout, h: Heading, g: Grid, runs: [u64], unit: str, minutes: bool, mut notes: Vec<str>) -> Vec<Measure> {
+    let out = Vec.from_fn(g.columns.len(),{ _ => Measure {} })
+    let known = false
+    for c in runs {
+        let n: u64 = 0
+        let first: f64 = 0.0
+        let last: f64 = 0.0
+        for t in g.columns[c] {
+            if !t.is_finite() { continue }
+            if n == 0 { first = t }
+            last = t
+            n += 1
+        }
+        if n == 0 { continue }
+        let name = at_cell(h.names,c)
+        let u = at_cell(h.units,c)
+        let per = per_minute(unit) ?? 0.0
+        if per == 0.0 && g.clocked[c] { per = 1.0 }
+        if per == 0.0 { per = per_minute(u) ?? (per_minute(name) ?? 0.0) }
+        if per == 0.0 && minutes { per = 1.0 }
+        if per == 0.0 {
+            let axis = volume(u)
+            if axis.is_none() { axis = volume(name) }
+            if axis.is_some() { out[c].axis = move axis; per = 1.0 }
+            else if known { let shared = out[runs[0]].clone(); out[c] = move shared; continue }
+            else { per = guess(first,last,n,mut notes) }
+        }
+        if g.clocked[c] && !name.lower().contains("mm") {
+            let short = true
+            for j in 0..std.num.min(lines.len(),200) {
+                let row = cells(lines[j],f.sep)
+                if c >= row.len() || row[c].split(":").len() > 2 { short = false; break }
+            }
+            if short {
+                let t = at_cell(cells(lines[0],f.sep),c)
+                notes.push("Times such as $t were read as minutes and seconds.")
+            }
+        }
+        out[c].per = per
+        if c == runs[0] { known = true }
+    }
+    out
+}
+
+priv fn signal_columns(g: Grid, h: Heading, runs: Vec<u64>, measures: [Measure], shim: bool, mut notes: Vec<str>) -> Vec<Column> {
+    let first = runs[0]
+    let wide = g.columns.len()
+    let out: Vec<Column> = []
+    for c in 0..wide {
+        if runs.contains(c) || g.clocked[c] { continue }
+        let name = at_cell(h.names,c)
+        if c < first && counts(g.columns[c]) || wide > 2 && headed(h,c) && rises(g.columns[c]) || shim && name == "Relative Intensity" && c > first+1 { continue }
+        let x = g.columns[axis_for(runs,c)].view_of()
+        let y = g.columns[c].view_of()
+        let n = y.len()
+        let a = n
+        let z: u64 = 0
+        let have: u64 = 0
+        for j in 0..n {
+            if x[j].is_finite() && y[j].is_finite() {
+                a = std.num.min(a,j)
+                z = j
+                have += 1
+            }
+        }
+        if have == 0 { continue }
+        if have < 10 || 2*have < z-a {
+            let i = c+1
+            let what = if name.is_empty() { "Column $i" } else { "\"$name\"" }
+            notes.push("$what was left out. Only $have of its $n rows hold a number.")
+            continue
+        }
+        let col = Column { c, time: [], y: [] }
+        for i in a..=z {
+            if x[i].is_finite() { col.time.push(x[i]); col.y.push(y[i]) }
+        }
+        out.push(move col)
+    }
+    if out.len() < 2 { return out }
+    let keep: Vec<Column> = []
+    for col in mut out {
+        if at_cell(h.names,col.c).lower().starts_with("step") { continue }
+        let per = measures[axis_for(runs,col.c)].per
+        let gap = true
+        let large = false
+        for j in 1..col.time.len() {
+            let v = col.y[j]
+            if !(((col.time[j]-col.time[j-1])/per*60.0-v).abs() <= 0.02*v.abs()+0.011) { gap = false; break }
+            if v > 0.011 { large = true }
+        }
+        if !(gap && large) { keep.push(std.mem.replace(mut col,Column { c: 0, time: [], y: [] })) }
+    }
+    keep
+}
+
+priv fn section_name(top: str, near: [Attribute]) -> Option<str> {
+    if (try top.find("(")) is .Ok(i) {
+        let name = top[i+1..top.len()].trim_end()
+        let end = name.len()
+        while end > 0 && name.byte(end-1) == 93 { end -= 1 }
+        while end > 0 && name.byte(end-1) == 41 { end -= 1 }
+        return .Some(name[0..end].clone())
+    }
+    let mass = attr(near,"m/z")?
+    let parts = mass.split(" ")
+    if parts.is_empty() { return .None }
+    let m = parts[parts.len()-1].clone()
+    if !m.is_empty() && between(m.byte(0),48,57) { return .Some("m/z $m") }
+    .Some(move m)
+}
+
+priv fn redraw_note(s: iso.model.Signal) -> str {
+    let step = s.step_min
+    let places = iso.maths.clamp(2.0-iso.maths.log10(step.abs()).floor(),0.0,9.0).to_u64()
+    let rounded = std.text.fmt_f64_fixed_ties_even(step,places)
+    let unit = s.axis ?? "min"
+    "The flow changed during this run, so its points do not lie at even steps of volume. They were redrawn every $rounded $unit, each the mean of the trace around it."
+}
+
+priv fn signal_name(h: Heading, about: [Attribute], near: [Attribute], section: Option<str>, f: Layout, c: u64, one: bool, openchrom: bool, index: u64) -> (str,str) {
+    let title = at_cell(h.names,c)
+    if openchrom && number(title,46).is_some() { title = "" }
+    let name = title.clone()
+    let units = at_cell(h.units,c)
+    if is_unit(title) {
+        name = ""
+        if units.is_empty() { units = title.clone() }
+    }
+    if name_and_unit(title) is .Some((n,u)) { name = move n; units = move u }
+    let remark = at_cell(h.remarks,c)
+    if !remark.is_empty() { name = move remark }
+    let channel = get_fact(about,["channel"])
+    if one && !channel.is_empty() { name = move channel }
+    if name.is_empty() { name = if one { "Signal" } else { "Signal $index" } }
+    if section is .Some(s) {
+        name = s.clone()
+        let w = get_fact(near,["wavelength(nm)"])
+        if number(w,f.point).is_some() { name.push(", $w nm") }
+    }
+    if units.is_empty() { units = get_fact(about,["signal unit","det.units"]) }
+    if attr(near,"intensity units") is .Some(u) { units = move u }
+    (move name,move units)
+}
+
+priv fn read_block(lines: [str], block: Block, f: Layout, unit: str, top: u64, micro: bool, about: [Attribute], mut r: Read) fails { ReadError } {
+    let shim = top < lines.len()
+    let near: Vec<Attribute> = if shim { facts(lines[top..block.start],f.sep) } else { [] }
+    let multiplier = get_fact(near,["intensity multiplier"])
+    let times = number(multiplier,f.point) ?? (number(multiplier,46) ?? 1.0)
+    if times <= 0.0 { times = 1.0 }
+    if micro && times == 1.0 && shim && lines[top].starts_with(DIODES) { times = 0.001 }
+    let h = if r.format == "Empower text" { Heading {} } else { above(lines,block.start,f) }
+    let title = at_cell(h.names,f.at)
+    let what = not_time(title)
+    if !is_run(title) && !what.is_empty() { fail unsupported("the first column is $what, not a time. Isocratic reads runs over time, with one row for every moment") }
+    for n in h.names { if is_area(n) { fail unsupported(PEAKS.clone()) } }
+    let end = block.end
+    while f.sep != 32 && end < lines.len() {
+        let row = cells(lines[end],f.sep)
+        if row.len() <= f.at+2 || !row[f.at].is_empty() { break }
+        let more = false
+        for i in f.at+2..row.len() { if number(row[i],f.point).is_some() { more = true; break } }
+        if !more { break }
+        end += 1
+    }
+    let part = lines[block.start..block.end]
+    let rows: Vec<str> = []
+    if block.lost > 0 {
+        for i in block.start..end {
+            let page = time_in(lines[i],f).is_none()
+            if page {
+                for cell in cells(lines[i],f.sep) {
+                    if cell.is_empty() || clock(cell,f.point).is_some() { page = false; break }
+                }
+            }
+            if !page { rows.push(lines[i].clone()) }
+        }
+    }
+    let g = if block.lost > 0 { grid(rows,f)? } else { grid(lines[block.start..end],f)? }
+    let wide = g.columns.len()
+    if f.sep == 44 && f.point == 46 && wide == 4 {
+        let same: u64 = 0
+        let t = g.columns[f.at].view_of()
+        for i in 1..t.len() { if t[i] == t[i-1] { same += 1 } }
+        let plain = true
+        for i in 0..std.num.min(500u64,part.len()) { if part[i].contains(".") || part[i].contains("\"") { plain = false } }
+        if same*2 > t.len() && plain { fail unsupported("the comma stands both inside the numbers and between the columns here, so they cannot be told apart. Export it again with a tab or a semicolon between the columns") }
+    }
+    if repeated_key(part,f) is .Some((c,value)) {
+        let name = at_cell(h.names,c)
+        let key = if name.is_empty() { "\"$value\"" } else { "the column \"$name\"" }
+        fail unsupported("several traces stand under one another here, told apart by $key. Give every trace a column of its own, or a file of its own")
+    }
+    let runs = axes(g,h,f.at)
+    let first = runs[0]
+    let stop = g.columns[first].len()-(end-block.end)
+    for i in 1..stop {
+        let a = g.columns[first][i-1]
+        let b = g.columns[first][i]
+        if b < a { fail unsupported("the times in this file do not keep increasing. After ${printed(a)} comes ${printed(b)}, which goes back from there. Check its time column, or export the run again") }
+    }
+    let lost = block.lost
+    if lost == 1 { r.notes.push("One line in the middle of the table holds no time that can be read and was left out.") }
+    else if lost > 1 { r.notes.push("$lost lines in the middle of the table hold no time that can be read and were left out.") }
+    let minutes = r.format == "Empower text" || attr(near,"start time(min)").is_some()
+    let measures = measure(part,f,h,g,runs,unit,minutes,mut r.notes)
+    let columns = signal_columns(g,h,runs,measures,shim,mut r.notes)
+    let openchrom = at_cell(h.names,first).ascii_lower_str() == "rt(milliseconds)" && at_cell(h.names,first+2) == "RI"
+    if openchrom {
+        r.format = "OpenChrom text"
+        if wide <= first+3 { fail unsupported("this file of OpenChrom holds times and retention indices, and no signal. It may be a list of peaks. In OpenChrom, export the chromatogram itself as CSV") }
+        let traces = wide-first-3
+        if traces > 1 {
+            let values = Vec.from_fn(g.columns[first].len(),{ _ => 0.0f64 })
+            for j in 0..values.len() { for c in first+3..wide { values[j] += g.columns[c][j] } }
+            columns.clear()
+            columns.push(Column { c: first+3, time: g.columns[first].clone(), y: move values })
+            let a = at_cell(h.names,first+3)
+            let b = at_cell(h.names,wide-1)
+            r.notes.push("OpenChrom wrote $traces columns, one for every mass or wavelength from $a to $b, and does not say which of the two. The trace shown is all of them together.")
+        } else {
+            let keep: Vec<Column> = []
+            for col in columns { if col.c == first+3 { keep.push(col.clone()) } }
+            columns = move keep
+        }
+    }
+    let section = section_name(if shim { lines[top].clone() } else { "" },near)
+    let many = columns.len()
+    let names: Vec<str> = []
+    let start = r.signals.len()
+    for k in 0..many {
+        let c = columns[k].c
+        let owner = axis_for(runs,c)
+        let axis = measures[owner].axis.clone()
+        let index = if runs.len() > 1 { k+1 } else { c-std.num.min(c,first) }
+        let (name,units) = signal_name(h,about,near,section,f,c,many == 1,openchrom,index)
+        if units.is_empty() {
+            units = if r.format == "GCMSsolution text" { "counts" } else { "units" }
+            if r.format == "Empower text" {
+                let upper = name.upper()
+                for light in ["PDA","TUV","UV","2487","2489","2996","2998"] { if upper.contains(light) { units = "AU"; break } }
+            }
+        }
+        let by_volume = axis.is_some()
+        for v in columns[k].y { if !v.is_finite() { by_volume = false; break } }
+        let (s,uneven) = if by_volume {
+            let y = std.mem.replace(mut columns[k].y,[])
+            along(columns[k].time,move y)?
+        } else { (drawn(columns[k].time,columns[k].y,measures[owner].per)?,false) }
+        s.axis = move axis
+        if uneven { r.notes.push(redraw_note(s)) }
+        if section is .Some(n) { s.vendor = peak_table(lines,f,n,times) }
+        s.name = move name
+        names.push(s.name.clone())
+        s.units = move units
+        if times != 1.0 { s.scale(times) }
+        r.signals.push(move s)
+    }
+    if many > 1 && !shim {
+        for i in 0..many {
+            let before: u64 = 0
+            let total: u64 = 0
+            for j in 0..many {
+                if names[j] == names[i] { total += 1; if j <= i { before += 1 } }
+            }
+            if total > 1 { r.signals[start+i].name.push(" $before") }
+        }
+    }
+}
+
+priv fn section_at(lines: [str], start: u64) -> u64 {
+    let i = start
+    while i > 0 {
+        i -= 1
+        if lines[i].starts_with("[") { return i }
+    }
+    lines.len()
+}
+
+priv fn multipliers(lines: [str], blocks_found: [Block], f: Layout, mut notes: Vec<str>) -> bool {
+    let micro = false
+    let whole = false
+    for block in blocks_found {
+        let top = section_at(lines,block.start)
+        if top >= lines.len() || !lines[top].starts_with(DIODES) { continue }
+        let units = false
+        let one = false
+        for i in top..block.start {
+            let row = cells(lines[i],f.sep)
+            if row.len() != 2 { continue }
+            if row[0] == "Intensity Units" && row[1] == "mAU" { units = true }
+            if row[0] == "Intensity Multiplier" && row[1] == "1" { one = true }
+        }
+        if !units || !one { continue }
+        let largest: f64 = 0.0
+        let decimal = false
+        for i in block.start..block.end {
+            let v = at_cell(cells(lines[i],f.sep),1)
+            largest = largest.max((number(v,f.point) ?? 0.0).abs())
+            if v.contains(if f.point == 46 { "." } else { "," }) { decimal = true }
+        }
+        if largest > 10000.0 { micro = true }
+        if largest > 0.0 && !decimal { whole = true }
+    }
+    if micro { notes.push("LabSolutions wrote the diode-array wavelengths a thousand times too large for the unit it gives, mAU. They were divided by 1000.") }
+    else if whole { notes.push("Check the size of the diode-array wavelengths. They hold only whole numbers, and some versions of LabSolutions write them a thousand times too large.") }
+    micro
+}
+
+priv fn metadata(mut r: Read, about: [Attribute], f: Layout) {
+    r.sample = get_fact(about,["sample name","samplename","injection name","injection","sample"])
+    r.operator = get_fact(about,["operator name","operator"])
+    r.method = get_fact(about,["instrument method","instrumentmethodname","method file","method"])
+    let day = get_fact(about,["injection date","date acquired","acquired","analyzed"])
+    let hour = get_fact(about,["injection time"])
+    let date = "$day $hour"
+    r.acquired = date.trim()
+    if r.format == "Chromeleon text" {
+        r.hints.role = role(get_fact(about,["type"]))
+        r.hints.weight = factor(about,["weight"],f.point)
+    } else { r.hints.role = role(get_fact(about,["sample type","sampletype"])) }
+    r.hints.dilution = factor(about,["dilution factor","dilution"],f.point)
+    let notes: Vec<str> = []
+    for s in r.notes { if !notes.contains(s) { notes.push(s.clone()) } }
+    r.notes = move notes
+}
+
+priv fn general_table(lines: [str], unit: str) -> Read fails { ReadError } {
+    let f = layout(lines)?
+    let found = blocks(lines,f)
+    if found.is_empty() {
+        if heads_peaks(lines) { fail unsupported(PEAKS.clone()) }
+        fail unsupported(BACKWARDS.clone())
+    }
+    let about = facts(lines[0..found[0].start],f.sep)
+    let app = attr(about,"application name").is_some()
+    let shim = lines[0].trim() == "[Header]" && (app || ends(get_fact(about,["data file name"]),".qgd"))
+    let r = Read { format: "Text table" }
+    let selected: Vec<Block> = []
+    let image: Option<Block> = .None
+    if shim {
+        r.format = if app { "LabSolutions text" } else { "GCMSsolution text" }
+        for block in found {
+            let i = section_at(lines,block.start)
+            if i == lines.len() { continue }
+            if image.is_none() && lines[i].trim() == "[PDA 3D]" { image = .Some(block) }
+            if lines[i].lower().contains("chromatogram") { selected.push(block) }
+        }
+        if selected.is_empty() && image.is_none() { fail unsupported("this LabSolutions export has no chromatogram section. Tick LC Chromatogram or Chromatogram when exporting") }
+    } else {
+        let longest = found[0]
+        for part in found { if part.end-part.start > longest.end-longest.start { longest = part } }
+        let others: u64 = 0
+        let other = longest
+        for part in found { if part.start != longest.start && part.end-part.start >= 50 { others += 1; other = part } }
+        if others == 1 {
+            let (a,b) = if other.start > longest.start { (longest,other) } else { (other,longest) }
+            let why = if (time_in(lines[a.end-1],f) ?? 0.0) < (time_in(lines[b.start],f) ?? 0.0) { "other lines and a gap in time stand between the two" } else { "its time starts over" }
+            r.notes.push("This file holds a second table that was not read, because $why. Put each run in a file of its own.")
+        }
+        if others > 1 { r.notes.push("This file holds $others more tables that were not read, because their time starts over. Put each run in a file of its own.") }
+        selected.push(longest)
+        image = .Some(longest)
+        for i in 0..longest.start {
+            let h = at_cell(cells(lines[i],f.sep),0).trim_matches(":").lower()
+            if one_of(h,["generating data system","data vault","injection information","raw data"]) { r.format = "Chromeleon text"; break }
+        }
+        if longest.start >= 2 {
+            let names = cells(lines[0],f.sep)
+            let values = cells(lines[1],f.sep)
+            let known = false
+            for n in names {
+                if one_of(n.replace(" ","").lower(),["samplename","channeldescription","channelid","det.units","acqmethodset"]) { known = true }
+            }
+            if known && names.len() == values.len() {
+                r.format = "Empower text"
+                for i in 0..names.len() { about.push(Attribute { name: names[i].lower().replace(" ",""), value: values[i].clone() }) }
+            }
+        }
+    }
+    let micro = shim && multipliers(lines,selected,f,mut r.notes)
+    if image is .Some(block) {
+        let result = try picture(lines,block,f,unit,shim,about,mut r)
+        if result is .Err(e) {
+            if !shim || selected.is_empty() { fail e.clone() }
+            let message = e.message.clone()
+            r.notes.push("The spectra in this file could not be read: $message")
+        }
+    }
+    if shim || r.spectra.is_none() {
+        for block in selected {
+            let top = if shim { section_at(lines,block.start) } else { lines.len() }
+            read_block(lines,block,f,unit,top,micro,about,mut r)?
+        }
+    }
+    if r.signals.is_empty() && r.spectra.is_none() { fail unsupported("no column beside the times holds enough numbers for a trace") }
+    metadata(mut r,about,f)
+    r
+}
+
+pub fn read_table(b: [u8], unit: str) -> Read fails { ReadError } {
+    if plain_trace(b,unit) is .Some(fast) { return fast }
+    if plain_spectra(b,unit) is .Some(spec) { return Read { format: "Text table", spectra: .Some(move spec) } }
+    read_general(b,unit)?
+}
+
+// Retained as a control for benchmarks of the numeric shortcuts.
+pub fn read_general(b: [u8], unit: str) -> Read fails { ReadError } {
+    let text = lined(b)
+    let start: u64 = 0
+    while start+3 <= text.len() && text.byte(start) == 239 && text.byte(start+1) == 187 && text.byte(start+2) == 191 { start += 3 }
+    let body = text[start..text.len()]
+    if unicorn_text(body)? is .Some(r) { return r }
+    if body.contains(":") {
+        if ezchrom(body)? is .Some(r) { return r }
+    }
+    general_table(filtered_lines(body),unit)?
+}
+
+pub fn read_sheet(b: [u8], parts: [Part], k: u64, unit: str) -> Read fails { ReadError } {
+    let book = workbook(b,parts)?
+    let r = sheet_run(mut book,b,parts,k,std.u64.MAX,unit)?
+    r.format = "Excel workbook"
+    if r.sample.is_empty() && book.sheets.len() > 1 { r.sample = book.sheets[k].name.clone() }
+    if !book.hidden.is_empty() {
+        let names = listed(book.hidden)
+        r.notes.push("Not shown, because they are hidden in the workbook: $names.")
+    }
+    r
+}
+
+pub fn sheets(b: [u8], parts: [Part]) -> Vec<(str,bool)> fails { ReadError } {
+    let book = workbook(b,parts)?
+    let names: Vec<(str,bool)> = []
+    let n = book.sheets.len()
+    let empty = true
+    for i in 0..n {
+        let result = try {
+            let _ = sheet_run(mut book,b,parts,i,300,"")?
+        }
+        if result is .Err(e) {
+            if n == 1 { fail e.clone() }
+        } else { empty = false }
+        names.push((book.sheets[i].name.clone(),result.is_err()))
+    }
+    if empty { fail unsupported("none of the $n sheets of this workbook holds columns of time and signal") }
+    names
+}
+
+test "read a decimal comma table and preserve notes on missing values" {
+    let s: str = "Sample;One\nTime (min);Signal (mAU)\n"
+    for i in 0u64..60 {
+        if i == 20 { s.push("20;\n") } else { s.push("$i;1,25\n") }
+    }
+    let r = read_table(s,"")?
+    assert r.sample == "One" && r.signals.len() == 1 && r.signals[0].units == "mAU"
+    assert r.signals[0].values.len() == 60 && r.signals[0].values[20] == 1.25 && r.signals[0].gaps.len() == 1
+}
+
+test "a header between two pages is neither a row nor a change of unit" {
+    let text: str = "Time (s),Signal (mAU)\n"
+    for i in 0u64..120 {
+        if i == 55 { text.push("# Page two\n# Method: test\n# Detector A\n# Sample 1\nTime (s),Signal (mAU)\n") }
+        text.push("$i,42\n")
+    }
+    let r = read_table(text,"")?
+    assert r.signals[0].values.len() == 120
+    assert r.signals[0].step_min == 1.0/60.0
+}
+
+test "leave isolated stray readings to the peak finder and refuse 21" {
+    let t = Vec.from_fn(35,{ i => i.to_f64() })
+    let y = t.clone()
+    for i in 0..20 { y[i] = 1e308 }
+    assert (try drawn(t,y,1.0)).is_ok()
+    y[20] = 1e308
+    let .Err(e) = try drawn(t,y,1.0) else { assert false; return }
+    assert e.message.contains("beyond 1e300")
+}

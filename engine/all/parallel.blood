@@ -1,0 +1,152 @@
+// Workers borrow the traces and return one value per request. Only the caller writes the caches.
+namespace iso.all
+
+priv fn work_signal(runs: [iso.model.Run], row: iso.engine.Row) -> view iso.model.Signal from { runs, row } {
+    if row.taken is .Some(t) { return t.trace }
+    runs[row.run].signals[row.signal]
+}
+
+// Bound scratch space by both concurrent traces and their combined point count.
+// A larger single trace is always processed alone.
+priv fn until(runs: [iso.model.Run], rows: [iso.engine.Row], indexes: [u64], first: u64) -> u64 {
+    let end = first
+    let points: u64 = 0
+    while end < indexes.len() && end - first < 8 {
+        let n = indexes[end]
+        points += work_signal(runs, rows[n]).values.len()
+        if points > 1000000 && end > first { break }
+        end += 1
+    }
+    end
+}
+
+/// Finds the peaks of many runs on every core before `op` asks for them one after the other. The
+/// engine keeps them, so the operation then answers from memory, word for word as it would have. What
+/// cannot be read here is left for the operation to refuse.
+pub fn ahead(mut e: iso.engine.Engine, op: str, params: iso.json.Value) needs { std.tasks.Tasks } {
+    if e.parts.scan is .None { return }
+    let batch = match op {
+        "process" => {
+            if !params.null_at("rules") { return }
+            iso.engine.checked_batch(params) catch { iso.engine.Refused { .. } => return }
+        }
+        "together" => iso.numbers.together.batch_of(params) catch { iso.numbers.support.Fault { .. } => return },
+        _ => return,
+    }
+    if batch.runs.len() < 8 { return }
+    let _done = try pooled(mut e, batch)
+}
+
+/// Process a sequence on the native task pool. Alternate finders retain their own callbacks.
+pub fn process_parallel(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value needs { std.tasks.Tasks } fails { iso.engine.Refused } {
+    if e.parts.scan is .None || !params.null_at("rules") {
+        return call(mut e, "process", params, [])?
+    }
+    let batch = iso.engine.checked_batch(params)?
+    let got = pooled(mut e, batch)?
+    e.process_measured(batch, got)?
+}
+
+priv fn pooled(mut e: iso.engine.Engine, batch: iso.model.Batch) -> iso.engine.Measured needs { std.tasks.Tasks } fails { iso.engine.Refused } {
+    e.measure_with(batch, true,
+        { runs, rows, indexes, set =>
+            let out = Vec.with_capacity<iso.model.Widths>(indexes.len())
+            let first: u64 = 0
+            while first < indexes.len() {
+                let end = until(runs, rows, indexes, first)
+                let group = std.tasks.par_map_dynamic(indexes[first..end], 1, { n =>
+                    iso.peaks.widths_for(work_signal(runs, rows[n]), set)
+                })
+                out.append_copy(group)
+                first = end
+            }
+            out
+        },
+        { runs, rows, indexes, wanted =>
+            let out = Vec.with_capacity<iso.model.Found>(indexes.len())
+            let first: u64 = 0
+            while first < indexes.len() {
+                let end = until(runs, rows, indexes, first)
+                let group = std.tasks.par_map_dynamic(indexes[first..end], 1, { n =>
+                    iso.peaks.find_scanned(work_signal(runs, rows[n]), wanted[n], rows[n].scan)
+                })
+                out.append_move(move group)
+                first = end
+            }
+            out
+        })?
+}
+
+/// `together` with the peaks found and the traces paired on every core. Word for word what `call`
+/// answers: the pairs are the same numbers in the same order, each made by the same function.
+pub fn together_parallel(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value needs { std.tasks.Tasks } fails { iso.engine.Refused } {
+    ahead(mut e, "together", params)
+    iso.numbers.together.study_with(mut e, params, { traces, step, reach =>
+        let p = iso.numbers.together.pairing(traces, step, reach)
+        let places: Vec<u64> = Vec.with_capacity(traces.len())
+        for i in 0..traces.len() { places.push(i) }
+        let waves = std.tasks.par_map_dynamic(places, 4, { i => iso.numbers.together.wave_of(traces[i], p) })
+        let rows = std.tasks.par_map_dynamic(places, 1, { i => iso.numbers.together.pairs_from(waves, i, p, step) })
+        let out: Vec<iso.numbers.together.Pair> = Vec.new()
+        for row in rows { for pair in row { out.push(iso.numbers.together.Pair { a: pair.a, b: pair.b, alike: pair.alike, slide: pair.slide, mirrored: pair.mirrored }) } }
+        out
+    }) catch { iso.numbers.support.Fault { text } => fail iso.engine.Refused { why: text } }
+}
+
+test "traces paired on every core give the answer word for word" {
+    provide { std.tasks.PoolTasks } {
+        let base = engine()
+        let pooled = engine()
+        for i in 0..12 {
+            noisy(mut base, "trace$i", SAMPLE)
+            noisy(mut pooled, "trace$i", SAMPLE)
+        }
+        let runs = "[{\"id\":12},{\"id\":3},{\"id\":10},{\"id\":9},{\"id\":4},{\"id\":5},{\"id\":6},{\"id\":8},{\"id\":7}]"
+        for raw in ["{\"method\":{\"compounds\":[{\"name\":\"A\",\"retention_min\":2}]},\"runs\":$runs}", "{\"runs\":$runs,\"reference\":[3,4]}", "{\"runs\":[{\"id\":3},{\"id\":1}],\"stretch\":false}", "{\"runs\":$runs,\"reference\":[99]}", "{\"runs\":[{\"id\":1}]}"] {
+            let params = iso.json.read(raw)?
+            let want = match try call(mut base, "together", params, []) { .Ok(v) => iso.json.write(v), .Err(r) => r.why }
+            let got = match try together_parallel(mut pooled, params) { .Ok(v) => iso.json.write(v), .Err(r) => r.why }
+            assert got == want
+        }
+    }
+}
+
+test "peaks found ahead change no word of an answer" {
+    let base = engine()
+    let warm = engine()
+    for i in 0..12 {
+        noisy(mut base, "trace$i", SAMPLE)
+        noisy(mut warm, "trace$i", SAMPLE)
+    }
+    let runs = "[{\"id\":12},{\"id\":3},{\"id\":10},{\"id\":9},{\"id\":4},{\"id\":5},{\"id\":6},{\"id\":8},{\"id\":7}]"
+    for ask in [("together", "{\"method\":{\"compounds\":[{\"name\":\"A\",\"retention_min\":2}]},\"runs\":$runs}"), ("together", "{\"runs\":$runs,\"reference\":[99]}"), ("process", "{\"method\":{},\"runs\":$runs}"), ("together", "{\"runs\":[{\"id\":1,\"bogus\":0}]}")] {
+        let params = iso.json.read(ask.1)?
+        provide { std.tasks.PoolTasks } { ahead(mut warm, ask.0, params) }
+        let want = match try call(mut base, ask.0, params, []) { .Ok(v) => iso.json.write(v), .Err(r) => r.why }
+        let got = match try call(mut warm, ask.0, params, []) { .Ok(v) => iso.json.write(v), .Err(r) => r.why }
+        assert got == want
+    }
+}
+
+test "pooled widths and peaks preserve repeated and reordered runs, edits and refusals" {
+    provide { std.tasks.PoolTasks } {
+        let base = engine()
+        let pooled = engine()
+        for i in 0..12 {
+            noisy(mut base, "trace$i", SAMPLE)
+            noisy(mut pooled, "trace$i", SAMPLE)
+        }
+        for raw in [
+            "{\"method\":{},\"runs\":[{\"id\":12},{\"id\":3},{\"id\":10},{\"id\":9},{\"id\":4},{\"id\":5},{\"id\":6},{\"id\":8},{\"id\":7},{\"id\":3,\"edits\":[{\"kind\":\"remove\",\"start_min\":1.0,\"end_min\":4.0}]}]}",
+            "{\"method\":{},\"runs\":[{\"id\":3},{\"id\":1}]}",
+        ] {
+            let params = iso.json.read(raw)?
+            let want = call(mut base, "process", params, [])?
+            let got = process_parallel(mut pooled, params)?
+            assert iso.json.write(got) == iso.json.write(want)
+        }
+        let bad = iso.json.read("{\"method\":{},\"runs\":[{\"id\":1,\"bogus\":0}]}")?
+        let .Err(r) = try process_parallel(mut pooled, bad) else { assert false; return }
+        assert r.why.contains("bogus")
+    }
+}

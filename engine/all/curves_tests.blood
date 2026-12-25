@@ -1,0 +1,181 @@
+// The curves 2.0 adds and standard addition through the whole engine (docs/inside/curves.md).
+namespace iso.all
+
+priv fn field(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+priv fn entry(v: iso.json.Value, i: u64) -> iso.json.Value { iso.numbers.support.jidx(v, i) }
+priv fn num(v: iso.json.Value) -> Option<f64> { iso.numbers.support.jnum(v) }
+
+/// The demo batch as `process` takes it, with `calibration` and `limits` put into its method.
+priv fn demo_asked(mut e: iso.engine.Engine, calibration: [(str, iso.json.Value)], limits: [(str, iso.json.Value)]) -> iso.json.Object fails { iso.engine.Refused } {
+    let d = call(mut e, "demo", .Null, "")?
+    let items: Vec<iso.json.Value> = Vec.new()
+    for r in iso.numbers.support.jvals(field(d, "runs")) {
+        let o = iso.json.Object.new()
+        o.put("id", field(field(r, "run"), "id"))
+        o.put("role", field(r, "role"))
+        if !(field(r, "amount") is .Null) { o.put("amount", field(r, "amount")) }
+        items.push(.Object(move o))
+    }
+    let method = field(d, "method")
+    let cal = field(method, "calibration")
+    for (key, value) in calibration { cal = iso.numbers.support.jset(cal, key, value.clone()) }
+    method = iso.numbers.support.jset(method, "calibration", cal)
+    let bounds = field(method, "limits")
+    if bounds is .Null { bounds = .Object(iso.json.Object.new()) }
+    for (key, value) in limits { bounds = iso.numbers.support.jset(bounds, key, value.clone()) }
+    method = iso.numbers.support.jset(method, "limits", bounds)
+    let params = iso.json.Object.new()
+    params.put("method", method)
+    params.put("runs", .Array(move items))
+    params
+}
+
+priv fn amounts(reply: iso.json.Value) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for row in iso.numbers.support.jvals(field(reply, "runs")) {
+        for a in iso.numbers.support.jvals(field(row, "amounts")) { out.push(num(field(a, "amount")) ?? -1.0) }
+    }
+    out
+}
+
+test "curves: every newer curve measures the demo batch as the straight line does" {
+    let e = engine()
+    let straight = call(mut e, "process", .Object(demo_asked(mut e, [("curve", .Str("linear"))], [])?), "")?
+    let base = amounts(straight)
+    for (name, words) in [("cubic", "response = "), ("power", "response = "), ("point_to_point", "straight lines between"), ("average_factor", "response = ")] {
+        let asked = demo_asked(mut e, [("curve", .Str(name.clone()))], [])?
+        let got = call(mut e, "process", .Object(asked.clone()), "")?
+        let curve = entry(field(got, "curves"), 0)
+        if !((field(curve, "equation").as_str() ?? "").starts_with(words)) { std.test.fail_msg("$name: ${iso.json.write(curve)}") }
+        assert field(field(curve, "fit"), "curve").as_str() == .Some(name)
+        let mine = amounts(got)
+        assert mine.len() == base.len()
+        let compared: u64 = 0
+        for i in 0..base.len() {
+            // Amounts well inside the range of the standards, where every curve follows the data.
+            if base[i] > 4.0 && base[i] < 45.0 {
+                compared += 1
+                if !((mine[i] - base[i]).abs() < 0.04 * base[i]) { std.test.fail_msg("$name, amount $i: ${mine[i]} against ${base[i]} on the straight line") }
+            }
+        }
+        assert compared > 20
+        // The report writes the newer curve in words and the workbook is made without complaint.
+        let report = call(mut e, "print_report", .Object(asked.clone()), "")?
+        assert iso.json.write(report).contains(words)
+        let book = iso.json.Object.new()
+        book.put("kind", .Str("xlsx"))
+        book.put("method", field(.Object(asked.clone()), "method"))
+        book.put("runs", field(.Object(asked.clone()), "runs"))
+        let made = call(mut e, "export", .Object(move book), "")?
+        assert !(field(made, "files") is .Null)
+        // No interval is worked out for a curve that has none, and it says so.
+        let ranged = call(mut e, "intervals", .Object(asked.clone()), "")?
+        let first = iso.json.write(entry(field(entry(field(ranged, "runs"), 1), "intervals"), 0))
+        if name == "average_factor" { assert first.contains("\"low\":") && !first.contains("\"low\":null") }
+        else { assert first.contains("No interval is worked out for a $name curve yet") }
+    }
+}
+
+priv fn explained(name: str, words: str) needs { std.test.Asserts } {
+    let e = engine()
+    let asked = match try { demo_asked(mut e, [("curve", .Str(name.clone()))], [])? } {
+        .Ok(a) => a,
+        .Err(r) => { std.test.fail_msg(r.why); return }
+    }
+    for run in [3u64, 12] {
+        let one = asked.clone()
+        one.put("run", field(entry(field(.Object(asked.clone()), "runs"), run), "id"))
+        one.put("compound", .Str("Caffeine"))
+        let why = match try call(mut e, "explain", .Object(move one), "") {
+            .Ok(v) => iso.json.write(v),
+            .Err(r) => r.why,
+        }
+        if !why.contains(words) || why.contains("This does not add up") { std.test.fail_msg("$name, run $run: $why") }
+    }
+}
+
+test "curves: the arithmetic behind a power law amount" { explained("power", "^ (1 ÷ ") }
+test "curves: the arithmetic behind a point to point amount" { explained("point_to_point", "Read off the line between the two levels") }
+test "curves: the arithmetic behind an average factor amount" { explained("average_factor", "The mean of response over amount") }
+test "curves: the arithmetic behind a cubic amount" { explained("cubic", "where the cubic reaches") }
+
+test "curves: limits on the curve, weights and zero standards are answered in words" {
+    let e = engine()
+    let got = call(mut e, "process", .Object(demo_asked(mut e, [("curve", .Str("average_factor"))], [("max_factor_rsd_percent", iso.json.float(50.0))])?), "")?
+    let curve = entry(field(got, "curves"), 0)
+    assert field(curve, "pass") is .Bool(true)
+    assert iso.json.write(field(curve, "notes")).contains("the weight of the method is not used. It is the line through zero weighted by 1/x2")
+    assert iso.json.write(field(curve, "notes")).contains("This curve has no r², so the limit on r² is not tested")
+    let tight = call(mut e, "process", .Object(demo_asked(mut e, [("curve", .Str("average_factor"))], [("max_factor_rsd_percent", iso.json.float(0.01))])?), "")?
+    assert field(entry(field(tight, "curves"), 0), "pass") is .Bool(false)
+    // Without a weight there is nothing to say about one.
+    let plain = call(mut e, "process", .Object(demo_asked(mut e, [("curve", .Str("point_to_point")), ("weight", .Str("none"))], [])?), "")?
+    assert !iso.json.write(field(entry(field(plain, "curves"), 0), "notes")).contains("weight")
+    // A method that names none of the newer curves answers without a word of them.
+    let old = call(mut e, "process", .Object(demo_asked(mut e, [], [])?), "")?
+    let written = iso.json.write(old)
+    for key in ["equation", "factor_rsd_percent", "max_factor_rsd_percent", "levels", "cubic"] { assert !written.contains("\"$key\"") }
+    // Each bracket of its own has its own curve written out.
+    let each = call(mut e, "process", .Object(demo_asked(mut e, [("curve", .Str("point_to_point")), ("bracketing", .Str("each"))], [])?), "")?
+    let brackets = field(entry(field(each, "curves"), 0), "brackets")
+    assert (field(entry(brackets, 0), "equation").as_str() ?? "").starts_with("straight lines between")
+}
+
+/// A text file of a run with a triangle of height `peak` from minute 1 to 2 on a flat baseline.
+priv fn one_peak(peak: f64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    for i in 0..601 {
+        let t = i.to_f64() / 200.0
+        let up = if t > 1.0 && t < 2.0 { peak * (1.0 - (t - 1.5).abs() * 2.0) } else { 0.0 }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(up))
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+priv fn answered(mut e: iso.engine.Engine, op: str, params: str, data: [u8]) -> iso.json.Value {
+    let v = iso.json.read(params) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    match try call(mut e, op, v, data) {
+        .Ok(r) => r,
+        .Err(r) => iso.engine.one("error", .Str(r.why)),
+    }
+}
+
+test "curves: standard addition from points and from runs" {
+    let e = engine()
+    // The points of the example in docs/inside/curves.md.
+    let got = answered(mut e, "standard_addition", "{\"points\":[[0,2],[1,3],[2,4],[3,5]]}", "")
+    assert num(field(got, "amount")) == .Some(2.0) && num(field(got, "low")) == .Some(2.0) && num(field(got, "high")) == .Some(2.0)
+    assert iso.json.write(field(got, "notes")) == "[]"
+    let scaled = answered(mut e, "standard_addition", "{\"points\":[{\"added\":1,\"response\":3},{\"added\":2,\"response\":2,\"dilution\":2},{\"added\":3,\"response\":5}],\"scale\":10}", "")
+    assert num(field(scaled, "amount")) == .Some(20.0)
+    assert iso.json.write(field(scaled, "notes")).contains("No solution with nothing added was measured")
+    let far = answered(mut e, "standard_addition", "{\"points\":[[0,10],[1,11],[2,12]]}", "")
+    assert iso.json.write(field(far, "notes")).contains("The sample holds more than the largest amount added")
+
+    // Four runs: the sample, and three spikes of one unit each on a sample that holds one.
+    for height in [10.0f64, 20.0, 30.0, 40.0] { let _ = answered(mut e, "open", "{\"name\":\"spike.csv\",\"time_unit\":\"min\"}", one_peak(height)) }
+    let method = "\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"compounds\":[{\"name\":\"X\",\"retention_min\":1.5,\"window_min\":0.2}]}"
+    let runs = "\"runs\":[{\"id\":1,\"amount\":0},{\"id\":2,\"amount\":1},{\"id\":3,\"amount\":2},{\"id\":4,\"amount\":3}]"
+    let found = answered(mut e, "standard_addition", "{$method,$runs,\"compound\":\"X\"}", "")
+    if !(((num(field(found, "amount")) ?? 0.0) - 1.0).abs() < 1e-3) { std.test.fail_msg(iso.json.write(found)) }
+    assert field(entry(field(found, "points"), 1), "run").as_u64() == .Some(2)
+
+    for (request, why) in [
+        ("{\"points\":[[0,1],[1,2]]}", "Standard addition needs at least 3 different amounts added: nothing, and two or more spikes"),
+        ("{\"points\":[[0,1],[1,2],[2]]}", "Every solution is an amount added and a response"),
+        ("{\"points\":[[0,1],[1,2],[2,3]],\"weight\":\"1/x\"}", "Standard addition has a solution with nothing added, which a weight by amount cannot count. Leave the weight out"),
+        ("{\"points\":[[0,1],[1,2],[2,3]],\"level\":1}", "the level lies between 0 and 1, such as 0.95"),
+        ("{\"points\":[[0,1],[1,2],[2,3]],\"scale\":0}", "the scale must be above zero"),
+        ("{\"points\":[{\"added\":0,\"response\":1,\"dilution\":0},[1,2],[2,3]]}", "A dilution must be above zero"),
+        ("{$method,$runs}", "Which compound? Give compound beside the runs"),
+        ("{$method,$runs,\"compound\":\"Y\"}", "The method has no compound called Y"),
+        ("{$method,\"compound\":\"X\"}", "Give the points, or the method and the runs as process takes them"),
+    ] {
+        let said = field(answered(mut e, "standard_addition", request, ""), "error").as_str()
+        if !(said == .Some(why)) { std.test.fail_msg("$request: ${said ?? "answered"}") }
+    }
+}

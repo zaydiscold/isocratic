@@ -1,0 +1,3467 @@
+// Written by tools/serde_gen.py from the Rust types of Isocratic 1.0. Do not edit by hand:
+// change the script that calls it and run that again.
+//
+// The types of model.rs, integrate.rs, calibrate.rs, assay.rs, related.rs, plan.rs and engine.rs.
+// Times are minutes and areas are signal units times seconds, unless a run is measured along
+// something else, such as millilitres. Then `Signal.axis` says so.
+// 
+// Edit and Step are in edit.blood, written by hand, because serde reads them in ways of their own.
+namespace iso.model
+
+/// One evenly sampled detector trace.
+pub struct Signal {
+    name: str,
+    units: str,
+    /// Time of the first point, in minutes.
+    start_min: f64,
+    /// Spacing between points, in minutes.
+    step_min: f64,
+    values: Vec<f64>,
+    /// Stretches where the file holds no points, from and to in minutes. The values there are a
+    /// straight line.
+    gaps: Vec<[f64; 2]>,
+    /// The points as the file has them, where they do not lie at even steps and `values` was drawn
+    /// again from them: the time of each in minutes, and its value.
+    measured: Option<Measured>,
+    /// The instrument software's own peaks on this trace, when they came with it.
+    vendor: Vec<VendorPeak>,
+    /// What the run is measured along when that is not minutes, for example "ml" for a column run
+    /// by volume. Everything named `_min` then counts in this unit.
+    axis: Option<str>,
+    /// Which part of the spectra this trace was taken from, when it was not recorded by itself.
+    band: Option<Band>,
+    /// Original coordinates retained by the extended readers and proof harness, outside JSON.
+    source_times: Vec<f64>,
+}
+
+pub fn Signal.default() -> Signal {
+    Signal {
+        name: "",
+        units: "",
+        start_min: 0.0,
+        step_min: 0.0,
+        values: Vec.new(),
+        gaps: Vec.new(),
+        measured: .None,
+        vendor: Vec.new(),
+        axis: .None,
+        band: .None,
+        source_times: Vec.new(),
+    }
+}
+
+pub fn Signal.from_json(v: iso.json.Value) -> Signal fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_name: Option<str> = .None
+            let got_units: Option<str> = .None
+            let got_start_min: Option<f64> = .None
+            let got_step_min: Option<f64> = .None
+            let got_values: Option<Vec<f64>> = .None
+            let got_gaps: Option<Vec<[f64; 2]>> = .None
+            let got_measured: Option<Option<Measured>> = .None
+            let got_vendor: Option<Vec<VendorPeak>> = .None
+            let got_axis: Option<Option<str>> = .None
+            let got_band: Option<Option<Band>> = .None
+            for m in o.members {
+                if m.key == "name" { got_name = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "units" { got_units = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "start_min" { got_start_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "step_min" { got_step_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "values" { got_values = .Some(read_list_f64(m.value)?) }
+                else if m.key == "gaps" { got_gaps = .Some(read_list_arr2_f64(m.value)?) }
+                else if m.key == "measured" { got_measured = .Some(read_opt_measured(m.value)?) }
+                else if m.key == "vendor" { got_vendor = .Some(read_list_vendorpeak(m.value)?) }
+                else if m.key == "axis" { got_axis = .Some(read_opt_str(m.value)?) }
+                else if m.key == "band" { got_band = .Some(read_opt_band(m.value)?) }
+            }
+            Signal {
+                name: match got_name {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("name") }
+                },
+                units: match got_units {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("units") }
+                },
+                start_min: match got_start_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("start_min") }
+                },
+                step_min: match got_step_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("step_min") }
+                },
+                values: match got_values {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("values") }
+                },
+                gaps: match got_gaps {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                measured: match got_measured {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                vendor: match got_vendor {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                axis: match got_axis {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                band: match got_band {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                source_times: Vec.new(),
+            }
+        }
+        .Array(items) => {
+            let got_name: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Signal with 10 elements") }
+            let got_units: str = if items.len() > 1 { iso.json.to_str(items[1])? } else { fail iso.json.wrong_length(1, "struct Signal with 10 elements") }
+            let got_start_min: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Signal with 10 elements") }
+            let got_step_min: f64 = if items.len() > 3 { iso.json.to_f64(items[3])? } else { fail iso.json.wrong_length(3, "struct Signal with 10 elements") }
+            let got_values: Vec<f64> = if items.len() > 4 { read_list_f64(items[4])? } else { fail iso.json.wrong_length(4, "struct Signal with 10 elements") }
+            let got_gaps: Vec<[f64; 2]> = if items.len() > 5 { read_list_arr2_f64(items[5])? } else { Vec.new() }
+            let got_measured: Option<Measured> = if items.len() > 6 { read_opt_measured(items[6])? } else { .None }
+            let got_vendor: Vec<VendorPeak> = if items.len() > 7 { read_list_vendorpeak(items[7])? } else { Vec.new() }
+            let got_axis: Option<str> = if items.len() > 8 { read_opt_str(items[8])? } else { .None }
+            let got_band: Option<Band> = if items.len() > 9 { read_opt_band(items[9])? } else { .None }
+            if items.len() > 10 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Signal {
+                name: got_name,
+                units: got_units,
+                start_min: got_start_min,
+                step_min: got_step_min,
+                values: got_values,
+                gaps: got_gaps,
+                measured: got_measured,
+                vendor: got_vendor,
+                axis: got_axis,
+                band: got_band,
+                source_times: Vec.new(),
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Signal"),
+    }
+}
+
+pub fn Signal.to_json(t: Signal) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.axis is .Some(_) { o.put("axis", show_opt_str(t.axis)) }
+    if t.band is .Some(_) { o.put("band", show_opt_band(t.band)) }
+    if t.gaps.len() > 0 { o.put("gaps", show_list_arr2_f64(t.gaps)) }
+    if t.measured is .Some(_) { o.put("measured", show_opt_measured(t.measured)) }
+    o.put("name", iso.json.Value.Str(t.name.clone()))
+    o.put("start_min", iso.json.float(t.start_min))
+    o.put("step_min", iso.json.float(t.step_min))
+    o.put("units", iso.json.Value.Str(t.units.clone()))
+    o.put("values", show_list_f64(t.values))
+    if t.vendor.len() > 0 { o.put("vendor", show_list_vendorpeak(t.vendor)) }
+    .Object(o)
+}
+
+/// A trace point by point, each with its own time.
+pub struct Measured {
+    time_min: Vec<f64>,
+    values: Vec<f64>,
+}
+
+pub fn Measured.default() -> Measured {
+    Measured {
+        time_min: Vec.new(),
+        values: Vec.new(),
+    }
+}
+
+pub fn Measured.from_json(v: iso.json.Value) -> Measured fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_time_min: Option<Vec<f64>> = .None
+            let got_values: Option<Vec<f64>> = .None
+            for m in o.members {
+                if m.key == "time_min" { got_time_min = .Some(read_list_f64(m.value)?) }
+                else if m.key == "values" { got_values = .Some(read_list_f64(m.value)?) }
+            }
+            Measured {
+                time_min: match got_time_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("time_min") }
+                },
+                values: match got_values {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("values") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_time_min: Vec<f64> = if items.len() > 0 { read_list_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Measured with 2 elements") }
+            let got_values: Vec<f64> = if items.len() > 1 { read_list_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Measured with 2 elements") }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Measured {
+                time_min: got_time_min,
+                values: got_values,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Measured"),
+    }
+}
+
+pub fn Measured.to_json(t: Measured) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("time_min", show_list_f64(t.time_min))
+    o.put("values", show_list_f64(t.values))
+    .Object(o)
+}
+
+/// A stretch of wavelengths whose mean makes a trace.
+@derive(Copy)
+pub struct Band {
+    /// The middle, in nm.
+    nm: f64,
+    /// From one end to the other, in nm.
+    width: f64,
+    /// Chosen while reading, because the file holds no trace of its own.
+    auto: bool,
+}
+
+pub fn Band.default() -> Band {
+    Band {
+        nm: 0.0,
+        width: 0.0,
+        auto: false,
+    }
+}
+
+priv const BAND_FIELDS: [str; 3] = ["nm", "width", "auto"]
+
+pub fn Band.from_json(v: iso.json.Value) -> Band fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_nm: Option<f64> = .None
+            let got_width: Option<f64> = .None
+            let got_auto: Option<bool> = .None
+            for m in o.members {
+                if m.key == "nm" { got_nm = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "width" { got_width = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "auto" { got_auto = .Some(iso.json.to_bool(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, BAND_FIELDS) }
+            }
+            Band {
+                nm: match got_nm {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("nm") }
+                },
+                width: match got_width {
+                    .Some(x) => x,
+                    .None => { 4.0 }
+                },
+                auto: match got_auto {
+                    .Some(x) => x,
+                    .None => { false }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_nm: f64 = if items.len() > 0 { iso.json.to_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Band with 3 elements") }
+            let got_width: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { 4.0 }
+            let got_auto: bool = if items.len() > 2 { iso.json.to_bool(items[2])? } else { false }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Band {
+                nm: got_nm,
+                width: got_width,
+                auto: got_auto,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Band"),
+    }
+}
+
+pub fn Band.to_json(t: Band) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.auto { o.put("auto", iso.json.Value.Bool(t.auto)) }
+    o.put("nm", iso.json.float(t.nm))
+    o.put("width", iso.json.float(t.width))
+    .Object(o)
+}
+
+/// A whole spectrum for every moment, as a diode-array detector records it.
+pub struct Spectra {
+    units: str,
+    start_min: f64,
+    step_min: f64,
+    /// Number of moments.
+    times: u64,
+    start_nm: f64,
+    step_nm: f64,
+    /// Number of wavelengths.
+    wavelengths: u64,
+    /// `times` rows of `wavelengths` values each. Long, so it stays inside the engine.
+    values: Vec<f32>,
+    /// The time of every row, where the detector changed its pace. Empty when `step_min` tells.
+    at: Vec<f64>,
+    /// The wavelength of every column, where the diodes do not stand at even steps. Empty when
+    /// `step_nm` tells.
+    nms: Vec<f64>,
+}
+
+pub fn Spectra.default() -> Spectra {
+    Spectra {
+        units: "",
+        start_min: 0.0,
+        step_min: 0.0,
+        times: 0,
+        start_nm: 0.0,
+        step_nm: 0.0,
+        wavelengths: 0,
+        values: Vec.new(),
+        at: Vec.new(),
+        nms: Vec.new(),
+    }
+}
+
+pub fn Spectra.from_json(v: iso.json.Value) -> Spectra fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_units: Option<str> = .None
+            let got_start_min: Option<f64> = .None
+            let got_step_min: Option<f64> = .None
+            let got_times: Option<u64> = .None
+            let got_start_nm: Option<f64> = .None
+            let got_step_nm: Option<f64> = .None
+            let got_wavelengths: Option<u64> = .None
+            let got_nms: Option<Vec<f64>> = .None
+            for m in o.members {
+                if m.key == "units" { got_units = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "start_min" { got_start_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "step_min" { got_step_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "times" { got_times = .Some(iso.json.to_usize(m.value)?) }
+                else if m.key == "start_nm" { got_start_nm = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "step_nm" { got_step_nm = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "wavelengths" { got_wavelengths = .Some(iso.json.to_usize(m.value)?) }
+                else if m.key == "nms" { got_nms = .Some(read_list_f64(m.value)?) }
+            }
+            Spectra {
+                units: match got_units {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("units") }
+                },
+                start_min: match got_start_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("start_min") }
+                },
+                step_min: match got_step_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("step_min") }
+                },
+                times: match got_times {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("times") }
+                },
+                start_nm: match got_start_nm {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("start_nm") }
+                },
+                step_nm: match got_step_nm {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("step_nm") }
+                },
+                wavelengths: match got_wavelengths {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("wavelengths") }
+                },
+                values: Vec.new(),
+                at: Vec.new(),
+                nms: match got_nms {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_units: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Spectra with 8 elements") }
+            let got_start_min: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Spectra with 8 elements") }
+            let got_step_min: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Spectra with 8 elements") }
+            let got_times: u64 = if items.len() > 3 { iso.json.to_usize(items[3])? } else { fail iso.json.wrong_length(3, "struct Spectra with 8 elements") }
+            let got_start_nm: f64 = if items.len() > 4 { iso.json.to_f64(items[4])? } else { fail iso.json.wrong_length(4, "struct Spectra with 8 elements") }
+            let got_step_nm: f64 = if items.len() > 5 { iso.json.to_f64(items[5])? } else { fail iso.json.wrong_length(5, "struct Spectra with 8 elements") }
+            let got_wavelengths: u64 = if items.len() > 6 { iso.json.to_usize(items[6])? } else { fail iso.json.wrong_length(6, "struct Spectra with 8 elements") }
+            let got_nms: Vec<f64> = if items.len() > 7 { read_list_f64(items[7])? } else { Vec.new() }
+            if items.len() > 8 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Spectra {
+                units: got_units,
+                start_min: got_start_min,
+                step_min: got_step_min,
+                times: got_times,
+                start_nm: got_start_nm,
+                step_nm: got_step_nm,
+                wavelengths: got_wavelengths,
+                values: Vec.new(),
+                at: Vec.new(),
+                nms: got_nms,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Spectra"),
+    }
+}
+
+pub fn Spectra.to_json(t: Spectra) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.nms.len() > 0 { o.put("nms", show_list_f64(t.nms)) }
+    o.put("start_min", iso.json.float(t.start_min))
+    o.put("start_nm", iso.json.float(t.start_nm))
+    o.put("step_min", iso.json.float(t.step_min))
+    o.put("step_nm", iso.json.float(t.step_nm))
+    o.put("times", iso.json.Value.Uint(t.times))
+    o.put("units", iso.json.Value.Str(t.units.clone()))
+    o.put("wavelengths", iso.json.Value.Uint(t.wavelengths))
+    .Object(o)
+}
+
+/// What the file itself says about the sample, for a method to start from.
+pub struct Hints {
+    /// "standard", "check", "blank" or "sample".
+    role: Option<str>,
+    dilution: Option<f64>,
+    weight: Option<f64>,
+}
+
+pub fn Hints.default() -> Hints {
+    Hints {
+        role: .None,
+        dilution: .None,
+        weight: .None,
+    }
+}
+
+pub fn Hints.from_json(v: iso.json.Value) -> Hints fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_role: Option<Option<str>> = .None
+            let got_dilution: Option<Option<f64>> = .None
+            let got_weight: Option<Option<f64>> = .None
+            for m in o.members {
+                if m.key == "role" { got_role = .Some(read_opt_str(m.value)?) }
+                else if m.key == "dilution" { got_dilution = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "weight" { got_weight = .Some(read_opt_f64(m.value)?) }
+            }
+            Hints {
+                role: match got_role {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                dilution: match got_dilution {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                weight: match got_weight {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_role: Option<str> = if items.len() > 0 { read_opt_str(items[0])? } else { .None }
+            let got_dilution: Option<f64> = if items.len() > 1 { read_opt_f64(items[1])? } else { .None }
+            let got_weight: Option<f64> = if items.len() > 2 { read_opt_f64(items[2])? } else { .None }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Hints {
+                role: got_role,
+                dilution: got_dilution,
+                weight: got_weight,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Hints"),
+    }
+}
+
+pub fn Hints.to_json(t: Hints) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.dilution is .Some(_) { o.put("dilution", show_opt_f64(t.dilution)) }
+    if t.role is .Some(_) { o.put("role", show_opt_str(t.role)) }
+    if t.weight is .Some(_) { o.put("weight", show_opt_f64(t.weight)) }
+    .Object(o)
+}
+
+/// Something the instrument did at one moment of the run, counted along the same axis as the signals.
+pub struct Mark {
+    at: f64,
+    /// "injection" or "fraction".
+    kind: str,
+    /// The name of the fraction that starts here.
+    text: str,
+}
+
+pub fn Mark.default() -> Mark {
+    Mark {
+        at: 0.0,
+        kind: "",
+        text: "",
+    }
+}
+
+pub fn Mark.from_json(v: iso.json.Value) -> Mark fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_at: Option<f64> = .None
+            let got_kind: Option<str> = .None
+            let got_text: Option<str> = .None
+            for m in o.members {
+                if m.key == "at" { got_at = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "kind" { got_kind = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "text" { got_text = .Some(iso.json.to_str(m.value)?) }
+            }
+            Mark {
+                at: match got_at {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("at") }
+                },
+                kind: match got_kind {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("kind") }
+                },
+                text: match got_text {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("text") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_at: f64 = if items.len() > 0 { iso.json.to_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Mark with 3 elements") }
+            let got_kind: str = if items.len() > 1 { iso.json.to_str(items[1])? } else { fail iso.json.wrong_length(1, "struct Mark with 3 elements") }
+            let got_text: str = if items.len() > 2 { iso.json.to_str(items[2])? } else { fail iso.json.wrong_length(2, "struct Mark with 3 elements") }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Mark {
+                at: got_at,
+                kind: got_kind,
+                text: got_text,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Mark"),
+    }
+}
+
+pub fn Mark.to_json(t: Mark) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("at", iso.json.float(t.at))
+    o.put("kind", iso.json.Value.Str(t.kind.clone()))
+    o.put("text", iso.json.Value.Str(t.text.clone()))
+    .Object(o)
+}
+
+pub struct Part {
+    file: str,
+    sha256: str,
+}
+
+pub fn Part.from_json(v: iso.json.Value) -> Part fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_file: Option<str> = .None
+            let got_sha256: Option<str> = .None
+            for m in o.members {
+                if m.key == "file" { got_file = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "sha256" { got_sha256 = .Some(iso.json.to_str(m.value)?) }
+            }
+            Part {
+                file: match got_file {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("file") }
+                },
+                sha256: match got_sha256 {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("sha256") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_file: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Part with 2 elements") }
+            let got_sha256: str = if items.len() > 1 { iso.json.to_str(items[1])? } else { fail iso.json.wrong_length(1, "struct Part with 2 elements") }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Part {
+                file: got_file,
+                sha256: got_sha256,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Part"),
+    }
+}
+
+pub fn Part.to_json(t: Part) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("file", iso.json.Value.Str(t.file.clone()))
+    o.put("sha256", iso.json.Value.Str(t.sha256.clone()))
+    .Object(o)
+}
+
+/// One injection: where it came from and every trace it holds.
+pub struct Run {
+    id: u32,
+    file: str,
+    /// SHA-256 of the exact bytes that were opened.
+    sha256: str,
+    format: str,
+    sample: str,
+    acquired: str,
+    operator: str,
+    method: str,
+    signals: Vec<Signal>,
+    spectra: Option<Spectra>,
+    /// Where the sample went in and where each fraction starts, when the file tells.
+    marks: Vec<Mark>,
+    /// Further files of the same injection, such as other wavelengths.
+    also: Vec<Part>,
+    /// Which injection of an archive that holds a whole sequence, counted from 1.
+    injection: Option<u64>,
+    /// Files in the same folder that hold something of this run no reader here shows.
+    beside: Vec<str>,
+    /// What had to be assumed, filled in or left out to read the file, in plain words.
+    notes: Vec<str>,
+    hints: Hints,
+}
+
+pub fn Run.default() -> Run {
+    Run {
+        id: 0,
+        file: "",
+        sha256: "",
+        format: "",
+        sample: "",
+        acquired: "",
+        operator: "",
+        method: "",
+        signals: Vec.new(),
+        spectra: .None,
+        marks: Vec.new(),
+        also: Vec.new(),
+        injection: .None,
+        beside: Vec.new(),
+        notes: Vec.new(),
+        hints: Hints.default(),
+    }
+}
+
+pub fn Run.from_json(v: iso.json.Value) -> Run fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_id: Option<u32> = .None
+            let got_file: Option<str> = .None
+            let got_sha256: Option<str> = .None
+            let got_format: Option<str> = .None
+            let got_sample: Option<str> = .None
+            let got_acquired: Option<str> = .None
+            let got_operator: Option<str> = .None
+            let got_method: Option<str> = .None
+            let got_signals: Option<Vec<Signal>> = .None
+            let got_spectra: Option<Option<Spectra>> = .None
+            let got_marks: Option<Vec<Mark>> = .None
+            let got_also: Option<Vec<Part>> = .None
+            let got_injection: Option<Option<u64>> = .None
+            let got_beside: Option<Vec<str>> = .None
+            let got_notes: Option<Vec<str>> = .None
+            let got_hints: Option<Hints> = .None
+            for m in o.members {
+                if m.key == "id" { got_id = .Some(iso.json.to_u32(m.value)?) }
+                else if m.key == "file" { got_file = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "sha256" { got_sha256 = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "format" { got_format = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "sample" { got_sample = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "acquired" { got_acquired = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "operator" { got_operator = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "method" { got_method = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "signals" { got_signals = .Some(read_list_signal(m.value)?) }
+                else if m.key == "spectra" { got_spectra = .Some(read_opt_spectra(m.value)?) }
+                else if m.key == "marks" { got_marks = .Some(read_list_mark(m.value)?) }
+                else if m.key == "also" { got_also = .Some(read_list_part(m.value)?) }
+                else if m.key == "injection" { got_injection = .Some(read_opt_u64(m.value)?) }
+                else if m.key == "beside" { got_beside = .Some(read_list_str(m.value)?) }
+                else if m.key == "notes" { got_notes = .Some(read_list_str(m.value)?) }
+                else if m.key == "hints" { got_hints = .Some(Hints.from_json(m.value)?) }
+            }
+            Run {
+                id: match got_id {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("id") }
+                },
+                file: match got_file {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("file") }
+                },
+                sha256: match got_sha256 {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("sha256") }
+                },
+                format: match got_format {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("format") }
+                },
+                sample: match got_sample {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("sample") }
+                },
+                acquired: match got_acquired {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("acquired") }
+                },
+                operator: match got_operator {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("operator") }
+                },
+                method: match got_method {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("method") }
+                },
+                signals: match got_signals {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("signals") }
+                },
+                spectra: match got_spectra {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                marks: match got_marks {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                also: match got_also {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                injection: match got_injection {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                beside: match got_beside {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                notes: match got_notes {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                hints: match got_hints {
+                    .Some(x) => x,
+                    .None => { Hints.default() }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_id: u32 = if items.len() > 0 { iso.json.to_u32(items[0])? } else { fail iso.json.wrong_length(0, "struct Run with 16 elements") }
+            let got_file: str = if items.len() > 1 { iso.json.to_str(items[1])? } else { fail iso.json.wrong_length(1, "struct Run with 16 elements") }
+            let got_sha256: str = if items.len() > 2 { iso.json.to_str(items[2])? } else { fail iso.json.wrong_length(2, "struct Run with 16 elements") }
+            let got_format: str = if items.len() > 3 { iso.json.to_str(items[3])? } else { fail iso.json.wrong_length(3, "struct Run with 16 elements") }
+            let got_sample: str = if items.len() > 4 { iso.json.to_str(items[4])? } else { fail iso.json.wrong_length(4, "struct Run with 16 elements") }
+            let got_acquired: str = if items.len() > 5 { iso.json.to_str(items[5])? } else { fail iso.json.wrong_length(5, "struct Run with 16 elements") }
+            let got_operator: str = if items.len() > 6 { iso.json.to_str(items[6])? } else { fail iso.json.wrong_length(6, "struct Run with 16 elements") }
+            let got_method: str = if items.len() > 7 { iso.json.to_str(items[7])? } else { fail iso.json.wrong_length(7, "struct Run with 16 elements") }
+            let got_signals: Vec<Signal> = if items.len() > 8 { read_list_signal(items[8])? } else { fail iso.json.wrong_length(8, "struct Run with 16 elements") }
+            let got_spectra: Option<Spectra> = if items.len() > 9 { read_opt_spectra(items[9])? } else { .None }
+            let got_marks: Vec<Mark> = if items.len() > 10 { read_list_mark(items[10])? } else { Vec.new() }
+            let got_also: Vec<Part> = if items.len() > 11 { read_list_part(items[11])? } else { Vec.new() }
+            let got_injection: Option<u64> = if items.len() > 12 { read_opt_u64(items[12])? } else { .None }
+            let got_beside: Vec<str> = if items.len() > 13 { read_list_str(items[13])? } else { Vec.new() }
+            let got_notes: Vec<str> = if items.len() > 14 { read_list_str(items[14])? } else { Vec.new() }
+            let got_hints: Hints = if items.len() > 15 { Hints.from_json(items[15])? } else { Hints.default() }
+            if items.len() > 16 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Run {
+                id: got_id,
+                file: got_file,
+                sha256: got_sha256,
+                format: got_format,
+                sample: got_sample,
+                acquired: got_acquired,
+                operator: got_operator,
+                method: got_method,
+                signals: got_signals,
+                spectra: got_spectra,
+                marks: got_marks,
+                also: got_also,
+                injection: got_injection,
+                beside: got_beside,
+                notes: got_notes,
+                hints: got_hints,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Run"),
+    }
+}
+
+pub fn Run.to_json(t: Run) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("acquired", iso.json.Value.Str(t.acquired.clone()))
+    o.put("also", show_list_part(t.also))
+    if t.beside.len() > 0 { o.put("beside", show_list_str(t.beside)) }
+    o.put("file", iso.json.Value.Str(t.file.clone()))
+    o.put("format", iso.json.Value.Str(t.format.clone()))
+    o.put("hints", t.hints.to_json())
+    o.put("id", iso.json.Value.Uint(t.id.to_u64()))
+    if t.injection is .Some(_) { o.put("injection", show_opt_u64(t.injection)) }
+    if t.marks.len() > 0 { o.put("marks", show_list_mark(t.marks)) }
+    o.put("method", iso.json.Value.Str(t.method.clone()))
+    o.put("notes", show_list_str(t.notes))
+    o.put("operator", iso.json.Value.Str(t.operator.clone()))
+    o.put("sample", iso.json.Value.Str(t.sample.clone()))
+    o.put("sha256", iso.json.Value.Str(t.sha256.clone()))
+    o.put("signals", show_list_signal(t.signals))
+    if t.spectra is .Some(_) { o.put("spectra", show_opt_spectra(t.spectra)) }
+    .Object(o)
+}
+
+/// A peak as the instrument's own software reported it.
+pub struct VendorPeak {
+    number: u32,
+    retention_min: f64,
+    /// Baseline codes, for example "BB" or "VB".
+    kind: str,
+    width_min: f64,
+    area: f64,
+    height: f64,
+    area_percent: f64,
+    /// Where it drew the baseline: time in minutes and level, at the start and at the end.
+    baseline: Option<[[f64; 2]; 2]>,
+}
+
+pub fn VendorPeak.default() -> VendorPeak {
+    VendorPeak {
+        number: 0,
+        retention_min: 0.0,
+        kind: "",
+        width_min: 0.0,
+        area: 0.0,
+        height: 0.0,
+        area_percent: 0.0,
+        baseline: .None,
+    }
+}
+
+pub fn VendorPeak.from_json(v: iso.json.Value) -> VendorPeak fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_number: Option<u32> = .None
+            let got_retention_min: Option<f64> = .None
+            let got_kind: Option<str> = .None
+            let got_width_min: Option<f64> = .None
+            let got_area: Option<f64> = .None
+            let got_height: Option<f64> = .None
+            let got_area_percent: Option<f64> = .None
+            let got_baseline: Option<Option<[[f64; 2]; 2]>> = .None
+            for m in o.members {
+                if m.key == "number" { got_number = .Some(iso.json.to_u32(m.value)?) }
+                else if m.key == "retention_min" { got_retention_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "kind" { got_kind = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "width_min" { got_width_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "area" { got_area = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "height" { got_height = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "area_percent" { got_area_percent = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "baseline" { got_baseline = .Some(read_opt_arr2_arr2_f64(m.value)?) }
+            }
+            VendorPeak {
+                number: match got_number {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("number") }
+                },
+                retention_min: match got_retention_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("retention_min") }
+                },
+                kind: match got_kind {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("kind") }
+                },
+                width_min: match got_width_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("width_min") }
+                },
+                area: match got_area {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area") }
+                },
+                height: match got_height {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("height") }
+                },
+                area_percent: match got_area_percent {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area_percent") }
+                },
+                baseline: match got_baseline {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_number: u32 = if items.len() > 0 { iso.json.to_u32(items[0])? } else { fail iso.json.wrong_length(0, "struct VendorPeak with 8 elements") }
+            let got_retention_min: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct VendorPeak with 8 elements") }
+            let got_kind: str = if items.len() > 2 { iso.json.to_str(items[2])? } else { fail iso.json.wrong_length(2, "struct VendorPeak with 8 elements") }
+            let got_width_min: f64 = if items.len() > 3 { iso.json.to_f64(items[3])? } else { fail iso.json.wrong_length(3, "struct VendorPeak with 8 elements") }
+            let got_area: f64 = if items.len() > 4 { iso.json.to_f64(items[4])? } else { fail iso.json.wrong_length(4, "struct VendorPeak with 8 elements") }
+            let got_height: f64 = if items.len() > 5 { iso.json.to_f64(items[5])? } else { fail iso.json.wrong_length(5, "struct VendorPeak with 8 elements") }
+            let got_area_percent: f64 = if items.len() > 6 { iso.json.to_f64(items[6])? } else { fail iso.json.wrong_length(6, "struct VendorPeak with 8 elements") }
+            let got_baseline: Option<[[f64; 2]; 2]> = if items.len() > 7 { read_opt_arr2_arr2_f64(items[7])? } else { .None }
+            if items.len() > 8 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            VendorPeak {
+                number: got_number,
+                retention_min: got_retention_min,
+                kind: got_kind,
+                width_min: got_width_min,
+                area: got_area,
+                height: got_height,
+                area_percent: got_area_percent,
+                baseline: got_baseline,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct VendorPeak"),
+    }
+}
+
+pub fn VendorPeak.to_json(t: VendorPeak) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("area", iso.json.float(t.area))
+    o.put("area_percent", iso.json.float(t.area_percent))
+    if t.baseline is .Some(_) { o.put("baseline", show_opt_arr2_arr2_f64(t.baseline)) }
+    o.put("height", iso.json.float(t.height))
+    o.put("kind", iso.json.Value.Str(t.kind.clone()))
+    o.put("number", iso.json.Value.Uint(t.number.to_u64()))
+    o.put("retention_min", iso.json.float(t.retention_min))
+    o.put("width_min", iso.json.float(t.width_min))
+    .Object(o)
+}
+
+pub struct VendorSignal {
+    description: str,
+    peaks: Vec<VendorPeak>,
+}
+
+pub fn VendorSignal.from_json(v: iso.json.Value) -> VendorSignal fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_description: Option<str> = .None
+            let got_peaks: Option<Vec<VendorPeak>> = .None
+            for m in o.members {
+                if m.key == "description" { got_description = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "peaks" { got_peaks = .Some(read_list_vendorpeak(m.value)?) }
+            }
+            VendorSignal {
+                description: match got_description {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("description") }
+                },
+                peaks: match got_peaks {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("peaks") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_description: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct VendorSignal with 2 elements") }
+            let got_peaks: Vec<VendorPeak> = if items.len() > 1 { read_list_vendorpeak(items[1])? } else { fail iso.json.wrong_length(1, "struct VendorSignal with 2 elements") }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            VendorSignal {
+                description: got_description,
+                peaks: got_peaks,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct VendorSignal"),
+    }
+}
+
+pub fn VendorSignal.to_json(t: VendorSignal) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("description", iso.json.Value.Str(t.description.clone()))
+    o.put("peaks", show_list_vendorpeak(t.peaks))
+    .Object(o)
+}
+
+pub struct Settings {
+    /// Width at half height of the narrowest peak of interest, in minutes. Measured when absent.
+    peak_width_min: Option<f64>,
+    /// How much wider peaks get with every minute, 0 where they do not. Measured when absent.
+    widening: Option<f64>,
+    /// Slope that starts a peak, in signal units per minute. Estimated from noise when absent.
+    slope: Option<f64>,
+    /// Smallest height kept, in signal units. Estimated from noise and baseline wander when absent.
+    min_height: Option<f64>,
+    /// Peaks with an apex outside this window are left out, in minutes.
+    from_min: Option<f64>,
+    to_min: Option<f64>,
+    overlap: Overlap,
+    /// Counts what goes below the baseline as peaks too, as with refractive index or indirect UV.
+    dips: bool,
+}
+
+pub fn Settings.default() -> Settings {
+    Settings {
+        peak_width_min: .None,
+        widening: .None,
+        slope: .None,
+        min_height: .None,
+        from_min: .None,
+        to_min: .None,
+        overlap: Overlap.default(),
+        dips: false,
+    }
+}
+
+priv const SETTINGS_FIELDS: [str; 8] = ["peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "dips"]
+
+pub fn Settings.from_json(v: iso.json.Value) -> Settings fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out = Settings.default()
+            for m in o.members {
+                if m.key == "peak_width_min" { out.peak_width_min = read_opt_f64(m.value)? }
+                else if m.key == "widening" { out.widening = read_opt_f64(m.value)? }
+                else if m.key == "slope" { out.slope = read_opt_f64(m.value)? }
+                else if m.key == "min_height" { out.min_height = read_opt_f64(m.value)? }
+                else if m.key == "from_min" { out.from_min = read_opt_f64(m.value)? }
+                else if m.key == "to_min" { out.to_min = read_opt_f64(m.value)? }
+                else if m.key == "overlap" { out.overlap = Overlap.from_json(m.value)? }
+                else if m.key == "dips" { out.dips = iso.json.to_bool(m.value)? }
+                else { fail iso.json.unknown_field(m.key, SETTINGS_FIELDS) }
+            }
+            out
+        }
+        .Array(items) => {
+            let out = Settings.default()
+            if items.len() > 0 { out.peak_width_min = read_opt_f64(items[0])? }
+            if items.len() > 1 { out.widening = read_opt_f64(items[1])? }
+            if items.len() > 2 { out.slope = read_opt_f64(items[2])? }
+            if items.len() > 3 { out.min_height = read_opt_f64(items[3])? }
+            if items.len() > 4 { out.from_min = read_opt_f64(items[4])? }
+            if items.len() > 5 { out.to_min = read_opt_f64(items[5])? }
+            if items.len() > 6 { out.overlap = Overlap.from_json(items[6])? }
+            if items.len() > 7 { out.dips = iso.json.to_bool(items[7])? }
+            if items.len() > 8 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "struct Settings"),
+    }
+}
+
+pub fn Settings.to_json(t: Settings) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.dips { o.put("dips", iso.json.Value.Bool(t.dips)) }
+    o.put("from_min", show_opt_f64(t.from_min))
+    o.put("min_height", show_opt_f64(t.min_height))
+    o.put("overlap", t.overlap.to_json())
+    o.put("peak_width_min", show_opt_f64(t.peak_width_min))
+    o.put("slope", show_opt_f64(t.slope))
+    o.put("to_min", show_opt_f64(t.to_min))
+    o.put("widening", show_opt_f64(t.widening))
+    .Object(o)
+}
+
+/// What to do where peaks run into each other.
+@derive(Copy, std.Eq)
+pub enum Overlap {
+    /// Fit where a cut would misplace area and the curves describe the trace. Cut elsewhere.
+    Auto,
+    /// Cut at the lowest point between them, as most software does.
+    Drop,
+    /// Fit a curve to each, so every peak keeps its own tail. Falls back to the cut when the
+    /// curves do not describe the trace.
+    Fit,
+}
+
+pub fn Overlap.default() -> Overlap { .Auto }
+
+priv const OVERLAP_NAMES: [str; 3] = ["auto", "drop", "fit"]
+
+/// The name this choice goes by in JSON.
+pub fn Overlap.name(x: Overlap) -> str {
+    match x {
+        .Auto => "auto",
+        .Drop => "drop",
+        .Fit => "fit",
+    }
+}
+
+pub fn Overlap.from_json(v: iso.json.Value) -> Overlap fails { iso.json.Bad } {
+    let at = iso.json.variant(v, OVERLAP_NAMES)?
+    if at == 0 { .Auto } else if at == 1 { .Drop } else { .Fit }
+}
+
+pub fn Overlap.to_json(x: Overlap) -> iso.json.Value { .Str(x.name()) }
+
+pub struct Peak {
+    start_min: f64,
+    retention_min: f64,
+    end_min: f64,
+    height: f64,
+    /// Signal units times seconds.
+    area: f64,
+    width_half_min: Option<f64>,
+    /// How each side meets its neighbour: B for baseline, V for valley, T for the tail of a larger
+    /// peak it rides on. "Fit" for a fitted curve.
+    kind: str,
+    /// Baseline level under the start and end.
+    baseline: [f64; 2],
+    /// The baseline as time and level, where it follows a bend rather than a straight line.
+    baseline_curve: Option<Vec<[f64; 2]>>,
+    /// Set by hand rather than found automatically.
+    manual: bool,
+    /// USP plate count from the width at half height.
+    plates: Option<f64>,
+    /// USP tailing factor at 5% of height.
+    tailing: Option<f64>,
+    /// Back over front at 10% of height.
+    asymmetry: Option<f64>,
+    /// USP resolution from the peak before this one.
+    resolution: Option<f64>,
+    /// USP signal to noise, twice the height over peak-to-peak noise nearby.
+    signal_to_noise: Option<f64>,
+    /// Length of the noise stretch behind it, in widths at half height.
+    noise_widths: Option<f64>,
+    /// Where that stretch lies.
+    noise_span: Option<[f64; 2]>,
+    retention_factor: Option<f64>,
+    /// Height over the higher valley beside it, where it touches a neighbour.
+    peak_to_valley: Option<f64>,
+    /// Times where a second peak seems to hide in this one's side.
+    shoulders: Vec<f64>,
+    area_percent: f64,
+    /// Goes down from its baseline. Height and area are counted upwards all the same.
+    dip: bool,
+    warnings: Vec<str>,
+    /// Area of the smaller peaks that ride on this one's tail. It is not in `area`.
+    riders: f64,
+    /// Its shape as time and signal, where that is not the trace: a fitted curve, or the tail that
+    /// runs on under smaller peaks.
+    outline: Option<Vec<[f64; 2]>>,
+}
+
+pub fn Peak.from_json(v: iso.json.Value) -> Peak fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_start_min: Option<f64> = .None
+            let got_retention_min: Option<f64> = .None
+            let got_end_min: Option<f64> = .None
+            let got_height: Option<f64> = .None
+            let got_area: Option<f64> = .None
+            let got_width_half_min: Option<Option<f64>> = .None
+            let got_kind: Option<str> = .None
+            let got_baseline: Option<[f64; 2]> = .None
+            let got_baseline_curve: Option<Option<Vec<[f64; 2]>>> = .None
+            let got_manual: Option<bool> = .None
+            let got_plates: Option<Option<f64>> = .None
+            let got_tailing: Option<Option<f64>> = .None
+            let got_asymmetry: Option<Option<f64>> = .None
+            let got_resolution: Option<Option<f64>> = .None
+            let got_signal_to_noise: Option<Option<f64>> = .None
+            let got_noise_widths: Option<Option<f64>> = .None
+            let got_noise_span: Option<Option<[f64; 2]>> = .None
+            let got_retention_factor: Option<Option<f64>> = .None
+            let got_peak_to_valley: Option<Option<f64>> = .None
+            let got_shoulders: Option<Vec<f64>> = .None
+            let got_area_percent: Option<f64> = .None
+            let got_dip: Option<bool> = .None
+            let got_warnings: Option<Vec<str>> = .None
+            let got_riders: Option<f64> = .None
+            let got_outline: Option<Option<Vec<[f64; 2]>>> = .None
+            for m in o.members {
+                if m.key == "start_min" { got_start_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "retention_min" { got_retention_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "end_min" { got_end_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "height" { got_height = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "area" { got_area = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "width_half_min" { got_width_half_min = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "kind" { got_kind = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "baseline" { got_baseline = .Some(read_arr2_f64(m.value)?) }
+                else if m.key == "baseline_curve" { got_baseline_curve = .Some(read_opt_list_arr2_f64(m.value)?) }
+                else if m.key == "manual" { got_manual = .Some(iso.json.to_bool(m.value)?) }
+                else if m.key == "plates" { got_plates = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "tailing" { got_tailing = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "asymmetry" { got_asymmetry = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "resolution" { got_resolution = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "signal_to_noise" { got_signal_to_noise = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "noise_widths" { got_noise_widths = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "noise_span" { got_noise_span = .Some(read_opt_arr2_f64(m.value)?) }
+                else if m.key == "retention_factor" { got_retention_factor = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "peak_to_valley" { got_peak_to_valley = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "shoulders" { got_shoulders = .Some(read_list_f64(m.value)?) }
+                else if m.key == "area_percent" { got_area_percent = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "dip" { got_dip = .Some(iso.json.to_bool(m.value)?) }
+                else if m.key == "warnings" { got_warnings = .Some(read_list_str(m.value)?) }
+                else if m.key == "riders" { got_riders = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "outline" { got_outline = .Some(read_opt_list_arr2_f64(m.value)?) }
+            }
+            Peak {
+                start_min: match got_start_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("start_min") }
+                },
+                retention_min: match got_retention_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("retention_min") }
+                },
+                end_min: match got_end_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("end_min") }
+                },
+                height: match got_height {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("height") }
+                },
+                area: match got_area {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area") }
+                },
+                width_half_min: match got_width_half_min {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                kind: match got_kind {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("kind") }
+                },
+                baseline: match got_baseline {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("baseline") }
+                },
+                baseline_curve: match got_baseline_curve {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                manual: match got_manual {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("manual") }
+                },
+                plates: match got_plates {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                tailing: match got_tailing {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                asymmetry: match got_asymmetry {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                resolution: match got_resolution {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                signal_to_noise: match got_signal_to_noise {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                noise_widths: match got_noise_widths {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                noise_span: match got_noise_span {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                retention_factor: match got_retention_factor {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                peak_to_valley: match got_peak_to_valley {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                shoulders: match got_shoulders {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                area_percent: match got_area_percent {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area_percent") }
+                },
+                dip: match got_dip {
+                    .Some(x) => x,
+                    .None => { false }
+                },
+                warnings: match got_warnings {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("warnings") }
+                },
+                riders: match got_riders {
+                    .Some(x) => x,
+                    .None => { 0.0 }
+                },
+                outline: match got_outline {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_start_min: f64 = if items.len() > 0 { iso.json.to_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Peak with 25 elements") }
+            let got_retention_min: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Peak with 25 elements") }
+            let got_end_min: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Peak with 25 elements") }
+            let got_height: f64 = if items.len() > 3 { iso.json.to_f64(items[3])? } else { fail iso.json.wrong_length(3, "struct Peak with 25 elements") }
+            let got_area: f64 = if items.len() > 4 { iso.json.to_f64(items[4])? } else { fail iso.json.wrong_length(4, "struct Peak with 25 elements") }
+            let got_width_half_min: Option<f64> = if items.len() > 5 { read_opt_f64(items[5])? } else { fail iso.json.wrong_length(5, "struct Peak with 25 elements") }
+            let got_kind: str = if items.len() > 6 { iso.json.to_str(items[6])? } else { fail iso.json.wrong_length(6, "struct Peak with 25 elements") }
+            let got_baseline: [f64; 2] = if items.len() > 7 { read_arr2_f64(items[7])? } else { fail iso.json.wrong_length(7, "struct Peak with 25 elements") }
+            let got_baseline_curve: Option<Vec<[f64; 2]>> = if items.len() > 8 { read_opt_list_arr2_f64(items[8])? } else { .None }
+            let got_manual: bool = if items.len() > 9 { iso.json.to_bool(items[9])? } else { fail iso.json.wrong_length(9, "struct Peak with 25 elements") }
+            let got_plates: Option<f64> = if items.len() > 10 { read_opt_f64(items[10])? } else { fail iso.json.wrong_length(10, "struct Peak with 25 elements") }
+            let got_tailing: Option<f64> = if items.len() > 11 { read_opt_f64(items[11])? } else { fail iso.json.wrong_length(11, "struct Peak with 25 elements") }
+            let got_asymmetry: Option<f64> = if items.len() > 12 { read_opt_f64(items[12])? } else { fail iso.json.wrong_length(12, "struct Peak with 25 elements") }
+            let got_resolution: Option<f64> = if items.len() > 13 { read_opt_f64(items[13])? } else { fail iso.json.wrong_length(13, "struct Peak with 25 elements") }
+            let got_signal_to_noise: Option<f64> = if items.len() > 14 { read_opt_f64(items[14])? } else { fail iso.json.wrong_length(14, "struct Peak with 25 elements") }
+            let got_noise_widths: Option<f64> = if items.len() > 15 { read_opt_f64(items[15])? } else { fail iso.json.wrong_length(15, "struct Peak with 25 elements") }
+            let got_noise_span: Option<[f64; 2]> = if items.len() > 16 { read_opt_arr2_f64(items[16])? } else { .None }
+            let got_retention_factor: Option<f64> = if items.len() > 17 { read_opt_f64(items[17])? } else { fail iso.json.wrong_length(17, "struct Peak with 25 elements") }
+            let got_peak_to_valley: Option<f64> = if items.len() > 18 { read_opt_f64(items[18])? } else { .None }
+            let got_shoulders: Vec<f64> = if items.len() > 19 { read_list_f64(items[19])? } else { Vec.new() }
+            let got_area_percent: f64 = if items.len() > 20 { iso.json.to_f64(items[20])? } else { fail iso.json.wrong_length(20, "struct Peak with 25 elements") }
+            let got_dip: bool = if items.len() > 21 { iso.json.to_bool(items[21])? } else { false }
+            let got_warnings: Vec<str> = if items.len() > 22 { read_list_str(items[22])? } else { fail iso.json.wrong_length(22, "struct Peak with 25 elements") }
+            let got_riders: f64 = if items.len() > 23 { iso.json.to_f64(items[23])? } else { 0.0 }
+            let got_outline: Option<Vec<[f64; 2]>> = if items.len() > 24 { read_opt_list_arr2_f64(items[24])? } else { .None }
+            if items.len() > 25 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Peak {
+                start_min: got_start_min,
+                retention_min: got_retention_min,
+                end_min: got_end_min,
+                height: got_height,
+                area: got_area,
+                width_half_min: got_width_half_min,
+                kind: got_kind,
+                baseline: got_baseline,
+                baseline_curve: got_baseline_curve,
+                manual: got_manual,
+                plates: got_plates,
+                tailing: got_tailing,
+                asymmetry: got_asymmetry,
+                resolution: got_resolution,
+                signal_to_noise: got_signal_to_noise,
+                noise_widths: got_noise_widths,
+                noise_span: got_noise_span,
+                retention_factor: got_retention_factor,
+                peak_to_valley: got_peak_to_valley,
+                shoulders: got_shoulders,
+                area_percent: got_area_percent,
+                dip: got_dip,
+                warnings: got_warnings,
+                riders: got_riders,
+                outline: got_outline,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Peak"),
+    }
+}
+
+pub fn Peak.to_json(t: Peak) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("area", iso.json.float(t.area))
+    o.put("area_percent", iso.json.float(t.area_percent))
+    o.put("asymmetry", show_opt_f64(t.asymmetry))
+    o.put("baseline", show_arr2_f64(t.baseline))
+    if t.baseline_curve is .Some(_) { o.put("baseline_curve", show_opt_list_arr2_f64(t.baseline_curve)) }
+    if t.dip { o.put("dip", iso.json.Value.Bool(t.dip)) }
+    o.put("end_min", iso.json.float(t.end_min))
+    o.put("height", iso.json.float(t.height))
+    o.put("kind", iso.json.Value.Str(t.kind.clone()))
+    o.put("manual", iso.json.Value.Bool(t.manual))
+    o.put("noise_span", show_opt_arr2_f64(t.noise_span))
+    o.put("noise_widths", show_opt_f64(t.noise_widths))
+    if t.outline is .Some(_) { o.put("outline", show_opt_list_arr2_f64(t.outline)) }
+    o.put("peak_to_valley", show_opt_f64(t.peak_to_valley))
+    o.put("plates", show_opt_f64(t.plates))
+    o.put("resolution", show_opt_f64(t.resolution))
+    o.put("retention_factor", show_opt_f64(t.retention_factor))
+    o.put("retention_min", iso.json.float(t.retention_min))
+    if !(t.riders == 0.0) { o.put("riders", iso.json.float(t.riders)) }
+    if t.shoulders.len() > 0 { o.put("shoulders", show_list_f64(t.shoulders)) }
+    o.put("signal_to_noise", show_opt_f64(t.signal_to_noise))
+    o.put("start_min", iso.json.float(t.start_min))
+    o.put("tailing", show_opt_f64(t.tailing))
+    o.put("warnings", show_list_str(t.warnings))
+    o.put("width_half_min", show_opt_f64(t.width_half_min))
+    .Object(o)
+}
+
+/// What one change by hand came to.
+pub struct Done {
+    /// False when nothing was there to change.
+    changed: bool,
+    /// The same in plain words.
+    text: str,
+    /// Area of the peaks it touched, before and after.
+    area_before: f64,
+    area_after: f64,
+}
+
+pub fn Done.default() -> Done {
+    Done {
+        changed: false,
+        text: "",
+        area_before: 0.0,
+        area_after: 0.0,
+    }
+}
+
+pub fn Done.from_json(v: iso.json.Value) -> Done fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_changed: Option<bool> = .None
+            let got_text: Option<str> = .None
+            let got_area_before: Option<f64> = .None
+            let got_area_after: Option<f64> = .None
+            for m in o.members {
+                if m.key == "changed" { got_changed = .Some(iso.json.to_bool(m.value)?) }
+                else if m.key == "text" { got_text = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "area_before" { got_area_before = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "area_after" { got_area_after = .Some(iso.json.to_f64(m.value)?) }
+            }
+            Done {
+                changed: match got_changed {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("changed") }
+                },
+                text: match got_text {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("text") }
+                },
+                area_before: match got_area_before {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area_before") }
+                },
+                area_after: match got_area_after {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area_after") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_changed: bool = if items.len() > 0 { iso.json.to_bool(items[0])? } else { fail iso.json.wrong_length(0, "struct Done with 4 elements") }
+            let got_text: str = if items.len() > 1 { iso.json.to_str(items[1])? } else { fail iso.json.wrong_length(1, "struct Done with 4 elements") }
+            let got_area_before: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Done with 4 elements") }
+            let got_area_after: f64 = if items.len() > 3 { iso.json.to_f64(items[3])? } else { fail iso.json.wrong_length(3, "struct Done with 4 elements") }
+            if items.len() > 4 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Done {
+                changed: got_changed,
+                text: got_text,
+                area_before: got_area_before,
+                area_after: got_area_after,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Done"),
+    }
+}
+
+pub fn Done.to_json(t: Done) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("area_after", iso.json.float(t.area_after))
+    o.put("area_before", iso.json.float(t.area_before))
+    o.put("changed", iso.json.Value.Bool(t.changed))
+    o.put("text", iso.json.Value.Str(t.text.clone()))
+    .Object(o)
+}
+
+/// What the detector saw before any change by hand.
+pub struct Found {
+    peaks: Vec<Peak>,
+    /// Everything that rises or dips out of the baseline, also what was too small or upside down
+    /// to be a peak. Noise is never measured here.
+    unquiet: Vec<(f64, f64)>,
+    /// What to know about the run as a whole, in plain words.
+    notes: Vec<str>,
+    /// One line for every change by hand, in their order.
+    done: Vec<Done>,
+    /// The peak width that was used, measured or set.
+    peak_width_min: f64,
+    /// How much wider peaks get with every minute, 0 where they do not.
+    widening: f64,
+    /// How much the smoothed trace moves about where nothing is there.
+    sway: f64,
+    /// Height that stands clear of noise and baseline wander.
+    clear: f64,
+    /// Stretches far above the baseline that are in no peak: start, highest point, end and area.
+    bare: Vec<[f64; 4]>,
+    /// Dips that stand clear of the noise: lowest point and depth.
+    dips: Vec<(f64, f64)>,
+    /// The trace with its dips folded up, where they count as peaks.
+    folded: Option<Vec<f64>>,
+}
+
+pub fn Found.default() -> Found {
+    Found {
+        peaks: Vec.new(),
+        unquiet: Vec.new(),
+        notes: Vec.new(),
+        done: Vec.new(),
+        peak_width_min: 0.0,
+        widening: 0.0,
+        sway: 0.0,
+        clear: 0.0,
+        bare: Vec.new(),
+        dips: Vec.new(),
+        folded: .None,
+    }
+}
+
+
+/// The width at half height to expect of a narrow peak. Under a constant solvent it grows with
+/// time, under a solvent gradient it hardly does.
+@derive(Copy)
+pub struct Widths {
+    narrowest: f64,
+    widening: f64,
+}
+
+pub fn Widths.default() -> Widths {
+    Widths {
+        narrowest: 0.0,
+        widening: 0.0,
+    }
+}
+
+
+@derive(Copy, std.Eq)
+pub enum Curve {
+    Linear,
+    /// A line forced through the origin.
+    LinearZero,
+    Quadratic,
+    /// One level, injected as often as wanted: the mean response per amount.
+    OnePoint,
+    /// Third order, for a detector that bends twice.
+    Cubic,
+    /// Response = a times amount to the power b, fitted on logarithms.
+    Power,
+    /// Straight lines from the mean response of one level to the next.
+    PointToPoint,
+    /// The mean of response over amount, and how widely those factors spread.
+    Average,
+}
+
+pub fn Curve.default() -> Curve { .Linear }
+
+priv const CURVE_NAMES: [str; 4] = ["linear", "linear_zero", "quadratic", "one_point"]
+
+/// The name this choice goes by in JSON.
+pub fn Curve.name(x: Curve) -> str {
+    match x {
+        .Linear => "linear",
+        .LinearZero => "linear_zero",
+        .Quadratic => "quadratic",
+        .OnePoint => "one_point",
+        .Cubic => "cubic",
+        .Power => "power",
+        .PointToPoint => "point_to_point",
+        .Average => "average_factor",
+    }
+}
+
+pub fn Curve.from_json(v: iso.json.Value) -> Curve fails { iso.json.Bad } {
+    if v is .Str(_) {
+        if v.as_str() == .Some("cubic") { return .Cubic }
+        if v.as_str() == .Some("power") { return .Power }
+        if v.as_str() == .Some("point_to_point") { return .PointToPoint }
+        if v.as_str() == .Some("average_factor") { return .Average }
+    }
+    let at = iso.json.variant(v, CURVE_NAMES)?
+    if at == 0 { .Linear } else if at == 1 { .LinearZero } else if at == 2 { .Quadratic } else { .OnePoint }
+}
+
+pub fn Curve.to_json(x: Curve) -> iso.json.Value { .Str(x.name()) }
+
+@derive(Copy, std.Eq)
+pub enum Weight {
+    None,
+    X,
+    X2,
+}
+
+pub fn Weight.default() -> Weight { .X }
+
+priv const WEIGHT_NAMES: [str; 3] = ["none", "1/x", "1/x2"]
+
+/// The name this choice goes by in JSON.
+pub fn Weight.name(x: Weight) -> str {
+    match x {
+        .None => "none",
+        .X => "1/x",
+        .X2 => "1/x2",
+    }
+}
+
+pub fn Weight.from_json(v: iso.json.Value) -> Weight fails { iso.json.Bad } {
+    let at = iso.json.variant(v, WEIGHT_NAMES)?
+    if at == 0 { .None } else if at == 1 { .X } else { .X2 }
+}
+
+pub fn Weight.to_json(x: Weight) -> iso.json.Value { .Str(x.name()) }
+
+pub struct Fit {
+    origin: Option<[f64;2]> = .None,
+    /// Response = c0 + c1 x + c2 x².
+    coefficients: [f64; 3],
+    /// None for a single level, which has no line to lie on.
+    r2: Option<f64>,
+    /// Detection and quantitation limits, 3.3 and 10 standard errors over the slope. An estimate
+    /// from this very curve, and only for a straight line.
+    lod: Option<f64>,
+    loq: Option<f64>,
+    low: f64,
+    high: f64,
+    /// Named only for the curves 1.0 did not have.
+    curve: Option<Curve>,
+    /// c3 of a cubic.
+    cubic: Option<f64>,
+    /// Amount and mean response at each level, for point to point.
+    levels: Vec<[f64; 2]>,
+    /// Relative standard deviation of the response factors, for the average factor.
+    factor_rsd_percent: Option<f64>,
+}
+
+pub fn Fit.from_json(v: iso.json.Value) -> Fit fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let origin: Option<[f64;2]> = .None
+            let got_coefficients: Option<[f64; 3]> = .None
+            let got_r2: Option<Option<f64>> = .None
+            let got_lod: Option<Option<f64>> = .None
+            let got_loq: Option<Option<f64>> = .None
+            let got_low: Option<f64> = .None
+            let got_high: Option<f64> = .None
+            let got_curve: Option<Option<Curve>> = .None
+            let got_cubic: Option<Option<f64>> = .None
+            let got_levels: Option<Vec<[f64; 2]>> = .None
+            let got_factor_rsd_percent: Option<Option<f64>> = .None
+            for m in o.members {
+                if m.key == "origin" { origin = read_opt_arr2_f64(m.value)? }
+                else if m.key == "coefficients" { got_coefficients = .Some(read_arr3_f64(m.value)?) }
+                else if m.key == "r2" { got_r2 = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "lod" { got_lod = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "loq" { got_loq = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "low" { got_low = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "high" { got_high = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "curve" { got_curve = .Some(read_opt_curve(m.value)?) }
+                else if m.key == "cubic" { got_cubic = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "levels" { got_levels = .Some(read_list_arr2_f64(m.value)?) }
+                else if m.key == "factor_rsd_percent" { got_factor_rsd_percent = .Some(read_opt_f64(m.value)?) }
+            }
+            Fit {
+                origin,
+                coefficients: match got_coefficients {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("coefficients") }
+                },
+                r2: match got_r2 {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                lod: match got_lod {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                loq: match got_loq {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                low: match got_low {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("low") }
+                },
+                high: match got_high {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("high") }
+                },
+                curve: match got_curve {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                cubic: match got_cubic {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                levels: match got_levels {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                factor_rsd_percent: match got_factor_rsd_percent {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_coefficients: [f64; 3] = if items.len() > 0 { read_arr3_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Fit with 6 elements") }
+            let got_r2: Option<f64> = if items.len() > 1 { read_opt_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Fit with 6 elements") }
+            let got_lod: Option<f64> = if items.len() > 2 { read_opt_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Fit with 6 elements") }
+            let got_loq: Option<f64> = if items.len() > 3 { read_opt_f64(items[3])? } else { fail iso.json.wrong_length(3, "struct Fit with 6 elements") }
+            let got_low: f64 = if items.len() > 4 { iso.json.to_f64(items[4])? } else { fail iso.json.wrong_length(4, "struct Fit with 6 elements") }
+            let got_high: f64 = if items.len() > 5 { iso.json.to_f64(items[5])? } else { fail iso.json.wrong_length(5, "struct Fit with 6 elements") }
+            if items.len() > 6 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Fit {
+                coefficients: got_coefficients,
+                r2: got_r2,
+                lod: got_lod,
+                loq: got_loq,
+                low: got_low,
+                high: got_high,
+                curve: .None,
+                cubic: .None,
+                levels: Vec.new(),
+                factor_rsd_percent: .None,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Fit"),
+    }
+}
+
+pub fn Fit.to_json(t: Fit) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.origin.is_some() { o.put("origin",show_opt_arr2_f64(t.origin)) }
+    o.put("coefficients", show_arr3_f64(t.coefficients))
+    if t.cubic is .Some(_) { o.put("cubic", show_opt_f64(t.cubic)) }
+    if t.curve is .Some(_) { o.put("curve", show_opt_curve(t.curve)) }
+    if t.factor_rsd_percent is .Some(_) { o.put("factor_rsd_percent", show_opt_f64(t.factor_rsd_percent)) }
+    o.put("high", iso.json.float(t.high))
+    if t.levels.len() > 0 { o.put("levels", show_list_arr2_f64(t.levels)) }
+    o.put("lod", show_opt_f64(t.lod))
+    o.put("loq", show_opt_f64(t.loq))
+    o.put("low", iso.json.float(t.low))
+    o.put("r2", show_opt_f64(t.r2))
+    .Object(o)
+}
+
+/// Which standards a sample is measured against.
+@derive(Copy, std.Eq)
+pub enum Bracketing {
+    /// One curve through every standard, wherever it stands.
+    None,
+    /// One curve too, but every sample needs standards before and after it.
+    Overall,
+    /// Only the nearest set of standards before and the nearest after.
+    Each,
+}
+
+pub fn Bracketing.default() -> Bracketing { .None }
+
+priv const BRACKETING_NAMES: [str; 3] = ["none", "overall", "each"]
+
+/// The name this choice goes by in JSON.
+pub fn Bracketing.name(x: Bracketing) -> str {
+    match x {
+        .None => "none",
+        .Overall => "overall",
+        .Each => "each",
+    }
+}
+
+pub fn Bracketing.from_json(v: iso.json.Value) -> Bracketing fails { iso.json.Bad } {
+    let at = iso.json.variant(v, BRACKETING_NAMES)?
+    if at == 0 { .None } else if at == 1 { .Overall } else { .Each }
+}
+
+pub fn Bracketing.to_json(x: Bracketing) -> iso.json.Value { .Str(x.name()) }
+
+/// How a solution was made, as a line in a lab notebook. Weights are in the mass unit of the
+/// calibration and volumes in its volume unit: mg and mL for mg/mL.
+pub struct Prep {
+    weight: Option<f64>,
+    purity_percent: Option<f64>,
+    /// `[50, [5, 50]]`: dissolved to 50, then 5 made up to 50.
+    volumes: Vec<Step>,
+    /// Average weight of one tablet or vial, where a pooled powder was weighed.
+    unit_weight: Option<f64>,
+    /// What one unit should hold.
+    label_claim: Option<f64>,
+    label_claims: Vec<Named>,
+    recovery_percent: Option<f64>,
+}
+
+pub fn Prep.default() -> Prep {
+    Prep {
+        weight: .None,
+        purity_percent: .None,
+        volumes: Vec.new(),
+        unit_weight: .None,
+        label_claim: .None,
+        label_claims: Vec.new(),
+        recovery_percent: .None,
+    }
+}
+
+priv const PREP_FIELDS: [str; 7] = ["weight", "purity_percent", "volumes", "unit_weight", "label_claim", "label_claims", "recovery_percent"]
+
+pub fn Prep.from_json(v: iso.json.Value) -> Prep fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out = Prep.default()
+            for m in o.members {
+                if m.key == "weight" { out.weight = read_opt_f64(m.value)? }
+                else if m.key == "purity_percent" { out.purity_percent = read_opt_f64(m.value)? }
+                else if m.key == "volumes" { out.volumes = read_list_step(m.value)? }
+                else if m.key == "unit_weight" { out.unit_weight = read_opt_f64(m.value)? }
+                else if m.key == "label_claim" { out.label_claim = read_opt_f64(m.value)? }
+                else if m.key == "label_claims" { out.label_claims = read_map_f64(m.value)? }
+                else if m.key == "recovery_percent" { out.recovery_percent = read_opt_f64(m.value)? }
+                else { fail iso.json.unknown_field(m.key, PREP_FIELDS) }
+            }
+            out
+        }
+        .Array(items) => {
+            let out = Prep.default()
+            if items.len() > 0 { out.weight = read_opt_f64(items[0])? }
+            if items.len() > 1 { out.purity_percent = read_opt_f64(items[1])? }
+            if items.len() > 2 { out.volumes = read_list_step(items[2])? }
+            if items.len() > 3 { out.unit_weight = read_opt_f64(items[3])? }
+            if items.len() > 4 { out.label_claim = read_opt_f64(items[4])? }
+            if items.len() > 5 { out.label_claims = read_map_f64(items[5])? }
+            if items.len() > 6 { out.recovery_percent = read_opt_f64(items[6])? }
+            if items.len() > 7 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "struct Prep"),
+    }
+}
+
+pub fn Prep.to_json(t: Prep) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("label_claim", show_opt_f64(t.label_claim))
+    o.put("label_claims", show_map_f64(t.label_claims))
+    o.put("purity_percent", show_opt_f64(t.purity_percent))
+    o.put("recovery_percent", show_opt_f64(t.recovery_percent))
+    o.put("unit_weight", show_opt_f64(t.unit_weight))
+    o.put("volumes", show_list_step(t.volumes))
+    o.put("weight", show_opt_f64(t.weight))
+    .Object(o)
+}
+
+/// Content uniformity of dosage units: which compound, and the content aimed at.
+pub struct Uniformity {
+    compound: str,
+    /// In percent of the label claim.
+    target_percent: f64,
+}
+
+priv const UNIFORMITY_FIELDS: [str; 2] = ["compound", "target_percent"]
+
+pub fn Uniformity.from_json(v: iso.json.Value) -> Uniformity fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_compound: Option<str> = .None
+            let got_target_percent: Option<f64> = .None
+            for m in o.members {
+                if m.key == "compound" { got_compound = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "target_percent" { got_target_percent = .Some(iso.json.to_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, UNIFORMITY_FIELDS) }
+            }
+            Uniformity {
+                compound: match got_compound {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("compound") }
+                },
+                target_percent: match got_target_percent {
+                    .Some(x) => x,
+                    .None => { 100.0 }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_compound: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Uniformity with 2 elements") }
+            let got_target_percent: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { 100.0 }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Uniformity {
+                compound: got_compound,
+                target_percent: got_target_percent,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Uniformity"),
+    }
+}
+
+pub fn Uniformity.to_json(t: Uniformity) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("compound", iso.json.Value.Str(t.compound.clone()))
+    o.put("target_percent", iso.json.float(t.target_percent))
+    .Object(o)
+}
+
+@derive(Copy, std.Eq)
+pub enum Against {
+    /// Percent of everything that counts, the main compound included. Area normalisation.
+    Total,
+    /// Percent of the main peak in the same run.
+    Main,
+    /// Percent by a diluted solution of the main compound.
+    Reference,
+}
+
+pub fn Against.default() -> Against { .Total }
+
+priv const AGAINST_NAMES: [str; 3] = ["total", "main", "reference"]
+
+/// The name this choice goes by in JSON.
+pub fn Against.name(x: Against) -> str {
+    match x {
+        .Total => "total",
+        .Main => "main",
+        .Reference => "reference",
+    }
+}
+
+pub fn Against.from_json(v: iso.json.Value) -> Against fails { iso.json.Bad } {
+    let at = iso.json.variant(v, AGAINST_NAMES)?
+    if at == 0 { .Total } else if at == 1 { .Main } else { .Reference }
+}
+
+pub fn Against.to_json(x: Against) -> iso.json.Value { .Str(x.name()) }
+
+pub struct Reference {
+    /// Sample name of the runs that hold it.
+    sample: str,
+    /// What it stands for, for example 0.1 when it was diluted 1000 times.
+    percent: f64,
+}
+
+priv const REFERENCE_FIELDS: [str; 2] = ["sample", "percent"]
+
+pub fn Reference.from_json(v: iso.json.Value) -> Reference fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_sample: Option<str> = .None
+            let got_percent: Option<f64> = .None
+            for m in o.members {
+                if m.key == "sample" { got_sample = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "percent" { got_percent = .Some(iso.json.to_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, REFERENCE_FIELDS) }
+            }
+            Reference {
+                sample: match got_sample {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("sample") }
+                },
+                percent: match got_percent {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("percent") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_sample: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Reference with 2 elements") }
+            let got_percent: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Reference with 2 elements") }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Reference {
+                sample: got_sample,
+                percent: got_percent,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Reference"),
+    }
+}
+
+pub fn Reference.to_json(t: Reference) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("percent", iso.json.float(t.percent))
+    o.put("sample", iso.json.Value.Str(t.sample.clone()))
+    .Object(o)
+}
+
+pub struct Related {
+    /// The compound that the others are compared with.
+    main: str,
+    against: Against,
+    reference: Option<Reference>,
+    /// Only what is above this percentage is reported and added up.
+    threshold_percent: f64,
+    /// Compares the rounded percentage with the threshold, as ICH Q3B does. EDQM compares it unrounded.
+    round_first: bool,
+    /// Places behind the point below 1%. Not given: as many as the threshold and the limits have, and
+    /// at least two, because a number typed as 0.10 comes here as 0.1.
+    decimals: Option<i32>,
+    /// Peaks before this time are not counted: solvent and salts.
+    ignore_before_min: Option<f64>,
+    /// Largest percentage for an impurity without a limit of its own.
+    limit_percent: Option<f64>,
+    limit_total_percent: Option<f64>,
+}
+
+priv const RELATED_FIELDS: [str; 9] = ["main", "against", "reference", "threshold_percent", "round_first", "decimals", "ignore_before_min", "limit_percent", "limit_total_percent"]
+
+pub fn Related.from_json(v: iso.json.Value) -> Related fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_main: Option<str> = .None
+            let got_against: Option<Against> = .None
+            let got_reference: Option<Option<Reference>> = .None
+            let got_threshold_percent: Option<f64> = .None
+            let got_round_first: Option<bool> = .None
+            let got_decimals: Option<Option<i32>> = .None
+            let got_ignore_before_min: Option<Option<f64>> = .None
+            let got_limit_percent: Option<Option<f64>> = .None
+            let got_limit_total_percent: Option<Option<f64>> = .None
+            for m in o.members {
+                if m.key == "main" { got_main = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "against" { got_against = .Some(Against.from_json(m.value)?) }
+                else if m.key == "reference" { got_reference = .Some(read_opt_reference(m.value)?) }
+                else if m.key == "threshold_percent" { got_threshold_percent = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "round_first" { got_round_first = .Some(iso.json.to_bool(m.value)?) }
+                else if m.key == "decimals" { got_decimals = .Some(read_opt_i32(m.value)?) }
+                else if m.key == "ignore_before_min" { got_ignore_before_min = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "limit_percent" { got_limit_percent = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "limit_total_percent" { got_limit_total_percent = .Some(read_opt_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, RELATED_FIELDS) }
+            }
+            Related {
+                main: match got_main {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("main") }
+                },
+                against: match got_against {
+                    .Some(x) => x,
+                    .None => { Against.default() }
+                },
+                reference: match got_reference {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                threshold_percent: match got_threshold_percent {
+                    .Some(x) => x,
+                    .None => { 0.0 }
+                },
+                round_first: match got_round_first {
+                    .Some(x) => x,
+                    .None => { false }
+                },
+                decimals: match got_decimals {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                ignore_before_min: match got_ignore_before_min {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                limit_percent: match got_limit_percent {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                limit_total_percent: match got_limit_total_percent {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_main: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Related with 9 elements") }
+            let got_against: Against = if items.len() > 1 { Against.from_json(items[1])? } else { Against.default() }
+            let got_reference: Option<Reference> = if items.len() > 2 { read_opt_reference(items[2])? } else { .None }
+            let got_threshold_percent: f64 = if items.len() > 3 { iso.json.to_f64(items[3])? } else { 0.0 }
+            let got_round_first: bool = if items.len() > 4 { iso.json.to_bool(items[4])? } else { false }
+            let got_decimals: Option<i32> = if items.len() > 5 { read_opt_i32(items[5])? } else { .None }
+            let got_ignore_before_min: Option<f64> = if items.len() > 6 { read_opt_f64(items[6])? } else { .None }
+            let got_limit_percent: Option<f64> = if items.len() > 7 { read_opt_f64(items[7])? } else { .None }
+            let got_limit_total_percent: Option<f64> = if items.len() > 8 { read_opt_f64(items[8])? } else { .None }
+            if items.len() > 9 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Related {
+                main: got_main,
+                against: got_against,
+                reference: got_reference,
+                threshold_percent: got_threshold_percent,
+                round_first: got_round_first,
+                decimals: got_decimals,
+                ignore_before_min: got_ignore_before_min,
+                limit_percent: got_limit_percent,
+                limit_total_percent: got_limit_total_percent,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Related"),
+    }
+}
+
+pub fn Related.to_json(t: Related) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("against", t.against.to_json())
+    if t.decimals is .Some(_) { o.put("decimals", show_opt_i32(t.decimals)) }
+    o.put("ignore_before_min", show_opt_f64(t.ignore_before_min))
+    o.put("limit_percent", show_opt_f64(t.limit_percent))
+    o.put("limit_total_percent", show_opt_f64(t.limit_total_percent))
+    o.put("main", iso.json.Value.Str(t.main.clone()))
+    o.put("reference", show_opt_reference(t.reference))
+    o.put("round_first", iso.json.Value.Bool(t.round_first))
+    o.put("threshold_percent", iso.json.float(t.threshold_percent))
+    .Object(o)
+}
+
+pub struct Plan {
+    /// When something that is not held at all comes out.
+    dead_min: Option<f64>,
+    /// How long a change at the pump takes to reach the column. Dwell volume divided by flow.
+    dwell_min: Option<f64>,
+    /// The resolution every pair should have.
+    goal: f64,
+    runs: Vec<Scout>,
+    compounds: Vec<Seen>,
+    /// The gradient to look at closely.
+    attempt: Option<Vec<[f64; 2]>>,
+}
+
+priv const PLAN_FIELDS: [str; 6] = ["dead_min", "dwell_min", "goal", "runs", "compounds", "try"]
+
+pub fn Plan.from_json(v: iso.json.Value) -> Plan fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_dead_min: Option<Option<f64>> = .None
+            let got_dwell_min: Option<Option<f64>> = .None
+            let got_goal: Option<f64> = .None
+            let got_runs: Option<Vec<Scout>> = .None
+            let got_compounds: Option<Vec<Seen>> = .None
+            let got_attempt: Option<Option<Vec<[f64; 2]>>> = .None
+            for m in o.members {
+                if m.key == "dead_min" { got_dead_min = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "dwell_min" { got_dwell_min = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "goal" { got_goal = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "runs" { got_runs = .Some(read_list_scout(m.value)?) }
+                else if m.key == "compounds" { got_compounds = .Some(read_list_seen(m.value)?) }
+                else if m.key == "try" { got_attempt = .Some(read_opt_list_arr2_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, PLAN_FIELDS) }
+            }
+            Plan {
+                dead_min: match got_dead_min {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                dwell_min: match got_dwell_min {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                goal: match got_goal {
+                    .Some(x) => x,
+                    .None => { 1.5 }
+                },
+                runs: match got_runs {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                compounds: match got_compounds {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                attempt: match got_attempt {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_dead_min: Option<f64> = if items.len() > 0 { read_opt_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Plan with 6 elements") }
+            let got_dwell_min: Option<f64> = if items.len() > 1 { read_opt_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Plan with 6 elements") }
+            let got_goal: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { 1.5 }
+            let got_runs: Vec<Scout> = if items.len() > 3 { read_list_scout(items[3])? } else { Vec.new() }
+            let got_compounds: Vec<Seen> = if items.len() > 4 { read_list_seen(items[4])? } else { Vec.new() }
+            let got_attempt: Option<Vec<[f64; 2]>> = if items.len() > 5 { read_opt_list_arr2_f64(items[5])? } else { .None }
+            if items.len() > 6 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Plan {
+                dead_min: got_dead_min,
+                dwell_min: got_dwell_min,
+                goal: got_goal,
+                runs: got_runs,
+                compounds: got_compounds,
+                attempt: got_attempt,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Plan"),
+    }
+}
+
+pub fn Plan.to_json(t: Plan) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("compounds", show_list_seen(t.compounds))
+    o.put("dead_min", show_opt_f64(t.dead_min))
+    o.put("dwell_min", show_opt_f64(t.dwell_min))
+    o.put("goal", iso.json.float(t.goal))
+    o.put("runs", show_list_scout(t.runs))
+    if t.attempt is .Some(_) { o.put("try", show_opt_list_arr2_f64(t.attempt)) }
+    .Object(o)
+}
+
+/// A gradient that was run: pairs of minutes and percent of the strong solvent, as set at the pump.
+pub struct Scout {
+    name: str,
+    /// Fingerprint of the file it comes from, so that its peaks can be found again.
+    from: Option<str>,
+    program: Vec<[f64; 2]>,
+}
+
+priv const SCOUT_FIELDS: [str; 3] = ["name", "from", "program"]
+
+pub fn Scout.from_json(v: iso.json.Value) -> Scout fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_name: Option<str> = .None
+            let got_from: Option<Option<str>> = .None
+            let got_program: Option<Vec<[f64; 2]>> = .None
+            for m in o.members {
+                if m.key == "name" { got_name = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "from" { got_from = .Some(read_opt_str(m.value)?) }
+                else if m.key == "program" { got_program = .Some(read_list_arr2_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, SCOUT_FIELDS) }
+            }
+            Scout {
+                name: match got_name {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("name") }
+                },
+                from: match got_from {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                program: match got_program {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("program") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_name: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Scout with 3 elements") }
+            let got_from: Option<str> = if items.len() > 1 { read_opt_str(items[1])? } else { .None }
+            let got_program: Vec<[f64; 2]> = if items.len() > 2 { read_list_arr2_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Scout with 3 elements") }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Scout {
+                name: got_name,
+                from: got_from,
+                program: got_program,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Scout"),
+    }
+}
+
+pub fn Scout.to_json(t: Scout) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.from is .Some(_) { o.put("from", show_opt_str(t.from)) }
+    o.put("name", iso.json.Value.Str(t.name.clone()))
+    o.put("program", show_list_arr2_f64(t.program))
+    .Object(o)
+}
+
+/// Where one compound came out in each of the runs, in their order.
+pub struct Seen {
+    name: str,
+    at_min: Vec<Option<f64>>,
+    width_half_min: Vec<Option<f64>>,
+}
+
+priv const SEEN_FIELDS: [str; 3] = ["name", "at_min", "width_half_min"]
+
+pub fn Seen.from_json(v: iso.json.Value) -> Seen fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_name: Option<str> = .None
+            let got_at_min: Option<Vec<Option<f64>>> = .None
+            let got_width_half_min: Option<Vec<Option<f64>>> = .None
+            for m in o.members {
+                if m.key == "name" { got_name = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "at_min" { got_at_min = .Some(read_list_opt_f64(m.value)?) }
+                else if m.key == "width_half_min" { got_width_half_min = .Some(read_list_opt_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, SEEN_FIELDS) }
+            }
+            Seen {
+                name: match got_name {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("name") }
+                },
+                at_min: match got_at_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("at_min") }
+                },
+                width_half_min: match got_width_half_min {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_name: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Seen with 3 elements") }
+            let got_at_min: Vec<Option<f64>> = if items.len() > 1 { read_list_opt_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Seen with 3 elements") }
+            let got_width_half_min: Vec<Option<f64>> = if items.len() > 2 { read_list_opt_f64(items[2])? } else { Vec.new() }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Seen {
+                name: got_name,
+                at_min: got_at_min,
+                width_half_min: got_width_half_min,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Seen"),
+    }
+}
+
+pub fn Seen.to_json(t: Seen) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("at_min", show_list_opt_f64(t.at_min))
+    o.put("name", iso.json.Value.Str(t.name.clone()))
+    if t.width_half_min.len() > 0 { o.put("width_half_min", show_list_opt_f64(t.width_half_min)) }
+    .Object(o)
+}
+
+pub struct Method {
+    tests: Vec<iso.json.Value> = [],
+    columns: Vec<iso.json.Value> = [],
+    integration: Settings,
+    compounds: Vec<Compound>,
+    /// Keeps every window where the method puts it, also in a run that came early or late.
+    fixed_windows: bool,
+    calibration: Calibration,
+    void_min: Option<f64>,
+    limits: Limits,
+    /// Every other peak as a percentage of the main one.
+    related: Option<Related>,
+    /// Content uniformity, when the runs are single tablets or vials.
+    uniformity: Option<Uniformity>,
+    /// The search for a better gradient. No result of a run rests on it.
+    plan: Option<Plan>,
+    /// "latest": the blank listed last before a run is taken off its trace before the search.
+    blank: Option<str>,
+    /// Rules held for every run: leave_out, smallest_area, smallest_share and flat (iso.model.Cut).
+    rules: Vec<iso.json.Value>,
+}
+
+pub fn Method.default() -> Method {
+    Method {
+        integration: Settings.default(),
+        compounds: Vec.new(),
+        fixed_windows: false,
+        calibration: Calibration.default(),
+        void_min: .None,
+        limits: Limits.default(),
+        related: .None,
+        uniformity: .None,
+        plan: .None,
+        blank: .None,
+        rules: Vec.new(),
+    }
+}
+
+priv const METHOD_FIELDS: [str; 9] = ["integration", "compounds", "fixed_windows", "calibration", "void_min", "limits", "related", "uniformity", "plan"]
+
+pub fn Method.from_json(v: iso.json.Value) -> Method fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out = Method.default()
+            for m in o.members {
+                if m.key == "integration" { out.integration = Settings.from_json(m.value)? }
+                else if m.key == "compounds" { out.compounds = read_list_compound(m.value)? }
+                else if m.key == "fixed_windows" { out.fixed_windows = iso.json.to_bool(m.value)? }
+                else if m.key == "calibration" { out.calibration = Calibration.from_json(m.value)? }
+                else if m.key == "void_min" { out.void_min = read_opt_f64(m.value)? }
+                else if m.key == "limits" { out.limits = Limits.from_json(m.value)? }
+                else if m.key == "related" { out.related = read_opt_related(m.value)? }
+                else if m.key == "uniformity" { out.uniformity = read_opt_uniformity(m.value)? }
+                else if m.key == "plan" { out.plan = read_opt_plan(m.value)? }
+                else if m.key == "blank" { out.blank = read_opt_str(m.value)? }
+                else if m.key == "tests" { out.tests = entries(m.value,"tests",128)? }
+                else if m.key == "columns" { out.columns = entries(m.value,"columns",128)? }
+                else if m.key == "rules" { out.rules = read_list_value(m.value)? }
+                else { fail iso.json.unknown_field(m.key, METHOD_FIELDS) }
+            }
+            check_links(out)?
+            out
+        }
+        .Array(items) => {
+            let out = Method.default()
+            if items.len() > 0 { out.integration = Settings.from_json(items[0])? }
+            if items.len() > 1 { out.compounds = read_list_compound(items[1])? }
+            if items.len() > 2 { out.fixed_windows = iso.json.to_bool(items[2])? }
+            if items.len() > 3 { out.calibration = Calibration.from_json(items[3])? }
+            if items.len() > 4 { out.void_min = read_opt_f64(items[4])? }
+            if items.len() > 5 { out.limits = Limits.from_json(items[5])? }
+            if items.len() > 6 { out.related = read_opt_related(items[6])? }
+            if items.len() > 7 { out.uniformity = read_opt_uniformity(items[7])? }
+            if items.len() > 8 { out.plan = read_opt_plan(items[8])? }
+            if items.len() > 9 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            check_links(out)?
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "struct Method"),
+    }
+}
+
+pub fn Method.to_json(t: Method) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if !t.tests.is_empty() { o.put("tests",.Array(t.tests.clone())) }
+    if !t.columns.is_empty() { o.put("columns",.Array(t.columns.clone())) }
+    if t.blank is .Some(_) { o.put("blank", show_opt_str(t.blank)) }
+    o.put("calibration", t.calibration.to_json())
+    o.put("compounds", show_list_compound(t.compounds))
+    o.put("fixed_windows", iso.json.Value.Bool(t.fixed_windows))
+    o.put("integration", t.integration.to_json())
+    o.put("limits", t.limits.to_json())
+    if t.plan is .Some(_) { o.put("plan", show_opt_plan(t.plan)) }
+    if t.related is .Some(_) { o.put("related", show_opt_related(t.related)) }
+    if t.rules.len() > 0 { o.put("rules", show_list_value(t.rules)) }
+    if t.uniformity is .Some(_) { o.put("uniformity", show_opt_uniformity(t.uniformity)) }
+    o.put("void_min", show_opt_f64(t.void_min))
+    .Object(o)
+}
+
+pub struct Compound {
+    reference_spectrum: Option<iso.json.Value> = .None,
+    group: Option<iso.json.Value> = .None,
+    qualifiers: Vec<iso.json.Value> = [],
+    internal: Option<str> = .None,
+    curve: Option<str> = .None,
+    factor: Option<f64> = .None,
+    name: str,
+    retention_min: f64,
+    window_min: f64,
+    /// Response per amount against that of the main compound, for related substances.
+    relative_response: Option<f64>,
+    /// Largest percentage allowed for this impurity.
+    limit_percent: Option<f64>,
+}
+
+priv const COMPOUND_FIELDS: [str; 5] = ["name", "retention_min", "window_min", "relative_response", "limit_percent"]
+
+pub fn Compound.from_json(v: iso.json.Value) -> Compound fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_name: Option<str> = .None
+            let got_retention_min: Option<f64> = .None
+            let got_window_min: Option<f64> = .None
+            let internal: Option<str> = .None
+            let curve: Option<str> = .None
+            let factor: Option<f64> = .None
+            let reference_spectrum: Option<iso.json.Value> = .None
+            let group: Option<iso.json.Value> = .None
+            let qualifiers: Vec<iso.json.Value> = []
+            let got_relative_response: Option<Option<f64>> = .None
+            let got_limit_percent: Option<Option<f64>> = .None
+            for m in o.members {
+                if m.key == "name" { got_name = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "retention_min" { got_retention_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "window_min" { got_window_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "relative_response" { got_relative_response = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "limit_percent" { got_limit_percent = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "internal" { internal = .Some(choice_name(m.value,"internal")?) }
+                else if m.key == "curve" { curve = .Some(choice_name(m.value,"curve")?) }
+                else if m.key == "factor" {
+                    let f = measure_number(m.value,"factor")?
+                    if f <= 0.0 { fail invalid("factor must be positive") }
+                    factor = .Some(f)
+                }
+                else if m.key == "reference_spectrum" { reference_spectrum = .Some(m.value.clone()) }
+                else if m.key == "group" {
+                    keys_of(m.value,"group",["members","windows"])?
+                    let _ = iso.calibration.group_of(m.value) catch { iso.calibration.Refused { why } => fail invalid("group: $why") }
+                    group = .Some(m.value.clone())
+                }
+                else if m.key == "qualifiers" { qualifiers = read_qualifiers(m.value)? }
+                else { fail iso.json.unknown_field(m.key, COMPOUND_FIELDS) }
+            }
+            if group.is_some() && (got_retention_min.is_some() || got_window_min.is_some()) {
+                fail invalid("Use group.windows instead of retention_min or window_min on a group")
+            }
+            Compound {
+                reference_spectrum, group: group.clone(), qualifiers, internal, curve, factor,
+                name: match got_name {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("name") }
+                },
+                retention_min: match got_retention_min {
+                    .Some(x) => x,
+                    .None => if group.is_some() { 0.0 } else { fail iso.json.missing("retention_min") }
+                },
+                window_min: match got_window_min {
+                    .Some(x) => x,
+                    .None => { 0.15 }
+                },
+                relative_response: match got_relative_response {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                limit_percent: match got_limit_percent {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_name: str = if items.len() > 0 { iso.json.to_str(items[0])? } else { fail iso.json.wrong_length(0, "struct Compound with 5 elements") }
+            let got_retention_min: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Compound with 5 elements") }
+            let got_window_min: f64 = if items.len() > 2 { iso.json.to_f64(items[2])? } else { 0.15 }
+            let got_relative_response: Option<f64> = if items.len() > 3 { read_opt_f64(items[3])? } else { .None }
+            let got_limit_percent: Option<f64> = if items.len() > 4 { read_opt_f64(items[4])? } else { .None }
+            if items.len() > 5 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Compound {
+                name: got_name,
+                retention_min: got_retention_min,
+                window_min: got_window_min,
+                relative_response: got_relative_response,
+                limit_percent: got_limit_percent,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Compound"),
+    }
+}
+
+pub fn Compound.to_json(t: Compound) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if t.reference_spectrum is .Some(s) { o.put("reference_spectrum",s.clone()) }
+    if t.group is .Some(g) { o.put("group",g.clone()) }
+    if t.internal.is_some() { o.put("internal",show_opt_str(t.internal)) }
+    if t.curve.is_some() { o.put("curve",show_opt_str(t.curve)) }
+    if t.factor.is_some() { o.put("factor",show_opt_f64(t.factor)) }
+    if !t.qualifiers.is_empty() { o.put("qualifiers",.Array(t.qualifiers.clone())) }
+    if t.limit_percent is .Some(_) { o.put("limit_percent", show_opt_f64(t.limit_percent)) }
+    o.put("name", iso.json.Value.Str(t.name.clone()))
+    if t.relative_response is .Some(_) { o.put("relative_response", show_opt_f64(t.relative_response)) }
+    if t.group.is_none() {
+        o.put("retention_min", iso.json.float(t.retention_min))
+        o.put("window_min", iso.json.float(t.window_min))
+    }
+    .Object(o)
+}
+
+pub struct Calibration {
+    basis: Option<str> = .None,
+    replicates: Option<str> = .None,
+    spread: Option<str> = .None,
+    source: Option<iso.json.Value> = .None,
+    curve: Curve,
+    weight: Weight,
+    /// Uses height in place of area.
+    height: bool,
+    unit: str,
+    /// The compound added to every run in a known amount. Responses are then ratios to its own.
+    internal: Option<str>,
+    /// Whether samples count against the standards around them or against all.
+    bracketing: Bracketing,
+}
+
+pub fn Calibration.default() -> Calibration {
+    Calibration {
+        curve: Curve.default(),
+        weight: Weight.default(),
+        height: false,
+        unit: "",
+        internal: .None,
+        bracketing: Bracketing.default(),
+    }
+}
+
+priv const CALIBRATION_FIELDS: [str; 6] = ["curve", "weight", "height", "unit", "internal", "bracketing"]
+
+pub fn Calibration.from_json(v: iso.json.Value) -> Calibration fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out = Calibration.default()
+            for m in o.members {
+                if m.key == "curve" { out.curve = Curve.from_json(m.value)? }
+                else if m.key == "weight" {
+                    let weight = m.value.as_str() ?? ""
+                    if weight == "inverse_variance" || weight == "inverse_rsd" {
+                        out.spread = .Some(weight.to_owned())
+                        out.weight = .None
+                    } else { out.weight = Weight.from_json(m.value)? }
+                }
+                else if m.key == "basis" { out.basis = .Some(one_of(m.value,"basis",["area","relative_area"])?) }
+                else if m.key == "replicates" { out.replicates = .Some(one_of(m.value,"replicates",["injections","means"])?) }
+                else if m.key == "source" { out.source = .Some(m.value.clone()) }
+                else if m.key == "height" { out.height = iso.json.to_bool(m.value)? }
+                else if m.key == "unit" { out.unit = iso.json.to_str(m.value)? }
+                else if m.key == "internal" { out.internal = read_opt_str(m.value)? }
+                else if m.key == "bracketing" { out.bracketing = Bracketing.from_json(m.value)? }
+                else { fail iso.json.unknown_field(m.key, CALIBRATION_FIELDS) }
+            }
+            if out.options() && !o.has("weight") { out.weight = .None }
+            out
+        }
+        .Array(items) => {
+            let out = Calibration.default()
+            if items.len() > 0 { out.curve = Curve.from_json(items[0])? }
+            if items.len() > 1 { out.weight = Weight.from_json(items[1])? }
+            if items.len() > 2 { out.height = iso.json.to_bool(items[2])? }
+            if items.len() > 3 { out.unit = iso.json.to_str(items[3])? }
+            if items.len() > 4 { out.internal = read_opt_str(items[4])? }
+            if items.len() > 5 { out.bracketing = Bracketing.from_json(items[5])? }
+            if items.len() > 6 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "struct Calibration"),
+    }
+}
+
+pub fn Calibration.to_json(t: Calibration) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("bracketing", t.bracketing.to_json())
+    o.put("curve", t.curve.to_json())
+    o.put("height", iso.json.Value.Bool(t.height))
+    o.put("internal", show_opt_str(t.internal))
+    o.put("unit", iso.json.Value.Str(t.unit.clone()))
+    if t.basis.is_some() { o.put("basis",show_opt_str(t.basis)) }
+    if t.replicates.is_some() { o.put("replicates",show_opt_str(t.replicates)) }
+    if t.source is .Some(v) { o.put("source",v.clone()) }
+    o.put("weight", if t.spread.is_some() { show_opt_str(t.spread) } else { t.weight.to_json() })
+    .Object(o)
+}
+
+pub struct Limits {
+    min_resolution: Option<f64>,
+    min_tailing: Option<f64>,
+    max_tailing: Option<f64>,
+    min_plates: Option<f64>,
+    min_signal_to_noise: Option<f64>,
+    min_r2: Option<f64>,
+    /// Largest allowed difference for standards and checks, in percent.
+    max_error_percent: Option<f64>,
+    /// Largest allowed spread between repeats, in percent of their mean.
+    max_rsd_percent: Option<f64>,
+    /// Largest allowed drift of the standards from the first set to the last, in percent.
+    max_drift_percent: Option<f64>,
+    /// Where the internal standard of a sample may lie, in percent of what it is in the standards.
+    internal_range_percent: Option<[f64; 2]>,
+    /// Largest part of a sample that a blank may hold before the sample is marked, in percent.
+    max_blank_percent: Option<f64>,
+    /// Largest allowed spread of the response factors of an average factor curve, in percent.
+    max_factor_rsd_percent: Option<f64>,
+}
+
+pub fn Limits.default() -> Limits {
+    Limits { min_resolution: .Some(1.5), min_tailing: .Some(0.8), max_tailing: .Some(1.8), min_plates: .Some(2000.0), min_signal_to_noise: .Some(10.0), min_r2: .Some(0.995), max_error_percent: .Some(15.0), max_rsd_percent: .None, max_drift_percent: .None, internal_range_percent: .Some([50.0, 150.0]), max_blank_percent: .Some(1.0), max_factor_rsd_percent: .None }
+}
+
+priv const LIMITS_FIELDS: [str; 11] = ["min_resolution", "min_tailing", "max_tailing", "min_plates", "min_signal_to_noise", "min_r2", "max_error_percent", "max_rsd_percent", "max_drift_percent", "internal_range_percent", "max_blank_percent"]
+
+pub fn Limits.from_json(v: iso.json.Value) -> Limits fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out = Limits.default()
+            for m in o.members {
+                if m.key == "min_resolution" { out.min_resolution = read_opt_f64(m.value)? }
+                else if m.key == "min_tailing" { out.min_tailing = read_opt_f64(m.value)? }
+                else if m.key == "max_tailing" { out.max_tailing = read_opt_f64(m.value)? }
+                else if m.key == "min_plates" { out.min_plates = read_opt_f64(m.value)? }
+                else if m.key == "min_signal_to_noise" { out.min_signal_to_noise = read_opt_f64(m.value)? }
+                else if m.key == "min_r2" { out.min_r2 = read_opt_f64(m.value)? }
+                else if m.key == "max_error_percent" { out.max_error_percent = read_opt_f64(m.value)? }
+                else if m.key == "max_rsd_percent" { out.max_rsd_percent = read_opt_f64(m.value)? }
+                else if m.key == "max_drift_percent" { out.max_drift_percent = read_opt_f64(m.value)? }
+                else if m.key == "internal_range_percent" { out.internal_range_percent = read_opt_arr2_f64(m.value)? }
+                else if m.key == "max_blank_percent" { out.max_blank_percent = read_opt_f64(m.value)? }
+                else if m.key == "max_factor_rsd_percent" { out.max_factor_rsd_percent = read_opt_f64(m.value)? }
+                else { fail iso.json.unknown_field(m.key, LIMITS_FIELDS) }
+            }
+            out
+        }
+        .Array(items) => {
+            let out = Limits.default()
+            if items.len() > 0 { out.min_resolution = read_opt_f64(items[0])? }
+            if items.len() > 1 { out.min_tailing = read_opt_f64(items[1])? }
+            if items.len() > 2 { out.max_tailing = read_opt_f64(items[2])? }
+            if items.len() > 3 { out.min_plates = read_opt_f64(items[3])? }
+            if items.len() > 4 { out.min_signal_to_noise = read_opt_f64(items[4])? }
+            if items.len() > 5 { out.min_r2 = read_opt_f64(items[5])? }
+            if items.len() > 6 { out.max_error_percent = read_opt_f64(items[6])? }
+            if items.len() > 7 { out.max_rsd_percent = read_opt_f64(items[7])? }
+            if items.len() > 8 { out.max_drift_percent = read_opt_f64(items[8])? }
+            if items.len() > 9 { out.internal_range_percent = read_opt_arr2_f64(items[9])? }
+            if items.len() > 10 { out.max_blank_percent = read_opt_f64(items[10])? }
+            if items.len() > 11 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "struct Limits"),
+    }
+}
+
+pub fn Limits.to_json(t: Limits) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("internal_range_percent", show_opt_arr2_f64(t.internal_range_percent))
+    o.put("max_blank_percent", show_opt_f64(t.max_blank_percent))
+    o.put("max_drift_percent", show_opt_f64(t.max_drift_percent))
+    o.put("max_error_percent", show_opt_f64(t.max_error_percent))
+    if t.max_factor_rsd_percent is .Some(_) { o.put("max_factor_rsd_percent", show_opt_f64(t.max_factor_rsd_percent)) }
+    o.put("max_rsd_percent", show_opt_f64(t.max_rsd_percent))
+    o.put("max_tailing", show_opt_f64(t.max_tailing))
+    o.put("min_plates", show_opt_f64(t.min_plates))
+    o.put("min_r2", show_opt_f64(t.min_r2))
+    o.put("min_resolution", show_opt_f64(t.min_resolution))
+    o.put("min_signal_to_noise", show_opt_f64(t.min_signal_to_noise))
+    o.put("min_tailing", show_opt_f64(t.min_tailing))
+    .Object(o)
+}
+
+pub struct Item {
+    id: u32,
+    /// Number, from 0, or name.
+    signal: iso.json.Value,
+    /// "standard", "check", "blank" or "unknown".
+    role: str,
+    /// What a standard or check holds of every compound that `amounts` does not name.
+    amount: Option<f64>,
+    amounts: Vec<Named>,
+    /// What to call the sample, when the name in the file will not do.
+    sample: Option<str>,
+    /// Times the sample was diluted. Its amounts are multiplied by it.
+    dilution: Option<f64>,
+    /// How the solution was made, for a content in what was weighed or a percentage of the label.
+    prep: Option<Prep>,
+    edits: Vec<Edit>,
+    /// Compounds left out of the calibration for this run.
+    skip: Vec<str>,
+    /// Which runs measure the same thing again: those that give the same word here. A run that
+    /// gives one is no repeat of a run by its name alone.
+    repeat_group: Option<str>,
+    /// Which stretch of the sequence a check belongs to. Checks that stand together are one group,
+    /// unless they give different words here: then a new stretch starts between them.
+    block: Option<str>,
+    /// The open run whose trace is taken off this one before the search. 0 takes nothing off.
+    blank: Option<u32>,
+}
+
+pub fn Item.default() -> Item {
+    Item {
+        id: 0,
+        signal: iso.json.Value.Null,
+        role: "",
+        amount: .None,
+        amounts: Vec.new(),
+        sample: .None,
+        dilution: .None,
+        prep: .None,
+        edits: Vec.new(),
+        skip: Vec.new(),
+        repeat_group: .None,
+        block: .None,
+        blank: .None,
+    }
+}
+
+pub fn Item.from_json(v: iso.json.Value) -> Item fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_id: Option<u32> = .None
+            let got_signal: Option<iso.json.Value> = .None
+            let got_role: Option<str> = .None
+            let got_amount: Option<Option<f64>> = .None
+            let got_amounts: Option<Vec<Named>> = .None
+            let got_sample: Option<Option<str>> = .None
+            let got_dilution: Option<Option<f64>> = .None
+            let got_prep: Option<Option<Prep>> = .None
+            let got_edits: Option<Vec<Edit>> = .None
+            let got_skip: Option<Vec<str>> = .None
+            let got_repeat_group: Option<Option<str>> = .None
+            let got_block: Option<Option<str>> = .None
+            let got_blank: Option<Option<u32>> = .None
+            for m in o.members {
+                if m.key == "id" { got_id = .Some(iso.json.to_u32(m.value)?) }
+                else if m.key == "signal" { got_signal = .Some(m.value.clone()) }
+                else if m.key == "role" { got_role = .Some(iso.json.to_str(m.value)?) }
+                else if m.key == "amount" { got_amount = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "amounts" { got_amounts = .Some(read_map_f64(m.value)?) }
+                else if m.key == "sample" { got_sample = .Some(read_opt_str(m.value)?) }
+                else if m.key == "dilution" { got_dilution = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "prep" { got_prep = .Some(read_opt_prep(m.value)?) }
+                else if m.key == "edits" { got_edits = .Some(read_list_edit(m.value)?) }
+                else if m.key == "skip" { got_skip = .Some(read_list_str(m.value)?) }
+                else if m.key == "repeat_group" { got_repeat_group = .Some(read_opt_str(m.value)?) }
+                else if m.key == "block" { got_block = .Some(read_opt_str(m.value)?) }
+                else if m.key == "blank" { got_blank = .Some(read_opt_u32(m.value)?) }
+            }
+            Item {
+                id: match got_id {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("id") }
+                },
+                signal: match got_signal {
+                    .Some(x) => x,
+                    .None => { iso.json.Value.Null }
+                },
+                role: match got_role {
+                    .Some(x) => x,
+                    .None => { "" }
+                },
+                amount: match got_amount {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                amounts: match got_amounts {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                sample: match got_sample {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                dilution: match got_dilution {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                prep: match got_prep {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                edits: match got_edits {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                skip: match got_skip {
+                    .Some(x) => x,
+                    .None => { Vec.new() }
+                },
+                repeat_group: match got_repeat_group {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                block: match got_block {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                blank: match got_blank {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_id: u32 = if items.len() > 0 { iso.json.to_u32(items[0])? } else { fail iso.json.wrong_length(0, "struct Item with 12 elements") }
+            let got_signal: iso.json.Value = if items.len() > 1 { items[1].clone() } else { iso.json.Value.Null }
+            let got_role: str = if items.len() > 2 { iso.json.to_str(items[2])? } else { "" }
+            let got_amount: Option<f64> = if items.len() > 3 { read_opt_f64(items[3])? } else { .None }
+            let got_amounts: Vec<Named> = if items.len() > 4 { read_map_f64(items[4])? } else { Vec.new() }
+            let got_sample: Option<str> = if items.len() > 5 { read_opt_str(items[5])? } else { .None }
+            let got_dilution: Option<f64> = if items.len() > 6 { read_opt_f64(items[6])? } else { .None }
+            let got_prep: Option<Prep> = if items.len() > 7 { read_opt_prep(items[7])? } else { .None }
+            let got_edits: Vec<Edit> = if items.len() > 8 { read_list_edit(items[8])? } else { Vec.new() }
+            let got_skip: Vec<str> = if items.len() > 9 { read_list_str(items[9])? } else { Vec.new() }
+            let got_repeat_group: Option<str> = if items.len() > 10 { read_opt_str(items[10])? } else { .None }
+            let got_block: Option<str> = if items.len() > 11 { read_opt_str(items[11])? } else { .None }
+            if items.len() > 12 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Item {
+                id: got_id,
+                signal: got_signal,
+                role: got_role,
+                amount: got_amount,
+                amounts: got_amounts,
+                sample: got_sample,
+                dilution: got_dilution,
+                prep: got_prep,
+                edits: got_edits,
+                skip: got_skip,
+                repeat_group: got_repeat_group,
+                block: got_block,
+                blank: .None,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Item"),
+    }
+}
+
+pub fn Item.to_json(t: Item) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("amount", show_opt_f64(t.amount))
+    o.put("amounts", show_map_f64(t.amounts))
+    if t.blank is .Some(_) { o.put("blank", show_opt_u32(t.blank)) }
+    o.put("block", show_opt_str(t.block))
+    o.put("dilution", show_opt_f64(t.dilution))
+    o.put("edits", show_list_edit(t.edits))
+    o.put("id", iso.json.Value.Uint(t.id.to_u64()))
+    o.put("prep", show_opt_prep(t.prep))
+    o.put("repeat_group", show_opt_str(t.repeat_group))
+    o.put("role", iso.json.Value.Str(t.role.clone()))
+    o.put("sample", show_opt_str(t.sample))
+    o.put("signal", t.signal.clone())
+    o.put("skip", show_list_str(t.skip))
+    .Object(o)
+}
+
+pub struct Batch {
+    method: Method,
+    runs: Vec<Item>,
+    /// The project was written by a program, now or earlier, so what does not fit is noted and not refused.
+    saved: bool,
+}
+
+priv const BATCH_FIELDS: [str; 3] = ["method", "runs", "saved"]
+
+pub fn Batch.from_json(v: iso.json.Value) -> Batch fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_method: Option<Method> = .None
+            let got_runs: Option<Vec<Item>> = .None
+            let got_saved: Option<bool> = .None
+            for m in o.members {
+                if m.key == "method" { got_method = .Some(Method.from_json(m.value)?) }
+                else if m.key == "runs" { got_runs = .Some(read_list_item(m.value)?) }
+                else if m.key == "saved" { got_saved = .Some(iso.json.to_bool(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, BATCH_FIELDS) }
+            }
+            Batch {
+                method: match got_method {
+                    .Some(x) => x,
+                    .None => { Method.default() }
+                },
+                runs: match got_runs {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("runs") }
+                },
+                saved: match got_saved {
+                    .Some(x) => x,
+                    .None => { false }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_method: Method = if items.len() > 0 { Method.from_json(items[0])? } else { Method.default() }
+            let got_runs: Vec<Item> = if items.len() > 1 { read_list_item(items[1])? } else { fail iso.json.wrong_length(1, "struct Batch with 3 elements") }
+            let got_saved: bool = if items.len() > 2 { iso.json.to_bool(items[2])? } else { false }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Batch {
+                method: got_method,
+                runs: got_runs,
+                saved: got_saved,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Batch"),
+    }
+}
+
+pub fn Batch.to_json(t: Batch) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("method", t.method.to_json())
+    o.put("runs", show_list_item(t.runs))
+    o.put("saved", iso.json.Value.Bool(t.saved))
+    .Object(o)
+}
+
+priv fn read_list_f64(v: iso.json.Value) -> Vec<f64> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<f64> = Vec.with_capacity(items.len())
+            for item in items { out.push(iso.json.to_f64(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_arr2_f64(v: iso.json.Value) -> [f64; 2] fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: [f64; 2] = [0.0, 0.0]
+            for i in 0..2 {
+                if i >= items.len() { fail iso.json.wrong_length(i, "an array of length 2") }
+                out[i] = iso.json.to_f64(items[i])?
+            }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "an array of length 2"),
+    }
+}
+
+priv fn read_list_arr2_f64(v: iso.json.Value) -> Vec<[f64; 2]> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<[f64; 2]> = Vec.with_capacity(items.len())
+            for item in items { out.push(read_arr2_f64(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_measured(v: iso.json.Value) -> Option<Measured> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Measured.from_json(v)?)
+}
+
+priv fn read_list_vendorpeak(v: iso.json.Value) -> Vec<VendorPeak> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<VendorPeak> = Vec.with_capacity(items.len())
+            for item in items { out.push(VendorPeak.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_str(v: iso.json.Value) -> Option<str> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_str(v)?)
+}
+
+priv fn read_opt_band(v: iso.json.Value) -> Option<Band> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Band.from_json(v)?)
+}
+
+priv fn show_opt_str(v: Option<str>) -> iso.json.Value {
+    match v {
+        .Some(x) => iso.json.Value.Str(x.clone()),
+        .None => .Null,
+    }
+}
+
+priv fn show_opt_band(v: Option<Band>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn show_arr2_f64(v: [f64; 2]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(2)
+    for i in 0..2 { out.push(iso.json.float(v[i])) }
+    .Array(out)
+}
+
+priv fn show_list_arr2_f64(v: Vec<[f64; 2]>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(show_arr2_f64(x)) }
+    .Array(out)
+}
+
+priv fn show_opt_measured(v: Option<Measured>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn show_list_f64(v: Vec<f64>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(iso.json.float(x)) }
+    .Array(out)
+}
+
+priv fn show_list_vendorpeak(v: Vec<VendorPeak>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn read_opt_f64(v: iso.json.Value) -> Option<f64> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_f64(v)?)
+}
+
+priv fn show_opt_f64(v: Option<f64>) -> iso.json.Value {
+    match v {
+        .Some(x) => iso.json.float(x),
+        .None => .Null,
+    }
+}
+
+priv fn read_list_signal(v: iso.json.Value) -> Vec<Signal> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Signal> = Vec.with_capacity(items.len())
+            for item in items { out.push(Signal.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_spectra(v: iso.json.Value) -> Option<Spectra> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Spectra.from_json(v)?)
+}
+
+priv fn read_list_mark(v: iso.json.Value) -> Vec<Mark> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Mark> = Vec.with_capacity(items.len())
+            for item in items { out.push(Mark.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_list_part(v: iso.json.Value) -> Vec<Part> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Part> = Vec.with_capacity(items.len())
+            for item in items { out.push(Part.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_u64(v: iso.json.Value) -> Option<u64> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_usize(v)?)
+}
+
+priv fn read_list_str(v: iso.json.Value) -> Vec<str> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<str> = Vec.with_capacity(items.len())
+            for item in items { out.push(iso.json.to_str(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn show_list_part(v: Vec<Part>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_list_str(v: Vec<str>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(iso.json.Value.Str(x.clone())) }
+    .Array(out)
+}
+
+priv fn show_opt_u64(v: Option<u64>) -> iso.json.Value {
+    match v {
+        .Some(x) => iso.json.Value.Uint(x),
+        .None => .Null,
+    }
+}
+
+priv fn show_list_mark(v: Vec<Mark>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_list_signal(v: Vec<Signal>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_opt_spectra(v: Option<Spectra>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn read_arr2_arr2_f64(v: iso.json.Value) -> [[f64; 2]; 2] fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: [[f64; 2]; 2] = [[0.0, 0.0], [0.0, 0.0]]
+            for i in 0..2 {
+                if i >= items.len() { fail iso.json.wrong_length(i, "an array of length 2") }
+                out[i] = read_arr2_f64(items[i])?
+            }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "an array of length 2"),
+    }
+}
+
+priv fn read_opt_arr2_arr2_f64(v: iso.json.Value) -> Option<[[f64; 2]; 2]> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(read_arr2_arr2_f64(v)?)
+}
+
+priv fn show_arr2_arr2_f64(v: [[f64; 2]; 2]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(2)
+    for i in 0..2 { out.push(show_arr2_f64(v[i])) }
+    .Array(out)
+}
+
+priv fn show_opt_arr2_arr2_f64(v: Option<[[f64; 2]; 2]>) -> iso.json.Value {
+    match v {
+        .Some(x) => show_arr2_arr2_f64(x),
+        .None => .Null,
+    }
+}
+
+priv fn read_opt_list_arr2_f64(v: iso.json.Value) -> Option<Vec<[f64; 2]>> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(read_list_arr2_f64(v)?)
+}
+
+priv fn read_opt_arr2_f64(v: iso.json.Value) -> Option<[f64; 2]> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(read_arr2_f64(v)?)
+}
+
+priv fn show_opt_list_arr2_f64(v: Option<Vec<[f64; 2]>>) -> iso.json.Value {
+    match v {
+        .Some(x) => show_list_arr2_f64(x),
+        .None => .Null,
+    }
+}
+
+priv fn show_opt_arr2_f64(v: Option<[f64; 2]>) -> iso.json.Value {
+    match v {
+        .Some(x) => show_arr2_f64(x),
+        .None => .Null,
+    }
+}
+
+priv fn read_arr3_f64(v: iso.json.Value) -> [f64; 3] fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: [f64; 3] = [0.0, 0.0, 0.0]
+            for i in 0..3 {
+                if i >= items.len() { fail iso.json.wrong_length(i, "an array of length 3") }
+                out[i] = iso.json.to_f64(items[i])?
+            }
+            if items.len() > 3 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "an array of length 3"),
+    }
+}
+
+priv fn read_opt_curve(v: iso.json.Value) -> Option<Curve> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Curve.from_json(v)?)
+}
+
+priv fn show_arr3_f64(v: [f64; 3]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(3)
+    for i in 0..3 { out.push(iso.json.float(v[i])) }
+    .Array(out)
+}
+
+priv fn show_opt_curve(v: Option<Curve>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn read_list_step(v: iso.json.Value) -> Vec<Step> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Step> = Vec.with_capacity(items.len())
+            for item in items { out.push(Step.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_map_f64(v: iso.json.Value) -> Vec<Named> fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let out: Vec<Named> = Vec.with_capacity(o.members.len())
+            for m in o.members { out.push(Named { name: m.key.clone(), value: iso.json.to_f64(m.value)? }) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a map"),
+    }
+}
+
+priv fn show_map_f64(v: Vec<Named>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    for x in v { o.put(x.name.clone(), iso.json.float(x.value)) }
+    .Object(o)
+}
+
+priv fn show_list_step(v: Vec<Step>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn read_opt_reference(v: iso.json.Value) -> Option<Reference> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Reference.from_json(v)?)
+}
+
+priv fn read_opt_i32(v: iso.json.Value) -> Option<i32> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_i32(v)?)
+}
+
+priv fn show_opt_i32(v: Option<i32>) -> iso.json.Value {
+    match v {
+        .Some(x) => iso.json.int(x.to_i64()),
+        .None => .Null,
+    }
+}
+
+priv fn show_opt_reference(v: Option<Reference>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn read_list_scout(v: iso.json.Value) -> Vec<Scout> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Scout> = Vec.with_capacity(items.len())
+            for item in items { out.push(Scout.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_list_seen(v: iso.json.Value) -> Vec<Seen> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Seen> = Vec.with_capacity(items.len())
+            for item in items { out.push(Seen.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn show_list_seen(v: Vec<Seen>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_list_scout(v: Vec<Scout>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn read_list_opt_f64(v: iso.json.Value) -> Vec<Option<f64>> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Option<f64>> = Vec.with_capacity(items.len())
+            for item in items { out.push(read_opt_f64(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn show_list_opt_f64(v: Vec<Option<f64>>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(show_opt_f64(x)) }
+    .Array(out)
+}
+
+priv fn read_list_compound(v: iso.json.Value) -> Vec<Compound> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Compound> = Vec.with_capacity(items.len())
+            for item in items { out.push(Compound.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_related(v: iso.json.Value) -> Option<Related> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Related.from_json(v)?)
+}
+
+priv fn read_opt_uniformity(v: iso.json.Value) -> Option<Uniformity> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Uniformity.from_json(v)?)
+}
+
+priv fn read_opt_plan(v: iso.json.Value) -> Option<Plan> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Plan.from_json(v)?)
+}
+
+priv fn read_list_value(v: iso.json.Value) -> Vec<iso.json.Value> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<iso.json.Value> = Vec.with_capacity(items.len())
+            for item in items { out.push(item.clone()) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn show_list_compound(v: Vec<Compound>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_opt_plan(v: Option<Plan>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn show_opt_related(v: Option<Related>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn show_list_value(v: Vec<iso.json.Value>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.clone()) }
+    .Array(out)
+}
+
+priv fn show_opt_uniformity(v: Option<Uniformity>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn read_opt_prep(v: iso.json.Value) -> Option<Prep> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(Prep.from_json(v)?)
+}
+
+priv fn read_list_edit(v: iso.json.Value) -> Vec<Edit> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Edit> = Vec.with_capacity(items.len())
+            for item in items { out.push(Edit.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn read_opt_u32(v: iso.json.Value) -> Option<u32> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_u32(v)?)
+}
+
+priv fn show_opt_u32(v: Option<u32>) -> iso.json.Value {
+    match v {
+        .Some(x) => iso.json.Value.Uint(x.to_u64()),
+        .None => .Null,
+    }
+}
+
+priv fn show_list_edit(v: Vec<Edit>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}
+
+priv fn show_opt_prep(v: Option<Prep>) -> iso.json.Value {
+    match v {
+        .Some(x) => x.to_json(),
+        .None => .Null,
+    }
+}
+
+priv fn read_list_item(v: iso.json.Value) -> Vec<Item> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Item> = Vec.with_capacity(items.len())
+            for item in items { out.push(Item.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+priv fn show_list_item(v: Vec<Item>) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for x in v { out.push(x.to_json()) }
+    .Array(out)
+}

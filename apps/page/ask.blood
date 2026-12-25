@@ -1,0 +1,249 @@
+// What the page's JavaScript may ask of Blood, by name. A request is a list, the name first and then
+// what the function takes, and the names are those the JavaScript modules gave their functions.
+namespace page
+
+/// A request that cannot be answered, and why.
+pub struct Refused { why: str }
+
+/// What is said when something is asked that arrives with the tools, and they are not here yet. The
+/// page knows the sentence and fetches them.
+pub const LATER: str = "Load the analysis tools first."
+
+pub fn given(args: [J], i: u64) -> J { if i < args.len() { args[i].clone() } else { .Null } }
+
+pub fn said_at(args: [J], i: u64) -> str { if i < args.len() { args[i].said() } else { "" } }
+
+/// `String(x)`, where nothing given reads as it does in JavaScript.
+pub fn text_at(args: [J], i: u64) -> str { if i < args.len() { args[i].text() } else { "undefined" } }
+
+/// `String(x)` of what the page holds in a name of its own, where nothing held reads "undefined".
+pub fn named_at(args: [J], i: u64) -> str { if i < args.len() && !(args[i] is .Null) { args[i].text() } else { "undefined" } }
+
+/// A number, and no number for anything else.
+pub fn number_at(args: [J], i: u64) -> f64 { if i < args.len() { args[i].number() ?? std.f64.NAN } else { std.f64.NAN } }
+
+/// A count, or what is usual where none is given.
+pub fn count_at(args: [J], i: u64, usual: u64) -> u64 {
+    let x = number_at(args, i)
+    if x >= 0.0 && x <= 100.0 { x.to_u64() } else { usual }
+}
+
+pub fn text_or_null(t: Option<str>) -> J { if t is .Some(s) { .Str(s.clone()) } else { .Null } }
+
+/// The texts of a list, and none where no list was given.
+pub fn texts_at(args: [J], i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if i < args.len() { if args[i] is .List(all) { for t in all { out.push(t.text()) } } }
+    out
+}
+
+/// A place in a list, where a whole number that is not below zero was given.
+pub fn place_at(args: [J], i: u64) -> Option<u64> {
+    let x = number_at(args, i)
+    if x >= 0.0 && x < 4294967296.0 && std.f64.floor(x) == x { .Some(x.to_u64()) } else { .None }
+}
+
+/// A missed limit by its place, where the page has shown its state and there is one.
+pub fn fault_at(seen: Seen, args: [J], i: u64) -> u64 fails { Refused } {
+    let .Some(f) = place_at(args, i) else { fail Refused { why: "That is not the place of a missed limit" } }
+    if f >= seen.faults.len() { fail Refused { why: "No missed limit stands at place $f" } }
+    f
+}
+
+/// Answers a question about what the page has shown.
+priv fn ask_shown(seen: Seen, name: str, args: [J]) -> J fails { Refused } {
+    if !seen.known {
+        if !seen.whole { fail Refused { why: LATER } }
+        return ask_later(seen, name, args)?
+    }
+    if name == "faults" { return faults_value(seen) }
+    if name == "faultText" {
+        let f = fault_at(seen, args, 0)?
+        return fault_text_value(seen, f, given(args, 1))
+    }
+    if name == "rangeOf" {
+        let f = fault_at(seen, args, 0)?
+        return .Str(range_of(seen.runs, seen.faults[f], chosen(seen.faults[f], given(args, 1))))
+    }
+    if name == "against" {
+        let .Some(r) = place_at(args, 0) else { return .Null }
+        return against(seen, r, said_at(args, 1))
+    }
+    if name == "verdictOn" {
+        let .Some(at) = place_at(args, 0) else { fail Refused { why: "That is not a place in the sequence" } }
+        if at >= seen.runs.len() { fail Refused { why: "No run stands at place $at" } }
+        return verdict_on(seen, at, given(args, 1))
+    }
+    if name == "doubts" {
+        let out: Vec<J> = []
+        if place_at(args, 0) is .Some(r) { for w in doubts(seen, r, given(args, 1)) { out.push(.Str(w.clone())) } }
+        return .List(out)
+    }
+    if name == "troubleCount" { return .Num(trouble_count(seen).to_f64()) }
+    if name == "forEverybody" { return for_everybody(seen) }
+    if name == "oneRun" {
+        let .Some(r) = place_at(args, 0) else { fail Refused { why: "That is not the place of a run" } }
+        if r >= seen.runs.len() { fail Refused { why: "No run stands at place $r" } }
+        return .Str(one_run(seen.runs, r))
+    }
+    // Whatever is not needed for the first screen arrives with the tools, and is asked there.
+    if !seen.whole { fail Refused { why: LATER } }
+    ask_later(seen, name, args)?
+}
+
+/// Says what using an element does: the parts of the first screen are asked first, and then those that arrive with the tools.
+priv fn do_deed(mut seen: Seen, name: str, args: [J], given: J) -> J fails { Refused } {
+    let worth_first_does = worth_first_do(mut seen, name, args, given)?
+    if worth_first_does is .Some(v) { return v.clone() }
+    let plot_first_does = plot_first_do(mut seen, name, args, given)?
+    if plot_first_does is .Some(v) { return v.clone() }
+    let chart_first_does = chart_first_do(mut seen, name, args, given)?
+    if chart_first_does is .Some(v) { return v.clone() }
+    let app_first_does = app_first_do(mut seen, name, args, given)?
+    if app_first_does is .Some(v) { return v.clone() }
+    let start_first_does = start_first_do(mut seen, name, args, given)?
+    if start_first_does is .Some(v) { return v.clone() }
+    let work_first_does = work_first_do(mut seen, name, args, given)?
+    if work_first_does is .Some(v) { return v.clone() }
+    if !seen.whole { fail Refused { why: LATER } }
+    do_later(mut seen, name, args, given)?
+}
+
+/// Answers one question. `see` says which runs the page means, and what is asked about them comes after.
+pub fn ask(mut seen: Seen, name: str, args: [J]) -> J fails { Refused } {
+    if name == "see" {
+        if args.len() == 0 { fail Refused { why: "Nothing was shown" } }
+        // The engine's answer comes along only where the wasm has not kept it itself.
+        if args.len() > 1 { take(mut seen, engine_value(args[1])) }
+        return .Bool(name_runs(mut seen, args[0]))
+    }
+    if name == "sizeInDoubt" { return .Bool(size_in_doubt(text_at(args, 0), given(args, 1).truthy())) }
+    if name == "causeLine" { return cause_line(text_at(args, 0), said_at(args, 1), place_at(args, 2)) }
+    if name == "wordMark" { return word_mark(text_at(args, 0), given(args, 1)) }
+    if name == "ringKey" { return ring_key(given(args, 0).truthy()) }
+    if name == "amountPart" { return amount_part(given(args, 0), given(args, 1), given(args, 2).truthy(), given(args, 3)) }
+    if name == "steadyPart" { return steady_part(given(args, 0), given(args, 1).truthy()) }
+    if name == "verdictWords" { return .Str(verdict_words(given(args, 0))) }
+    if name == "contentText" { return .Str(content_text(given(args, 0))) }
+    if name == "fixed" { return .Str(fixed(number_at(args, 0), count_at(args, 1, 2))) }
+    if name == "short" { return .Str(short(number_at(args, 0), count_at(args, 1, 4))) }
+    if name == "size" { return .Str(size(number_at(args, 0))) }
+    if name == "plain" { return .Str(plain(given(args, 0))) }
+    if name == "signed" {
+        let v = given(args, 0)
+        return .Str(signed(if v is .Null { .None } else { .Some(to_number(v)) }, count_at(args, 1, 1)))
+    }
+    if name == "readNumber" { return maybe(read_number(said_at(args, 0))) }
+    if name == "convert" { return convert(given(args, 0), given(args, 1), given(args, 2)) }
+    if name == "guess" { return guess(text_at(args, 0)).value() }
+    if name == "inOrder" { return .Num(in_order(text_at(args, 0), text_at(args, 1))) }
+    if name == "clock" { return maybe(clock(said_at(args, 0))) }
+    if name == "when" { return .Str(when(said_at(args, 0))) }
+    if name == "merge" { return merge(given(args, 0), given(args, 1)) }
+    if name == "readRole" { return text_or_null(read_role(text_at(args, 0))) }
+    if name == "look" {
+        seen.view = given(args, 0)
+        return .Bool(true)
+    }
+    if name == "deed" {
+        if !seen.known { fail Refused { why: "The page has shown nothing yet" } }
+        let with = if args.len() > 1 { if args[1] is .List(all) { all.clone() } else { [] } } else { [] }
+        return do_deed(mut seen, text_at(args, 0), with, given(args, 2))?
+    }
+    if name == "widths" {
+        take_widths(mut seen, said_at(args, 0), given(args, 1))
+        return .Bool(true)
+    }
+    if name == "whole" {
+        seen.whole = given(args, 0).truthy()
+        return .Bool(seen.whole)
+    }
+    // The parts of the first screen that have a file of their own answer for themselves.
+    let worth_first_says = worth_first_ask(seen, name, args)?
+    if worth_first_says is .Some(v) { return v.clone() }
+    let plot_first_says = plot_first_ask(seen, name, args)?
+    if plot_first_says is .Some(v) { return v.clone() }
+    let chart_first_says = chart_first_ask(seen, name, args)?
+    if chart_first_says is .Some(v) { return v.clone() }
+    let app_first_says = app_first_ask(seen, name, args)?
+    if app_first_says is .Some(v) { return v.clone() }
+    let start_first_says = start_first_ask(seen, name, args)?
+    if start_first_says is .Some(v) { return v.clone() }
+    let work_first_says = work_first_ask(seen, name, args)?
+    if work_first_says is .Some(v) { return v.clone() }
+    ask_shown(seen, name, args)?
+}
+
+/// Makes the drawing `name` for the kind of pen named first in `args`.
+priv fn draw(seen: Seen, name: str, args: [J]) -> std.bytes.Bytes fails { Refused } {
+    let pen = Pen.on(said_at(args, 0))
+    if name == "curve" {
+        let spots = draw_curve(mut pen, seen, number_at(args, 1), number_at(args, 2), given(args, 3))
+        return pen_bytes(pen, spots)
+    }
+    let first = draw_first(mut pen, seen, name, args[1..])?
+    if first is .Some(said) { return pen_bytes(pen, said) }
+    // Whatever no first screen draws arrives with the tools.
+    if !seen.whole { fail Refused { why: LATER } }
+    let more = draw_later(mut pen, seen, name, args[1..])?
+    pen_bytes(pen, more)
+}
+
+priv fn draw_first(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    let worth_first_drew = worth_first_draw(mut pen, seen, name, args)?
+    if worth_first_drew is .Some(v) { return .Some(v.clone()) }
+    let plot_first_drew = plot_first_draw(mut pen, seen, name, args)?
+    if plot_first_drew is .Some(v) { return .Some(v.clone()) }
+    let chart_first_drew = chart_first_draw(mut pen, seen, name, args)?
+    if chart_first_drew is .Some(v) { return .Some(v.clone()) }
+    let app_first_drew = app_first_draw(mut pen, seen, name, args)?
+    if app_first_drew is .Some(v) { return .Some(v.clone()) }
+    let start_first_drew = start_first_draw(mut pen, seen, name, args)?
+    if start_first_drew is .Some(v) { return .Some(v.clone()) }
+    let work_first_drew = work_first_draw(mut pen, seen, name, args)?
+    if work_first_drew is .Some(v) { return .Some(v.clone()) }
+    .None
+}
+
+priv fn in_bytes(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out
+}
+
+/// The reply to one request: the JSON of the answer, an exclamation mark and why there is none, or
+/// for `draw` a drawing as pen.blood packs it.
+pub fn reply(mut seen: Seen, request: [u8]) -> std.bytes.Bytes {
+    let asked = read(request) catch { BadWire { why } => { return in_bytes("!The page asked in words that cannot be read: $why") } }
+    let .List(parts) = asked else { return in_bytes("!A request is a list") }
+    if parts.len() == 0 { return in_bytes("!A request names what it asks") }
+    let name = parts[0].text()
+    if name == "draw" {
+        if parts.len() < 3 { return in_bytes("!A drawing names what is drawn and the kind of pen") }
+        return match try draw(seen, parts[1].text(), parts[2..]) {
+            .Ok(drawn) => drawn,
+            .Err(refused) => in_bytes("!${refused.why}"),
+        }
+    }
+    match try ask(mut seen, name, parts[1..]) {
+        .Ok(v) => {
+            let out = std.bytes.Bytes.new()
+            push(mut out, v)
+            out
+        },
+        .Err(refused) => in_bytes("!${refused.why}"),
+    }
+}
+
+/// The reply as text, for a question that is not a drawing.
+pub fn answer(mut seen: Seen, request: [u8]) -> str { reply(mut seen, request).to_str() ?? "" }
+
+test "a request is answered by name" {
+    let seen = Seen.none()
+    assert answer(mut seen, "[\"fixed\",1234.5]") == "\"1,234.50\"" && answer(mut seen, "[\"short\",null]") == "\"\"" && answer(mut seen, "[\"signed\",-1.25]") == "\"−1.3\"" && answer(mut seen, "[\"plain\",{\"~\":\"NaN\"}]") == "\"NaN\""
+    assert answer(mut seen, "[\"readNumber\",\"1,5\"]") == "1.5" && answer(mut seen, "[\"readNumber\",\"x\"]") == "null" && answer(mut seen, "[\"convert\",1000,\"ppb\",\"ppm\"]") == "1" && answer(mut seen, "[\"convert\",5,null,\"ppm\"]") == "5"
+    assert answer(mut seen, "[\"guess\",\"Std 5 mg/L\"]") == "{\"role\":\"standard\",\"amount\":5,\"unit\":\"mg/L\"}" && answer(mut seen, "[\"guess\",\"Std 5 mg L5\"]") == "{\"role\":\"standard\",\"amount\":null,\"unit\":null,\"doubt\":\"5 mg\"}"
+    assert answer(mut seen, "[\"readCells\",\"a\\tb\\n1\"]") == "[[\"a\",\"b\"],[\"1\"]]" && answer(mut seen, "[\"readRole\",\"qc\"]") == "\"check\"" && answer(mut seen, "[\"clock\",\"soon\"]") == "null"
+    assert answer(mut seen, "[\"troubleCount\"]").starts_with("!") && answer(mut seen, "[\"see\",{\"runs\":[]}]") == "false" && answer(mut seen, "[\"see\",{\"runs\":[]},null]") == "true" && answer(mut seen, "[\"troubleCount\"]") == "0" && answer(mut seen, "[\"sizeInDoubt\",\"Flat top\"]") == "true"
+    assert answer(mut seen, "[\"nobody\"]").starts_with("!") && answer(mut seen, "{").starts_with("!") && answer(mut seen, "[]").starts_with("!")
+}

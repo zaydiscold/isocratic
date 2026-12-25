@@ -1,0 +1,23 @@
+// What the app is told when it starts.
+namespace desktop
+
+pub const VERSION: str = "2.0.0"
+pub const COPYRIGHT: str = "Copyright 2026 Zayd Khan. GPL-3.0-or-later"
+/// The commands of the File menu, as the page knows them, and Quit.
+pub const COMMANDS: [str; 6] = ["open", "save", "save-as", "report", "agents", "quit"]
+
+/// The files named on the command line. Anything else there is passed over.
+fn files_named() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let files: Vec<str> = []
+    for a in std.os.args() {
+        if (try std.sys.Fs.stat(a)).ok() is .Some(s) && s.kind is .File { files.push(a.clone()) }
+    }
+    files
+}
+
+/// Where the sockets for agents lie. Empty when there is no home folder.
+fn live_folder() -> str needs { std.sys.Env } {
+    let own = std.os.env("ISOCRATIC_LIVE") ?? ""
+    let home = std.os.env("HOME") ?? ""
+    if own != "" { own } else if home != "" { "$home/.isocratic/live" } else { "" }
+}

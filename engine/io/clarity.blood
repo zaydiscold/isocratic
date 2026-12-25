@@ -1,0 +1,268 @@
+namespace iso.io
+
+priv const ODD: str = "this Clarity file is laid out in a way this version does not know. Export it from Clarity as AIA (.cdf) and open that"
+priv struct Leaf { key: str, kind: u64, value: f64 = 0.0, text: str = "", pos: u64 = 0, size: u64 = 0 }
+priv struct Tree { at: u64 = 256, names: u64 = 0, odd: bool = false, leaves: Vec<Leaf> = [] }
+
+pub fn is_clarity(b: [u8]) -> bool { (le(b,0,2) ?? 0) == 0xa55a && (le(b,256,3) ?? 0) == 0xfffeff }
+
+priv fn take_int(b: [u8], mut tree: Tree, n: u64) -> Option<u64> {
+    let x = le(b,tree.at,n)?
+    tree.at += n
+    .Some(x)
+}
+
+priv fn tree_text(b: [u8], mut tree: Tree) -> Option<str> {
+    if take_int(b,mut tree,3)? != 0xfffeff { tree.odd = true; return .None }
+    let n = take_int(b,mut tree,1)?
+    if n == 255 { n = take_int(b,mut tree,2)? }
+    if n == 65535 { n = take_int(b,mut tree,4)? }
+    if !fits(b,tree.at,2*n) { return .None }
+    let start = tree.at
+    tree.at += 2*n
+    .Some(utf16(b[start..tree.at],false))
+}
+
+priv fn branch(b: [u8], mut tree: Tree, parent: str, depth: u64) -> Option<()> {
+    let title = tree_text(b,mut tree)?
+    let children = take_int(b,mut tree,4)?
+    let count = take_int(b,mut tree,4)?
+    let path = if depth == 0 { "" } else if parent.is_empty() { title.clone() } else { "$parent/$title" }
+    tree.names += path.len()
+    if depth > 60 || tree.names > 67108864 { tree.odd = true; return .None }
+    for _ in 0..children { branch(b,mut tree,path,depth+1)? }
+    for _ in 0..count {
+        let n = take_int(b,mut tree,1)?
+        if !fits(b,tree.at,n) { return .None }
+        let name = std.text.from_utf8_lossy(b[tree.at..tree.at+n])
+        tree.at += n
+        let kind = take_int(b,mut tree,1)?
+        let leaf = Leaf { key: "$path.$name", kind }
+        if kind == 1 {
+            if !fits(b,tree.at,4) { return .None }
+            leaf.value = std.bytes.load_i32_le(b,tree.at).to_f64()
+            tree.at += 4
+        } else if kind == 2 { leaf.value = std.f64.from_bits(take_int(b,mut tree,8)?) }
+        else if kind == 3 { leaf.text = tree_text(b,mut tree)? }
+        else if kind == 4 || kind == 5 {
+            leaf.size = take_int(b,mut tree,4)?
+            leaf.pos = tree.at
+            if !fits(b,tree.at,leaf.size) { return .None }
+            tree.at += leaf.size
+        } else if kind == 6 {
+            if !fits(b,tree.at,8) { return .None }
+            leaf.value = std.bytes.load_i64_le(b,tree.at).to_f64()
+            tree.at += 8
+        } else { tree.odd = true; return .None }
+        tree.names += path.len()+name.len()
+        if tree.names > 67108864 || tree.leaves.len() >= 2000000 { tree.odd = true; return .None }
+        tree.leaves.push(move leaf)
+    }
+    .Some(())
+}
+
+priv fn leaf_index(t: Tree, key: str) -> Option<u64> {
+    let a: u64 = 0
+    let z = t.leaves.len()
+    while a < z {
+        let m = (a+z)/2
+        if t.leaves[m].key <= key { a = m+1 } else { z = m }
+    }
+    if a == 0 || t.leaves[a-1].key != key { return .None }
+    .Some(a-1)
+}
+
+priv fn tree_word(t: Tree, key: str) -> str {
+    let .Some(i) = leaf_index(t,key) else { return "" }
+    t.leaves[i].text.trim()
+}
+
+priv fn tree_number(t: Tree, key: str) -> Option<f64> {
+    let i = leaf_index(t,key)?
+    let k = t.leaves[i].kind
+    if k == 1 || k == 2 || k == 6 { .Some(t.leaves[i].value) } else { .None }
+}
+
+priv fn tree_count(t: Tree, key: str) -> Option<u64> {
+    let v = tree_number(t,key)?
+    if v >= 0.0 && v < 1e9 { .Some(v.to_u64()) } else { .None }
+}
+
+priv fn blob(b: [u8], t: Tree, key: str) -> Option<[u8]> from { b } {
+    let i = leaf_index(t,key)?
+    if t.leaves[i].kind != 4 && t.leaves[i].kind != 5 { return .None }
+    let at = t.leaves[i].pos
+    .Some(b[at..at+t.leaves[i].size])
+}
+
+priv fn floats(b: [u8], t: Tree, key: str, n: u64, mut room: u64) -> Vec<f32> fails { ReadError } {
+    let .Some(raw) = blob(b,t,key) else { fail unsupported("its points are not there") }
+    if n > room/4 { fail unsupported("it is larger than any trace") }
+    room -= n*4
+    let data = gunzip(raw,n*4)?
+    let size = data.len()/4
+    if data.len() != n*4 { fail unsupported("it should have $n points and has $size") }
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let x = std.f32.from_bits(std.bytes.load_u32_le(data,4*i))
+        if !x.is_finite() { fail unsupported("some of its points are not numbers") }
+        out.push(x)
+    }
+    out
+}
+
+priv fn clarity_unit(t: Tree, k: u64, name: str) -> str {
+    if name.starts_with("DAD:") || name.starts_with("VWD:") || name.starts_with("MWD:") { return "mAU" }
+    let home = "Method/Method0/Method/Instrument/Detector$k/"
+    for v in t.leaves {
+        if v.key.starts_with(home) && v.key.ends_with(".Name") && v.kind == 3 && v.text == name {
+            let own = v.key[0..v.key.len()-5].clone()
+            for u in ["Units","m_Units"] {
+                let base = tree_word(t,"$own/$u.strBaseUnit")
+                if base.is_empty() { continue }
+                let part = tree_number(t,"$own/$u.nCoefToBase") ?? 0.0
+                let prefixes = ["","m","µ","n","p"]
+                let factors = [1.0f64,1e-3,1e-6,1e-9,1e-12]
+                for j in 0u64..5 {
+                    if (part/factors[j]-1.0).abs() < 1e-9 {
+                        let prefix = prefixes[j].clone()
+                        return "$prefix$base"
+                    }
+                }
+            }
+            break
+        }
+    }
+    "units"
+}
+
+priv fn clarity_signal(b: [u8], t: Tree, k: u64, mut room: u64, mut notes: Vec<str>) -> iso.model.Signal fails { ReadError } {
+    let path = "Data/Detector$k"
+    let n = tree_count(t,"$path.RAWSize") ?? 0
+    if n < 2 { fail unsupported("it holds no points") }
+    let rate = tree_number(t,"$path.MinTicks") ?? 0.0
+    if !(rate > 0.0 && rate.is_finite()) { fail unsupported("its rate is missing") }
+    if (tree_count(t,"$path.DStep") ?? 1) != 1 { fail unsupported("it was thinned out by Clarity in a way this version does not know") }
+    let values = floats(b,t,"$path.RAWData6",n,mut room)?
+    let name = tree_word(t,"$path.DetName")
+    if blob(b,t,"$path.PRMData") is .Some(changed) {
+        if blob(b,t,"$path.RAWData6") is .Some(raw) {
+            if raw != changed { notes.push("$name: Clarity also keeps a changed copy of this trace. The one shown is as recorded.") }
+        }
+    }
+    let units = clarity_unit(t,k,name)
+    if (try name.find(": Signal ")) is .Ok(i) {
+        let letter = name[i+9..name.len()].clone()
+        let sent = tree_word(t,"Method/Method0/Method/Instrument/Detector$k/NewConfig.m_sMethodXML")
+        if sent.contains("&lt;") { sent = plain(sent) }
+        let marker = "<ID>Sig$letter</ID><Wavelength>"
+        if (try sent.find(marker)) is .Ok(j) {
+            let start = j+marker.len()
+            let end = sent.find_from("<",start) ?? sent.len()
+            let nm = sent[start..end].trim()
+            let v = finite(nm) ?? 0.0
+            if v >= 100.0 && v < 2000.0 { name.push(", $nm nm") }
+        }
+    }
+    if name.is_empty() { name = "Detector $k" }
+    iso.model.Signal { name: move name, units: move units, step_min: 1.0/rate, values: values.map({ v => v.to_f64() }),
+        start_min: 0.0, gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }
+}
+
+priv fn pda(t: Tree, key: str) -> f64 fails { ReadError } {
+    let v = tree_number(t,"PDA.$key") ?? std.f64.NAN
+    if !v.is_finite() { fail unsupported("$key is missing") }
+    v
+}
+
+priv fn clarity_spectra(b: [u8], t: Tree, mut room: u64) -> Option<iso.model.Spectra> fails { ReadError } {
+    let rows = tree_count(t,"PDA.TPoints") ?? 0
+    let n = tree_count(t,"PDA.SPoints") ?? 0
+    if rows < 2 || n < 2 { return .None }
+    let start = pda(t,"WaveFrom")?
+    let end = pda(t,"WaveTo")?
+    let rate = pda(t,"SampleRate")?
+    if !(end > start && start > 0.0 && rate > 0.0) || (pda(t,"AbsorbanceMultiplier") ?? 1.0) != 1.0 { fail unsupported("their wavelengths, pace or scale are not laid out as expected") }
+    let values = floats(b,t,"PDA.DataFloat",rows*n,mut room)?
+    .Some(iso.model.Spectra { units: "mAU", step_min: 1.0/(rate*60.0), times: rows, start_nm: start, step_nm: (end-start)/(n-1).to_f64(), wavelengths: n, values: move values,
+        start_min: 0.0, at: [], nms: [] })
+}
+
+priv fn moment(b: [u8]) -> str {
+    if b.len() < 11 { return "" }
+    let year = (le(b,6,2) ?? 0) & 4095
+    if !between(b[4],1,31) || !between(b[5],1,12) || year < 1990 || year >= 2100 || b[10] >= 24 || b[9] >= 60 || b[8] >= 60 { return "" }
+    let month = pad(b[5].to_u64(),2)
+    let day = pad(b[4].to_u64(),2)
+    let hour = pad(b[10].to_u64(),2)
+    let minute = pad(b[9].to_u64(),2)
+    let second = pad(b[8].to_u64(),2)
+    "$year-$month-$day $hour:$minute:$second"
+}
+
+priv fn clarity_tree(b: [u8]) -> Tree fails { ReadError } {
+    let t = Tree {}
+    if branch(b,mut t,"",0).is_none() {
+        if t.odd { fail unsupported(ODD.clone()) }
+        fail damaged("the file ends in the middle of its tree")
+    }
+    iso.maths.stable(mut t.leaves, { a,z => if a.key < z.key { .Less } else if a.key > z.key { .Greater } else { .Equal } })
+    move t
+}
+
+pub fn read_clarity(b: [u8]) -> Read fails { ReadError } {
+    let t = clarity_tree(b)?
+    let room: u64 = 536870912
+    let bad: Vec<str> = []
+    let r = Read { format: "DataApex Clarity", sample: tree_word(t,".Sample"), acquired: moment(b), operator: tree_word(t,".Analyst") }
+    let n = std.num.min(256u64,tree_count(t,"Data.Detectors") ?? 0)
+    for i in 0..n {
+        let k = i+1
+        match try clarity_signal(b,t,k,mut room,mut r.notes) {
+            .Ok(s) => r.signals.push(move s),
+            .Err(e) => {
+                let name = tree_word(t,"Data/Detector$k.DetName")
+                let why = e.message.clone()
+                bad.push("$name ($why)")
+            },
+        }
+    }
+    if r.signals.is_empty() {
+        if bad.is_empty() { fail unsupported("this Clarity file holds no trace") }
+        fail none_read("no trace in this Clarity file can be read",bad,"Export it from Clarity as AIA (.cdf) and open that")
+    }
+    if !bad.is_empty() {
+        let s = listed(bad)
+        r.notes.push("Not shown, because they could not be read: $s.")
+    }
+    match try clarity_spectra(b,t,mut room) {
+        .Ok(spec) => { r.spectra = move spec },
+        .Err(e) => { let why = e.message.clone(); r.notes.push("The spectra in this file could not be read: $why") },
+    }
+    let status = tree_count(t,"ChromInfo/ChromInfo/Signals.Count") ?? 0
+    if status > 0 {
+        let names: Vec<str> = []
+        for i in 0..std.num.min(status,64) {
+            let name = tree_word(t,"ChromInfo/ChromInfo/Signals/$i.AxisName")
+            if !name.is_empty() { names.push(move name) }
+        }
+        let s = if names.is_empty() { "$status" } else { listed(names) }
+        r.notes.push("The file also holds traces of the instrument itself, which are not shown: $s.")
+    }
+    if r.sample.is_empty() { r.sample = tree_word(t,".SampleID") }
+    let method = tree_word(t,"AcquisitionMethodFileInfo.MethodFileName")
+    let end = method.find(";") ?? method.len()
+    r.method = base_name(method[0..end]).trim()
+    r
+}
+
+test "Clarity distinguishes a cut tree from an unknown layout" {
+    let b = Vec.from_fn(260,{ _ => 0u8 })
+    let .Err(e) = try read_clarity(b) else { assert false; return }
+    assert e.message == ODD
+    b[256] = 255
+    b[257] = 254
+    b[258] = 255
+    let .Err(cut) = try read_clarity(b) else { assert false; return }
+    assert cut.message.contains("ends in the middle")
+}

@@ -1,0 +1,525 @@
+// A figure for a journal: the box in which it is made up, and what each of its boxes, lists and
+// buttons does. What is chosen is kept as two notes, `figure` with the settings that the browser
+// remembers for the next figure and `figureOf` with what this one shows. The drawing is in
+// figure_draw.blood. From figure.js of 1.0.
+// Part: tools
+namespace page
+
+/// The settings of a first figure. What is not one of these is not taken from the browser's memory either.
+const FIGURE_USUAL: str = "{\"wide\":85,\"high\":null,\"font\":8,\"line\":0.75,\"thin\":0.5,\"layout\":\"stacked\",\"apart\":null,\"which\":\"named\",\"how\":\"name\",\"black\":true,\"shade\":true,\"dpi\":600}"
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn figure_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "figureDots" { return .Some(fig_dots(to_number(given(args, 0)))) }
+    .None
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+/// `figureBox` answers the whole box with the drawing as SVG and leaves no strokes, `figurePicture` is for a canvas.
+/// Where a width is still missing nothing is drawn, and the page asks again.
+pub fn figure_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name != "figureBox" && name != "figurePicture" { return .None }
+    let o = fig_now(seen)
+    let w = o.wide * FIGURE_POINT
+    let h = o.high * FIGURE_POINT
+    let left = fig_draw(mut pen, seen, o, w, h)
+    let out: Vec<Pair> = []
+    if pen.wants.len() > 0 {
+        pen.numbers.clear()
+        out.push(Pair { key: "again", value: .Bool(true) })
+        return .Some(.Map(out))
+    }
+    if name == "figureBox" {
+        say(mut out, "svg", fig_svg(pen, o.wide, o.high, w, h))
+        out.push(Pair { key: "wide", value: .Num(o.wide) })
+        out.push(Pair { key: "high", value: .Num(o.high) })
+        out.push(Pair { key: "tree", value: fig_box(seen, o, left) })
+        pen.numbers.clear()
+    }
+    .Some(.Map(out))
+}
+
+/// Points in a millimetre.
+const FIGURE_POINT: f64 = 2.834645669291339
+
+// What is chosen ------------------------------------------------------------
+
+priv fn fig_set(mut seen: Seen, note: str, key: str, move value: J) {
+    let out: Vec<Pair> = []
+    if recall(seen, note) is .Map(pairs) { for p in pairs { out.push(Pair { key: p.key.clone(), value: if p.key == key { value.clone() } else { p.value.clone() } }) } }
+    remember(mut seen, note, .Map(out))
+}
+
+priv fn fig_has(list: [J], v: J) -> bool {
+    for x in list { if alike(x, v) { return true } }
+    false
+}
+
+/// The place of the signal a run of the page means, among the runs the engine lends.
+priv fn fig_run(seen: Seen, run: J, place: u64) -> Option<FigRun> {
+    let id = counted(run, "id")
+    let which = counted(run, "trace")
+    for i in 0..seen.lent.len() {
+        if seen.lent[i].id.to_f64() == id && which >= 0.0 && which < seen.lent[i].signals.len().to_f64() {
+            return .Some(FigRun { place, run: i, signal: which.to_u64(), name: told(run, "name"), floor: counted(run, "floor") })
+        }
+    }
+    .None
+}
+
+/// The runs that can stand in this figure. Minutes and millilitres have no axis in common.
+priv fn fig_alike(seen: Seen) -> Vec<FigRun> {
+    let start = recall(seen, "figureOf")
+    let all: Vec<FigRun> = []
+    let counts = "min"
+    let shown = listed(seen.shown, "runs")
+    for i in 0..shown.len() {
+        if fig_run(seen, shown[i], i) is .Some(r) {
+            if alike(under(shown[i], "id"), under(start, "start")) { counts = fig_counts(seen, r) }
+            all.push(r.clone())
+        }
+    }
+    let out: Vec<FigRun> = []
+    for r in all { if fig_counts(seen, r) == counts { out.push(r.clone()) } }
+    out
+}
+
+priv fn fig_id(seen: Seen, r: FigRun) -> J { .Num(seen.lent[r.run].id.to_f64()) }
+
+/// The figure as it is chosen, with the height and the distance it takes where nobody set one.
+priv fn fig_now(seen: Seen) -> Fig {
+    let set = recall(seen, "figure")
+    let of = recall(seen, "figureOf")
+    let ids = listed(of, "runs")
+    let o = Fig {
+        wide: counted(set, "wide"), high: 0.0, font: counted(set, "font"), line: counted(set, "line"), thin: counted(set, "thin"), apart: 0.0,
+        x0: counted(of, "x0"), x1: counted(of, "x1"), stacked: told(set, "layout") == "stacked", black: under(set, "black").truthy(), shade: under(set, "shade").truthy(),
+        which: told(set, "which"), how: told(set, "how"), runs: [], picked: [],
+    }
+    for r in fig_alike(seen) { if fig_has(ids, fig_id(seen, r)) { o.runs.push(r.clone()) } }
+    for k in listed(of, "picked") { o.picked.push(to_number(k)) }
+    o.high = under(set, "high").number() ?? fig_usual_high(o)
+    o.apart = under(set, "apart").number() ?? fig_usual_apart(seen, o)
+    o
+}
+
+/// A run at a time is wider than tall. Each further one in a stack adds a little.
+priv fn fig_usual_high(o: Fig) -> f64 {
+    let broad = o.wide > 120.0
+    let more = if o.stacked && o.runs.len() > 0 { (o.runs.len() - 1).to_f64() * (if broad { 12.0 } else { 9.0 }) } else { 0.0 }
+    std.f64.floor(smaller(230.0, o.wide * (if broad { 0.42 } else { 0.68 }) + more) + 0.5)
+}
+
+/// Far enough apart that no trace crosses the one above it, in percent of the tallest peak.
+priv fn fig_usual_apart(seen: Seen, o: Fig) -> f64 {
+    if !o.stacked || o.runs.len() < 2 { return 0.0 }
+    let tall = 1e-9
+    let need = std.f64.NEG_INFINITY
+    let above: Vec<f64> = []
+    for r in o.runs {
+        let s = seen.lent[r.run].signals[r.signal]
+        let count = s.values.len().to_f64()
+        let end = s.start_min + s.step_min * (count - 1.0)
+        let row: Vec<f64> = []
+        for i in 0..600 {
+            let a = o.x0 + ((o.x1 - o.x0) * i.to_f64()) / 600.0
+            let b = a + (o.x1 - o.x0) / 600.0
+            let most = std.f64.NEG_INFINITY
+            if a >= s.start_min && b <= end {
+                let j = std.f64.floor((a - s.start_min) / s.step_min)
+                let to = std.f64.ceil((b - s.start_min) / s.step_min)
+                while j <= to {
+                    if j >= 0.0 && j < count { most = larger(most, s.values[j.to_u64()]) }
+                    j += 1.0
+                }
+            }
+            let v = if std.f64.is_finite(most) { most - r.floor } else { 0.0 }
+            tall = larger(tall, v)
+            if above.len() == 600 { need = larger(need, v - above[i]) }
+            row.push(v)
+        }
+        above = move row
+    }
+    std.f64.floor(larger(45.0, smaller(115.0, (100.0 * need) / tall + 8.0)) + 0.5)
+}
+
+/// From the first point of any chosen run to the last.
+priv fn fig_ends(seen: Seen, o: Fig) -> (f64, f64) {
+    let a = std.f64.INFINITY
+    let b = std.f64.NEG_INFINITY
+    for r in o.runs {
+        let s = seen.lent[r.run].signals[r.signal]
+        a = smaller(a, s.start_min)
+        b = larger(b, s.start_min + s.step_min * (s.values.len().to_f64() - 1.0))
+    }
+    (a, b)
+}
+
+// What using it does --------------------------------------------------------
+
+priv fn fig_acts(move toast: str, move act: Vec<J>) -> Option<J> {
+    let acts: Vec<J> = []
+    if toast != "" {
+        let one = deed("toast")
+        put_text(mut one, toast)
+        put_list(mut acts, move one)
+    }
+    if act.len() > 0 { put_list(mut acts, move act) }
+    .Some(.List(acts))
+}
+
+/// Shows the box anew, and has the browser keep the settings.
+priv fn fig_shown(seen: Seen, move toast: str) -> Option<J> {
+    let act = fig_act("show")
+    put_text(mut act, write(recall(seen, "figure")))
+    fig_acts(move toast, move act)
+}
+
+priv fn fig_act(what: str) -> Vec<J> {
+    let act = deed("figure")
+    put_text(mut act, what)
+    act
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn figure_do(mut seen: Seen, name: str, args: [J], given_now: J) -> Option<J> fails { Refused } {
+    if !name.starts_with("figure") { return .None }
+    let key = given(args, 0).said()
+    if name == "figureOpen" { return fig_open(mut seen, args) }
+    if name == "figureShut" { return fig_acts("", fig_act("shut")) }
+    if name == "figureNumber" { return fig_typed(mut seen, key, given_now) }
+    if name == "figureTick" { fig_set(mut seen, "figure", key, .Bool(given_now.truthy())) }
+    if name == "figureChoose" { fig_set(mut seen, "figure", key, if key == "dpi" { .Num(to_number(given_now)) } else { given_now.clone() }) }
+    if name == "figureWide" {
+        let n = to_number(given(args, 0))
+        let o = fig_now(seen)
+        if n == fig_column(seen, o.wide) { return .Some(no_acts()) }
+        fig_set(mut seen, "figureOf", "custom", .Bool(n == 0.0))
+        if n != 0.0 { fig_set(mut seen, "figure", "wide", .Num(n)) }
+    }
+    if name == "figureLayout" {
+        if told(recall(seen, "figure"), "layout") == key { return .Some(no_acts()) }
+        fig_set(mut seen, "figure", "layout", given(args, 0))
+        fig_set(mut seen, "figure", "apart", .Null)
+    }
+    if name == "figureWhole" {
+        let (a, b) = fig_ends(seen, fig_now(seen))
+        fig_set(mut seen, "figureOf", "x0", .Num(a))
+        fig_set(mut seen, "figureOf", "x1", .Num(b))
+    }
+    if name == "figureRun" || name == "figurePeak" {
+        let list_name = if name == "figureRun" { "runs" } else { "picked" }
+        let list = listed(recall(seen, "figureOf"), list_name)
+        let said = ""
+        if given_now.truthy() { list.push(given(args, 0)) } else if name == "figureRun" && list.len() < 2 { said = "A figure needs at least one run" } else { list.retain { x => !alike(x, given(args, 0)) } }
+        fig_set(mut seen, "figureOf", list_name, .List(list))
+        if name == "figureRun" { fig_set(mut seen, "figureOf", "picked", .List([])) }
+        return fig_shown(seen, said)
+    }
+    if name == "figureSvg" || name == "figurePng" {
+        let o = fig_now(seen)
+        let file = "${if o.runs.len() == 1 { o.runs[0].name.clone() } else { told(seen.view, "name") }}, figure"
+        if name == "figureSvg" {
+            let act = fig_act("svg")
+            put_text(mut act, "$file.svg")
+            return fig_acts("", move act)
+        }
+        let dpi = counted(recall(seen, "figure"), "dpi")
+        let act = fig_act("png")
+        put_text(mut act, "$file.png")
+        put(mut act, .Num(std.f64.floor((o.wide / 25.4) * dpi + 0.5)))
+        put(mut act, .Num(std.f64.floor((o.high / 25.4) * dpi + 0.5)))
+        put(mut act, .Num(dpi))
+        return fig_acts("", move act)
+    }
+    fig_shown(seen, "")
+}
+
+/// Starts a figure from what the browser kept of the last one, the runs that are looked at and the times in view.
+priv fn fig_open(mut seen: Seen, args: [J]) -> Option<J> {
+    let last = read(given(args, 0).said()) catch { BadWire { .. } => .Null }
+    let ids: Vec<J> = if given(args, 1) is .List(all) { all.clone() } else { [] }
+    if ids.len() == 0 { return .Some(no_acts()) }
+    let compounds = listed(seen.method, "compounds").len() > 0
+    let list: Vec<Pair> = []
+    if (read(FIGURE_USUAL) catch { BadWire { .. } => .Null }) is .Map(usual) {
+        for p in usual {
+            let was = under(last, p.key)
+            let same_kind = match p.value {
+                .Num(_) => was is .Num(_),
+                .Str(_) => was is .Str(_),
+                .Bool(_) => was is .Bool(_),
+                _ => false,
+            }
+            list.push(Pair { key: p.key.clone(), value: if same_kind { was.clone() } else { p.value.clone() } })
+        }
+    }
+    let set: J = .Map(list)
+    remember(mut seen, "figure", set.clone())
+    if told(set, "which") == "named" && !compounds {
+        fig_set(mut seen, "figure", "which", .Str("all"))
+        if told(set, "how") == "name" { fig_set(mut seen, "figure", "how", .Str("time")) }
+    }
+    if told(set, "which") == "picked" { fig_set(mut seen, "figure", "which", .Str("named")) }
+    let wide = counted(set, "wide")
+    let peak = under(seen.view, "peak")
+    let picked: Vec<J> = []
+    if !(peak is .Null) { picked.push(peak.clone()) }
+    let of: Vec<Pair> = []
+    of.push(Pair { key: "start", value: ids[0].clone() })
+    let some: Vec<J> = []
+    for id in ids { if some.len() < 8 { some.push(id.clone()) } }
+    of.push(Pair { key: "runs", value: .List(some) })
+    of.push(Pair { key: "picked", value: .List(picked) })
+    of.push(Pair { key: "x0", value: given(args, 2) })
+    of.push(Pair { key: "x1", value: given(args, 3) })
+    of.push(Pair { key: "custom", value: .Bool(wide != 85.0 && wide != 174.0) })
+    remember(mut seen, "figureOf", .Map(of))
+    // A run the engine gave no answer to has no peaks to label. 1.0 stopped here without a word.
+    let o = fig_now(seen)
+    if o.runs.len() == 0 || run_part(seen, o.runs[0].place, "peaks") is .Null { return fig_acts("There is no result for this run yet, so there is nothing to draw", []) }
+    fig_acts("", fig_act("show"))
+}
+
+/// A box for a number: what it is called at length, its unit, and how far it goes.
+priv struct FigNumber { text: str, long: str, unit: str, lo: f64, hi: f64 }
+
+priv fn fig_bounds(text: str, long: str, unit: str, lo: f64, hi: f64) -> FigNumber { FigNumber { text: text.clone(), long: long.clone(), unit: unit.clone(), lo, hi } }
+
+priv fn fig_number(seen: Seen, key: str) -> FigNumber {
+    if key == "wide" { return fig_bounds("Wide", "Width in millimetres", "mm", 20.0, 400.0) }
+    if key == "high" { return fig_bounds("High", "Height in millimetres", "mm", 20.0, 400.0) }
+    if key == "apart" { return fig_bounds("Apart", "Distance between runs in percent of the tallest peak", "% of the tallest", 0.0, 300.0) }
+    if key == "font" { return fig_bounds("Letters", "Letters in points", "pt", 4.0, 24.0) }
+    if key == "line" { return fig_bounds("Trace", "Trace in points", "pt", 0.1, 5.0) }
+    if key == "thin" { return fig_bounds("Axes", "Axes in points", "pt", 0.1, 5.0) }
+    let of = recall(seen, "figureOf")
+    let counts = "min"
+    let runs = fig_alike(seen)
+    if runs.len() > 0 { counts = fig_counts(seen, runs[0]) }
+    if counts == "min" { counts = "minutes" }
+    if key == "x0" { fig_bounds("From", "From, in $counts", "", -10000.0, counted(of, "x1") - 0.001) } else { fig_bounds("To", "To, in $counts", "", counted(of, "x0") + 0.001, 100000.0) }
+}
+
+/// A number was typed. Outside its bounds nothing changes, and a message says how far it goes.
+priv fn fig_typed(mut seen: Seen, key: str, typed: J) -> Option<J> {
+    let box = fig_number(seen, key)
+    let t = trim(typed.said())
+    let free = key == "high" || key == "apart"
+    let note = if key == "x0" || key == "x1" { "figureOf" } else { "figure" }
+    if t == "" && free {
+        fig_set(mut seen, note, key, .Null)
+        return fig_shown(seen, "")
+    }
+    if read_number(t) is .Some(n) {
+        if n >= box.lo && n <= box.hi {
+            fig_set(mut seen, note, key, .Num(n))
+            return fig_shown(seen, "")
+        }
+    }
+    fig_shown(seen, "${box.long} goes from ${plain(.Num(box.lo))} to ${plain(.Num(box.hi))}")
+}
+
+// The box ---------------------------------------------------------------------
+
+/// One column, two, or 0 for a width of one's own.
+priv fn fig_column(seen: Seen, wide: f64) -> f64 { if under(recall(seen, "figureOf"), "custom").truthy() || (wide != 85.0 && wide != 174.0) { 0.0 } else { wide } }
+
+priv fn fig_input(seen: Seen, key: str, value: J, hint: str) -> J {
+    let box = fig_number(seen, key)
+    let change = deed("figureNumber")
+    put_text(mut change, key)
+    let h: Vec<J> = []
+    put_text(mut h, box.text)
+    put_text(mut h, plain(value))
+    put_text(mut h, box.long)
+    put_text(mut h, hint)
+    put_list(mut h, move change)
+    put(mut h, if box.unit == "" { .Null } else { worded_element("small", "", box.unit) })
+    fill("label.pair(span($) input value=$ aria-label=$ placeholder=$ inputMode=decimal autocomplete=off onchange=$ $)", h)
+}
+
+priv fn fig_tick(text: str, on: bool, does: str, move about: J) -> J {
+    let change = deed(does)
+    put(mut change, about)
+    let h: Vec<J> = []
+    put(mut h, .Bool(on))
+    put_list(mut h, move change)
+    put_text(mut h, text)
+    fill("label.tick(input type=checkbox checked=$ onchange=$ $)", h)
+}
+
+priv fn fig_group(title: str, move kids: Vec<J>) -> J {
+    let e = bare("fieldset")
+    put(mut e, worded_element("legend", "", title))
+    for k in kids { put(mut e, k.clone()) }
+    .List(e)
+}
+
+priv fn fig_row(class: str, move kids: Vec<J>) -> J {
+    let e = classed("div", class)
+    for k in kids { put(mut e, k.clone()) }
+    .List(e)
+}
+
+/// A list to choose from, its options as `value:text` with `|` between them.
+priv fn fig_select(name: str, options: str, on: str, key: str) -> J {
+    let change = deed("figureChoose")
+    put_text(mut change, key)
+    select_element(name, fig_options(options), on, move change)
+}
+
+priv fn fig_options(text: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for one in std.text.split(text, "|") {
+        let part = std.text.split(one, ":")
+        out.push(Choice { value: part[0].clone(), text: part[1].clone(), title: if part.len() > 2 { part[2].clone() } else { "" }, off: false })
+    }
+    out
+}
+
+priv fn fig_note(class: str, text: str) -> J { worded_element("p", class, text) }
+
+/// The list of how fine a picture is, no wider than its words.
+priv fn fig_dpi(seen: Seen) -> J {
+    let parts = fig_list(fig_select("Dots per inch", "300:300 dpi|600:600 dpi", told(recall(seen, "figure"), "dpi"), "dpi"))
+    let props: Vec<Pair> = []
+    if parts[1] is .Map(pairs) { for p in pairs { props.push(p.clone()) } }
+    say(mut props, "className", "auto")
+    parts[1] = .Map(props)
+    .List(parts)
+}
+
+/// The whole box. The page puts the drawing on the empty sheet.
+priv fn fig_box(seen: Seen, o: Fig, left: u64) -> J {
+    let h: Vec<J> = []
+    put(mut h, fig_view(seen, o, left))
+    put(mut h, fig_controls(seen, o))
+    put_list(mut h, deed("figureSvg"))
+    put_list(mut h, deed("figurePng"))
+    put(mut h, fig_dpi(seen))
+    put_list(mut h, deed("figureShut"))
+    fill("div.box.figure role=dialog aria-label='Figure for a journal' (header(h2('Figure for a journal')) div.parts($ $) div.row.act(button.btn.solid type=button title='Lines and letters stay lines and letters, for Illustrator, Inkscape or Affinity' onclick=$ ('Save SVG') button.btn type=button onclick=$ ('Save PNG') $ div.grow button.btn.quiet type=button onclick=$ ('Close')))", h)
+}
+
+/// The sheet with what is worth knowing under it.
+priv fn fig_view(seen: Seen, o: Fig, left: u64) -> J {
+    let wide = plain(.Num(o.wide))
+    let high = plain(.Num(o.high))
+    let props: Vec<Pair> = []
+    say(mut props, "className", "sheet")
+    say(mut props, "role", "img")
+    say(mut props, "aria-label", "Preview of the figure, $wide by $high millimetres")
+    let e = classed("div", "view")
+    put_list(mut e, element("div", move props))
+    let size = classed("p", "soft small")
+    put_text(mut size, "$wide by $high mm on paper.")
+    if under(recall(seen, "figure"), "high") is .Null { put_text(mut size, " Height follows the width until you set it.") }
+    put_list(mut e, move size)
+    let labels = if o.how == "number" { fig_labels(seen, o) } else { [] }
+    if labels.len() > 0 {
+        let key = ""
+        for l in labels {
+            if key != "" { key.push("; ") }
+            key.push("${l.text}, ")
+            key.push(if l.name is .Null { "${fig_fixed(l.time, 2)} ${fig_counts(seen, o.runs[0])}" } else { l.name.text() })
+        }
+        let h: Vec<J> = []
+        put_text(mut h, "$key.")
+        put(mut e, fill("p.small(b('For the caption: ') $)", h))
+    }
+    if left > 0 { put(mut e, fig_note("note", "$left ${if left > 1 { "labels" } else { "label" }} found no room. Numbers take less, and so does a wider figure.")) }
+    if o.black && !o.stacked && o.runs.len() > 4 && !(o.apart > 0.0) { put(mut e, fig_note("note", "More than four runs on top of each other are hard to tell apart in black. Stack them, or use colour.")) }
+    let mixed = false
+    for r in o.runs { if seen.lent[r.run].signals[r.signal].units != seen.lent[o.runs[0].run].signals[o.runs[0].signal].units { mixed = true } }
+    if mixed { put(mut e, fig_note("note", "These runs have different units, so their heights cannot be compared.")) }
+    if o.font < 6.0 { put(mut e, fig_note("note", "Many journals ask for letters of at least 6 points.")) }
+    .List(e)
+}
+
+/// Everything that can be chosen.
+priv fn fig_controls(seen: Seen, o: Fig) -> J {
+    let set = recall(seen, "figure")
+    let of = recall(seen, "figureOf")
+    let many = o.runs.len() > 1
+    let counts = if o.runs.len() > 0 { fig_counts(seen, o.runs[0]) } else { "min" }
+    let e = classed("div", "controls")
+
+    let size: Vec<J> = []
+    put(mut size, segments_element("Width", fig_options("85:1 column:85 mm|174:2 columns:174 mm|0:Other"), number_text(fig_column(seen, o.wide)), "figureWide"))
+    let pairs: Vec<J> = []
+    put(mut pairs, fig_input(seen, "wide", .Num(o.wide), ""))
+    put(mut pairs, fig_input(seen, "high", under(set, "high"), number_text(fig_usual_high(o))))
+    put(mut size, fig_row("pairs", move pairs))
+    put(mut e, fig_group("Size", move size))
+
+    let runs: Vec<J> = []
+    let ticks: Vec<J> = []
+    let ids = listed(of, "runs")
+    for r in fig_alike(seen) { put(mut ticks, fig_tick(r.name, fig_has(ids, fig_id(seen, r)), "figureRun", fig_id(seen, r))) }
+    put(mut runs, fig_row("pickruns", move ticks))
+    if many {
+        put(mut runs, segments_element("Layout", fig_options("stacked:Stacked|overlaid:Overlaid"), told(set, "layout"), "figureLayout"))
+        put(mut runs, fig_input(seen, "apart", under(set, "apart"), number_text(fig_usual_apart(seen, o))))
+    }
+    put(mut e, fig_group("Runs", move runs))
+
+    let along: Vec<J> = []
+    let times: Vec<J> = []
+    put(mut times, fig_input(seen, "x0", .Num(to_number(.Str(fig_fixed(o.x0, 3)))), ""))
+    put(mut times, fig_input(seen, "x1", .Num(to_number(.Str(fig_fixed(o.x1, 3)))), ""))
+    put(mut along, fig_row("pairs", move times))
+    let (a, b) = fig_ends(seen, o)
+    if std.f64.abs(o.x0 - a) > 1e-3 || std.f64.abs(o.x1 - b) > 1e-3 { put(mut along, button_element("Whole run", "link", deed("figureWhole"), [])) }
+    put(mut e, fig_group(fig_along(counts), move along))
+
+    let labels: Vec<J> = []
+    let lists: Vec<J> = []
+    put(mut lists, fig_select("Which peaks", "named:Named peaks|all:Every peak|picked:Pick them|none:None", o.which, "which"))
+    if o.which != "none" { put(mut lists, fig_select("Label with", "name:Name|time:Time|number:Number", o.how, "how")) }
+    put(mut labels, fig_row("pairs", move lists))
+    if o.which == "picked" && o.runs.len() > 0 {
+        let peaks = fig_list(run_part(seen, o.runs[0].place, "peaks"))
+        let amounts = fig_list(run_part(seen, o.runs[0].place, "amounts"))
+        let list: Vec<J> = []
+        for k in 0..peaks.len() {
+            let text = "${fig_fixed(counted(peaks[k], "retention_min"), 2)} $counts"
+            if fig_compound(amounts, k) is .Some(i) { text.push(", ${told(amounts[i], "compound")}") }
+            let on = false
+            for p in o.picked { if p == k.to_f64() { on = true } }
+            put(mut list, fig_tick(text, on, "figurePeak", .Num(k.to_f64())))
+        }
+        put(mut labels, fig_row("pickruns", move list))
+    }
+    put(mut e, fig_group(if many { "Peak labels, on ${o.runs[0].name}" } else { "Peak labels" }, move labels))
+
+    let look: Vec<J> = []
+    let sizes: Vec<J> = []
+    for key in ["font", "line", "thin"] { put(mut sizes, fig_input(seen, key, under(set, key), "")) }
+    put(mut look, fig_row("pairs", move sizes))
+    put(mut look, fig_tick("Safe in black and white", o.black, "figureTick", .Str("black")))
+    put(mut look, fig_tick("Shade the peaks", o.shade, "figureTick", .Str("shade")))
+    put(mut e, fig_group("Look", move look))
+    .List(e)
+}
+
+test "a figure is measured, cut and ticked as before" {
+    assert fig_fixed(2.675, 2) == "2.67" && fig_fixed(0.125, 2) == "0.13" && fig_fixed(-1.005, 2) == "-1.00" && fig_fixed(-0.125, 2) == "-0.13" && fig_fixed(240.94488188976382, 3) == "240.945" && fig_fixed(-0.001, 2) == "-0.00" && fig_fixed(7.0, 3) == "7.000"
+    assert fig_shorter("Lot 7…") == "Lot …" && fig_shorter("ab") == "a…" && fig_shorter("Kaffee 😀…") == "Kaffee …" && fig_shorter("😀😀") == "😀…"
+    assert axis_text(fig_ticks(0.0, 10.0, 6.0)).len() == 6 && fig_ticks(1.0, 1.0, 5.0).len() == 0
+    assert fig_axis("mAU") == "Absorbance (mAU)" && fig_axis("") == "Signal" && fig_axis("pA") == "Signal (pA)" && fig_along("mL") == "Volume (mL)"
+    assert write(fig_dots(600.0)) == "[0,0,0,9,112,72,89,115,0,0,92,70,0,0,92,70,1,20,148,67,65]"
+}
+
+test "strokes are written as paths and letters, with nothing left open" {
+    let pen = Pen.on("")
+    pen_begin(mut pen)
+    pen_move(mut pen, 1.0, 2.0)
+    pen_line(mut pen, 3.5, 4.125)
+    pen_line_ink(mut pen, "#000000")
+    pen_width(mut pen, 0.75)
+    pen_stroke(mut pen)
+    pen_ink(mut pen, "#000000")
+    fig_write(mut pen, "a<b", 5.0, 6.0, 8.0, "center", false, true)
+    assert fig_svg(pen, 85.0, 58.0, 240.94488, 164.409) == "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"85mm\" height=\"58mm\" viewBox=\"0 0 240.945 164.409\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path d=\"M1.00 2.00L3.50 4.13\" fill=\"none\" stroke=\"#000000\" stroke-width=\"0.75\" stroke-opacity=\"1\" stroke-linejoin=\"round\"/><text x=\"5.00\" y=\"6.00\" transform=\"rotate(-90 5.00 6.00)\" fill=\"#000000\" fill-opacity=\"1\" font-family=\"Helvetica, Arial, sans-serif\" font-size=\"8\" text-anchor=\"middle\">a&lt;b</text></svg>"
+}

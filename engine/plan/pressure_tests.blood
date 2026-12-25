@@ -1,0 +1,44 @@
+namespace iso.plan
+
+priv fn column_case() -> str {
+    r#"{"limit_bar":100,"methods":[{"column":{"length_mm":150,"id_mm":4.6,"particle_um":5,"porosity":0.68},"flow_ml_min":1,"solvent":"methanol","temperature_c":25,"organic_pct":40,"spread":{"a_um":5,"b_um_mm_s":2,"c_um_s_mm":2,"retention_min":4,"extra_sd_ul":15}}]}"#
+}
+
+test "pressure excludes a method and dispersion reduces the observed plate count" {
+    let v = answer("plan_pressure",column_case())?
+    assert shown(v,"kept") == "[]" && shown(v,"methods.0.excluded") == "true"
+    assert shown(v,"estimate") == "true" && shown(v,"methods.0.estimate") == "true"
+    assert (number(v,"methods.0.viscosity_cp")-1.62).abs() < 0.1
+    assert (number(v,"methods.0.pressure_bar")-147.93).abs() < 0.1
+    assert number(v,"methods.0.observed_plates") < number(v,"methods.0.column_plates")
+    let no_extra = answer("plan_pressure",column_case().replace("ul\":15","ul\":0"))?
+    assert near(number(no_extra,"methods.0.observed_plates"),number(no_extra,"methods.0.column_plates"))
+    assert iso.json.write(answer("plan_pressure",column_case())?) == iso.json.write(v)
+}
+
+test "a gradient can reach the highest pressure between its endpoints" {
+    let q = column_case().replace("methanol","acetonitrile").replace("\"organic_pct\":40","\"program\":[[0,0],[10,100]]")
+    let x = answer("plan_pressure",q)?
+    let pct = number(x,"methods.0.worst_organic_pct")
+    assert pct > 20.0 && pct < 23.0 && shown(x,"kept") == "[0]"
+    assert (number(x,"methods.0.viscosity_cp")-0.98).abs() < 0.05
+}
+
+test "the measured reference scales an isocratic transfer" {
+    let q = r#"{"measured":{"column":{"length_mm":250,"id_mm":4.6,"particle_um":5,"porosity":0.68},"flow_ml_min":1,"solvent":"methanol","temperature_c":25,"organic_pct":40,"bar":110},"methods":[{"column":{"length_mm":150,"id_mm":2.1,"particle_um":3,"porosity":0.68},"flow_ml_min":0.2,"solvent":"methanol","temperature_c":25,"organic_pct":40,"spread":{"a_um":5,"b_um_mm_s":2,"c_um_s_mm":2,"retention_min":4,"extra_sd_ul":15}}]}"#
+    let x = answer("plan_pressure",q)?
+    assert (number(x,"methods.0.pressure_bar")-175.0).abs() < 1.0
+}
+
+test "temperature and geometry limits are enforced before arithmetic" {
+    for temp in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY,24.99,180.01] {
+        assert (try liquid("methanol",temp)).is_err()
+    }
+    let q = column_case()
+    assert refused("plan_pressure",q.replace("25","24"))?.contains("25 to 180")
+    for bad in ["1e-250","1e250","0","-1"] {
+        assert refused("plan_pressure",q.replace("4.6",bad))? != "answered"
+    }
+    assert refused("plan_pressure",q.replace("methanol","ethanol"))? != "answered"
+    assert refused("plan_pressure",q.replace("pct\":40","pct\":101"))? != "answered"
+}

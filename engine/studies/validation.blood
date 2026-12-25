@@ -1,0 +1,216 @@
+namespace iso.studies
+
+priv struct Checks {
+    limits: iso.json.Object
+    results: iso.json.Object
+    passed: bool = true
+}
+
+priv fn compare_limit(mut checks: Checks, key: str, result: f64, minimum: bool) fails { iso.engine.Refused } {
+    if checks.limits.get(key) is .Some(v) {
+        let bound = number(v, key)?
+        if bound < 0.0 || ((key == "min_r2" || key == "min_p") && bound > 1.0) { fail bad("Check the limit for $key.") }
+        let ok = if minimum { result >= bound } else { result <= bound }
+        let previous = checks.results.get(key).is_none() || (checks.results.get(key) is .Some(.Bool(true)))
+        checks.results.put(key.clone(), .Bool(previous && ok))
+        if !ok { checks.passed = false }
+    }
+}
+
+priv fn accuracy(level: iso.json.Value, amount: f64, mut checks: Checks) -> iso.json.Value fails { iso.engine.Refused } {
+    let .Some(v) = level.get("found") else { fail bad("Give independent found amounts for accuracy.") }
+    let xs = values(v, "found", 3, 1000)?
+    let recovery: Vec<f64> = []
+    for x in xs { recovery.push(100.0 * x / amount) }
+    spread_ok(recovery, "Recovery")?
+    let n = xs.len()
+    let avg = mean(recovery)
+    let sd = (ss(recovery, avg) / (n - 1).to_f64()).sqrt()
+    let width = critical(0.975, n)? * sd / n.to_f64().sqrt()
+    compare_limit(mut checks, "min_recovery", avg - width, true)?
+    compare_limit(mut checks, "max_recovery", avg + width, false)?
+    let out = iso.json.Object.new()
+    out.put("mean_percent", .Float(avg))
+    out.put("ci95", iso.json.floats([avg - width, avg + width]))
+    out.put("recoveries", iso.json.floats(recovery))
+    .Object(move out)
+}
+
+priv fn precision(level: iso.json.Value, mut checks: Checks) -> iso.json.Value fails { iso.engine.Refused } {
+    let groups = list(level, "groups", 2, 128)?
+    let all: Vec<f64> = []
+    let centers: Vec<f64> = []
+    let sizes: Vec<f64> = []
+    let within = 0.0f64
+    let squared = 0.0f64
+    for group in groups {
+        let xs = values(group, "precision group", 1, 1000)?
+        if all.len() + xs.len() > 4096 { fail bad("Use at most 4096 precision readings at each concentration.") }
+        for x in xs { all.push(x) }
+        let avg = mean(xs)
+        centers.push(avg)
+        sizes.push(xs.len().to_f64())
+        within += ss(xs, avg)
+        squared += square(xs.len().to_f64())
+    }
+    spread_ok(all, "Precision")?
+    let grand = mean(all)
+    if grand <= 0.0 || all.len() < 3 || all.len() == groups.len() || within <= 1e-24 * ss(all, 0.0) {
+        fail bad("Precision needs a positive mean and variation within repeated measurements.")
+    }
+    let between = 0.0f64
+    for i in 0..groups.len() { between += sizes[i] * square(centers[i] - grand) }
+    let n = all.len().to_f64()
+    let db = (groups.len() - 1).to_f64()
+    let dw = (all.len() - groups.len()).to_f64()
+    let msb = between / db
+    let msw = within / dw
+    let effective = (n - squared / n) / db
+    let component = (msb - msw) / effective
+    let total = msw + iso.maths.max(0.0, component)
+    // Match the first two moments of the weighted mean squares.
+    let df = if component <= 0.0 { dw } else {
+        square(total) / (square(msb / effective) / db + square(msw * (1.0 - 1.0 / effective)) / dw)
+    }
+    let repeat = 100.0 * msw.sqrt() / grand
+    let intermediate = 100.0 * total.sqrt() / grand
+    compare_limit(mut checks, "max_repeat_rsd", repeat, false)?
+    compare_limit(mut checks, "max_intermediate_rsd", intermediate, false)?
+    let out = iso.json.Object.new()
+    out.put("mean", .Float(grand))
+    out.put("group_sizes", iso.json.floats(sizes))
+    out.put("effective_size", .Float(effective))
+    out.put("df_within", .Float(dw))
+    out.put("df_between", .Float(db))
+    out.put("ms_within", .Float(msw))
+    out.put("ms_between", .Float(msb))
+    out.put("between_variance_raw", .Float(component))
+    out.put("between_variance", .Float(iso.maths.max(0.0, component)))
+    out.put("repeat_sd", .Float(msw.sqrt()))
+    out.put("repeat_sd_ci95", sd_interval(msw, dw)?)
+    out.put("repeat_rsd", .Float(repeat))
+    out.put("intermediate_sd", .Float(total.sqrt()))
+    out.put("intermediate_sd_ci95_approx", sd_interval(total, df)?)
+    out.put("intermediate_df", .Float(df))
+    out.put("intermediate_rsd", .Float(intermediate))
+    .Object(move out)
+}
+
+priv struct Line {
+    x: Vec<f64>
+    y: Vec<f64>
+    levels: Vec<f64>
+    means: Vec<f64>
+    sizes: Vec<f64>
+    pure: f64 = 0.0
+}
+
+priv fn linearity(line: Line, p: iso.json.Value, mut checks: Checks) -> iso.json.Value fails { iso.engine.Refused } {
+    let mx = mean(line.x)
+    let my = mean(line.y)
+    spread_ok(line.x, "Concentration")?
+    spread_ok(line.y, "Response")?
+    let n = line.x.len()
+    let k = line.levels.len()
+    let cross = 0.0f64
+    for i in 0..n { cross += (line.x[i] - mx) * (line.y[i] - my) }
+    let slope = cross / ss(line.x, mx)
+    if slope <= 0.0 { fail bad("The response must increase with concentration.") }
+    let residuals: Vec<f64> = []
+    let lack = 0.0f64
+    for i in 0..n { residuals.push((line.y[i] - my) - slope * (line.x[i] - mx)) }
+    for i in 0..k { lack += line.sizes[i] * square((line.means[i] - my) - slope * (line.levels[i] - mx)) }
+    let sse = ss(residuals, 0.0)
+    if n <= k || line.pure <= 1e-24 * ss(line.y, 0.0) { fail bad("The lack of fit test needs measurable error among replicates at the same level.") }
+    let f = (lack / (k - 2).to_f64()) / (line.pure / (n - k).to_f64())
+    let prob = f_tail(f, k - 2, n - k)?
+    let r2 = 1.0 - sse / ss(line.y, my)
+    let sigma = (sse / (n - 2).to_f64()).sqrt()
+    let basis = "Residual SD of the supplied line"
+    if p.get("blanks") is .Some(v) {
+        let blanks = values(v, "blanks", 2, 4096)?
+        spread_ok(blanks, "Blank response")?
+        sigma = (ss(blanks, mean(blanks)) / (blanks.len() - 1).to_f64()).sqrt()
+        basis = "Sample SD of blank responses"
+    }
+    let dl = 3.3 * sigma / slope
+    let ql = 10.0 * sigma / slope
+    compare_limit(mut checks, "min_r2", r2, true)?
+    compare_limit(mut checks, "min_p", prob, true)?
+    compare_limit(mut checks, "max_dl", dl, false)?
+    compare_limit(mut checks, "max_ql", ql, false)?
+    let out = iso.json.Object.new()
+    out.put("slope", .Float(slope))
+    out.put("intercept", .Float(my - slope * mx))
+    out.put("r2", .Float(r2))
+    out.put("residuals", iso.json.floats(residuals))
+    out.put("ss_pure", .Float(line.pure))
+    out.put("ss_lack", .Float(lack))
+    out.put("df_lack", .Uint(k - 2))
+    out.put("df_pure", .Uint(n - k))
+    out.put("f", .Float(f))
+    out.put("p", .Float(prob))
+    out.put("sigma", .Float(sigma))
+    out.put("sigma_source", .Str(move basis))
+    out.put("dl", .Float(dl))
+    out.put("ql", .Float(ql))
+    .Object(move out)
+}
+
+pub fn validation(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    fields(p, ["levels", "limits", "blanks"])?
+    let checks = Checks { limits: iso.json.Object.new(), results: iso.json.Object.new() }
+    if p.get("limits") is .Some(v) {
+        fields(v, ["min_recovery", "max_recovery", "max_repeat_rsd", "max_intermediate_rsd", "min_r2", "min_p", "max_dl", "max_ql", "range_low", "range_high"])?
+        if v is .Object(o) { checks.limits = o.clone() }
+        for (a,b) in [("range_low","range_high"), ("min_recovery","max_recovery")] {
+            if v.get(a).is_some() && v.get(b).is_some() && num(v, a)? > num(v, b)? { fail bad("The limit $a exceeds $b.") }
+        }
+    }
+    let line = Line { x: [], y: [], levels: [], means: [], sizes: [] }
+    let results: Vec<iso.json.Value> = []
+    let low = 1e31f64
+    let high = 0.0f64
+    for level in list(p, "levels", 5, 128)? {
+        fields(level, ["amount", "responses", "found", "groups"])?
+        let amount = num(level, "amount")?
+        if amount < 0.0 || line.levels.contains(amount) { fail bad("Use distinct nonnegative concentrations. Put replicates in the same row.") }
+        let .Some(v) = level.get("responses") else { fail bad("Supply responses at each concentration.") }
+        let ys = values(v, "responses", 1, 1000)?
+        if line.y.len() + ys.len() > 4096 { fail bad("Give at most 4096 calibration responses.") }
+        for y in ys {
+            line.x.push(amount)
+            line.y.push(y)
+        }
+        line.levels.push(amount)
+        line.means.push(mean(ys))
+        line.sizes.push(ys.len().to_f64())
+        line.pure += ss(ys, mean(ys))
+        if level.get("found").is_some() || level.get("groups").is_some() {
+            if amount == 0.0 { fail bad("Recovery needs a positive reference concentration.") }
+            let row = iso.json.Object.new()
+            row.put("amount", .Float(amount))
+            row.put("accuracy", accuracy(level, amount, mut checks)?)
+            row.put("precision", precision(level, mut checks)?)
+            results.push(.Object(move row))
+            low = iso.maths.min(low, amount)
+            high = iso.maths.max(high, amount)
+        }
+    }
+    if results.len() < 3 { fail bad("Give accuracy and precision at three or more concentrations.") }
+    for endpoint in ["range_low", "range_high"] {
+        compare_limit(mut checks, endpoint, low, false)?
+        compare_limit(mut checks, endpoint, high, true)?
+    }
+    let out = iso.json.Object.new()
+    out.put("inputs", p.clone())
+    out.put("formula", .Str("100 found / amount, Student 95% CI. One-way random effects, within MS and max(0, (between MS - within MS) / effective size). RSD in percent. OLS with intercept, lack of fit MS / pure error MS. Estimated DL = 3.3 sigma / slope, QL = 10 sigma / slope."))
+    out.put("linearity", linearity(line, p, mut checks)?)
+    out.put("studied_range", iso.json.floats([low, high]))
+    out.put("levels", .Array(move results))
+    if checks.results.len() > 0 {
+        out.put("checks", .Object(move checks.results))
+        out.put("meets_supplied_limits", .Bool(checks.passed))
+    }
+    .Object(move out)
+}

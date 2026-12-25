@@ -1,0 +1,68 @@
+// Columns compared (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+test "maps of 1.8, 1.4, 2 and of 1.6, 1.7, nothing give pass, fail, unknown at 1.5" {
+    let one: [Option<f64>; 3] = [.Some(1.8), .Some(1.4), .Some(2.0)]
+    let two: [Option<f64>; 3] = [.Some(1.6), .Some(1.7), .None]
+    let want: [str; 3] = ["pass", "fail", "unknown"]
+    for i in 0..3 {
+        let each: [u64; 2] = [verdict_of(one[i], true, 1.5), verdict_of(two[i], true, 1.5)]
+        assert mark_words(together(each)) == want[i]
+    }
+    // Outside the runs a column says nothing either way.
+    assert mark_words(verdict_of(.Some(3.0), false, 1.5)) == "unknown"
+}
+
+priv fn pair_of_columns(a: iso.json.Object, b: iso.json.Object, more: str) -> iso.json.Value fails { iso.json.Bad } {
+    let columns: Vec<iso.json.Value> = []
+    let names: [str; 2] = ["C18", "phenyl"]
+    let studies: [iso.json.Object; 2] = [a.clone(), b.clone()]
+    for i in 0..2 {
+        let o = iso.json.Object.new()
+        o.put("name", .Str(names[i].clone()))
+        o.put("study", .Object(studies[i].clone()))
+        columns.push(.Object(o))
+    }
+    let out = match iso.json.read(more)? {
+        .Object(o) => o.clone(),
+        _ => iso.json.Object.new(),
+    }
+    out.put("columns", .Array(columns))
+    .Object(out)
+}
+
+test "a column compared with its own copy gives its own map" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let axes = "{\"axes\":[{\"of\":\"gradient_min\",\"from\":8,\"to\":32,\"steps\":7},{\"of\":\"temp_c\",\"from\":25,\"to\":55,\"steps\":7}],\"goal\":2}"
+    let both = asked("plan_columns", pair_of_columns(study, study, axes)?)?
+    study.put("goal", .Float(2.0))
+    let alone = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"gradient_min\",\"from\":8,\"to\":32,\"steps\":7},{\"of\":\"temp_c\",\"from\":25,\"to\":55,\"steps\":7}]}")?)?
+    assert shown(both, "resolution") == shown(alone, "resolution")
+    assert shown(both, "columns.0.resolution") == shown(alone, "resolution")
+    let words = list(both, "words")
+    let single = list(alone, "words")
+    let passes_: u64 = 0
+    for i in 0..49 {
+        let one = iso.json.write(single[i])
+        let want = if one == "\"beyond\"" || one == "\"none\"" { "\"unknown\"" }
+            else if (pick(alone, "resolution.$i").as_f64() ?? 0.0) >= 2.0 { "\"pass\"" }
+            else { "\"fail\"" }
+        assert iso.json.write(words[i]) == want
+        if want == "\"pass\"" { passes_ += 1 }
+    }
+    assert passes_ > 0 && passes_ < 49
+    assert number(both, "passing") == passes_.to_f64()
+    assert number(both, "best.resolution") >= 2.0
+}
+
+test "columns are compared at the same setting, and a missing compound is said" {
+    let a = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let warm = made_study(truths(1.3), [35.0, 55.0], [10.0, 30.0])
+    let words = why("plan_columns", pair_of_columns(a, warm, "{\"axes\":[{\"of\":\"gradient_min\",\"values\":[15,20]}]}")?)
+    assert words.contains("temp_c would be 40 on C18 and 45 on phenyl")
+    let fewer: Vec<Truth> = truths(1.3)
+    fewer.truncate(4)
+    let b = made_study(fewer, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_columns", pair_of_columns(a, b, "{\"axes\":[{\"of\":\"gradient_min\",\"values\":[15,20]}]}")?)?
+    assert shown(out, "notes").contains("c4 is not in the study of phenyl")
+}

@@ -2,7 +2,7 @@
   <img src="docs/images/icon.svg" alt="" width="88" height="88" />
   <h1>Isocratic</h1>
   <p><strong>Open your chromatograms without the vendor's software.</strong><br/>
-  Measure peaks, build calibration curves, check amounts and compare whole batches.<br/>
+  Isocratic reads chromatography files and measures peaks, calibration curves, amounts and system suitability checks.<br/>
   It runs as one web page, as a Mac, Windows or Linux app, and on the command line. Free, open source, and your files stay on your computer.</p>
 
   <p>
@@ -14,10 +14,10 @@
     <a href="docs/compare.md"><strong>What else is there?</strong></a>
   </p>
 
-  <p><strong>What it does.</strong> Open a run, check the baseline under each peak and follow the sums from peak area to amount. Compare runs, measure again at another wavelength or plan the next gradient.</p>
-  <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">25 tools, set up with one line</a>.</p>
-  <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, mzML, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
-  <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
+  <p><strong>What it does.</strong> Isocratic reads a chromatogram saved by instrument software and turns the trace into peaks with areas, heights and system suitability measures. It builds calibration curves, reports amounts in the unit you ran in, checks standards and samples, and shows diode array spectra.</p>
+  <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">28 tools, set up with one line</a>.</p>
+  <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
+  <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
   <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
 
   <picture>
@@ -38,11 +38,13 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
 - **Merged peaks keep their own area.** Where a cut at the valley would give one peak's tail to the next, Isocratic fits a curve to each. When the curves do not match your data, it says so and cuts instead.
 - **It says when not to trust it.** A bent baseline, a saturated detector, a hidden shoulder, a run that came out late: each gets a sentence in plain words, beside the number it affects.
 - **It says how steady a number is.** Every amount is worked out again in the other ways a careful person might have chosen. If they agree, it says so. If the number hangs on a choice, it says which one, and shows every step of the sum. [How](docs/steady.md).
-- **It judges each compound on its own.** A failed caffeine check leaves the theobromine result alone. You can use the standards on either side of each sample to allow for drift. [How](docs/sums.md).
-- **Take the sums with you.** Change a peak area in the [Excel workbook](docs/export.md) and the formulas recalculate the calibration, amounts, impurities and content uniformity.
+- **It judges each compound on its own.** When the caffeine check fails, caffeine is marked as not usable and theobromine is not. [How](docs/sums.md).
 - **Every result can be traced.** Each source file has a SHA-256 fingerprint, every action goes into a log, and each save seals the method, amounts and hand edits with it. Change one of them outside the app and Isocratic says so, on screen and in the report. That catches slips and casual edits, not a determined forger. [What it can and cannot do](docs/methods.md#records).
 - **Ask, if you want to.** A panel where a language model of your choice answers questions about your results from the engine's own numbers. It runs on your computer, or at a company with your own key. It is off until you set it up, it is never sent your files, and it can suggest but not change anything. [What it sees and sends](docs/assistant.md).
-- **One engine everywhere.** Desktop, browser, command line and agents run the same Rust code and give the same number, down to the last digit. A test checks that.
+- **More than fifty calculations on one page.** Resolve overlapped peaks by their spectra, move a gradient to another column, plan the next runs, pool fractions, validate a method, compare two methods, read a Chromeleon backup. Each starts from your open runs, shows its formula and says where it stops being valid. [All of them](docs/inside/calculate.md).
+- **Why, beside what.** Every change by hand can carry its reason, and a second person can note that they looked. Both are sealed in the audit trail. [How](docs/inside/reasons.md).
+- **Written in [Blood](https://github.com/anomalyco/blood),** page included. 1,000 files in 1.8 seconds, and new numbers 4 ms after you fix a peak by hand. [How much faster and smaller](BLOOD.md).
+- **One engine everywhere.** Desktop, browser, command line and agents run the same engine and give the same number, down to the last digit. A test checks that.
 
 <details><summary><strong>The full minute</strong>: real files opened, a baseline dragged, the sums behind a number</summary>
 
@@ -58,18 +60,18 @@ A chromatograph draws a line. Turning that line into "41 mg of caffeine per litr
     <td width="50%"><img src="docs/images/stacked-dark.png" alt="Fourteen runs stacked, in dark mode" /><br/><sub><strong>A whole sequence at a glance.</strong> One row per run, brighter where more was detected.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/compare.png" alt="A fresh peptide above the line and a stressed one below it, with the new and larger impurities in orange" /><br/><sub><strong>One run against another, peak by peak.</strong> See what grew and what disappeared. If noise could hide a missing peak, Isocratic says so. <a href="docs/two.md">How</a>.</sub></td>
+    <td colspan="2"><img src="docs/images/compare.png" alt="A fresh peptide above the line and a stressed one below it, with the new and larger impurities in orange" /><br/><sub><strong>One run against another, peak by peak.</strong> What is new, what is gone, what grew, and the purity in both. <a href="docs/two.md">How</a>.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Pick a wavelength and calibrate at it across runs. A <a href="docs/spectra.md">change in spectrum</a> can flag a mixture. A steady spectrum cannot prove purity.</sub></td>
-    <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Choose <a href="docs/together.md">reference runs</a> and see where a batch differs. Check for drift in peak times, size and noise.</sub></td>
+    <td><img src="docs/images/spectra.png" alt="Wavelength against time in colour, with the trace above and one spectrum at the side" /><br/><sub><strong>Diode array spectra.</strong> Measure at any wavelength, and see whether a peak is one substance from front to tail.</sub></td>
+    <td><img src="docs/images/together.png" alt="Fourteen runs as strips, lined up, with the ones that differ marked" /><br/><sub><strong>Many runs side by side.</strong> Lined up, with a word on which differ and where.</sub></td>
   </tr>
   <tr>
     <td><img src="docs/images/calibration.png" alt="Two calibration curves, with the error of every standard below" /><br/><sub><strong>Calibration.</strong> Click a standard to leave it out and see what changes.</sub></td>
     <td><img src="docs/images/checks.png" alt="System suitability table with one failed check" /><br/><sub><strong>System suitability.</strong> What failed comes first.</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/plan.png" alt="A map of gradients by length and start with the safe ones in green, beside the predicted chromatogram and its gradient" /><br/><sub><strong>The next gradient, before you inject it.</strong> Start with two or more runs on the same column with the same two solvents. Drag the ramps and holds to see where the peaks might move. <a href="docs/plan.md">Tested on simulated mixtures only</a>.</sub></td>
+    <td colspan="2"><img src="docs/images/plan.png" alt="A map of gradients by length and start with the safe ones in green, beside the predicted chromatogram and its gradient" /><br/><sub><strong>The next gradient, before you inject it.</strong> Two or three runs say how every other gradient would do. <a href="docs/plan.md">How often that is right</a>.</sub></td>
   </tr>
 </table>
 
@@ -81,13 +83,13 @@ We made 1,000 runs with 16,322 peaks whose true area is known, added noise and d
 |---|---:|
 | Separate peaks, over 1,000 times the noise | 0.01% or less |
 | Separate peaks, 100 to 1,000 times the noise | 0.06% to 0.08% |
-| Separate peaks, 10 to 100 times the noise | 0.32% to 1.33% |
+| Separate peaks, 10 to 100 times the noise | 0.32% to 1.32% |
 | Merged peaks, 100 to 1,000 times the noise | 0.13% |
 | The same with a peak shape the engine was not built for | 0.59% |
 | If every pair were cut at the valley instead | 1.06%, or 0.75% with the other shape |
 | Peaks reported that are not there | **0** |
 
-Where it is weak: on 1,021 peaks sitting on steep solvent steps, one in twenty is off by more than 5%, mostly with a warning, and it reported 17 false peaks, each with a warning. Two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
+Where it is weak: on 1,021 peaks sitting on steep solvent steps, one in twenty is off by more than 5%, mostly with a warning, and it reported 18 false peaks, each with a warning. Two peaks closer than a resolution of 0.6 mostly look like one to it, without a word.
 
 On a real Agilent run that anyone can download, the two largest peaks come out within 0.04% of the instrument's own numbers. The small ones differ by up to 12%, because the two programs lay the baseline differently. With the baseline drawn where the instrument drew it, all eight agree to better than one part in a million.
 
@@ -95,14 +97,14 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 ## Start
 
-**Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. To keep it for offline use, save [this single file](https://isocratic.zayd.wtf/isocratic.html) and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
+**Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
 
 **Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
 
-**Command line.** Ready to run from [Releases](https://github.com/zaydiscold/isocratic/releases/latest) (`isocratic-cli-…`), or built from the source with [Rust](https://rustup.rs).
+**Command line.** Ready to run from [Releases](https://github.com/zaydiscold/isocratic/releases/latest) (`isocratic-cli-…`), or built from the source with [Blood](https://github.com/anomalyco/blood).
 
 ```sh
-cargo install --git https://github.com/zaydiscold/isocratic isocratic
+git clone https://github.com/zaydiscold/isocratic && cd isocratic && blood build --release iso.cli.main -o isocratic
 
 # These work as they stand, on an example sequence that is built in
 isocratic demo                              # peaks, calibration, amounts, checks
@@ -129,7 +131,7 @@ isocratic process project.json              # and work it through, like the demo
 
 Not sure which screen to open? [Which page do I need?](docs/start.md) has a short path for each kind of work.
 
-Add `--json` to any of them, or `--summary` for a short answer. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools, `isocratic schema` describes every command and tool as JSON, and `isocratic help skill` prints [one page of instructions](docs/skill/SKILL.md) to hand to your agent. Nothing installs itself. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
+Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocratic mcp` serves the same tools. An agent can prepare a sequence, and you open it in the app to see and correct every baseline. In the Mac app you can also let it look at the open window and suggest changes, which only you can accept: see [docs/agents.md](docs/agents.md).
 
 ## What it opens
 
@@ -145,7 +147,6 @@ Add `--json` to any of them, or `--summary` for a short answer. For Claude, Code
 | Waters Empower | text |
 | DataApex Clarity | `.prm` |
 | OpenChrom | text |
-| Mass spectrometers | `.mzML`, its chromatograms only |
 | Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
@@ -159,7 +160,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 - It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
 - It does not follow a baseline that several merged peaks share over a long stretch. It draws one straight line under them, with a warning, and the areas can be far too large. Draw the baseline by hand there.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
-- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra (of an mzML file you get the chromatograms), and it has no library to search.
+- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
 
 Other programs do some of these. [Which, and when to use them instead](docs/compare.md).
 
@@ -169,25 +170,29 @@ Have a file it refuses? [Open an issue](https://github.com/zaydiscold/isocratic/
 
 | | |
 |---|---|
-| `crates/core` | The engine: readers, integration, curve fitting, calibration, audit trail |
-| `crates/cli` | Command line and agent server |
-| `crates/wasm`, `apps/web` | Browser version, no framework, packed into one file |
+| `engine` | The engine: readers, peaks, curve fitting, calibration, planning, audit trail |
+| `apps/cli` | Command line and agent server |
+| `apps/page`, `apps/web` | The page and its browser build, no framework, packed into one file |
+| `apps/python` | The engine as a Python package |
 | `apps/desktop` | Mac, Windows and Linux shell around the same page |
 | `docs/start.md` | Which page to open for each kind of work, from assay to proteins in mL to scripting |
 | `docs/steady.md` | How far to trust one number, and how often that word is wrong |
 | `docs/methods.md` | Every step and formula, with its source, and what we tried and dropped |
 | `docs/sums.md`, `docs/export.md` | Preparations, drift, impurities and content uniformity, and files for other programs |
-| `docs/plan.md` | Planning gradients with ramps and holds, and how often the predictions are right |
+| `docs/plan.md` | Planning the next gradient from two or three runs, and how often that is right |
 | `docs/assistant.md` | Ask: what the model can do, what is sent and to whom |
 | `docs/spectra.md` | Diode array spectra: what is shown, how a peak is judged, and what that cannot see |
 | `scripts/truth.py`, `scripts/hard.py`, `scripts/broad.py`, `scripts/plan.py` | The accuracy tests |
-| `apps/web/test/monkey.mjs` | Clicks at random and looks for errors |
+| `apps/web/page/test/monkey.mjs` | Clicks at random and looks for errors |
+| `docs/inside` | Every calculation in detail: what it takes, its formula, its source and how it was checked |
+| `BLOOD.md` | From Rust to Blood: the race, the sizes, and what went back to other projects |
 
 ```sh
-npm install && npx playwright install chromium-headless-shell
-npm test            # engine, command line, then the app in a real browser
-npm run build       # dist/isocratic.html
-npm run desktop     # the desktop app for this computer
+blood test                                     # the engine, the command line and the page's own rules
+blood build --release iso.cli.main -o isocratic # the command line
+sh scripts/build-web.sh                        # the page, in dist/
+sh tools/pagegate.sh                           # the page in a real browser
+sh apps/desktop/pack/mac.sh PAGE OUT           # the desktop app. linux.sh and windows.sh beside it
 ```
 
 How to help: [CONTRIBUTING.md](CONTRIBUTING.md). To report a weakness in private: [SECURITY.md](SECURITY.md). To cite it: [CITATION.cff](CITATION.cff). What changed: [CHANGELOG.md](CHANGELOG.md). What is still wrong or weak: [known issues](docs/known-issues.md).

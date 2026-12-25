@@ -1,0 +1,100 @@
+// The part of Apple's libraries this app speaks to, one line per shape of call. Objective-C sends
+// every message through one function, so the same name stands here with many signatures.
+namespace desktop
+
+/// An Objective-C object, class or selector. 0 is nil. Nothing here counts references.
+@derive(Copy, Eq) @repr(transparent) pub struct Obj { raw: u64 }
+@derive(Copy) @repr(C) pub struct Area { x: f64, y: f64, w: f64, h: f64 }
+
+pub const NIL: Obj = Obj { raw: 0 }
+
+pub extern service Cocoa {
+    fn class_named(name: std.ffi.CStr) -> Obj = "objc_getClass";
+    fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName";
+    fn new_class(of: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair";
+    fn add_method(c: Obj, s: Obj, code: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn class_ready(c: Obj) = "objc_registerClassPair";
+    fn tie(o: Obj, key: Obj, value: u64, policy: u64) = "objc_setAssociatedObject";
+    fn tied(o: Obj, key: Obj) -> u64 = "objc_getAssociatedObject";
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn pool_pop(p: u64) = "objc_autoreleasePoolPop";
+
+    fn send(o: Obj, s: Obj) -> Obj = "objc_msgSend";
+    fn send_o(o: Obj, s: Obj, a: Obj) -> Obj = "objc_msgSend";
+    fn send_oo(o: Obj, s: Obj, a: Obj, b: Obj) -> Obj = "objc_msgSend";
+    fn send_ooo(o: Obj, s: Obj, a: Obj, b: Obj, c: Obj) -> Obj = "objc_msgSend";
+    fn send_oooo(o: Obj, s: Obj, a: Obj, b: Obj, c: Obj, d: Obj) -> Obj = "objc_msgSend";
+    fn send_n(o: Obj, s: Obj, n: u64) -> Obj = "objc_msgSend";
+    fn send_ob(o: Obj, s: Obj, a: Obj, b: u8) -> Obj = "objc_msgSend";
+    fn send_onb(o: Obj, s: Obj, a: Obj, n: u64, b: u8) -> Obj = "objc_msgSend";
+    fn send_onoo(o: Obj, s: Obj, a: Obj, n: u64, b: Obj, c: Obj) -> Obj = "objc_msgSend";
+    fn send_ono(o: Obj, s: Obj, a: Obj, n: u64, e: Obj) -> Obj = "objc_msgSend";
+    fn send_bytes(o: Obj, s: Obj, text: [u8], how: u64) -> Obj = "objc_msgSend";
+    fn send_data(o: Obj, s: Obj, bytes: [u8]) -> Obj = "objc_msgSend";
+    fn send_f(o: Obj, s: Obj, v: f64) -> Obj = "objc_msgSend";
+    fn send_ff(o: Obj, s: Obj, a: f64, b: f64) -> Obj = "objc_msgSend";
+    fn send_area(o: Obj, s: Obj, move a: Area) -> Obj = "objc_msgSend";
+    fn send_area_nnb(o: Obj, s: Obj, move a: Area, n: u64, m: u64, b: u8) -> Obj = "objc_msgSend";
+    fn send_area_o(o: Obj, s: Obj, move a: Area, b: Obj) -> Obj = "objc_msgSend";
+    fn number(o: Obj, s: Obj) -> u64 = "objc_msgSend";
+    fn yes(o: Obj, s: Obj) -> u8 = "objc_msgSend";
+    fn yes_o(o: Obj, s: Obj, a: Obj) -> u8 = "objc_msgSend";
+    fn area(o: Obj, s: Obj) -> Area = "objc_msgSend";
+    fn text(o: Obj, s: Obj) -> Option<str> = "objc_msgSend";
+
+    fn on_queue(queue: u64, about: u64, code: u64) = "dispatch_async_f";
+    fn later(when: u64, queue: u64, about: u64, code: u64) = "dispatch_after_f";
+    fn from_now(start: u64, ns: i64) -> u64 = "dispatch_time";
+    fn queue(kind: i64, flags: u64) -> u64 = "dispatch_get_global_queue";
+    fn watch(kind: u64, handle: u64, mask: u64, queue: u64) -> u64 = "dispatch_source_create";
+    fn watch_about(source: u64, about: u64) = "dispatch_set_context";
+    fn watch_code(source: u64, code: u64) = "dispatch_source_set_event_handler_f";
+    fn watch_start(source: u64) = "dispatch_resume";
+    fn watch_stop(source: u64) = "dispatch_source_cancel";
+    fn let_go(source: u64) = "dispatch_release";
+
+    fn keep(item: Obj, out: u64) -> i32 = "SecItemAdd";
+    fn change(query: Obj, new: Obj) -> i32 = "SecItemUpdate";
+    fn find(query: Obj, mut out: u64) -> i32 = "SecItemCopyMatching";
+    fn forget(query: Obj) -> i32 = "SecItemDelete";
+    fn words_for(status: i32, more: u64) -> Obj = "SecCopyErrorMessageString";
+
+    // Addresses only: a queue, a kind of event, and names the keychain knows.
+    @c_symbol("_dispatch_main_q") fn main_queue() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("_dispatch_source_type_read") fn can_read() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecClass") fn sec_class() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecClassGenericPassword") fn sec_password() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecAttrService") fn sec_service() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecAttrAccount") fn sec_account() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecValueData") fn sec_data() -> std.ffi.CFn<fn() -> ()>;
+    @c_symbol("kSecReturnData") fn sec_return() -> std.ffi.CFn<fn() -> ()>;
+}
+
+/// The answer blocks WebKit hands over: a function at a fixed place in the block.
+pub extern service Blocks {
+    @indirect fn answer(fp: u64, block: u64, value: u64);
+}
+
+pub bundle Mac = { Cocoa, std.Unsafe }
+
+pub fn class(name: std.ffi.CStr) -> Obj needs { Cocoa } { Cocoa.class_named(name) }
+pub fn sel(name: std.ffi.CStr) -> Obj needs { Cocoa } { Cocoa.selector(name) }
+
+/// Tells a block its answer.
+pub fn answer(block: Obj, value: u64) needs { Blocks, std.Unsafe } {
+    let code = std.ffi.Ptr.from_raw<u64>(block.raw + 16).read()
+    Blocks.answer(code, block.raw, value)
+}
+
+/// The object one of the system's named constants holds.
+pub fn constant(at: std.ffi.CFn<fn() -> ()>) -> Obj needs { std.Unsafe } {
+    Obj { raw: std.ffi.Ptr.from_raw<u64>(at.raw()).read() }
+}
+
+/// Our text as the system's, for as long as the current round of events lasts.
+pub fn ns(s: str) -> Obj needs { Cocoa } {
+    let empty = Cocoa.send(class(c"NSString"), sel(c"alloc"))
+    Cocoa.send(Cocoa.send_bytes(empty, sel(c"initWithBytes:length:encoding:"), std.bytes.of_str(s), 4), sel(c"autorelease"))
+}
+/// The system's text as ours. nil is empty.
+pub fn text(o: Obj) -> str needs { Cocoa } { if o == NIL { "" } else { Cocoa.text(o, sel(c"UTF8String")) ?? "" } }

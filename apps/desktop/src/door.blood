@@ -1,0 +1,266 @@
+// The private door for agents: a socket in the person's own folder that exists only while the
+// person has it open. It carries five fixed questions to the page and brings the answers back.
+// Nothing here can run a script, open a path or accept a suggestion.
+//
+// Nothing waits here. The system part calls `Door.turn` when a program knocks, and then every few
+// milliseconds for as long as one is inside.
+namespace desktop
+
+const QUESTIONS: [str; 5] = ["status", "show", "look", "propose", "proposal"]
+/// Longest question, how many of them in a second, how long one may take to arrive, how many
+/// programs at once, and how long the page may take. Times in milliseconds.
+const LONGEST: u64 = 1048576
+const A_SECOND: u64 = 20
+const PATIENCE: u64 = 5000
+const GUESTS: u64 = 4
+const ANSWER_WITHIN: u64 = 10000
+
+/// One program inside. Its next question is read when the one before it is answered.
+priv struct Guest {
+    fd: i32
+    held: std.bytes.Bytes
+    /// The answer on its way out, and how much of it is gone.
+    out: std.bytes.Bytes
+    sent: u64
+    sending: bool
+    since: u64
+    /// The question the page has not answered yet. 0 for none.
+    asked: u64
+    /// The person shut the door it came through.
+    late: bool
+    leaving: bool
+}
+
+pub struct Door {
+    /// The listening socket, or -1 while the door is shut.
+    fd: i32
+    path: str
+    guests: Vec<Guest>
+    /// When the last questions came, for the limit.
+    recent: Vec<u64>
+    /// Numbers never repeat, so an answer that comes too late reaches nobody.
+    next: u64
+}
+
+pub fn Door.none() -> Door { Door { fd: -1, path: "", guests: [], recent: [], next: 0 } }
+
+/// Somebody is inside, so `turn` has to be called again soon.
+pub fn Door.busy(d: Door) -> bool { d.guests.len() > 0 }
+
+pub fn said_no(why: str) -> str { "{\"error\":${quoted(why)}}\n" }
+
+priv fn plain(e: std.sys.IoError) -> Refused { Refused { why: e.kind.message() } }
+
+/// Makes the folder and those above it, for this user only.
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { Refused } {
+    for i in 1..path.len() + 1 {
+        if i < path.len() && path.byte(i) != '/' { continue }
+        let upto = path[0..i].clone()
+        try { std.sys.Fs.create_dir_mode(upto, 0o700)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if i < path.len() || kind is .Exists { continue }
+                fail Refused { why: kind.message() }
+            }
+        }
+    }
+}
+
+/// Opens the door in `folder`. Only this user can enter the folder, and only this user can use the
+/// socket in it.
+pub fn Door.open(mut d: Door, folder: str) needs { Ground } fails { Refused } {
+    make_folder(folder)?
+    try {
+        let there = std.sys.Fs.lstat(folder)?
+        if !(there.kind is .Dir) { fail Refused { why: "the folder for agents is a link to somewhere else" } }
+        // Fails when the folder belongs to somebody else, which is what we want.
+        let held = std.sys.Fs.open(folder, .Read)?
+        let raw = std.os.into_raw(move held)
+        let mine = try std.os.fchmod(raw, 0o700)
+        std.sys.Fs.close_quiet(std.os.from_raw(raw))
+        if mine is .Err(e) { fail Refused { why: e.message() } }
+        for e in std.sys.Fs.list(folder)? {
+            if !e.name.ends_with(".sock") { continue }
+            let old = std.path.join(folder, e.name)
+            // Left behind by a crash: nobody listens there any more.
+            match try std.sys.Unix.connect(old) {
+                .Ok(fd) => std.sys.Net.close_quiet(move fd)
+                .Err(_) => { let _gone = try std.sys.Fs.remove(old) }
+            }
+        }
+        let path = std.path.join(folder, "${std.sys.Process.pid()}.sock")
+        let fd = std.sys.Unix.listen_with_mode(path, 16, 0o600)?
+        if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(e) {
+            std.sys.Net.close_quiet(move fd)
+            fail Refused { why: e.kind.message() }
+        }
+        d.fd = std.os.into_raw(move fd)
+        d.path = path
+        d.recent = []
+    } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: kind.message() }
+        Refused { why } => fail Refused { why }
+    }
+}
+
+/// Shuts the door and gives back its socket, or -1. Programs still inside are told when they ask.
+pub fn Door.shut(mut d: Door) -> i32 needs { std.sys.Fs } {
+    let fd = d.fd
+    if fd < 0 { return fd }
+    let _gone = try std.sys.Fs.remove(d.path)
+    d.fd = -1
+    d.path = ""
+    for g in mut d.guests { g.late = true }
+    fd
+}
+
+pub fn close_socket(fd: i32) needs { std.sys.Net } { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+
+/// The page has answered question `id`.
+pub fn Door.answer(mut d: Door, id: u64, line: str) {
+    for g in mut d.guests {
+        if g.asked == id && id != 0 { g.asked = 0; g.out.push_str(line) }
+    }
+}
+
+/// Takes in one line and passes on only what we know, as the page reads it.
+pub fn question(line: [u8], id: u64) -> str fails { Refused } {
+    let q = try { std.json.Value.parse_bytes(line)? } catch { _ => fail Refused { why: "this is not a question in JSON" } }
+    let ask = if q.get_view("ask") is .Some(a) { a.as_str() ?? "" } else { "" }
+    let ours = false
+    for k in QUESTIONS { if k == ask { ours = true } }
+    if !ours { fail Refused { why: "a question is status, show, look, propose, proposal" } }
+    let args = "{}"
+    if q.get_view("args") is .Some(a) && !a.is_null() {
+        if !a.is_object() { fail Refused { why: "args must be an object" } }
+        args = a.encode()
+    }
+    "{\"id\":$id,\"ask\":${quoted(ask)},\"args\":$args,\"agent\":{\"name\":${quoted(short(q, "name"))},\"version\":${quoted(short(q, "version"))}}}"
+}
+
+/// What an agent calls itself, without control characters and at most 60 long.
+priv fn short(q: std.json.Value, key: str) -> str {
+    let .Some(agent) = q.get_view("agent") else { return "" }
+    let .Some(v) = agent.get_view(key) else { return "" }
+    let whole = v.as_str() ?? ""
+    let out = ""
+    let n: u64 = 0
+    for c in whole.chars() {
+        if c < 32 || c >= 127 && c < 160 { continue }
+        if n == 60 { break }
+        out.push(std.text.from_scalar(c))
+        n += 1
+    }
+    out
+}
+
+/// Whether there were too many questions in the last second, from all programs together.
+fn Door.too_fast(mut d: Door, now: u64) -> bool {
+    d.recent.retain { t => now - t <= 1000 }
+    if d.recent.len() >= A_SECOND { return true }
+    d.recent.push(now)
+    false
+}
+
+/// Lets in whoever knocks and moves every conversation on. Never waits.
+pub fn Door.turn(mut d: Door, now: u64) -> Vec<Act> needs { std.sys.Unix, std.sys.Net } {
+    let acts: Vec<Act> = []
+    d.let_in(now)
+    let i: u64 = 0
+    while i < d.guests.len() {
+        let guest = std.mem.replace(mut d.guests[i], Guest { fd: -1, held: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0, sending: false, since: now, asked: 0, late: false, leaving: false })
+        let stays = d.serve(mut guest, now, mut acts)
+        if stays { d.guests[i] = move guest; i += 1 } else {
+            close_socket(guest.fd)
+            d.guests.remove(i) ?? continue
+        }
+    }
+    acts
+}
+
+priv fn Door.let_in(mut d: Door, now: u64) needs { std.sys.Unix, std.sys.Net } {
+    if d.fd < 0 { return }
+    let door = std.os.from_raw(d.fd)
+    while (try std.sys.Unix.accept(door)).ok() is .Some(fd) {
+        // Whether the program at the other end runs as this very user. When in doubt, no.
+        let same = if (try std.sys.Unix.peer(fd)).ok() is .Some(p) { std.os.current_euid() == .Some(p.uid()) } else { false }
+        let easy = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+        let inside: u64 = 0
+        for g in d.guests { if !g.late { inside += 1 } }
+        if !same || !easy { std.sys.Net.close_quiet(move fd); continue }
+        if inside >= GUESTS {
+            let _heard = try std.sys.Net.send(fd, said_no("too many programs are talking to this window"))
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        d.guests.push(Guest { fd: std.os.into_raw(move fd), held: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0, sending: false, since: now, asked: 0, late: false, leaving: false })
+    }
+    let _still = std.os.into_raw(move door)
+}
+
+/// Moves one conversation on. False when it is over: the program hung up, was too slow or said
+/// something endless.
+priv fn Door.serve(mut d: Door, mut g: Guest, now: u64, mut acts: Vec<Act>) -> bool needs { std.sys.Net } {
+    if g.asked != 0 {
+        if now - g.since <= ANSWER_WITHIN { return true }
+        g.asked = 0
+        g.out.push_str(said_no("the window did not answer in time. It may be busy or showing a dialog"))
+        g.since = now
+    }
+    let fd = std.os.from_raw(g.fd)
+    let stays = d.talk(mut g, fd, now, mut acts)
+    let _still = std.os.into_raw(move fd)
+    stays
+}
+
+priv fn Door.talk(mut d: Door, mut g: Guest, fd: std.os.Fd, now: u64, mut acts: Vec<Act>) -> bool needs { std.sys.Net } {
+    loop {
+        if g.out.len() > 0 {
+            if !g.sending { g.sending = true; g.since = now }
+            while g.sent < g.out.len() {
+                match try std.sys.Net.send_from(fd, g.out, g.sent) {
+                    .Ok(n) => g.sent += n
+                    .Err(e) => {
+                        // The line is full. Again later, but not for ever.
+                        return e.kind is .WouldBlock && now - g.since <= PATIENCE
+                    }
+                }
+            }
+            g.out.clear()
+            g.sent = 0
+            g.sending = false
+            g.since = now
+            if g.leaving { return false }
+        }
+        if line_end(g.held.view_of()) is .Some(end) {
+            let line = g.held.view_of()[0..end].to_vec()
+            g.held.consume(end + 1)
+            if g.late { g.out.push_str(said_no("the person has shut agents out")); continue }
+            if d.too_fast(now) { g.out.push_str(said_no("too many questions. At most $A_SECOND in a second")); continue }
+            d.next += 1
+            match try question(line, d.next) {
+                .Ok(q) => {
+                    g.asked = d.next
+                    g.since = now
+                    acts.push(hear("agent-ask", q))
+                    return true
+                }
+                .Err(e) => { g.out.push_str(said_no(e.why)); continue }
+            }
+        }
+        if g.held.len() > LONGEST {
+            g.out.push_str(said_no("this question is longer than 1 MB"))
+            g.leaving = true
+            continue
+        }
+        if now - g.since > PATIENCE { return false }
+        match try std.sys.Net.recv_upto(fd, mut g.held, 65536) {
+            .Ok(n) => if n == 0 { return false }
+            .Err(e) => return e.kind is .WouldBlock
+        }
+    }
+}
+
+priv fn line_end(b: [u8]) -> Option<u64> {
+    for i in 0..b.len() { if b[i] == '\n' { return .Some(i) } }
+    .None
+}

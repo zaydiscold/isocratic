@@ -1,0 +1,175 @@
+// A double as text, the same characters the reference engine writes.
+//
+// The reference writes numbers with the Rust crate zmij 1.0.23 (through serde_json 1.0.157). This is
+// that crate's double path, step for step: the same tables, the same rounding, the same layout. The
+// crate has faster ways to lay out the digits on some processors; they give the same characters, so
+// only the plain way is here.
+namespace iso.json
+
+/// Numbers from here up have 16 digits before the last one, below it 15.
+priv const THRESHOLD: u64 = 1000000000000000
+/// A half, plus the small push zmij gives so that a tie falls the right way.
+priv const BIASED_HALF: u64 = 0x8000000000000006
+/// 2^63 / 5 + 1: multiplying by it and keeping the high half divides by ten.
+priv const TENTH: u64 = 0x199999999999999a
+
+/// A double in decimal: `sig` times ten to the `exp`, and one more digit that may or may not count.
+@derive(Copy)
+priv struct Dec { sig: u64, exp: i64, last: u64, has_last: bool }
+
+/// The high half of x times y plus c.
+@inline
+@overflow(wrap)
+priv fn add_hi(x: u64, y: u64, c: u64) -> u64 {
+    let w = std.u64.mul_wide(x, y)
+    let lo = w.lo + c
+    if lo < w.lo { w.hi + 1 } else { w.hi }
+}
+
+/// The shortest decimal that reads back as the double with these parts. `regular` is false for a
+/// power of two, where the gap to the number below is half the gap to the one above.
+@overflow(wrap)
+priv fn to_decimal(bin_sig: u64, raw_exp: i64, regular: bool) -> Dec {
+    let bin_exp = raw_exp - 1075
+    if !regular {
+        let dec_exp = (bin_exp * 315653 - 131072) >> 20
+        let pow_exp = (-(dec_exp + 1) * 217707) >> 16
+        let shift = ((bin_exp + pow_exp + 1 + 6) & 0xff).to_u64()
+        let at = ((-dec_exp - 1 + 293) * 2).to_u64()
+        let pow_hi = POW10[at]
+        let pow_lo = POW10[at + 1]
+        let y = bin_sig << shift
+        let p = std.u64.mul_wide(pow_hi, y)
+        let p_lo = p.lo + std.u64.mul_hi(pow_lo, y)
+        let p_hi = if p_lo < p.lo { p.hi + 1 } else { p.hi }
+        let integral = p_hi >> 6
+        let fractional = (p_hi << 58) | (p_lo >> 6)
+        let half_ulp = pow_hi >> (7 - shift)
+        let round_up = half_ulp > 0xffffffffffffffff - fractional
+        let round_down = (half_ulp >> 1) > fractional
+        if round_up { integral += 1 }
+        let digit = add_hi(fractional, 10, 0x7fffffffffffffff)
+        let lo = add_hi(fractional - (half_ulp >> 1), 10, 0xffffffffffffffff)
+        if digit < lo { digit = lo }
+        return Dec { sig: integral, exp: dec_exp, last: digit, has_last: !(round_up || round_down) }
+    }
+    let dec_exp = (bin_exp * 315653) >> 20
+    let shift = EXP_SHIFT[raw_exp.to_u64()].to_u64()
+    let even = 1 - (bin_sig & 1)
+    let at = ((-dec_exp - 1 + 293) * 2).to_u64()
+    let pow_hi = POW10[at]
+    let pow_lo = POW10[at + 1]
+    let y = bin_sig << shift
+    let p = std.u64.mul_wide(pow_hi, y)
+    let p_lo = p.lo + std.u64.mul_hi(pow_lo, y)
+    let p_hi = if p_lo < p.lo { p.hi + 1 } else { p.hi }
+    let integral = p_hi >> 6
+    let fractional = (p_hi << 58) | (p_lo >> 6)
+    let half_ulp = (pow_hi >> (7 - shift)) + even
+    let round_up = fractional + half_ulp < fractional
+    let round_down = half_ulp > fractional
+    if round_up { integral += 1 }
+    let digit = add_hi(fractional, 10, BIASED_HALF)
+    // Exactly two and a half rounds to two.
+    if fractional == 0x4000000000000000 { digit = 2 }
+    Dec { sig: integral, exp: dec_exp, last: digit, has_last: !(round_up || round_down) }
+}
+
+/// Adds the text of a double to `out`. `v` must be finite: the callers write null for the rest.
+///
+/// Between 0.00001 and 9999999999999998.0 the number is written out in full, always with a point.
+/// Outside that it gets an exponent with its sign: 1e+16, 1.5e-6.
+@overflow(wrap)
+pub fn push_float(mut out: std.bytes.Bytes, v: f64) {
+    let bits = v.to_bits()
+    let bin_exp = ((bits >> 52) & 0x7ff).to_i64()
+    let bin_sig = bits & 0x000fffffffffffff
+    if (bits >> 63) != 0 { out.push_byte('-') }
+    let dec = Dec { sig: 0, exp: 0, last: 0, has_last: false }
+    if bin_exp == 0 {
+        if bin_sig == 0 {
+            out.push_str("0.0")
+            return
+        }
+        // The smallest numbers have fewer digits: work them out as if regular, then line them up.
+        let small = to_decimal(bin_sig, 1, true)
+        let sig = small.sig * 10 + (if small.has_last { small.last } else { 0 })
+        let exp = small.exp
+        while sig < THRESHOLD {
+            sig *= 10
+            exp -= 1
+        }
+        let tenth = std.u64.mul_hi(sig, TENTH)
+        let last = sig - tenth * 10
+        dec = Dec { sig: tenth, exp, last, has_last: last != 0 }
+    } else {
+        dec = to_decimal(bin_sig | 0x0010000000000000, bin_exp, bin_sig != 0)
+    }
+    let extra: u64 = if dec.sig >= THRESHOLD { 1 } else { 0 }
+    let dec_exp = dec.exp + 15 + extra.to_i64()
+
+    // Sixteen places for `sig` (the first is a spare zero when it has fifteen digits), then the last
+    // digit. Either way the digits that count start at place 1.
+    let buf: [u8; 24] = [48u8; 24]
+    let rest = dec.sig
+    let i: u64 = 16
+    while i > 0 {
+        i -= 1
+        buf[extra + i] = (48 + rest % 10).to_u8()
+        rest /= 10
+    }
+    buf[extra + 16] = (48 + dec.last).to_u8()
+    let digits: u64 = 16
+    while buf[extra + digits - 1] == '0' { digits -= 1 }
+    let length = extra + (if dec.has_last { 17 } else { digits }) - 1
+    let end = 1 + length
+
+    if dec_exp >= -5 && dec_exp <= 15 {
+        if length.to_i64() - 1 <= dec_exp {
+            // A whole number: its digits, noughts up to the point, then ".0".
+            out.push_bytes(buf[1..end])
+            let zeros = dec_exp.to_u64() + 1 - length
+            while zeros > 0 {
+                out.push_byte('0')
+                zeros -= 1
+            }
+            out.push_str(".0")
+        } else if dec_exp >= 0 {
+            let whole = 2 + dec_exp.to_u64()
+            out.push_bytes(buf[1..whole])
+            out.push_byte('.')
+            out.push_bytes(buf[whole..end])
+        } else {
+            out.push_str("0.")
+            let zeros = (-dec_exp - 1).to_u64()
+            while zeros > 0 {
+                out.push_byte('0')
+                zeros -= 1
+            }
+            out.push_bytes(buf[1..end])
+        }
+        return
+    }
+    out.push_byte(buf[1])
+    if length > 1 {
+        out.push_byte('.')
+        out.push_bytes(buf[2..end])
+    }
+    if dec_exp >= 0 {
+        out.push_str("e+")
+        out.push_u64(dec_exp.to_u64())
+    } else {
+        out.push_str("e-")
+        out.push_u64((-dec_exp).to_u64())
+    }
+}
+
+test "floats as serde_json writes them" {
+    let out = std.bytes.Bytes.new()
+    let nums: [f64; 14] = [0.0, -0.0, 1.0, 0.1, 0.00001, 0.000001, 1000000000000000.0, 10000000000000000.0, 15000000000000000.0, 123456789012345680000.0, 0.0000015, 5e-324, 1.7976931348623157e308, 0.000012345678901234568]
+    for x in nums {
+        push_float(mut out, x)
+        out.push_byte(' ')
+    }
+    assert out.to_str()? == "0.0 -0.0 1.0 0.1 0.00001 1e-6 1000000000000000.0 1e+16 1.5e+16 1.2345678901234568e+20 1.5e-6 5e-324 1.7976931348623157e+308 0.000012345678901234568 "
+}

@@ -1,0 +1,156 @@
+// Entries of the Calculate page: size exclusion, distillation, retention index and preparative work.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_SEP: str = """
+    @ sep_sec
+    group sec
+    title Molar mass of a polymer
+    line Mn, Mw, Mz and the dispersity from a size exclusion run and its standards.
+    needs At least two standards of known mass, and the peak of the sample as a trace or as slices.
+    find SEC GPC GFC gel permeation molecular weight distribution polydispersity PDI Mark-Houwink universal calibration
+    f standards*|Standards|table objects|name:Name:text;m:Mass*:number:g/mol;at_min:Time*:number:min|The largest comes out first
+    f curve*|Calibration|choice|line=Straight line,cubic=Cubic|=line
+    f ~as|The sample is|choice|trace=A trace,slices=Slices with their areas|=trace
+    f trace*|Trace of the sample|table pairs|:Time*:number:min;:Signal*:number|?~as=trace&!@open
+    f ~of*|Run|trace|trace=pairs|?~as=trace&@open
+    f slices*|Slices of the sample|table pairs|:Time*:number:min;:Area*:number|?~as=slices
+    f window*|Limits of the peak|numbers|min|Two times with a space between: 10 15|?~as=trace
+    f baseline|Stretches with no polymer|lists|min|One or two, as 8 9 / 16 17|?~as=trace
+    part Read as another polymer
+    f mark_houwink.standard_k|K of the standards|number
+    f mark_houwink.standard_a|a of the standards|number
+    f mark_houwink.sample_k|K of the sample|number
+    f mark_houwink.sample_a|a of the sample|number||All four or none
+    say |Mw {mw|4} g/mol, dispersity {dispersity|4}
+    also |Masses are {masses_are}.
+    also outside_standards.flag=true|{outside_standards.percent|3}% of the peak lies outside the standards, where the curve is only carried on.
+    warn warnings
+    warn calibration.warnings
+    fig Mn|mn|4|g/mol
+    fig Mw|mw|4|g/mol
+    fig Mz|mz|4|g/mol
+    fig At the top of the peak|mp|4|g/mol
+    fig Dispersity|dispersity|4
+    fig Top of the peak at|apex_min|4|min
+    chart xy|Time (min)|Signal|line:=trace:.0:.1:Sample;line:=slices:.0:.1:Sample;dots:=slices:.0:.1:Slices;span:=window.0:=window.1:Limits of the peak
+    chart xy|Time (min)|log10 of the mass|poly:calibration.log10_m:calibration.centre_min:calibration.scale_min:calibration.from_min:calibration.to_min:Calibration;dots:=standards:at_min:log10 m:Standards
+    table Standards|calibration.residuals|name:Standard;at_min:Time:4:min;m:Mass:4:g/mol;fitted_m:From the curve:4:g/mol;error_percent:Off by:.2:%
+    table Outside the standards|outside_standards|^:Share of the peak:is=above_largest_standard_percent/Above the largest,below_smallest_standard_percent/Below the smallest,percent/Together;.:Share:.2:%|^!=flag
+    table With the tails left out|limits_drawn_in|^:Quantity:is=mn/Mn (g/mol),mw/Mw (g/mol),mz/Mz (g/mol),dispersity/Dispersity,from_min/From (min),to_min/To (min);.:Value:4
+    table Inside the standards only|inside_only|^:Quantity:is=mn/Mn (g/mol),mw/Mw (g/mol),mz/Mz (g/mol),dispersity/Dispersity;.:Value:4
+    fig Slices|slices
+    fig Below the baseline|negative_percent|.2|%
+    example {"curve":"line","standards":[{"m":5000,"at_min":10},{"m":3000,"at_min":12}],"slices":[[10,5],[12,9]]}
+    @ sep_calibration
+    group sec
+    title Calibration for size exclusion
+    line A straight line and a cubic through the standards side by side, with how far each standard lies from them.
+    needs At least four standards for both curves.
+    find SEC GPC column calibration polystyrene pullulan standards molecular weight cubic
+    f standards*|Standards|table objects|name:Name:text;m:Mass*:number:g/mol;at_min:Time*:number:min|The largest comes out first
+    say line.worst_error_percent&cubic.worst_error_percent|The line is off by up to {line.worst_error_percent|2}%, the cubic by up to {cubic.worst_error_percent|2}%
+    say |The line is off by up to {line.worst_error_percent|2}%
+    also |A smaller error of the cubic is no proof that it is right between the standards: it has two more numbers to bend with.
+    warn line.warnings
+    warn cubic.warnings
+    warn cubic.why
+    chart xy|Time (min)|log10 of the mass|poly:line.log10_m:line.centre_min:line.scale_min:line.from_min:line.to_min:Straight line;poly:cubic.log10_m:cubic.centre_min:cubic.scale_min:cubic.from_min:cubic.to_min:Cubic;dots:=standards:at_min:log10 m:Standards
+    table Standards|line.residuals|name:Standard;at_min:Time:4:min;m:Mass:4:g/mol;fitted_m:From the line:4:g/mol;error_percent:Line off by:.2:%;@cubic.residuals.#.fitted_m:From the cubic:4:g/mol;@cubic.residuals.#.error_percent:Cubic off by:.2:%
+    example {"standards":[{"name":"PS 1","m":1000000,"at_min":9},{"name":"PS 2","m":200000,"at_min":10.6},{"name":"PS 3","m":50000,"at_min":12},{"name":"PS 4","m":10000,"at_min":13.7},{"name":"PS 5","m":2000,"at_min":15.2}]}
+    @ sep_distillation
+    group sec
+    title Simulated distillation
+    line How much of a sample boils off up to which temperature, from a gas chromatogram and an alkane run.
+    needs The times of n-alkanes and the trace of the sample.
+    find SimDis boiling point distribution ASTM D2887 petroleum fuel IBP FBP cut points
+    f alkanes*|Alkanes|table objects|carbon:Carbons*:whole;at_min:Time*:number:min;bp_c:Boils at:number:°C|Boiling points are known. Type one only to use your own
+    f trace*|Trace of the sample|table pairs|:Time*:number:min;:Signal*:number|?!@open
+    f ~of*|Run|trace|trace=pairs|?@open
+    f blank|Trace of the blank|table pairs|:Time*:number:min;:Signal*:number|Taken off the sample
+    f window|Count from and to|numbers|min|Two times with a space between
+    f percents|Shares to report|numbers|%|Empty takes 0.5, 1, 5, 10 and so on to 99.5
+    say |Boils from {ibp_c|4} to {fbp_c|4} °C
+    also |These are the points with 0.5% and 99.5% off.
+    warn warnings
+    fig First drop|ibp_c|4|°C
+    fig Last drop|fbp_c|4|°C
+    fig Area|area|4
+    fig Below the baseline|negative_percent|.2|%
+    chart xy|Off (%)|Temperature (°C)|line:points:off_percent:boiling_c:Sample;dots:points:off_percent:boiling_c:Points
+    table Boiling points|points|off_percent:Off:4:%;boiling_c:Temperature:.1:°C;at_min:Time:4:min;outside_alkanes:Outside the alkanes:yes
+    table Alkanes|alkanes|carbon:Carbons;at_min:Time:4:min;boiling_c:Boils at:.1:°C;boiling_from:Known from:is=given/Typed in,built in/Built in
+    example {"alkanes":[{"carbon":5,"at_min":1,"bp_c":60},{"carbon":10,"at_min":5,"bp_c":180},{"carbon":15,"at_min":9,"bp_c":300},{"carbon":20,"at_min":13,"bp_c":420}],"trace":[[1,0],[2.999999,0],[3,5],[9,5],[9.000001,0],[13,0]],"percents":[1,25,50,75,99]}
+    @ sep_index
+    group sec
+    title Retention index
+    line Kovats or linear retention indices of peaks on a ladder of n-alkanes.
+    needs The times of the alkanes and of the peaks. For a run at one temperature, the dead time too.
+    find Kovats van den Dool Kratz LRI RI GC identification alkanes ladder
+    f kind*|The oven|choice|programmed=Heats up during the run,isothermal=Stays at one temperature|=programmed
+    f dead_min*|Dead time|number|min|?kind=isothermal
+    f alkanes*|Alkanes|table objects|carbon:Carbons*:whole;at_min:Time*:number:min
+    f peaks*|Peaks|table objects|name:Name*:text;at_min:Time*:number:min|<peaks.times
+    f extrapolate|Go on beyond the ladder|yes|||A guess, and marked as one
+    say #peaks=1|{peaks.0.name} has the index {peaks.0.index|.1}
+    say |{#peaks?index|n=peak has/peaks have} an index
+    also #peaks?why>0|{#peaks?why|n=peak has none/peaks have none}, and the table says why.
+    warn warnings
+    fig Alkanes off a straight line by up to|ladder.worst_departure_from_a_line|3
+    table Indices|peaks|name:Peak;at_min:Time:4:min;index:Index:.1;index_from_line:From one line through all:.1;from_carbon:After C;to_carbon:Before C;extrapolated:Beyond the ladder:yes;why:Why there is none
+    hide kind
+    example {"kind":"programmed","alkanes":[{"carbon":8,"at_min":2.1},{"carbon":9,"at_min":3},{"carbon":10,"at_min":3.9}],"peaks":[{"name":"limonene","at_min":3.6},{"name":"late","at_min":5}]}
+    @ sep_fractions
+    group prep
+    title What is in each tube
+    line Amount, purity and recovery in every tube, with the way from the detector to the collector counted.
+    needs The flow, the volume between detector and collector, the times of the tubes, and a trace of each compound.
+    find fraction collector delay volume preparative tubes purity recovery flash
+    f flow*|Flow|table pairs|:Time*:number:min;:Flow*:number:mL/min|Two rows at one time make a step
+    f delay_ml*|From detector to collector|number|mL
+    f tubes*|Tubes|table objects|name:Tube*:text;from_min:From*:number:min;to_min:To*:number:min|By the clock of the collector
+    f compounds*|Signal of each compound|table traces|:Time*:number:min|Add a column for each compound
+    f detector|The detector follows|choice|concentration=Concentration (UV),mass_flow=Mass (MS or evaporative)|=concentration
+    f target|Compound to collect|pick|compounds
+    f purity_percent|Purity to reach|number|%|Says which tubes to pool|?target
+    say pool.reached=true|Pool {#pool.tubes|n=tube/tubes}: {pool.tubes|list}
+    say pool.reached=false|No pool reaches {=purity_percent}%
+    say |{#tubes|n=tube/tubes} worked out
+    also pool.target_purity_percent|{pool.target_purity_percent|.2}% pure, with {pool.target_recovery_percent|.1}% of the {pool.target} recovered.
+    also pool.proven_best=false|A better choice of tubes may exist: there were too many to try them all.
+    also |Amounts are {amounts_are}.
+    warn warnings
+    chart bars|Tube|Amount|bars:tubes:name:*amounts::pool.tubes
+    chart xy|Time at the detector (min)|Signal|trails:=compounds:trace:name
+    table Tubes|tubes|name:Tube;from_min:From:4:min;to_min:To:4:min;detector_from_min:Passed the detector from:4:min;detector_to_min:to:4:min;collected_ml:Collected:4:mL
+    table Amounts|tubes|name:Tube;*amounts::4
+    table Purity|tubes|name:Tube;*purity_percent::.2:%
+    table Recovered|tubes|name:Tube;*recovery_percent::.2:%
+    table Not in any tube|waste.percent|^:Compound;.:Lost:.2:%;@waste.before.^:Before the first tube:4;@waste.between.^:Between tubes:4;@waste.after.^:After the last tube:4;@totals.^:In all:4
+    table What the pool holds|pool.amounts|^:Compound;.:Amount:4;@pool.purity_percent.^:Share of the pool:.2:%;@pool.recovery_percent.^:Recovered:.2:%
+    example {"flow":[[0,1],[5,1],[5,2]],"delay_ml":0.5,"tubes":[{"name":"A","from_min":4,"to_min":5.5},{"name":"B","from_min":5.5,"to_min":6.5}],"compounds":[{"name":"x","trace":[[3,0],[3.999999,0],[4,10],[6,10],[6.000001,0],[7,0]]}]}
+    @ sep_pool
+    group prep
+    title Which tubes to pool
+    line The tubes that together give the purest pool with enough in it, or the most product at the purity you need.
+    needs What each tube holds, the compound you want, and the purity the pool must reach.
+    find fraction collector pooling prep yield recovery purity tubes
+    f tubes*|Tubes|table wide amounts|name:Tube*:text|A column for each compound, all in the same unit
+    f target*|Compound to collect|pick|tubes
+    f purity_percent*|Purity to reach|number|%
+    f take|Pool these tubes only|texts||Names with commas between. Leave empty to have them chosen
+    f totals|Injected in all|table map|:Compound*:text;:Amount*:number|Only if some of it is in no tube
+    f ~unit|Unit of the amounts|text||=mg
+    say reached=true|Pool {#tubes|n=tube/tubes}: {tubes|list}
+    say reached=false|No pool reaches {=purity_percent}%
+    say #tubes>0|Pool {#tubes|n=tube/tubes}: {tubes|list}
+    also target_purity_percent|{target_purity_percent|.2}% pure, with {target_recovery_percent|.1}% of the {target} recovered.
+    also proven_best=true|No other choice of tubes recovers more at this purity.
+    also proven_best=false|A better choice of tubes may exist: there were too many to try them all.
+    fig Purity|target_purity_percent|.2|%
+    fig Recovered|target_recovery_percent|.2|%
+    fig Tubes|#tubes||
+    chart bars|Tube|Amount (~unit)|bars:=tubes:name:*amounts::tubes
+    table What the pool holds|amounts|^:Compound;.:Amount:4:~unit;@purity_percent.^:Share of the pool:.2:%;@recovery_percent.^:Recovered:.2:%
+    example {"tubes":[{"name":"7","amounts":{"product":12,"impurity":3}},{"name":"8","amounts":{"product":40,"impurity":0.2}},{"name":"9","amounts":{"product":18,"impurity":2}}],"target":"product","purity_percent":95}
+    """

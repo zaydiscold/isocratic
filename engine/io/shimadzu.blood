@@ -1,0 +1,299 @@
+namespace iso.io
+
+priv const RAW: str = "LSS Raw Data"
+priv const HOME: str = "PDA 3D Raw Data"
+priv const EXPORT: str = "In LabSolutions, choose File, Export Data, Export Data as ASCII, or save it as AIA, and open that"
+priv const NO_SCALE: str = "the file does not say how its counts become a signal"
+
+priv fn document(b: [u8]) -> str { xml_decode(b[std.bytes.find_byte(b,0,b.len(),60)..b.len()]) }
+
+priv fn finite_double(b: [u8], i: u64) -> Option<f64> {
+    let x = std.f64.from_bits(le(b,i,8)?)
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if between(c,48,57) { return .Some(c-48) }
+    let d = std.text.ascii_lower(c)
+    if between(d,97,102) { return .Some(d-87) }
+    .None
+}
+
+priv fn hex_bytes(s: str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = []
+    for i in 0..s.len()/2 { bytes.push(hex_digit(s.byte(2*i))?*16+hex_digit(s.byte(2*i+1))?) }
+    .Some(move bytes)
+}
+
+priv fn coded(x: str, tag: str) -> Option<str> {
+    let s = xml_text(x,tag)?
+    if !s.starts_with("@StoX@") { return .Some(move s) }
+    let v = decode(hex_bytes(s[6..s.len()])?).trim()
+    if v.is_empty() { return .None }
+    .Some(move v)
+}
+
+priv fn hex_double(x: str, tag: str) -> Option<f64> {
+    finite_double(hex_bytes(xml_text(x,tag)?.replace("-",""))?,0)
+}
+
+priv fn shim_counts(b: [u8]) -> (u64,Vec<f64>) fails { ReadError } {
+    if b.len() < 12 { fail unsupported("it is cut short") }
+    let step = word(b,4)
+    let n = word(b,8)
+    if word(b,0) != 17234 || step == 0 || step > 60000 { fail unsupported("it is stored in a way this version does not know") }
+    if !fits(b,24,n) { fail unsupported("it is cut short") }
+    let y: Vec<f64> = []
+    if b.len()-24 == n*8 {
+        for j in 0..n {
+            let .Some(v) = finite_double(b,24+8*j) else { fail unsupported("it is cut short, or holds values that are not numbers") }
+            y.push(v)
+        }
+        return (step,move y)
+    }
+    let at: u64 = 24
+    while y.len() < n {
+        let len = le(b,at,2) ?? 0
+        if len == 0 || !fits(b,at+2,len) { fail unsupported("it is cut short") }
+        let end = at+2+len
+        if (le(b,end,2) ?? 0) != len { fail unsupported("its groups of points do not close") }
+        let i = at+2
+        let level: i64 = 0
+        while i < end {
+            let top = b[i] >> 4
+            if top == 8 || top == 9 { i += 1; continue }
+            if top > 9 { fail unsupported("it is stored in a way this version does not know") }
+            let width = (top/2+1).to_u64()
+            if width > end-i { fail unsupported("a point runs out of its group") }
+            let delta = (b[i] & 15).to_i64()
+            if top%2 == 1 { delta -= 16 }
+            for j in 1..width { delta = delta*256+b[i+j].to_i64() }
+            level += delta
+            y.push(level.to_f64())
+            i += width
+        }
+        at = end+2
+    }
+    if y.len() != n { fail unsupported("it holds more points than it says") }
+    (step,move y)
+}
+
+priv fn by_id(x: str, tag: str, id: str) -> Option<str> {
+    let at: u64 = 0
+    while element(x,tag,mut at) is .Some(e) {
+        if attribute(e,"ID") is .Some(v) { if v == id { return .Some(e.to_owned()) } }
+    }
+    .None
+}
+
+priv fn unit_name(axis: str, unit: str) -> Option<str> {
+    let name = xml_text(unit,"Unit")?
+    let non_ascii = false
+    for i in 0..name.len() { if name.byte(i) > 127 { non_ascii = true } }
+    if non_ascii {
+        let at: u64 = 0
+        while element(axis,"US",mut at) is .Some(e) {
+            let base = xml_text(e,"Unit") ?? ""
+            if base != "AU" && base != "V" { continue }
+            let ratio = (hex_double(e,"VF") ?? 0.0)/(hex_double(unit,"VF") ?? 0.0)
+            if (ratio-1.0).abs() < 1e-9 { return .Some(move base) }
+            if (ratio/1e3-1.0).abs() < 1e-9 { return .Some("m$base") }
+            if (ratio/1e6-1.0).abs() < 1e-9 { return .Some("µ$base") }
+        }
+    }
+    .Some(move name)
+}
+
+priv fn shown(item: str, id: str) -> Option<(f64,str)> {
+    let axis = by_id(item,"Axis",id)?
+    let unit = by_id(axis,"US",attribute(axis,"DUS")?)?
+    let mult = hex_double(unit,"VF")?
+    if mult == 0.0 { return .None }
+    .Some((mult,unit_name(axis,unit)?))
+}
+
+priv fn first_xml(x: str, tag: str) -> Option<str> {
+    let i: u64 = 0
+    .Some(element(x,tag,mut i)?.to_owned())
+}
+
+priv fn pda_stream(b: [u8], o: Ole, name: str) -> Vec<u8> fails { ReadError } {
+    let .Ok(v) = try o.stream(b,[HOME.clone(),name.clone()]) else { fail unsupported(PARTIAL.clone()) }
+    v
+}
+
+priv fn shim_spectra(b: [u8], o: Ole) -> Option<iso.model.Spectra> fails { ReadError } {
+    if o.size([HOME.clone(),"3D Raw Data"]) == 0 { return .None }
+    let raw = pda_stream(b,o,"3D Raw Data")?
+    let table = pda_stream(b,o,"Wavelength Table")?
+    let status = pda_stream(b,o,"Status")?
+    let about = document(pda_stream(b,o,"3D Data Item")?)
+    let item = first_xml(about,"DII")
+    if item.is_none() { item = first_xml(xml_text(about,"DataItem") ?? "","DII") }
+    let .Some(x) = item else { fail unsupported("the file does not describe them") }
+    let .Some((unit,units)) = shown(x,"0") else { fail unsupported(NO_SCALE.clone()) }
+    let nm = hex_double(about,"WLS") ?? 0.0
+    if nm <= 0.0 { fail unsupported("the file does not say where its wavelengths lie") }
+    let factor = hex_double(x,"CF") ?? 0.0
+    if factor == 0.0 { fail unsupported(NO_SCALE.clone()) }
+    let every = le(status,24,4) ?? 0
+    if every < 1 || every > 60000 || (xml_number(x,"Rate") ?? 0.0) != every.to_f64() { fail unsupported("the file does not say how far apart they are") }
+    let axis = shown(x,"2") ?? (nm,"")
+    if axis.0 != nm || (hex_double(x,"DLT") ?? 0.0) != 0.0 { fail unsupported("they are stored in a way this version does not know") }
+    let times = le(status,4,4) ?? 0
+    let n = le(table,0,4) ?? 0
+    if times < 2 || n < 2 || !fits(table,4,n*4) { fail unsupported("their times or wavelengths make no sense") }
+    let wavelengths = Vec.from_fn(n,{ j => word(table,4+4*j).to_f64()/nm })
+    if wavelengths[0] < 100.0 || wavelengths[n-1] > 2000.0 { fail unsupported("their times or wavelengths make no sense") }
+    for j in 1..n { if wavelengths[j] <= wavelengths[j-1] { fail unsupported("their times or wavelengths make no sense") } }
+    let values: Vec<f32> = []
+    let at: u64 = 0
+    let rows: u64 = 0
+    let valid = true
+    while at < raw.len() {
+        let size = le(raw,at+12,4) ?? 0
+        if size <= 24 || !fits(raw,at,size) { fail unsupported("they are cut short") }
+        let (_,y) = shim_counts(raw[at..at+size])?
+        if y.len() != n { fail unsupported("their number of wavelengths changes on the way") }
+        for v in y {
+            let point = (v*factor/unit).to_f32()
+            if !point.is_finite() { valid = false }
+            values.push(point)
+        }
+        at += size
+        rows += 1
+    }
+    if rows != times || !valid { fail unsupported("they are cut short, or hold values that are not numbers") }
+    let step = (wavelengths[n-1]-wavelengths[0])/(n-1).to_f64()
+    let s = iso.model.Spectra { units: units.clone(), step_min: every.to_f64()/60000.0, times, start_nm: wavelengths[0], step_nm: step, wavelengths: n, values: move values,
+        start_min: 0.0, at: [], nms: [] }
+    for j in 0..n {
+        if (wavelengths[j]-wavelengths[0]-step*j.to_f64()).abs() >= 0.01*step { s.nms = move wavelengths; break }
+    }
+    .Some(move s)
+}
+
+priv fn date_half(x: str, key: str) -> Option<u64> {
+    let raw = xml_text(x,key)?
+    let v = std.num.parse_i64(raw) ?? 0
+    let signed = v%4294967296
+    if signed < 0 { .Some((signed+4294967296).to_u64()) } else { .Some(signed.to_u64()) }
+}
+
+priv fn shim_date(x: str) -> Option<str> {
+    let ticks = (date_half(x,"dwHighDateTime")? << 32) | date_half(x,"dwLowDateTime")?
+    if ticks/10000000 <= 11644473600 { return .None }
+    let s = ticks/10000000-11644473600
+    let z = s/86400+719468
+    let era = z/146097
+    let doe = z%146097
+    let yoe = (doe-doe/1460+doe/36524-doe/146096)/365
+    let doy = doe-(365*yoe+yoe/4-yoe/100)
+    let mp = (5*doy+2)/153
+    let m = if mp < 10 { mp+3 } else { mp-9 }
+    let year = yoe+era*400+(if m <= 2 { 1u64 } else { 0u64 })
+    let month = pad(m,2)
+    let day = pad(doy-(153*mp+2)/5+1,2)
+    let hour = pad(s/3600%24,2)
+    let minute = pad(s/60%60,2)
+    let second = pad(s%60,2)
+    .Some("$year-$month-$day $hour:$minute:$second UTC")
+}
+
+priv fn shim_signal(b: [u8], o: Ole, stream: str, ch: u64, item: str, status: [u8]) -> iso.model.Signal fails { ReadError } {
+    let .Ok(raw) = try o.stream(b,[RAW.clone(),stream.clone()]) else { fail unsupported(PARTIAL.clone()) }
+    let (step,y) = shim_counts(raw)?
+    shim_scaled(step,move y,ch,item,status)?
+}
+
+priv fn shim_scaled(step: u64, move y: Vec<f64>, ch: u64, item: str, status: [u8]) -> iso.model.Signal fails { ReadError } {
+    let at = 64*(ch-1)
+    let delay = le(status,at+12,4) ?? 0
+    let factor = finite_double(status,at+16) ?? 0.0
+    let unit = finite_double(status,at+32) ?? 0.0
+    if factor == 0.0 || unit == 0.0 { fail unsupported(NO_SCALE.clone()) }
+    let axis = first_xml(item,"Axis") ?? ""
+    let u = by_id(axis,"US",attribute(axis,"DUS") ?? "") ?? ""
+    if ((hex_double(item,"CF") ?? factor)-factor).abs() > 1e-6*factor.abs() || ((hex_double(u,"VF") ?? unit)-unit).abs() > 1e-6*unit.abs() {
+        fail unsupported("the file gives two different scales for it")
+    }
+    if y.len() < 30 { fail unsupported("it has too few points for a trace") }
+    let values = y.map({ v => v*factor/unit })
+    for v in values { if !v.is_finite() { fail unsupported("it holds values that are not numbers") } }
+    iso.model.Signal { units: unit_name(axis,u) ?? "units", start_min: (delay+step).to_f64()/60000.0, step_min: step.to_f64()/60000.0, values: move values,
+        name: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }
+}
+
+priv fn shim_name(item: str, ch: u64) -> str {
+    let module = xml_text(item,"DSN")
+    let name = module ?? "Channel $ch"
+    if xml_text(item,"ATN") is .Some(label) {
+        if (try label.find("(")) is .Ok(i) {
+            let end = label.len()
+            while end > i+1 && (label.byte(end-1) == 41 || label.byte(end-1) == 93) { end -= 1 }
+            let s = label[i+1..end].clone()
+            if !s.starts_with("Ch") || (std.num.parse_u64(s[2..s.len()]) ?? 256) > 255 || xml_text(item,"DSN").is_none() { name = move s }
+        }
+    }
+    if xml_text(item,"ADN") is .Some(w) {
+        name.push(", ")
+        if w.ends_with("nm") { name.push(w[0..w.len()-2].trim()); name.push(" nm") }
+        else { name.push(w) }
+    }
+    name
+}
+
+pub fn read_shimadzu(b: [u8]) -> Read fails { ReadError } {
+    let o = ole(b)?
+    if o.find([RAW.clone()]).is_none() && o.find([HOME.clone()]).is_none() {
+        if o.find(["LC Raw Data"]).is_some() || o.find(["GC Raw Data"]).is_some() { fail unsupported("this file comes from an older Shimadzu program, whose layout this version does not read. $EXPORT") }
+        if o.find(["Detector Trace Handler"]).is_some() || o.find(["Chrom Header"]).is_some() { fail unsupported("this is a run of EZChrom or Agilent OpenLab EZChrom (.dat), whose layout this version does not read. In EZChrom, export the run as text (.asc) or AIA (.cdf) and open that") }
+        if o.find(["MethodSubtree"]).is_some() && o.find(["SampleSubtree"]).is_some() { fail unsupported("this is a run of a SCIEX mass spectrometer (.wiff), which this version does not read. Export the chromatogram as text, time and signal, and open that") }
+        if o.find(["Workbook"]).is_some() { fail unsupported("this is an Excel workbook of the old kind (.xls). Save it as .xlsx or CSV and open that") }
+        fail unsupported("this file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV")
+    }
+    let about = document(o.stream(b,["File Property"]) ?? [])
+    let method = (coded(about,"methodfile") ?? "").split("\\")
+    let out = Read { format: "Shimadzu LabSolutions", sample: coded(about,"smpl_name") ?? "", operator: coded(about,"operator_name") ?? "", acquired: shim_date(about) ?? "", method: if method.is_empty() { "" } else { method[method.len()-1].clone() } }
+    out.hints.role = role(coded(about,"smpl_type") ?? "")
+    let items = document(o.stream(b,[RAW.clone(),"2D Data Item"]) ?? [])
+    let status = o.stream(b,[RAW.clone(),"Chromatogram Status"]) ?? []
+    let bad: Vec<str> = []
+    for ch in 1u64..65 {
+        let stream = "Chromatogram Ch$ch"
+        if o.size([RAW.clone(),stream.clone()]) == 0 { continue }
+        let at: u64 = 0
+        let item: str = ""
+        while element(items,"DII",mut at) is .Some(x) {
+            if (xml_text(x,"DK") ?? "") == "0" && (xml_number(x,"CN") ?? 0.0) == ch.to_f64() { item = x.to_owned(); break }
+        }
+        let name = shim_name(item,ch)
+        match try shim_signal(b,o,stream,ch,item,status) {
+            .Ok(s) => { let v = s.clone(); v.name = move name; out.signals.push(move v) },
+            .Err(e) => { let why = e.message.clone(); bad.push("$name ($why)") },
+        }
+    }
+    match try shim_spectra(b,o) {
+        .Ok(s) => { out.spectra = move s },
+        .Err(e) => { let why = e.message.clone(); bad.push("the diode-array spectra ($why)") },
+    }
+    let more = (xml_number(about,"ms_data") ?? 0.0) != 0.0
+    if out.signals.is_empty() && out.spectra.is_none() {
+        if !bad.is_empty() { fail none_read("nothing in this file can be read",bad,EXPORT) }
+        if more { fail unsupported("this file holds mass spectra, and no single-wavelength trace. $EXPORT") }
+        fail unsupported("this file holds no detector trace. It may be a method or a run that never started")
+    }
+    if !bad.is_empty() { let names = listed(bad); out.notes.push("Left out: $names.") }
+    if more { out.notes.push("The file also holds mass spectra, which are not shown.") }
+    out
+}
+
+test "Shimadzu closes every delta group and checks its length" {
+    let b = std.bytes.Bytes.new()
+    for v in [17234u32,20,3,0,0,0] { b.push_u32_le(v) }
+    b.push_bytes([3u8,0,5,16,1,3,0])
+    let (step,y) = shim_counts(b)?
+    assert step == 20 && y.len() == 3 && y[1] == -11.0 && y[2] == -10.0
+    b.put_u16_le(29,5)
+    assert (try shim_counts(b)).is_err()
+}

@@ -1,0 +1,217 @@
+// pH. A compound with one acid or base step is held as a mix of its two forms:
+// k = (k_HA + r k_A) / (1 + r), r = 10^(pH - pKa) (docs/inside/methods.md, pH model). The pKa is read off
+// where the compound leaves; at each solvent mixture the two forms are then fitted to the runs' pH
+// values, and what that curve misses at them is carried between them on straight lines, so the runs
+// come back exactly. Held like this the gradient equation has no closed answer, so it is summed
+// piece by piece.
+namespace iso.plan
+
+/// The longest piece of a ramp summed at once, in minutes.
+priv const PIECE: f64 = 0.25
+/// Below this part by which k moves over the pH values, no pKa can be told.
+priv const STILL_FLAT: f64 = 1.05
+/// The largest part by which the one-step curve may miss a time and still be used.
+priv const CURVE_OFF: f64 = 0.03
+/// How far outside the pH values run a pKa is still looked for.
+priv const AROUND: f64 = 1.0
+
+/// How one compound is held at one temperature and blend, at any pH.
+pub struct Curve {
+    /// The pH values that were run, lowest first, and how it is held at each.
+    levels: Vec<f64>,
+    holds: Vec<Hold>,
+    ph: f64,
+    /// None when the runs give no pKa: then ln k goes on straight lines between them.
+    pka: Option<f64>,
+}
+
+/// The part of a compound that still has its proton.
+priv fn kept_proton(ph: f64, pka: f64) -> f64 { 1.0 / (1.0 + iso.maths.pow(10.0, ph - pka)) }
+
+/// The two forms that come closest to `k` at these pH values, for a given pKa: k_HA, k_A and the sum
+/// of squares of the parts missed.
+priv fn two_forms(levels: [f64], k: [f64], pka: f64) -> [f64; 3] {
+    let aa = 0.0
+    let ab = 0.0
+    let bb = 0.0
+    let a1 = 0.0
+    let b1 = 0.0
+    for i in 0..levels.len() {
+        let share = kept_proton(levels[i], pka)
+        let a = share / k[i]
+        let b = (1.0 - share) / k[i]
+        aa += a * a
+        ab += a * b
+        bb += b * b
+        a1 += a
+        b1 += b
+    }
+    let det = aa * bb - ab * ab
+    let both: [f64; 2] = [0.0, 0.0]
+    if det > 1e-12 * aa * bb {
+        both = [(bb * a1 - ab * b1) / det, (aa * b1 - ab * a1) / det]
+    }
+    // Neither form can be held less than not at all.
+    let tiny = 1e-9
+    if !(both[0] > 0.0 && both[1] > 0.0) {
+        let only_a = if aa > 0.0 { a1 / aa } else { tiny }
+        let only_b = if bb > 0.0 { b1 / bb } else { tiny }
+        both = if both[0] > 0.0 { [only_a, tiny] } else { [tiny, only_b] }
+    }
+    let missed = 0.0
+    for i in 0..levels.len() {
+        let share = kept_proton(levels[i], pka)
+        let part = (share * both[0] + (1.0 - share) * both[1]) / k[i] - 1.0
+        missed += part * part
+    }
+    [both[0], both[1], missed]
+}
+
+/// The pKa that explains these k best, when one does: the values move, and one step goes through them.
+priv fn pka_of(levels: [f64], k: [f64]) -> Option<f64> {
+    if levels.len() < 3 { return .None }
+    let low = k[0]
+    let high = k[0]
+    for v in k {
+        low = iso.maths.min(low, v)
+        high = iso.maths.max(high, v)
+    }
+    if !(high / low > STILL_FLAT) { return .None }
+    let from = levels[0] - AROUND
+    let to = levels[levels.len() - 1] + AROUND
+    let step = 0.05
+    let best = from
+    let least = two_forms(levels, k, from)[2]
+    let x = from + step
+    while x <= to {
+        let m = two_forms(levels, k, x)[2]
+        if m < least {
+            least = m
+            best = x
+        }
+        x += step
+    }
+    // Narrow in on it by thirds.
+    let a = best - step
+    let b = best + step
+    for _ in 0..60 {
+        let one = a + (b - a) / 3.0
+        let two = b - (b - a) / 3.0
+        if two_forms(levels, k, one)[2] <= two_forms(levels, k, two)[2] { b = two } else { a = one }
+    }
+    let at = (a + b) / 2.0
+    // At an end of the search the step lies somewhere out of sight.
+    if !(at > from + step && at < to - step) { return .None }
+    if (two_forms(levels, k, at)[2] / levels.len().to_f64()).sqrt() > CURVE_OFF { return .None }
+    .Some(at)
+}
+
+/// The value at `x` on straight lines through (levels, values). `beyond` carries the end lines on;
+/// without it the end values stay.
+priv fn along(levels: [f64], values: [f64], x: f64, beyond: bool) -> f64 {
+    let n = levels.len()
+    if n < 2 { return values[0] }
+    let v = if beyond { x } else { iso.maths.clamp(x, levels[0], levels[n - 1]) }
+    let i: u64 = 0
+    while i + 2 < n && v > levels[i + 1] { i += 1 }
+    let part = (v - levels[i]) / (levels[i + 1] - levels[i])
+    (1.0 - part) * values[i] + part * values[i + 1]
+}
+
+pub fn Curve.k(c: Curve, f: f64) -> f64 {
+    let n = c.levels.len()
+    if n == 1 { return c.holds[0].k(f) }
+    let k: Vec<f64> = Vec.with_capacity(n)
+    for h in c.holds { k.push(h.k(f)) }
+    match c.pka {
+        .Some(pka) => {
+            let forms = two_forms(c.levels, k, pka)
+            let missed: Vec<f64> = Vec.with_capacity(n)
+            for i in 0..n {
+                let share = kept_proton(c.levels[i], pka)
+                missed.push(iso.maths.log(k[i] / (share * forms[0] + (1.0 - share) * forms[1])))
+            }
+            let share = kept_proton(c.ph, pka)
+            (share * forms[0] + (1.0 - share) * forms[1]) * iso.maths.exp(along(c.levels, missed, c.ph, false))
+        },
+        .None => {
+            let logs: Vec<f64> = Vec.with_capacity(n)
+            for v in k { logs.push(iso.maths.log(v)) }
+            iso.maths.exp(along(c.levels, logs, c.ph, true))
+        },
+    }
+}
+
+/// The time a compound spends from `from` to `to` on a ramp, divided by k (Gauss, five points).
+priv fn spent(c: Curve, a: f64, p: f64, rise: f64, from: f64, to: f64) -> f64 {
+    let nodes: [f64; 5] = [-0.906179845938664, -0.5384693101056831, 0.0, 0.5384693101056831, 0.906179845938664]
+    let weights: [f64; 5] = [0.23692688505618908, 0.47862867049936647, 0.5688888888888889, 0.47862867049936647, 0.23692688505618908]
+    let middle = (from + to) / 2.0
+    let half = (to - from) / 2.0
+    let sum = 0.0
+    for i in 0..5 {
+        let t = middle + half * nodes[i]
+        sum += weights[i] / c.k(p + rise * (t - a))
+    }
+    sum * half
+}
+
+/// The same answer as `leaves`, for a compound held by a curve: time spent over k adds up to the
+/// dead time.
+priv fn creeps(program: [[f64; 2]], dead: f64, dwell: f64, c: Curve) -> Option<Exit> {
+    let n = program.len()
+    if n == 0 { return .None }
+    let need = dead
+    let a = 0.0
+    for s in 0..n + 1 {
+        let p = if s == 0 { program[0][1] } else { program[s - 1][1] }
+        let q = if s == 0 { program[0][1] } else if s == n { program[n - 1][1] } else { program[s][1] }
+        let last = s == n
+        let b = if last { 0.0 } else { program[s][0] + dwell }
+        if !last && b <= a { continue }
+        if (q - p).abs() < 1e-12 {
+            let k = c.k(p)
+            if last || need * k <= b - a { return exit_at(a + need * k + dead, p, .None) }
+            need -= (b - a) / k
+        } else {
+            let rise = (q - p) / (b - a)
+            let pieces = iso.maths.clamp(((b - a) / PIECE).ceil(), 1.0, 4000.0).to_u64()
+            let width = (b - a) / pieces.to_f64()
+            for i in 0..pieces {
+                let from = a + width * i.to_f64()
+                let to = from + width
+                let got = spent(c, a, p, rise, from, to)
+                if got < need {
+                    need -= got
+                    continue
+                }
+                // It leaves inside this piece: Newton's steps from the straight guess.
+                let t = from + width * need / got
+                for _ in 0..30 {
+                    let off = spent(c, a, p, rise, from, t) - need
+                    let next = iso.maths.clamp(t - off * c.k(p + rise * (t - a)), from, to)
+                    let moved = (next - t).abs()
+                    t = next
+                    if moved < 1e-12 { break }
+                }
+                let part = p + rise * (t - a)
+                return exit_at(t + dead, part, .Some(Ramp { rise, from: p }))
+            }
+        }
+        a = b
+    }
+    .None
+}
+
+/// Band width as `sigma` gives it, for a curve: its slope is measured over a small step.
+priv fn curve_sigma(e: Exit, dead: f64, plates: f64, c: Curve) -> f64 {
+    let squeeze = 1.0
+    if e.ramp is .Some(r) && r.rise > 0.0 {
+        let k0 = c.k(r.from)
+        let h = 1e-5
+        let slope = (iso.maths.log(c.k(e.part - h)) - iso.maths.log(c.k(e.part + h))) / (2.0 * h)
+        let p = iso.maths.max(slope * r.rise * dead * k0 / (1.0 + k0), 0.0)
+        squeeze = (1.0 + p + p * p / 3.0).sqrt() / (1.0 + p)
+    }
+    squeeze * dead * (1.0 + c.k(e.part)) / plates.sqrt()
+}

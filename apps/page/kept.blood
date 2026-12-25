@@ -1,0 +1,59 @@
+// The engine's last answers to some of its operations, kept for the page's rules. The engine gives
+// an answer to the page as text and then moves it here, so a drawing reads a trace of thousands of
+// numbers where it stands and nothing of it travels back.
+//
+// Each operation keeps its newest answer only, together with what was asked. Of the judged peaks of a run
+// (`evenness`) the newest twelve stay, since going back to a run would judge it again. Whoever reads one says
+// what it should be the answer to (`kept_for`), and where another or none is held the page asks the
+// engine and comes back. Everything is dropped when the engine's runs change or the state is new.
+namespace page
+
+/// The newest answer to one operation, and the parameters it was asked with.
+pub struct Kept { op: str, asked: iso.json.Value, answer: iso.json.Value }
+
+/// The operations whose answers are kept. A part of the page that wants another adds its name here.
+priv const KEPT: str = " band spectrum evenness highest two together "
+
+/// The operations after which an older answer may no longer hold.
+priv const CHANGES: str = " process open close bands demo report "
+
+/// The operations that are told everything their answer rests on but the files themselves: a new state leaves what they said true.
+priv const TOLD: str = " two together "
+
+/// How many runs keep their judged peaks.
+priv const JUDGED: u64 = 12
+
+/// Hears of every answer the engine gave. What is not worth keeping is let go.
+pub fn hear(mut seen: Seen, move op: str, move asked: iso.json.Value, move answer: iso.json.Value) {
+    let name = " $op "
+    let anew = op == "process"
+    if CHANGES.contains(name) { seen.kept.retain { k => anew && TOLD.contains(" ${k.op} ") } }
+    if anew { return take(mut seen, move answer) }
+    if !KEPT.contains(name) { return }
+    let most = if op == "evenness" { JUDGED } else { 1 }
+    let held: u64 = 0
+    for k in seen.kept { if k.op == op { held += 1 } }
+    // The oldest makes room: what came after it moves up, and the new answer takes the last place.
+    if held >= most {
+        let gone = false
+        for i in 0..seen.kept.len() {
+            if seen.kept[i].op == op { gone = true }
+            if gone && i + 1 < seen.kept.len() { seen.kept.swap(i, i + 1) }
+        }
+        let last = seen.kept.len() - 1
+        seen.kept[last] = Kept { op, asked, answer }
+        return
+    }
+    seen.kept.push(Kept { op, asked, answer })
+}
+
+/// Answers a request with the engine's open runs at hand, so a drawing reads their signals where they
+/// stand. The list is moved in and moved back, nothing of it is copied. There is one way out, whatever is answered.
+pub fn reply_over(mut seen: Seen, mut runs: Vec<iso.model.Run>, request: [u8]) -> std.bytes.Bytes {
+    seen.lent = move runs
+    runs = []
+    let said = reply(mut seen, request)
+    runs = move seen.lent
+    seen.lent = []
+    said
+}

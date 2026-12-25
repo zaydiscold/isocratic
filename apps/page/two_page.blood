@@ -1,0 +1,175 @@
+// The elements of the comparison of two runs: the bar, what is said of the two, and the table peak by peak.
+// Part: tools
+namespace page
+
+/// A list to choose from as these bars have them. `texts` are what is read, `values` what is chosen.
+pub fn compared_select(name: str, does: str, values: [str], texts: [str], on: str) -> J {
+    let options = bare("")
+    for i in 0..values.len() {
+        let h: Vec<J> = []
+        put_text(mut h, values[i])
+        put(mut h, .Bool(values[i] == on))
+        put_text(mut h, texts[i])
+        put(mut options, fill("option value=$ selected=$ ($)", h))
+    }
+    let h: Vec<J> = []
+    put_text(mut h, name)
+    put_list(mut h, deed(does))
+    put_list(mut h, move options)
+    fill("select.auto aria-label=$ onchange=$ ($)", h)
+}
+
+/// The bar's button that shows the whole time again.
+pub fn compared_whole(does: str, near: bool) -> J {
+    let h: Vec<J> = []
+    put_text(mut h, if near { "btn on" } else { "btn quiet" })
+    put_list(mut h, deed(does))
+    put(mut h, .Bool(!near))
+    fill("button type=button class=$ onclick=$ disabled=$ title='Show the whole time again. Drag across the picture to look closer' ('Show all')", h)
+}
+
+/// The first sentence and the rest.
+pub fn compared_verdict(text: str) -> (str, str) {
+    let cut = std.text.find(text, ". ") catch { std.NotFound { .. } => { return (text.clone(), "") } }
+    (text[..cut + 1].clone(), text[cut + 2..].clone())
+}
+
+pub fn two_page(seen: Seen, l: TwoLook, held: Option<u64>) -> J {
+    let values: Vec<str> = []
+    let texts: Vec<str> = []
+    let shown = listed(seen.shown, "runs")
+    for i in 0..shown.len() {
+        values.push(told(shown[i], "id"))
+        texts.push("${i + 1}. ${told(shown[i], "name")}")
+    }
+    let h: Vec<J> = []
+    put(mut h, compared_select("Reference run", "twoRun", values, texts, l.a.text()))
+    put_list(mut h, deed("twoSwap"))
+    put(mut h, compared_select("Run to compare", "twoOther", values, texts, l.b.text()))
+    let .Some(k) = held else {
+        put_text(mut h, "These two cannot be compared. ${l.problem.text()}.")
+        return fill("div.bar (h1('Compare') div.tw-pick (label.tw-pair (span('Reference') $) button.btn.quiet type=button onclick=$ title='Make the other run the reference' ('Swap') label.tw-pair (span('Run') $))) div.page (p.lead($))", h)
+    }
+    let peaks = two_peaks(seen.kept[k].answer)
+    let (_, low) = two_heights(seen.kept[k].answer, peaks)
+    put(mut h, segments_element("Picture", [choice("Mirrored", "Mirrored"), choice("Overlaid", "Overlaid")], l.way, "twoWay"))
+    put(mut h, if low is .Some(_) { segments_element("Height", [choice("Small", "Small peaks"), choice("Full", "Full height")], if two_small(l, low) { "Small" } else { "Full" }, "twoHigh") } else { .Null })
+    put(mut h, compared_whole("twoAll", l.x is .Some(_)))
+    put(mut h, two_said(seen.kept[k].answer))
+    put_text(mut h, "${two_name(seen.kept[k].answer, "reference")} against ${two_name(seen.kept[k].answer, "run")}. ${word_of(seen.kept[k].answer, "verdict")} Arrow keys walk through the differences.")
+    put(mut h, two_table(seen.kept[k].answer, l, peaks))
+    fill("div.bar (h1('Compare') div.tw-pick (label.tw-pair (span('Reference') $) button.btn.quiet type=button onclick=$ title='Make the other run the reference' ('Swap') label.tw-pair (span('Run') $)) $ $ $) div.page ($ div.tw-picture (canvas id=two tabIndex=0 role=img aria-label=$) $)", h)
+}
+
+priv fn two_name(o: iso.json.Value, which: str) -> str { if o.get(which) is .Some(r) { word_of(r, "name") } else { "" } }
+
+/// What is said of the two above the picture.
+priv fn two_said(o: iso.json.Value) -> J {
+    let along = compared_along(o)
+    let late = number_of_key(o, "late_min")
+    let stretch = number_of_key(o, "stretch_percent")
+    let slow = std.f64.abs(stretch) >= 0.05
+    let moved = if !holds(o, "lined_up") { "" } else if std.f64.abs(late) < 0.005 && std.f64.abs(stretch) < 0.05 { "The two came at the same time." } else {
+        let also = if slow { " and ${fixed(std.f64.abs(stretch), 1)}% ${if stretch > 0.0 { "slower" } else { "faster" }}" } else { "" }
+        "The run came ${fixed(std.f64.abs(late), 2)} $along ${if late > 0.0 { "later" } else { "earlier" }}$also. It is laid on the reference."
+    }
+    let (first, rest) = compared_verdict(word_of(o, "verdict"))
+    let h: Vec<J> = []
+    put_text(mut h, first)
+    put(mut h, if rest == "" { .Null } else { worded_element("p", "", rest) })
+    let lines = bare("")
+    for t in texts(o, "facts") { put(mut lines, worded_element("p", "", t)) }
+    for t in texts(o, "notes") { put(mut lines, worded_element("p", "note", t)) }
+    put_list(mut h, move lines)
+    put_text(mut h, "$moved Changes up to ${fixed(number_of_key(o, "over_percent"), 0)}% are not remarked on.${if holds(o, "differ") { "" } else { " That does not prove that the two are the same sample." }}")
+    fill("div.tg-says (h2($) $ $ p.soft.small($))", h)
+}
+
+/// The rows as the page lists them: all, or only those that differ.
+priv fn two_listed(l: TwoLook, p: TwoPeak) -> bool { l.all || p.kind != "same" }
+
+priv fn two_cell(mut out: Vec<J>, side: Option<TwoSide>, share: bool) { put_text(mut out, if side is .Some(s) { if share { "${fixed(s.share, 2)}%" } else { size(s.area) } } else { "" }) }
+
+priv fn two_table(o: iso.json.Value, l: TwoLook, peaks: [TwoPeak]) -> J {
+    let along = compared_along(o)
+    let taken = holds(o, "size_taken_out")
+    let named = false
+    if o.get("peaks") is .Some(x) { if x is .Array(all) { for p in all { if holds(p, "name") { named = true } } } }
+    let rows = bare("")
+    for i in 0..peaks.len() {
+        let p = peaks[i]
+        if !two_listed(l, p) { continue }
+        let h: Vec<J> = []
+        put_text(mut h, if l.at == .Some(i.to_f64()) { "true" } else { "false" })
+        let row = deed("twoRow")
+        put(mut row, .Num(i.to_f64()))
+        put_list(mut h, move row)
+        put_text(mut h, "${fixed(p.at, 3)} $along")
+        put_text(mut h, p.name)
+        put_text(mut h, "tw-kind ${p.class}")
+        put_text(mut h, p.word)
+        two_cell(mut h, p.reference, false)
+        two_cell(mut h, p.run, false)
+        let change = if p.kind == "uncertain" { Option<f64>.None } else if taken { p.sized } else { p.change }
+        put_text(mut h, if change is .Some(v) { "${signed(change, if std.f64.abs(v) < 10.0 { 1 } else { 0 })}%" } else { "" })
+        two_cell(mut h, p.reference, true)
+        two_cell(mut h, p.run, true)
+        put_text(mut h, if p.why == "" { "" } else { "${p.why}." })
+        put(mut rows, fill("tr aria-selected=$ onclick=$ (td.l(button type=button title=$ ($)) td.l(span class=$ ($)) td($) td($) td($) td($) td($) td.tw-why($))", h))
+    }
+    let h: Vec<J> = []
+    put_list(mut h, deed("twoLined"))
+    put(mut h, .Bool(l.lined))
+    put_list(mut h, deed("twoSized"))
+    put(mut h, .Bool(l.sized))
+    let values: Vec<str> = []
+    let over: Vec<str> = []
+    for v in ["1", "2", "5", "10", "20"] {
+        values.push(v.clone())
+        over.push("Over $v%")
+    }
+    put(mut h, compared_select("Smallest change to remark on", "twoOver", values, over, number_text(l.over)))
+    put_list(mut h, deed("twoEvery"))
+    put_text(mut h, if l.all { "Only differences" } else { "Every peak" })
+    put_list(mut h, deed("twoSave"))
+    put_list(mut h, deed("twoCopy"))
+    put_text(mut h, if named { "Peak" } else { "Time" })
+    put_text(mut h, if taken { "After the size of the whole run (${fixed(100.0 * number_of_key(o, "size"), 0)}%) is taken out" } else { "Of the area" })
+    put_text(mut h, if taken { "Change, sized" } else { "Change" })
+    put_list(mut h, move rows)
+    fill("div (div.tw-tools (h2('Peak by peak') label.tick (input type=checkbox onchange=$ checked=$ 'Line up') label.tick title='When nearly every peak changed by one factor, that is the injection and not the sample' (input type=checkbox onchange=$ checked=$ 'Take out injection size') $ button.btn type=button onclick=$ ($) button.btn type=button onclick=$ ('Save as CSV') button.btn.quiet type=button onclick=$ ('Copy')) div.tw-scroll (table.fit id=two-table (thead (tr (th.l scope=col ($) th.l scope=col ('What') th scope=col ('Reference') th scope=col ('Run') th scope=col class='' title=$ ($) th scope=col class='' title='Part of all peak area in the reference' ('Share') th scope=col class='' title='Part of all peak area in the run' ('Share in run') th.l scope=col)) tbody ($))))", h)
+}
+
+priv fn two_part(side: Option<TwoSide>, part: u64) -> J { if side is .Some(s) { .Num(if part == 0 { s.at } else if part == 1 { s.area } else { s.share }) } else { .Null } }
+
+/// The table as rows of cells, for a file or the clipboard.
+priv fn two_rows(o: iso.json.Value, l: TwoLook, peaks: [TwoPeak]) -> J {
+    let along = compared_along(o)
+    let head: Vec<J> = []
+    let units: Vec<str> = []
+    for which in ["reference", "run"] {
+        let unit = ""
+        if o.get(which) is .Some(r) { if holds(r, "units") { unit = " (${word_of(r, "units")} × ${if along == "min" { "s" } else { along }})" } }
+        units.push(unit)
+    }
+    for t in ["Peak", "What", "Time in reference ($along)", "Time in run ($along)", "Area in reference${units[0]}", "Area in run${units[1]}", "Change in area (%)", "Change without the size of the run (%)", "Share in reference (%)", "Share in run (%)", "Why"] { put_text(mut head, t) }
+    let out: Vec<J> = []
+    put_list(mut out, move head)
+    for p in peaks {
+        if !two_listed(l, p) { continue }
+        let row: Vec<J> = []
+        put_text(mut row, p.name)
+        put_text(mut row, p.word)
+        for part in 0..3 {
+            if part == 2 {
+                put(mut row, maybe(p.change))
+                put(mut row, maybe(p.sized))
+            }
+            put(mut row, two_part(p.reference, part))
+            put(mut row, two_part(p.run, part))
+        }
+        put_text(mut row, p.why)
+        put_list(mut out, move row)
+    }
+    .List(out)
+}

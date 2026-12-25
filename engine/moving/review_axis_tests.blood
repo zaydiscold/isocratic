@@ -1,0 +1,9 @@
+namespace iso.moving
+
+test "review: known minute coordinates cannot pair with volumes" {
+    let report = chem("1,1.5,\"BB\",0.2,3,4,100") ?? iso.json.Value.Null
+    let tables = list(report,"tables")
+    assert tables.len() == 1
+    let peaks = list(tables[0],"peaks")
+    assert span(peaks[0],"min").is_some() && span(peaks[0],"ml").is_none()
+}

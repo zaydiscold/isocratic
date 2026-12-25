@@ -1,0 +1,123 @@
+// Written by tools/maths_fixture.py from libm 0.2.16. Do not edit by hand.
+namespace iso.maths
+
+test "exp gives the bits of the reference" {
+    assert exp(std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x4005bf0a8b14576a
+    assert exp(std.f64.from_bits(0xbff0000000000000)).to_bits() == 0x3fd78b56362cef38
+    assert exp(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3ffa61298e1e069c
+    assert exp(std.f64.from_bits(0x4086280000000000)).to_bits() == 0x7fdd422d2be5dc9b
+    assert exp(std.f64.from_bits(0xc087480000000000)).to_bits() == 0x0000000000000001
+    assert exp(std.f64.from_bits(0x3ddb7cdfd9d7bdbb)).to_bits() == 0x3ff000000006df38
+    assert exp(std.f64.from_bits(0x4059100000000000)).to_bits() == 0x48f8c39b9134bac4
+    assert exp(std.f64.from_bits(0xbfd62e42fefa39f0)).to_bits() == 0x3fe6a09e667f3bcc
+}
+
+test "log gives the bits of the reference" {
+    assert log(std.f64.from_bits(0x4024000000000000)).to_bits() == 0x40026bb1bbb55516
+    assert log(std.f64.from_bits(0x4000000000000000)).to_bits() == 0x3fe62e42fefa39ef
+    assert log(std.f64.from_bits(0x3fb999999999999a)).to_bits() == 0xc0026bb1bbb55515
+    assert log(std.f64.from_bits(0x000012688b70e62b)).to_bits() == 0xc0864e69394d9508
+    assert log(std.f64.from_bits(0x3ff0000000000001)).to_bits() == 0x3cafffffffffffff
+    assert log(std.f64.from_bits(0x40fe240c9fbe76c9)).to_bits() == 0x40277281cad8a844
+    assert log(std.f64.from_bits(0x3fe6a09e667f3bcd)).to_bits() == 0xbfd62e42fefa39ee
+    assert log(std.f64.from_bits(0x7e37e43c8800759c)).to_bits() == 0x4085963447f87fb5
+}
+
+test "log10 gives the bits of the reference" {
+    assert log10(std.f64.from_bits(0x408f400000000000)).to_bits() == 0x4008000000000000
+    assert log10(std.f64.from_bits(0x4000000000000000)).to_bits() == 0x3fd34413509f79ff
+    assert log10(std.f64.from_bits(0x3f50624dd2f1a9fc)).to_bits() == 0xc008000000000000
+    assert log10(std.f64.from_bits(0x000012688b70e62b)).to_bits() == 0xc073600000000000
+    assert log10(std.f64.from_bits(0x4014000000000000)).to_bits() == 0x3fe65df657b04301
+    assert log10(std.f64.from_bits(0x40f869ffffffffff)).to_bits() == 0x4014000000000000
+    assert log10(std.f64.from_bits(0x430c6bf526340000)).to_bits() == 0x402e000000000000
+    assert log10(std.f64.from_bits(0x3fd3333333333333)).to_bits() == 0xbfe0bb6c34d81502
+}
+
+test "exp10 gives the bits of the reference" {
+    assert exp10(std.f64.from_bits(0x4008000000000000)).to_bits() == 0x408f400000000000
+    assert exp10(std.f64.from_bits(0xc008000000000000)).to_bits() == 0x3f50624dd2f1a9fc
+    assert exp10(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x40094c583ada5b52
+    assert exp10(std.f64.from_bits(0x402f000000000000)).to_bits() == 0x43267826493b2176
+    assert exp10(std.f64.from_bits(0xc02f000000000000)).to_bits() == 0x3cb6c95f673780cc
+    assert exp10(std.f64.from_bits(0x4030000000000000)).to_bits() == 0x4341c37937e08000
+    assert exp10(std.f64.from_bits(0x4073433333333333)).to_bits() == 0x7fec3647f1d600b6
+    assert exp10(std.f64.from_bits(0xc074380000000000)).to_bits() == 0x0000000000000001
+}
+
+test "sin gives the bits of the reference" {
+    assert sin(std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x3feaed548f090cee
+    assert sin(std.f64.from_bits(0x400921fb54442d18)).to_bits() == 0x3ca1a62633145c07
+    assert sin(std.f64.from_bits(0x4480f0cf064dd592)).to_bits() == 0xbfeb453ab76bf397
+    assert sin(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3fdeaee8744b05f0
+    assert sin(std.f64.from_bits(0xc004000000000000)).to_bits() == 0xbfe326af0dcfcab0
+    assert sin(std.f64.from_bits(0x401921fb54442d18)).to_bits() == 0xbcb1a62633145c07
+    assert sin(std.f64.from_bits(0x413921fb80000000)).to_bits() == 0x3fc5c2b9114232e8
+    assert sin(std.f64.from_bits(0x4059000000000000)).to_bits() == 0xbfe03425b78c4db8
+}
+
+test "cos gives the bits of the reference" {
+    assert cos(std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x3fe14a280fb5068c
+    assert cos(std.f64.from_bits(0x3ff921fb54442d18)).to_bits() == 0x3c91a62633145c07
+    assert cos(std.f64.from_bits(0x4480f0cf064dd592)).to_bits() == 0x3fe0be2cef01c8f4
+    assert cos(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3fec1528065b7d50
+    assert cos(std.f64.from_bits(0xc004000000000000)).to_bits() == 0xbfe9a2f7ef858b7d
+    assert cos(std.f64.from_bits(0x400921fb54442d18)).to_bits() == 0xbff0000000000000
+    assert cos(std.f64.from_bits(0x413921fb80000000)).to_bits() == 0x3fef88c02ffc9f9e
+    assert cos(std.f64.from_bits(0x4059000000000000)).to_bits() == 0x3feb981dbf665fdf
+}
+
+test "acos gives the bits of the reference" {
+    assert acos(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3ff0c152382d7366
+    assert acos(std.f64.from_bits(0xbfe0000000000000)).to_bits() == 0x4000c152382d7366
+    assert acos(std.f64.from_bits(0x3fb999999999999a)).to_bits() == 0x3ff787b22ce3f590
+    assert acos(std.f64.from_bits(0x3fefff2e48e8a71e)).to_bits() == 0x3f8cf69d216bd74b
+    assert acos(std.f64.from_bits(0xbfefff2e48e8a71e)).to_bits() == 0x40090504b722c141
+    assert acos(std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x0000000000000000
+    assert acos(std.f64.from_bits(0xbff0000000000000)).to_bits() == 0x400921fb54442d18
+    assert acos(std.f64.from_bits(0x3fe6666666666666)).to_bits() == 0x3fe973e83f5d5c9b
+}
+
+test "erfc gives the bits of the reference" {
+    assert erfc(std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3fdeb02147ce245c
+    assert erfc(std.f64.from_bits(0xbfe0000000000000)).to_bits() == 0x3ff853f7ae0c76e9
+    assert erfc(std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x3fc4226162fbddd5
+    assert erfc(std.f64.from_bits(0x4000000000000000)).to_bits() == 0x3f7328f5ec350e67
+    assert erfc(std.f64.from_bits(0x4008000000000000)).to_bits() == 0x3ef729df65034229
+    assert erfc(std.f64.from_bits(0x4024000000000000)).to_bits() == 0x36a7d8a7f2a8a2d0
+    assert erfc(std.f64.from_bits(0x403b000000000000)).to_bits() == 0x0000000000019e0f
+    assert erfc(std.f64.from_bits(0x3fb999999999999a)).to_bits() == 0x3fec66b42bb6099a
+}
+
+test "pow gives the bits of the reference" {
+    assert pow(std.f64.from_bits(0x4024000000000000), std.f64.from_bits(0xc000000000000000)).to_bits() == 0x3f847ae147ae147b
+    assert pow(std.f64.from_bits(0x4000000000000000), std.f64.from_bits(0x3fe0000000000000)).to_bits() == 0x3ff6a09e667f3bcd
+    assert pow(std.f64.from_bits(0x3ff8000000000000), std.f64.from_bits(0x4004000000000000)).to_bits() == 0x40060b9fd68a4554
+    assert pow(std.f64.from_bits(0x4024000000000000), std.f64.from_bits(0x3fd3333333333333)).to_bits() == 0x3fffec982d5bb8af
+    assert pow(std.f64.from_bits(0x3feccccccccccccd), std.f64.from_bits(0x408f400000000000)).to_bits() == 0x366fee7413dac341
+    assert pow(std.f64.from_bits(0xc020000000000000), std.f64.from_bits(0x4008000000000000)).to_bits() == 0xc080000000000000
+    assert pow(std.f64.from_bits(0x401c000000000000), std.f64.from_bits(0xbfb999999999999a)).to_bits() == 0x3fea576b3ddd09b4
+    assert pow(std.f64.from_bits(0x3ee4f8b588e368f1), std.f64.from_bits(0x3ff8000000000000)).to_bits() == 0x3e60fa3389d6eb41
+}
+
+test "hypot gives the bits of the reference" {
+    assert hypot(std.f64.from_bits(0x4008000000000000), std.f64.from_bits(0x4010000000000000)).to_bits() == 0x4014000000000000
+    assert hypot(std.f64.from_bits(0x7e37e43c8800759c), std.f64.from_bits(0x7e37e43c8800759c)).to_bits() == 0x7e40e4d50f99b211
+    assert hypot(std.f64.from_bits(0x01a56e1fc2f8f359), std.f64.from_bits(0x01a56e1fc2f8f359)).to_bits() == 0x01ae4e8d12762225
+    assert hypot(std.f64.from_bits(0x3ff0000000000000), std.f64.from_bits(0x3bc79ca10c924223)).to_bits() == 0x3ff0000000000000
+    assert hypot(std.f64.from_bits(0x3fb999999999999a), std.f64.from_bits(0x3fc999999999999a)).to_bits() == 0x3fcc9f25c5bfedd9
+    assert hypot(std.f64.from_bits(0x405edd2f1a9fbe77), std.f64.from_bits(0x408472916872b021)).to_bits() == 0x4084ceed4c854db8
+    assert hypot(std.f64.from_bits(0x4014000000000000), std.f64.from_bits(0x4028000000000000)).to_bits() == 0x402a000000000000
+    assert hypot(std.f64.from_bits(0x6974e718d7d7625a), std.f64.from_bits(0x3ff0000000000000)).to_bits() == 0x6974e718d7d7625a
+}
+
+test "powi gives the bits of the reference" {
+    assert powi(std.f64.from_bits(0x4024000000000000), 3).to_bits() == 0x408f400000000000
+    assert powi(std.f64.from_bits(0x4024000000000000), -3).to_bits() == 0x3f50624dd2f1a9fc
+    assert powi(std.f64.from_bits(0x4024000000000000), 22).to_bits() == 0x4480f0cf064dd592
+    assert powi(std.f64.from_bits(0x4024000000000000), 23).to_bits() == 0x44b52d02c7e14af6
+    assert powi(std.f64.from_bits(0x3ff199999999999a), 10).to_bits() == 0x4004bffc0c03023d
+    assert powi(std.f64.from_bits(0x3fb999999999999a), 5).to_bits() == 0x3ee4f8b588e368f4
+    assert powi(std.f64.from_bits(0x4004000000000000), -7).to_bits() == 0x3f5ad7f29abcaf48
+    assert powi(std.f64.from_bits(0x4008000000000000), 40).to_bits() == 0x43e517168a4523fd
+}

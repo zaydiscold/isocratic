@@ -1,0 +1,104 @@
+// Small things Rust's standard library does with text, done the same way, because what they give
+// ends up in replies: trimming, reading a whole number, a number with three decimals, a fingerprint.
+namespace iso.engine
+
+/// How many bytes the white space character at `i` takes, or 0 when there is none there.
+/// The characters are the ones Rust's `char::is_whitespace` counts.
+priv fn space_at(s: [u8], i: u64) -> u64 {
+    let n = s.len()
+    if i >= n { return 0 }
+    let c = s[i]
+    if c == 0x20 || (c >= 0x09 && c <= 0x0d) { return 1 }
+    if c == 0xc2 && i + 1 < n && (s[i + 1] == 0x85 || s[i + 1] == 0xa0) { return 2 }
+    if i + 2 >= n { return 0 }
+    let (d, e) = (s[i + 1], s[i + 2])
+    if c == 0xe1 && d == 0x9a && e == 0x80 { return 3 }
+    if c == 0xe2 && d == 0x80 && ((e >= 0x80 && e <= 0x8a) || e == 0xa8 || e == 0xa9 || e == 0xaf) { return 3 }
+    if c == 0xe2 && d == 0x81 && e == 0x9f { return 3 }
+    if c == 0xe3 && d == 0x80 && e == 0x80 { return 3 }
+    0
+}
+
+/// The same for the character that ends just before `end`.
+priv fn space_before(s: [u8], end: u64) -> u64 {
+    if end >= 1 && space_at(s, end - 1) == 1 { return 1 }
+    if end >= 2 && space_at(s, end - 2) == 2 { return 2 }
+    if end >= 3 && space_at(s, end - 3) == 3 { return 3 }
+    0
+}
+
+/// Where the text starts and ends once the white space around it is gone: Rust's `str::trim`.
+pub fn trimmed(s: [u8]) -> (u64, u64) {
+    let from: u64 = 0
+    loop {
+        let k = space_at(s, from)
+        if k == 0 { break }
+        from += k
+    }
+    let to = s.len()
+    while to > from {
+        let k = space_before(s, to)
+        if k == 0 { break }
+        to -= k
+    }
+    (from, to)
+}
+
+/// The text without the white space around it: Rust's `str::trim`.
+pub fn trim(s: str) -> str {
+    let (from, to) = trimmed(s)
+    s[from..to].clone()
+}
+
+/// A whole number from zero up, as Rust's `str::parse::<usize>` reads one: digits, with one `+`
+/// in front if you like. Nothing else, no spaces, and nothing that does not fit 64 bits.
+pub fn parse_usize(s: [u8]) -> Option<u64> {
+    let n = s.len()
+    let i: u64 = 0
+    if n > 0 && s[0] == '+' { i = 1 }
+    if i >= n { return .None }
+    let v: u64 = 0
+    while i < n {
+        let c = s[i]
+        if c < '0' || c > '9' { return .None }
+        let d = (c - '0').to_u64()
+        if v > (0xffffffffffffffff - d) / 10 { return .None }
+        v = v * 10 + d
+        i += 1
+    }
+    .Some(v)
+}
+
+/// A number with three decimals, as Rust's `{:.3}` writes it.
+pub fn fixed3(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x.is_infinite() { return if x > 0.0 { "inf" } else { "-inf" } }
+    std.text.fmt_f64_fixed_ties_even(x, 3)
+}
+
+/// SHA-256 as 64 small hex digits.
+pub fn hex(b: [u8]) -> str {
+    let sum = std.crypto.sha256(b)
+    let out = std.bytes.Bytes.with_capacity(64)
+    for v in sum { out.push_hex(v.to_u64(), 2, .Lower) }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "trim and whole numbers as Rust has them" {
+    assert trim("  a b \t\n") == "a b"
+    assert trim("\u{a0}\u{3000}x\u{2028}") == "x"
+    assert trim(" \u{200b} ") == "\u{200b}"
+    assert trim("") == "" && trim(" \r\n") == ""
+    assert parse_usize("12") is .Some(12) && parse_usize("+7") is .Some(7) && parse_usize("007") is .Some(7)
+    assert parse_usize("") is .None && parse_usize("+") is .None && parse_usize("-0") is .None
+    assert parse_usize(" 1") is .None && parse_usize("1.0") is .None
+    assert parse_usize("18446744073709551615") is .Some(18446744073709551615)
+    assert parse_usize("18446744073709551616") is .None
+}
+
+test "three decimals and a fingerprint" {
+    assert fixed3(1.0) == "1.000" && fixed3(-0.0) == "-0.000" && fixed3(2.0005) == "2.001"
+    assert fixed3(0.0625) == "0.062" && fixed3(12345.6789) == "12345.679"
+    assert hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

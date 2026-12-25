@@ -1,0 +1,153 @@
+namespace iso.io
+
+priv fn variable_index(c: Cdf, name: str, text: bool) -> Option<u64> {
+    for i in 0..c.vars.len() {
+        if c.vars[i].name == name && c.vars[i].text == text { return .Some(i) }
+    }
+    .None
+}
+
+priv fn var_attr(c: Cdf, name: str, key: str) -> Option<str> {
+    attr(c.vars[variable_index(c,name,false)?].attrs,key)
+}
+
+priv fn sample_value(c: Cdf, name: str, i: u64) -> Option<f64> {
+    let k = variable_index(c,name,false)?
+    if i >= c.vars[k].numbers.len() { return .None }
+    let v = c.vars[k].numbers[i]
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn cdf_unit(c: Cdf, name: str) -> f64 {
+    let unit = var_attr(c,name,"units") ?? (attr(c.attrs,"retention_unit") ?? "")
+    if unit.lower().starts_with("min") { 1.0 } else { 60.0 }
+}
+
+priv fn vendor_peaks(c: Cdf) -> Vec<iso.model.VendorPeak> {
+    let peaks: Vec<iso.model.VendorPeak> = []
+    let .Some(k) = variable_index(c,"peak_retention_time",false) else { return peaks }
+    let per = cdf_unit(c,"peak_retention_time")
+    let width = cdf_unit(c,"peak_width")
+    let start = cdf_unit(c,"baseline_start_time")
+    let stop = cdf_unit(c,"baseline_stop_time")
+    for i in 0..c.vars[k].numbers.len() {
+        let t = (sample_value(c,"peak_retention_time",i) ?? 0.0)/per
+        if t <= 0.0 { continue }
+        let kind: str = ""
+        for key in ["peak_start_detection_code","peak_stop_detection_code"] {
+            if variable_index(c,key,true) is .Some(index) {
+                if i < c.vars[index].texts.len() { kind.push(c.vars[index].texts[i]) }
+            }
+        }
+        let a = sample_value(c,"baseline_start_time",i) ?? std.f64.NAN
+        let b = sample_value(c,"baseline_stop_time",i) ?? std.f64.NAN
+        let u = sample_value(c,"baseline_start_value",i) ?? std.f64.NAN
+        let v = sample_value(c,"baseline_stop_value",i) ?? std.f64.NAN
+        let baseline: Option<[[f64;2];2]> = if b > a && u.is_finite() && v.is_finite() { .Some([[a/start,u],[b/stop,v]]) } else { .None }
+        peaks.push(iso.model.VendorPeak { number: (i+1).to_u32(), retention_min: t, kind: move kind, baseline,
+            width_min: (sample_value(c,"peak_width",i) ?? 0.0)/width,
+            area: sample_value(c,"peak_area",i) ?? 0.0, height: sample_value(c,"peak_height",i) ?? 0.0,
+            area_percent: sample_value(c,"peak_area_percent",i) ?? 0.0 })
+    }
+    peaks
+}
+
+priv fn pick(c: Cdf, key: str, fallback: str) -> str {
+    let s = attr(c.attrs,key) ?? ""
+    if s.is_empty() { fallback.clone() } else { s }
+}
+
+/// Explicitly recorded gaps replace any overlapping estimates from four-byte times.
+priv fn with_named(gaps: [[f64; 2]], text: str) -> Vec<[f64; 2]> {
+    let named: Vec<[f64; 2]> = []
+    for part in text.split(";") {
+        let ends = part.split_whitespace()
+        if ends.len() < 2 { continue }
+        let .Some(a) = finite(ends[0]) else { continue }
+        let .Some(b) = finite(ends[1]) else { continue }
+        if a < b { named.push([a, b]) }
+    }
+    let all = named.clone()
+    for g in gaps {
+        let overlaps = false
+        for n in named {
+            if g[0] < n[1] && n[0] < g[1] { overlaps = true; break }
+        }
+        if !overlaps { all.push(g) }
+    }
+    iso.maths.stable(mut all, { a,b => iso.maths.total_cmp(a[0],b[0]) })
+    all
+}
+
+priv fn aia_signal(c: Cdf, k: u64) -> iso.model.Signal fails { ReadError } {
+    let scale = std.num.parse_f64(attr(c.vars[k].attrs,"scale_factor") ?? "") ?? 1.0
+    let offset = std.num.parse_f64(attr(c.vars[k].attrs,"add_offset") ?? "") ?? 0.0
+    let values = c.vars[k].numbers.map({ v => v*scale+offset })
+    let n = values.len()
+    let uneven = (attr(c.vars[k].attrs,"uniform_sampling_flag") ?? "").lower().starts_with("n")
+    let listed_time = variable_index(c,"raw_data_retention",false) ?? c.vars.len()
+    let use_times = listed_time < c.vars.len() && c.vars[listed_time].numbers.len() == n && n > 1
+    if use_times {
+        let t = c.vars[listed_time].numbers.view_of()
+        use_times = t[0] < t[n-1]
+        for i in 1..n { if !(t[i] >= t[i-1]) { use_times = false; break } }
+    }
+    let s = if use_times {
+        drawn(c.vars[listed_time].numbers,values,cdf_unit(c,"raw_data_retention"))?
+    } else {
+        if uneven { fail unsupported("this AIA file says that its points are unevenly spaced, and leaves out their times. Export the run again, or as text") }
+        let step = sample_value(c,"actual_sampling_interval",0) ?? 0.0
+        if step <= 0.0 { fail unsupported("this AIA file does not say how far apart its points are. Export the run again, or as text") }
+        iso.model.Signal { start_min: (sample_value(c,"actual_delay_time",0) ?? 0.0)/cdf_unit(c,"actual_delay_time"),
+            step_min: step/cdf_unit(c,"actual_sampling_interval"), values: move values,
+        name: "", units: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }
+    }
+    if s.values.len() < 2 { fail unsupported("the trace in this AIA file is empty. Export the run again") }
+    for v in s.values { if !v.is_finite() { fail damaged("the trace holds values that are not numbers") } }
+    s.name = pick(c,"detector_name",pick(c,"detection_method_name","Detector"))
+    s.units = attr(c.vars[k].attrs,"units") ?? pick(c,"detector_unit","units")
+    if attr(c.vars[k].attrs,iso.model.NO_POINTS) is .Some(text) { s.gaps = with_named(s.gaps,text) }
+    s.vendor = vendor_peaks(c)
+    s
+}
+
+priv fn masses(c: Cdf) -> iso.model.Signal fails { ReadError } {
+    let y = variable_index(c,"total_intensity",false) ?? c.vars.len()
+    let t = variable_index(c,"scan_acquisition_time",false) ?? c.vars.len()
+    if t == c.vars.len() || y == c.vars.len() { fail unsupported("this netCDF file holds no chromatogram. Export the run again as AIA/ANDI chromatography") }
+    if c.vars[t].numbers.is_empty() || c.vars[t].numbers.contains(-9999.0) || c.vars[y].numbers.contains(-9999.0) {
+        fail unsupported("this file holds mass spectra without their times, so there is no trace to draw")
+    }
+    let scale = std.num.parse_f64(attr(c.vars[y].attrs,"scale_factor") ?? "") ?? 1.0
+    let per = if (attr(c.vars[t].attrs,"units") ?? "").lower().starts_with("min") { 1.0f64 } else { 60.0f64 }
+    let s = drawn(c.vars[t].numbers,c.vars[y].numbers.map({ v => v*scale }),per)?
+    s.name = "TIC"
+    s.units = "counts"
+    s
+}
+
+pub fn read_cdf(b: [u8]) -> Read fails { ReadError } {
+    let c = netcdf(b)?
+    let r = Read { format: "AIA/ANDI" }
+    if variable_index(c,"ordinate_values",false) is .Some(k) {
+        r.signals.push(aia_signal(c,k)?)
+    } else {
+        r.signals.push(masses(c)?)
+        r.notes.push("This run comes from a mass spectrometer. The trace is its total ion current, all masses together. The mass spectra are not shown.")
+        r.acquired = attr(c.attrs,"experiment_date_time_stamp") ?? ""
+        r.sample = attr(c.attrs,"experiment_title") ?? ""
+    }
+    if attr(c.attrs,"sample_name") is .Some(v) { r.sample = move v }
+    if attr(c.attrs,"injection_date_time_stamp") is .Some(v) { r.acquired = move v }
+    r.operator = attr(c.attrs,"operator_name") ?? ""
+    r.method = attr(c.attrs,"detection_method_name") ?? ""
+    if role(attr(c.attrs,"sample_type") ?? "") is .Some(v) {
+        if v != "check" { r.hints.role = .Some(move v) }
+    }
+    r
+}
+
+test "AIA uses seconds when no units are given" {
+    let r = read_cdf(simulated(0,"somebody_elses",false,0))?
+    assert r.signals[0].step_min == 0.5/60.0 && r.signals[0].values.len() == 100
+}

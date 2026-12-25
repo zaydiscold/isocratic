@@ -16,7 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-TOOL = os.path.join(os.path.dirname(__file__), "..", "target", "release", "isocratic")
+TOOL = os.environ.get("ISOCRATIC") or os.path.join(os.path.dirname(__file__), "..", "bin", "isocratic")
 DEAD, DWELL, PLATES, GOAL = 1.0, 0.8, 10_000, 1.5
 TWO, STRAIGHT = "--two" in sys.argv, "--straight" in sys.argv
 SLIP = float(sys.argv[sys.argv.index("--slip") + 1]) if "--slip" in sys.argv else 0.0

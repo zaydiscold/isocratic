@@ -1,0 +1,372 @@
+namespace iso.io
+
+priv fn curve_file(path: str) -> str {
+    let name = base_name(path)
+    let start = if name.starts_with("Copy of ") { 8u64 } else { 0u64 }
+    let stop = if ends(name,".zip") { name.len()-4 } else { name.len() }
+    name[start..stop].clone()
+}
+
+priv fn chromatogram(path: str) -> bool {
+    let s = curve_file(path).lower()
+    if !s.starts_with("chrom.") || !s.ends_with(".xml") || s.len() <= 10 { return false }
+    for i in 6..s.len()-4 { if !between(s.byte(i),48,57) { return false } }
+    true
+}
+
+pub fn is_unicorn(parts: [Part]) -> bool {
+    for p in parts { if chromatogram(p.name) { return true } }
+    false
+}
+
+priv fn curve_points(b: [u8], parts: [Part], suffix: str, mut room: u64) -> Option<Vec<f64>> fails { ReadError } {
+    for p in parts {
+        if !ends(p.name,suffix) { continue }
+        let v = unpack(b,p,mut room)?
+        if v.len() < 27 || v[17] != 15 || v[26] != 11 { fail unsupported("it is not laid out as expected") }
+        let n = word(v,22)
+        let held = (v.len()-27)/4
+        if n > held { fail unsupported("$n points announced, $held there") }
+        return .Some(Vec.from_fn(n,{ i => single_le(v,27+4*i) }))
+    }
+    .None
+}
+
+priv fn read_curve(b: [u8], all: [Part], file: str, x: str, zero: f64, mut room: u64) -> Option<(iso.model.Signal,bool)> fails { ReadError } {
+    let wanted = curve_file(file)
+    let k: u64 = 0
+    while k < all.len() && curve_file(all[k].name) != wanted { k += 1 }
+    if k == all.len() { fail unsupported("it is not in the file") }
+    let data = unpack(b,all[k],mut room)?
+    let .Ok(parts) = try archive(data,true) else { fail unsupported("its archive is incomplete") }
+    let .Some(y) = curve_points(data,parts,".Amplitudes",mut room)? else { fail unsupported("it holds no values") }
+    let n = y.len()
+    let volumes = curve_points(data,parts,".Volumes",mut room)?
+    let t = if volumes is .Some(v) {
+        let count = v.len()
+        if count != n { fail unsupported("$count volumes for $n values") }
+        v.map({ a => a-zero })
+    } else {
+        let step = xml_number(x,"DistanceBetweenPoints") ?? 0.0
+        let start = xml_number(x,"DistanceToStartPoint") ?? std.f64.NAN
+        if step <= 0.0 || !start.is_finite() || (xml_text(x,"IsoChroneType") ?? "").ascii_lower_str() != "volume" { fail unsupported("no volumes") }
+        Vec.from_fn(n,{ i => start+i.to_f64()*step-zero })
+    }
+    if n < 30 { return .None }
+    let .Ok(result) = try along(t,move y) else { fail unsupported("its volumes do not keep increasing") }
+    .Some(move result)
+}
+
+priv fn rank(s: iso.model.Signal, original: bool) -> u64 {
+    let name = s.name.upper()
+    let light = false
+    for w in name.split_whitespace() {
+        if w.starts_with("UV") && (!w.contains("_") || w.starts_with("UV_") || w.starts_with("UV1_") || w.starts_with("UV2_") || w.starts_with("UV3_")) { light = true }
+    }
+    let live = false
+    for v in s.values { if v != s.values[0] { live = true; break } }
+    if !live || !light || !s.units.upper().ends_with("AU") { return 3 }
+    if !original { return 2 }
+    if name.contains("280") { 0 } else { 1 }
+}
+
+priv fn method_name(line: str) -> Option<str> {
+    let .Ok(i) = try line.find(" Method: ") else { return .None }
+    let start = i+9
+    let end = line.find_from(" Result: ",start) ?? line.len()
+    .Some(line[start..end].trim())
+}
+
+priv fn events(x: str, kind: str) -> Vec<iso.model.Mark> {
+    let out: Vec<iso.model.Mark> = []
+    let i: u64 = 0
+    while element(x,"EventCurve",mut i) is .Some(series) {
+        if (attribute(series,"EventCurveType") ?? "") != kind { continue }
+        let j: u64 = 0
+        while element(series,"Event",mut j) is .Some(e) {
+            let .Some(at) = xml_number(e,"EventVolume") else { continue }
+            out.push(iso.model.Mark { at, kind: kind.lower(), text: xml_text(e,"EventText") ?? "" })
+        }
+    }
+    out
+}
+
+priv fn limits(p: str, key: str) -> str {
+    if (xml_text(p,key) ?? "").ascii_lower_str() == "dropline" { "V" } else { "B" }
+}
+
+priv fn curve_peaks(x: str) -> Vec<iso.model.VendorPeak> {
+    let out: Vec<iso.model.VendorPeak> = []
+    let at: u64 = 0
+    let own = first_xml(x,"BaseLine").is_some()
+    let n: u32 = 0
+    while element(x,"Peak",mut at) is .Some(p) {
+        n += 1
+        let .Some(t) = xml_number(p,"MaxPeakRetention") else { continue }
+        let .Some(area) = xml_number(p,"Area") else { continue }
+        let a = xml_number(p,"StartPeakRetention") ?? std.f64.NAN
+        let b = xml_number(p,"EndPeakRetention") ?? std.f64.NAN
+        let kind = limits(p,"StartPeakLimitType")
+        kind.push(limits(p,"EndPeakLimitType"))
+        let peak = iso.model.VendorPeak { number: n, retention_min: t, area, kind: move kind, width_min: xml_number(p,"WidthAtHalfHeight") ?? 0.0, height: xml_number(p,"Height") ?? 0.0, area_percent: xml_number(p,"PercentOfTotalPeakArea") ?? 0.0,
+        baseline: .None }
+        if !own && b > a { peak.baseline = .Some([[a,0.0],[b,0.0]]) }
+        out.push(move peak)
+    }
+    out
+}
+
+priv fn origin(x: str, title: str, first: bool, mut out: Read) -> f64 {
+    let marks = events(x,"Injection")
+    let n = marks.len()
+    let zero = if n > 0 { marks[0].at } else { 0.0 }
+    if n == 0 { out.notes.push("$title has no injection mark. Its volumes count from the start of the method.") }
+    else if first {
+        let v = std.text.fmt_f64_fixed_ties_even(zero,3)
+        out.notes.push("Volumes count from the injection, as UNICORN shows them. The system had already pumped $v ml by then, and that part has negative volumes.")
+    }
+    if n > 1 { out.notes.push("$title holds $n injections. Volumes count from the first.") }
+    if out.marks.is_empty() {
+        marks.append_move(events(x,"Fraction"))
+        for m in mut marks { m.at -= zero }
+        out.marks = move marks
+    }
+    if out.method.is_empty() {
+        for e in events(x,"Logbook") {
+            if method_name(e.text) is .Some(s) { out.method = move s; break }
+        }
+    }
+    zero
+}
+
+priv fn own_curve(x: str) -> str {
+    let .Some(event) = first_xml(x,"InjectionEventCurve") else { return x.clone() }
+    let i = x.find(event) ?? 0
+    let out = x[0..i].clone()
+    out.push(x[i+event.len()..x.len()])
+    out
+}
+
+priv struct Chart { file: str, title: str, x: str, rank: u64 }
+
+pub fn read_unicorn(b: [u8], parts: [Part]) -> Read fails { ReadError } {
+    let room: u64 = 536870912
+    let charts: Vec<Chart> = []
+    for p in parts {
+        let file = curve_file(p.name)
+        if !ends(file,".xml") { continue }
+        let x = xml_decode(unpack(b,p,mut room)?)
+        if x.contains("<Curve ") {
+            charts.push(Chart { file: p.name.clone(), title: file[0..file.len()-4].clone(), x: move x, rank: if chromatogram(p.name) { 0 } else { 1 } })
+        }
+    }
+    charts.sort_by_key({ c => (c.rank,c.title.len(),c.title.lower()) })
+    let out = Read { format: "UNICORN result" }
+    let short: Vec<str> = []
+    let bad: Vec<str> = []
+    let uneven = false
+    let signals: Vec<(u64,iso.model.Signal)> = []
+    for chart in charts {
+        let x = chart.x.clone()
+        let title = chart.title.clone()
+        let zero = origin(x,title,chart.file == charts[0].file,mut out)
+        let tables: Vec<(str,Vec<iso.model.VendorPeak>)> = []
+        let i: u64 = 0
+        while element(x,"PeakTable",mut i) is .Some(t) {
+            let .Some(d) = first_xml(t,"DataCurve") else { continue }
+            if xml_text(d,"CurveNumber") is .Some(id) { tables.push((move id,curve_peaks(t))) }
+        }
+        i = 0
+        while element(x,"Curve",mut i) is .Some(c) {
+            let own = own_curve(c.to_owned())
+            let name = xml_text(own,"Name") ?? "Curve"
+            if charts.len() > 1 { name = "$title $name" }
+            if out.acquired.is_empty() { out.acquired = xml_text(own,"MethodStartTime") ?? (xml_text(own,"ChromatogramStartTime") ?? "") }
+            let .Some(file) = xml_text(own,"BinaryCurvePointsFileName") else { continue }
+            match try read_curve(b,parts,file,own,zero,mut room) {
+                .Err(e) => { let why = e.message.clone(); bad.push("$name ($why)") },
+                .Ok(.None) => short.push(move name),
+                .Ok(.Some(pair)) => {
+                    if pair.1 { uneven = true }
+                    let s = pair.0.clone()
+                    s.name = move name
+                    s.units = xml_text(own,"AmplitudeUnit") ?? ""
+                    s.axis = .Some("ml")
+                    let id = xml_text(own,"CurveNumber") ?? ""
+                    for table in tables { if table.0 == id { s.vendor = table.1.clone(); break } }
+                    let score = rank(s,(xml_text(own,"IsOriginalData") ?? "") != "false")
+                    signals.push((score,move s))
+                },
+            }
+        }
+    }
+    if signals.is_empty() {
+        if bad.is_empty() { fail unsupported("this UNICORN result holds no curves") }
+        fail none_read("no curve in this UNICORN result can be read",bad,"In UNICORN, export its curves as text and open that")
+    }
+    signals.sort_by_key({ pair => pair.0 })
+    let name = signals[0].1.name.clone()
+    if signals[0].0 == 2 { out.notes.push("No UV curve as the detector recorded it can be shown. The first one here, $name, was computed by UNICORN.") }
+    if signals[0].0 == 3 { out.notes.push("No UV curve in this file can be shown, so it starts on $name.") }
+    for pair in mut signals { out.signals.push(std.mem.replace(mut pair.1,iso.model.Signal.default())) }
+    if !bad.is_empty() {
+        let names = listed(bad)
+        let notes: Vec<str> = ["Damaged in the file and left out: $names."]
+        notes.append_move(move out.notes)
+        out.notes = move notes
+    }
+    if !short.is_empty() { let names = listed(short); out.notes.push("Too short to be a trace and left out: $names.") }
+    if uneven { out.notes.push(redraw_note(out.signals[0])) }
+    for p in parts {
+        if curve_file(p.name).ascii_lower_str() == "result.xml" {
+            out.sample = xml_text(xml_decode(unpack(b,p,mut room)?),"Name") ?? ""
+            break
+        }
+    }
+    out
+}
+
+priv fn axis(s: str) -> str {
+    let w = s.lower()
+    if w == "cv" { return "CV" }
+    if w == "ml" || w == "min" { return w }
+    ""
+}
+
+priv fn unicorn_header(lines: [str], sep: u8) -> Option<u64> {
+    for i in 1..std.num.min(lines.len(),4) {
+        let units = cells(lines[i],sep)
+        let names = cells(lines[i-1],sep)
+        if units.len() < 2 || axis(units[0]).is_empty() || names[0].is_empty() { continue }
+        let good = true
+        for j in 0..units.len() {
+            if j%2 == 0 && !units[j].is_empty() && axis(units[j]).is_empty() { good = false }
+        }
+        for j in 0..names.len() { if j%2 == 1 && !names[j].is_empty() { good = false } }
+        if good { return .Some(i) }
+    }
+    .None
+}
+
+priv fn decimal_mark(lines: [str], sep: u8) -> u8 {
+    if sep == 44 { return 46 }
+    let even = true
+    for i in 0..std.num.min(200u64,lines.len()) {
+        for c in cells(lines[i],sep) {
+            if even && c.contains(",") && !c.contains(".") {
+                let good = true
+                for j in 0..c.len() {
+                    let b = c.byte(j)
+                    if b != 44 && b != 45 && !between(b,48,57) { good = false; break }
+                }
+                if good { return 44 }
+            }
+            even = !even
+        }
+    }
+    46
+}
+
+priv struct Curve { x: Vec<f64> = [], y: Vec<str> = [] }
+
+priv fn unicorn_columns(lines: [str], sep: u8, at: u64) -> Read fails { ReadError } {
+    let names = cells(lines[at-1],sep)
+    let units = cells(lines[at],sep)
+    let charts: Vec<str> = if at >= 2 { cells(lines[at-2],sep) } else { [] }
+    let several = false
+    for i in 0..charts.len() { if i%2 == 0 && !charts[i].is_empty() && charts[i] != charts[0] { several = true } }
+    let point = decimal_mark(lines[at+1..lines.len()],sep)
+    let found = Vec.from_fn((units.len()+1)/2,{ _ => Curve {} })
+    for i in at+1..lines.len() {
+        let row = cells(lines[i],sep)
+        for k in 0..std.num.min(found.len(),(row.len()+1)/2) {
+            let cell = row[2*k].clone()
+            if cell.is_empty() { continue }
+            let .Some(x) = number(cell,point) else {
+                let j: u64 = 0
+                for _ in 0u64..40 { if j == cell.len() { break }; j += std.text.scalar_len(cell.byte(j)) }
+                let name = cell[0..j].clone()
+                let line = i+1
+                fail unsupported("\"$name\" in line $line is not a number")
+            }
+            found[k].x.push(x)
+            found[k].y.push(at_cell(row,2*k+1))
+        }
+    }
+    let out = Read { format: "UNICORN text" }
+    let signals: Vec<(u64,iso.model.Signal)> = []
+    let left: Vec<str> = []
+    let uneven = false
+    for k in 0..found.len() {
+        let base = at_cell(names,2*k)
+        let unit = at_cell(units,2*k+1)
+        let a = axis(units[2*k])
+        if a.is_empty() || found[k].x.is_empty() { continue }
+        let word = unit.lower()
+        if word == "injection" || word == "fraction" {
+            if !several || 2*k < charts.len() && charts[2*k] == charts[0] {
+                for i in 0..found[k].x.len() { out.marks.push(iso.model.Mark { at: found[k].x[i], kind: word.clone(), text: found[k].y[i].clone() }) }
+            }
+            continue
+        }
+        if word == "logbook" {
+            for t in found[k].y { if method_name(t) is .Some(method) { out.method = move method; break } }
+            continue
+        }
+        let chart = at_cell(charts,2*k)
+        let name = if several { "$chart $base" } else { base.clone() }
+        let values: Vec<f64> = []
+        for v in found[k].y {
+            let .Some(y) = number(v,point) else { break }
+            values.push(y)
+        }
+        if values.len() < found[k].x.len() { left.push("$name (not all of it is numbers)"); continue }
+        match try along(found[k].x,move values) {
+            .Ok(pair) => {
+                if pair.1 { uneven = true }
+                let s = pair.0.clone()
+                s.name = move name
+                s.units = move unit
+                if a != "min" { s.axis = .Some(move a) }
+                let score = rank(s,!base.contains("@"))
+                signals.push((score,move s))
+            },
+            .Err(e) => {
+                let message = e.message.replace("damaged file: ","")
+                left.push("$name ($message)")
+            },
+        }
+    }
+    if signals.is_empty() {
+        if left.is_empty() { fail unsupported("this UNICORN table holds no curves") }
+        fail none_read("no curve in this UNICORN table can be read",left,"Export its curves from UNICORN again")
+    }
+    signals.sort_by_key({ pair => pair.0 })
+    let first = (signals[0].1.axis ?? "min").clone()
+    for pair in mut signals {
+        let a = pair.1.axis ?? "min"
+        if a == first { out.signals.push(std.mem.replace(mut pair.1,iso.model.Signal.default())) }
+        else { let name = pair.1.name.clone(); left.push("$name (measured in $a, not $first)") }
+    }
+    if !left.is_empty() { let what = listed(left); out.notes.push("Left out: $what.") }
+    if uneven { out.notes.push(redraw_note(out.signals[0])) }
+    out
+}
+
+pub fn unicorn_text(text: str) -> Option<Read> fails { ReadError } {
+    let lines: Vec<str> = []
+    for l in text.lines() { if !l.trim().is_empty() { lines.push(l.clone()) } }
+    if lines.len() < 2 { return .None }
+    for sep in [9u8,59u8,44u8] {
+        if unicorn_header(lines,sep) is .Some(at) { return .Some(unicorn_columns(lines,sep,at)?) }
+    }
+    .None
+}
+
+test "UNICORN text chooses the original ultraviolet trace" {
+    let text: str = "Cond;;UV 280;\nml;mS;ml;mAU\n"
+    for i in 0u64..40 { text.push("$i;2;$i;$i\n") }
+    let .Some(r) = unicorn_text(text)? else { assert false; return }
+    assert r.signals.len() == 2 && r.signals[0].name == "UV 280"
+    assert (r.signals[0].axis ?? "") == "ml"
+}

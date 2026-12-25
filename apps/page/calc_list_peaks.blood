@@ -1,0 +1,280 @@
+// Entries of the Calculate page: peaks, traces and spectra.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_PEAKS: str = """
+    @ peak_choices
+    group peaks
+    title Two peaks that touch: drop line or tangent
+    line The same pair measured by a drop line, a tangent and a valley, side by side, with what each choice does to the areas.
+    needs An open run with two peaks that are not fully apart, the outer feet and the valley between them.
+    find integration skim tangent drop perpendicular rider shoulder overlap valley to valley baseline
+    f batch*|Sequence|data|||<batch.runs
+    f row*|Run|row||
+    f ~peak|The pair|peak touch||?@open
+    f start_min*|Foot before the first|number|min||<touch.start
+    f valley_min*|Valley between them|number|min||<touch.valley
+    f end_min*|Foot after the second|number|min||<touch.end
+    say |The area of the second peak runs from {choices.0.pieces.1.peak.area|4} to {choices.1.pieces.1.peak.area|4} {area_unit}
+    also |The first is by {choices.0.method|is=drop/drop line,tangent/tangent,valley/valley}, the second by {choices.1.method|is=drop/drop line,tangent/tangent,valley/valley}. The signal is the same: only the line between the peaks differs. Choose one way and keep to it for standards and samples alike.
+    fig Signal|signal
+    chart xy|Time (min)|Signal (mAU)|line:trace:.0:.1:Signal;upright:=valley_min:Valley
+    table Areas by each way|choices.*.pieces|^method:Way:is=drop/Drop line,tangent/Tangent,exponential/Exponential,valley/Valley,fit/Fitted curves;#:Peak;peak.retention_min:Time:4:min;peak.area:Area:4;area_change:Against the drop line:4;share:Share of the pair:pc;share_change:Change of the share:pc;peak.height:Height:4;peak.width_half_min:Width at half height:3:min;peak.tailing:Tailing:3
+    how {choices.0.formula}
+    how {choices.1.formula}
+    how {choices.2.formula}
+    hide measured_in units
+    stage demo
+    example {"batch":{"runs":[{"id":9}]},"row":0,"start_min":1.6,"valley_min":2.116,"end_min":2.612}
+    @ suitability
+    group peaks
+    title Plates, tailing and resolution of every peak
+    line The figures a pharmacopoeia asks for, for every peak of a run, with how each was worked out.
+    needs At least one open run.
+    find USP EP system suitability efficiency symmetry asymmetry capacity factor signal to noise peak to valley
+    f runs*|Runs|runs|whole|
+    f method|Method|data|||<method
+    say |{#runs.*.peaks|n=peak/peaks} in {#runs|n=run/runs}
+    table Peaks|runs.*.peaks|^id:Run:run;retention_min:Time:4:min;plates.value:Plates:4;resolution.value:Resolution:3;tailing.value:Tailing:3;asymmetry.value:Asymmetry:3;retention_factor.value:Retention factor:3;signal_to_noise.value:Signal to noise:3;peak_to_valley.value:Peak to valley:3;width_half_min.value:Width at half height:3:min;signal_to_noise.noise_window:Noise read from:4:min;noise_widths.value:Peak widths of noise
+    table Runs|runs|id:Run:run;signal:Signal;units:Unit;area_unit:Unit of areas
+    how Plates: {runs.0.peaks.0.plates.formula}.
+    how Resolution: {runs.0.peaks.0.resolution.formula}.
+    how Tailing: {runs.0.peaks.0.tailing.formula}. Asymmetry: {runs.0.peaks.0.asymmetry.formula}.
+    how Retention factor: {runs.0.peaks.0.retention_factor.formula}. Peak to valley: {runs.0.peaks.0.peak_to_valley.formula}.
+    how Signal to noise: {runs.0.peaks.0.signal_to_noise.formula}. Width: {runs.0.peaks.0.width_half_min.formula}.
+    stage demo
+    example {"runs":[{"id":7},{"id":9}]}
+    @ windows
+    group peaks
+    title Everything between two times
+    line The area of a hump or a group in one number: the sum of its peaks, and all of the signal above a baseline.
+    needs A trace, and the stretches to measure.
+    find hump unresolved complex mixture total petroleum hydrocarbons TPH DRO GRO group area window sum baseline
+    f ~of*|Run|trace|times,values,peaks,markers=marks|?@open
+    f times*|Trace|table columns|times:Time*:number:min;values:Signal*:number|?!@open
+    f peaks|Peaks|data|=[]|?!@open|=[]
+    f markers|Names of the peaks|table map|:Name*:text;:Its place among the peaks, from 0*:whole|?!@open
+    f windows*|Stretches|table objects|name:Name*:text;start_min:From:number:min;end_min:To:number:min;baseline:Baseline*:choice::straight=Straight between the ends,level=Level of a quiet stretch;quiet:Quiet stretch:numbers:min;exclude:Leave out peaks of:texts;peak:Or only peak number, from 0:whole;blank.peak_sum:Peaks of the blank:number;blank.whole_area:All of the blank:number|<peaks.window
+    f ~pub|Compare with published baselines|yes||SNIP, asymmetric least squares and arPLS
+    f published|Published|data|||={}|?~pub=yes
+    say #windows=1|{windows.0.name}: {windows.0.whole_area|4} above the baseline, {windows.0.peak_sum|4} in its peaks
+    say |{#windows|n=stretch/stretches} measured
+    also |Areas are in the unit of the signal times seconds. The two numbers answer different questions: keep to one.
+    warn windows.0.noise.warning
+    chart xy|Time (min)|Signal|curve:=times:=values:Signal;spans:windows:span_min.0:span_min.1:Stretches
+    table Areas|windows|name:Stretch;span_min:From and to:4:min;whole_area:All above the baseline:4;peak_sum:Sum of the peaks:4;fraction_under_peaks:Lies under peaks:pc;under_peaks:Area under peaks:4;gross_whole_area:All, before the blank:4;gross_peak_sum:Peaks, before the blank:4
+    table How much hangs on the baseline|windows|name:Stretch;baseline:Chosen:is=straight/Straight,level/Level;range:Area from and to:4;by_baseline.straight:Straight:4;by_baseline.level:Level of the quiet stretch:4;by_baseline.left_level:Level of the left end:4;by_baseline.right_level:Level of the right end:4;by_baseline.recorded:As the peak was drawn:4;by_baseline.snip:SNIP:4;by_baseline.asls:Asymmetric least squares:4;by_baseline.arpls:arPLS:4
+    table Noise|windows|name:Stretch;noise.sd:Standard deviation:4;noise.source:Read from:is=local_residuals/Each reading against its neighbours,quiet/The quiet stretch;noise.raised:Area with the baseline higher by it:4;noise.lowered:Area with it lower:4;levels:Baseline at the ends:4;noise.warning:Note
+    table Peaks cut by an edge|windows.*.crossings|^name:Stretch;peak:Peak, from 0;left:At the left:yes;right:At the right:yes
+    example {"times":[0,1,2,3,4],"values":[0,2,2,2,0],"peaks":[{"start_min":1,"retention_min":2,"end_min":3,"area":60,"area_percent":100,"height":1,"baseline":[1,1],"kind":"BB","manual":false,"warnings":[]}],"markers":{"standard":0},"windows":[{"name":"total","start_min":0,"end_min":4,"baseline":"straight"}]}
+    @ correct_times
+    group peaks
+    title Correct retention times by references
+    line Expected times moved along with reference peaks that drifted, on straight lines between them.
+    needs At least two reference peaks with the time they had and the time they have now.
+    find retention time alignment drift shift warp internal standard RT locking
+    f references*|Reference peaks|table pairs|:Time before*:number:min;:Time now*:number:min
+    f times*|Times to correct|table list|.:Time*:number:min|Rising, and between the first and the last reference|<method.times
+    say |{#old_new_min|n=time/times} corrected
+    use |Expect the compounds at these times|times|It changes the times in the method
+    chart xy|Time before (min)|Time now (min)|line:references:.0:.1:Between the references;dots:old_new_min:.0:.1:Corrected
+    table Corrected times|old_new_min|.0:Before:4:min;.1:Now:4:min
+    example {"references":[[1,2],[3,5],[7,7]],"times":[1,2,3,5,7]}
+    @ window_rules
+    group peaks
+    title Try rules for peaks
+    line What a set of rules would do to the peaks of each run, before any of it is done.
+    needs The rules, and runs with their peaks: the open ones, or readings you paste.
+    find integration events timed events rules preview set split remove smallest area reject inhibit
+    f rules*|Rules|table objects|kind:Rule*:choice::set=Draw one peak,split=Cut a peak,remove=Take peaks out,only=Keep only peaks here,leave_out=Leave out stretches,smallest_area=Smallest area,smallest_share=Smallest share,flat=Hold the baseline flat;start_min:From:number:min;end_min:To:number:min;at_min:Cut at:number:min;area:Area:number;percent:Percent of the largest:number:%;stretches:Stretches:lists:min;level:Level of the:choice::start=start,end=end;at_min.marker:Cut beside the peak of:text;at_min.offset_min:by:number:min|Drawing, taking out, keeping and flat baselines need from and to. Stretches as 0 1.5 / 9 10
+    f runs*|Runs|runs|traced|?@open
+    f runs*|Readings|table runs|:Time*:number:min|Add a column for each run|?!@open
+    f ~hand|Changes already made by hand|table join runs hand|:Run*:text;kind:Change*:choice::set=Draw one peak,remove=Take peaks out,split=Cut a peak;start_min:From:number:min;end_min:To:number:min;at_min:Cut at:number:min|They come before every rule|?!@open
+    say #runs.*.edits>0|{#runs.*.rule_edits|n=change/changes} by rule in {#runs?rule_edits|n=run/runs}
+    say |The rules change nothing here
+    also |Nothing has been changed yet.
+    use |Keep these rules in the method|rules|They then hold for every run
+    table What each rule does|runs.*.changes|^name:Run;kind:Rule:is=set/Draw one peak,split/Cut a peak,remove/Take peaks out,only/Keep only peaks here,leave_out/Leave out stretches,smallest_area/Smallest area,smallest_share/Smallest share,flat/Flat baseline;span_min:From and to:4:min;edit_count:Changes;count_change:Peaks more or less;area_before:Area before:4;area_after:Area after:4;area_change:Change:4;warnings:Notes:list
+    table Runs|runs|name:Run;rule_count_change:Peaks more or less;rule_area_change:Change of area:4;peak_width_min:Peak width assumed:3:min;widening:Widening
+    table Changes that come out of it|runs.*.edits|^name:Run;kind:Change:is=set/Draw one peak,split/Cut a peak,remove/Take peaks out,integrate/Integrate;start_min:From:4:min;end_min:To:4:min;at_min:At:4:min
+    example {"rules":[{"kind":"set","start_min":1,"end_min":4}],"runs":[{"name":"first","times":[0,1,2,3,4],"values":[0,0,2,1,0],"peaks":[]}]}
+    @ apply_rules
+    group peaks
+    title Rules for peaks, with their record
+    line The changes a set of rules makes in each run, with which rule made which, as the audit trail keeps it.
+    needs The rules, and runs with their peaks: the open ones, or readings you paste.
+    find integration events timed events rules audit trail record batch reprocess
+    f rules*|Rules|table objects|kind:Rule*:choice::set=Draw one peak,split=Cut a peak,remove=Take peaks out,only=Keep only peaks here,leave_out=Leave out stretches,smallest_area=Smallest area,smallest_share=Smallest share,flat=Hold the baseline flat;start_min:From:number:min;end_min:To:number:min;at_min:Cut at:number:min;area:Area:number;percent:Percent of the largest:number:%;stretches:Stretches:lists:min;level:Level of the:choice::start=start,end=end;at_min.marker:Cut beside the peak of:text;at_min.offset_min:by:number:min|Drawing, taking out, keeping and flat baselines need from and to. Stretches as 0 1.5 / 9 10
+    f runs*|Runs|runs|traced|?@open
+    f runs*|Readings|table runs|:Time*:number:min|Add a column for each run|?!@open
+    f ~hand|Changes already made by hand|table join runs hand|:Run*:text;kind:Change*:choice::set=Draw one peak,remove=Take peaks out,split=Cut a peak;start_min:From:number:min;end_min:To:number:min;at_min:Cut at:number:min|They come before every rule|?!@open
+    say |{in_words}
+    use |Keep these rules in the method|rules|They then hold for every run
+    table What each rule did|record.runs.*.rules|^name:Run;rule:Rule number;kind:Rule:is=set/Draw one peak,split/Cut a peak,remove/Take peaks out,only/Keep only peaks here,leave_out/Leave out stretches,smallest_area/Smallest area,smallest_share/Smallest share,flat/Flat baseline;span_min:From and to:4:min;edit_count:Changes;area_before:Area before:4;area_after:Area after:4;area_change:Change:4;warnings:Notes:list
+    table Changes that come out of it|runs.*.edits|^name:Run;kind:Change:is=set/Draw one peak,split/Cut a peak,remove/Take peaks out,integrate/Integrate;start_min:From:4:min;end_min:To:4:min;at_min:At:4:min
+    table Which rule made them|runs|name:Run;by:Rule by change, empty for one made by hand:list
+    example {"rules":[{"kind":"remove","start_min":9,"end_min":9.5},{"kind":"set","start_min":1,"end_min":4}],"runs":[{"name":"first","times":[0,1,2,3,4],"values":[0,0,2,1,0],"peaks":[],"hand":[{"kind":"remove","start_min":0.1,"end_min":0.2}]},{"name":"short","times":[0,1,2,3],"values":[0,0,2,1],"peaks":[]}]}
+    @ trace
+    group peaks
+    title Smooth, subtract or differentiate a trace
+    line Arithmetic on a signal, step by step, with a sentence for each step.
+    needs A trace and at least one step.
+    find Savitzky-Golay smoothing moving average median spike derivative subtract blank baseline scale math
+    f run*|Run|run|||?@open
+    f signal|Signal|signal|||?@open|<signal
+    f trace.values*|Readings|table list|.:Signal*:number|One after the other, with the same time between them|?!@open
+    f trace.start_min|First reading at|number|min|?!@open
+    f trace.step_min*|Time between two readings|number|min|?!@open
+    f trace.units|Unit of the signal|text||?!@open
+    f steps*|Steps|table objects|do:Step*:choice::savitzky_golay=Savitzky-Golay,moving_average=Moving average,median=Median,derivative=First derivative,scale=Multiply and add,subtract=Subtract a run,add=Add a run;points:Points (odd):whole;order:Degree:whole;derivative:Derivative:whole;by:Times:number;offset:Plus:number;run:Other run:run;signal:Its signal:signal;scale:Its share:number;shift_min:Moved later by:number:min|Carried out from the top down
+    say |{#values|n=reading/readings} after {#said|n=step/steps}
+    also |{said|list}.
+    chart xy|Time (min)|Signal (~unit)|trace:values:start_min:step_min:After;trace:=trace.values:=trace.start_min:=trace.step_min:Before
+    fig Unit|units
+    fig First reading at|start_min|4|min
+    fig Between two readings|step_min|4|min
+    table Readings|values|+start_min,step_min:Time:4:min;.:Signal:4
+    example {"trace":{"step_min":0.5,"values":[1,4,9,16,25],"units":"mAU"},"steps":[{"do":"derivative"}]}
+    @ residuals
+    group peaks
+    title What a fit leaves over
+    line The signal less the fitted curve, judged against the noise, with places where a peak was missed.
+    needs The trace with the curve that was fitted to it, or with its background alone.
+    find goodness of fit deconvolution overlap RMS unexplained missed peak background
+    f times*|Trace|table columns|times:Time*:number:min;values:Signal*:number;background:Background:number;fitted:Fitted curve:number|The fitted curve holds the background too. Fill one of the two
+    f components|Fitted peaks above the background|data|=[]|=[]
+    f peaks|Peaks|data|=[]|=[]
+    f noise_sd|Noise, one standard deviation|number||Empty reads it from the trace
+    f quiet|Quiet stretch|numbers|min|Two times with a space between
+    say #unpicked>0|{#unpicked|n=stretch looks/stretches look} like a missed peak
+    say |No missed peak stands out
+    also rms_over_noise|What is left over is {rms_over_noise|3} times the noise.
+    warn warnings
+    fig Left over (RMS)|rms|4
+    fig Noise|noise_sd|4
+    fig Noise that detection counts with|detection_sd|4
+    fig Noise from|noise_source|is=supplied/What you typed,quiet/The quiet stretch,local_residuals/The trace itself
+    fig Area left over|signed_area|4
+    chart xy|Time (min)|Signal less fit|curve:=times:residuals:Left over;level:0:Nothing left;spans:unpicked:start_min:end_min:Looks like a missed peak
+    table Missed peaks|unpicked|start_min:From:4:min;end_min:To:4:min;height:Height:4;area:Area:4
+    table By group|groups|start_min:From:4:min;end_min:To:4:min;rms:Left over (RMS):4;rms_over_noise:Times the noise:3;signed_area:Area left over:4
+    hide start_min end_min
+    example {"times":[0,1,2,3,5,6],"values":[1,5,7,7,5,1],"background":[1,1,1,1,1,1],"components":[],"peaks":[],"noise_sd":1}
+    @ reference_spectrum
+    group peaks
+    title Take a reference spectrum
+    line The spectrum at the top of a peak, taken from a standard, to know the compound again by.
+    needs An open run with spectra (diode array), and the stretch of the peak.
+    find DAD PDA UV library spectrum identity lambda
+    f run*|Run|run||
+    f ~peak|Peak|peak||?@open
+    f name*|Compound|name|||<peak.name
+    f start_min*|From|number|min||<peak.start
+    f end_min*|To|number|min||<peak.end
+    say |{name}, from {from_nm|4} to {to_nm|4} nm
+    also |Read at {apex_min|4} min. Its noise is {noise|3} of its length.
+    use |Compare every run with it|reference|The method keeps the spectrum, and every peak taken for the compound is held to it
+    fig Top of the peak|apex_min|4|min
+    fig Bands|#nm
+    fig Noise|noise|3
+    chart xy|Wavelength (nm)|Absorbance, relative|curve:nm:values:Spectrum
+    table Spectrum|nm|.:Wavelength:4:nm;@values.#:Relative:4
+    stage demo
+    example {"name":"Caffeine","run":7,"start_min":8.2,"end_min":8.8}
+    @ spectrum_match
+    group peaks
+    title Is this peak that compound
+    line The spectrum of a peak against reference spectra from standards, with the noise allowed for.
+    needs Open runs with spectra (diode array): the peak, and a standard for each compound.
+    find DAD PDA UV library match purity identity cosine similarity angle confirm
+    f run*|Run|run||
+    f ~peak|Peak|peak||?@open
+    f start_min*|Peak from|number|min||<peak.start
+    f end_min*|To|number|min||<peak.end
+    f references*|Standards to compare with|table objects|name:Compound*:text;run:Run*:run;start_min:From*:number:min;end_min:To*:number:min|<spectra.references
+    say name|✓ The spectrum is that of {name}
+    say |✗ No reference fits
+    also reason|{reason}
+    also cosine|Alike by {cosine|5}, where 1 is the same shape. The distance is {distance|3}, and noise alone allows {noise_allowance|3}.
+    fig Likeness|cosine|5
+    fig Distance|distance|3
+    fig Allowed by noise|noise_allowance|3
+    stage demo
+    example {"run":9,"start_min":8.2,"end_min":8.8,"references":[{"name":"Caffeine","run":7,"start_min":8.2,"end_min":8.8},{"name":"Catechin","run":7,"start_min":5.8,"end_min":6.3}]}
+    @ spectrum_overlay
+    group peaks
+    title Spectra of peaks laid over each other
+    line The spectrum on the way up, at the top and on the way down of each peak, drawn to the same height.
+    needs Open runs with spectra (diode array), and the stretch of each peak.
+    find DAD PDA UV purity co-elution front apex tail compare overlay
+    f ~compound|Compound|compound||?@open
+    f peaks*|Peaks|table objects|run:Run*:run;start_min:From*:number:min;end_min:To*:number:min|<spectra.peaks
+    say |{#peaks|n=peak/peaks} laid over each other
+    also |Lines that differ mean different substances. Lines that agree do not prove a pure peak.
+    chart xy|Wavelength (nm)|Absorbance, relative|lines:peaks:nm:apex.values:=peaks.#.run:run
+    chart xy|Wavelength (nm)|First peak: up, top and down|curve:peaks.0.nm:peaks.0.front.values:On the way up;curve:peaks.0.nm:peaks.0.apex.values:At the top;curve:peaks.0.nm:peaks.0.tail.values:On the way down
+    table Where the spectra were read|peaks|=peaks.#.run:Run:run;front.time_min:On the way up:4:min;apex.time_min:At the top:4:min;tail.time_min:On the way down:4:min
+    table Spectrum of the first peak|peaks.0.nm|.:Wavelength:4:nm;@peaks.0.front.values.#:On the way up:4;@peaks.0.apex.values.#:At the top:4;@peaks.0.tail.values.#:On the way down:4
+    stage demo
+    example {"peaks":[{"run":7,"start_min":8.2,"end_min":8.8},{"run":9,"start_min":8.2,"end_min":8.8}]}
+    @ standard_areas
+    group peaks
+    title Areas of overlapped peaks by their spectra
+    line Compounds that come out together taken apart with the spectra of their standards, each area with its interval.
+    needs Open runs with spectra: the overlapped stretch, and a clean standard of each compound in it.
+    find deconvolution MCR-ALS classical least squares co-elution DAD PDA unmix resolve overlap
+    f run*|Run|run||
+    f ~peak|Peak|peak||?@open
+    f start_min*|From|number|min|Start and end where nothing comes out|<peak.start
+    f end_min*|To|number|min||<peak.end
+    f references*|Standards|table objects|name:Compound*:text;run:Run*:run;start_min:From*:number:min;end_min:To*:number:min|One to four|<spectra.references
+    part How the detector behaves
+    f limit*|Readings are straight up to|number||=3000|In the unit of the signal
+    f wings*|Quiet readings at each end|whole||=8
+    f profile_scatter*|Scatter of a profile|number||=0.002
+    f transfer_scatter*|Scatter of a spectrum|number||=0.001|From one run to the next
+    f void_until|Nothing is held until|number|min
+    say accepted=true|✓ {#areas|n=compound explains/compounds explain} the signal
+    say |✗ The standards do not explain the signal
+    warn warning
+    also |{relative_residual|3} of the signal is left over, as a share of one.
+    fig Left over|relative_residual|3
+    fig Noise|noise_rms|3
+    fig Scatter of a spectrum counted with|transfer_scatter|3
+    chart xy|Time (min)|Signal, mean of the bands|woven:times:profiles:areas:name;curve:times:unexplained:Not explained
+    table Areas|areas|name:Compound;apex_min:Time:4:min;area:Area:4;lower:Not less than:4;upper:Not more than:4
+    how The area is the mean of all bands times seconds. The interval is 1.96 standard deviations.
+    hide baseline residual nm
+    stage demo
+    example {"run":9,"start_min":8.2,"end_min":8.8,"limit":3000,"wings":8,"profile_scatter":0.002,"transfer_scatter":0.001,"references":[{"name":"Caffeine","run":7,"start_min":8.2,"end_min":8.8}]}
+    @ track_compounds
+    group peaks
+    title The same compound from run to run
+    line Peaks of several runs put together by time and spectrum, and what stays unmatched.
+    needs For every run its peaks with their spectra on one set of wavelengths.
+    find peak tracking method development matching DoE scouting align library
+    f window_min*|Times may differ by|number|min
+    f min_cosine|Spectra have to be alike by|number||=0.995
+    f runs*|Peaks of each run|table group peaks|^id:Run number*:whole;^total_area:Area in all*:number;apex_min:Time*:number:min;area:Area*:number;nm:Wavelengths*:numbers:nm;values:Spectrum*:numbers;noise:Noise*:number|Wavelengths and readings with spaces between. An empty first cell means the run above
+    f references|Known compounds|table objects|name:Name*:text;apex_min:Time*:number:min;nm:Wavelengths*:numbers:nm;values:Spectrum*:numbers;noise:Noise*:number
+    say #groups>0|{#groups|n=compound/compounds} followed through the runs
+    say |No peak could be followed
+    also #rejected>0|{#rejected|n=peak or group was/peaks or groups were} left apart, and the table says why.
+    table Followed|groups.*.members|^name:Compound;run:Run;apex_min:Time:4:min;area:Area:4;share:Share of the run:pc;peak:Peak of the run:place
+    table Left apart|rejected.*.members|run:Run;apex_min:Time:4:min;area:Area:4;share:Share of the run:pc;peak:Peak of the run:place;^reason:Why
+    table Runs|runs|id:Run;total_area:Area in all:4;assigned_area:Followed:4;missing_area:Not followed:4;rejected_area:Left apart:4;unlisted_area:In no peak listed:4
+    example {"window_min":0.06,"runs":[{"id":8,"total_area":100,"peaks":[{"apex_min":0.5,"area":60,"nm":[210,220,230],"values":[1,2,1],"noise":0}]},{"id":1,"total_area":100,"peaks":[{"apex_min":0.52,"area":60,"nm":[210,220,230],"values":[1,2,1],"noise":0}]}],"references":[{"name":"A","apex_min":0.5,"nm":[210,220,230],"values":[1,2,1],"noise":0}]}
+    @ review_queue
+    group holds
+    title What to look at first
+    line The runs that need a person, the worst first, each with its reasons.
+    needs A finished sequence: the open one.
+    find review by exception priority flags triage checklist second person
+    f .*|Results|data|runs,problems,untested,failed,passed,not_tested,curves|||<out
+    say #queue>0|{#queue|n=run needs/runs need} a look
+    say |No run asks for a look
+    also |Everything the results say of each run stands on the Results page.
+    table In this order|queue|id:Run:run;sample:Sample;priority:How much it matters:is=5/Unusable,4/Partly usable,3/A check failed,2/Look or test missing,1/A peak with a warning;reasons:Why:list
+    hide row
+    example {"runs":[{"id":1,"checks":[],"peaks":[{"warnings":[]}]},{"id":2,"checks":[{"compound":"A","check":"Plates","pass":false}],"peaks":[{"warnings":[]}]}],"problems":[],"untested":[]}
+    """

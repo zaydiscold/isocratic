@@ -1,0 +1,39 @@
+// Standard addition: the sample is measured as it is and with known amounts added to it. The line
+// through response against amount added, carried back to no response, gives what was there.
+namespace iso.curves
+
+@derive(Copy)
+pub struct Addition {
+    pub intercept: f64,
+    pub slope: f64,
+    /// What the sample held, in the unit of the amounts added.
+    pub amount: f64,
+    /// Standard error of that amount.
+    pub error: f64,
+    pub r2: f64,
+    /// Points to spare, for Student's t.
+    pub spare: u64,
+}
+
+/// Fits `[amount added, response]` points by unweighted least squares. The standard error is the
+/// one for an amount found by carrying a line back to zero (Harvey, Analytical Chemistry 2.1,
+/// section 5.4).
+pub fn addition(points: [[f64; 2]]) -> std.Result<Addition, str> {
+    for p in points {
+        if !(p[0].is_finite() && p[1].is_finite()) { return .Err("Every amount added and every response has to be a number") }
+        if p[0] < 0.0 { return .Err("An amount added cannot be below zero") }
+    }
+    if levels(points).len() < 3 {
+        return .Err("Standard addition needs at least 3 different amounts added: nothing, and two or more spikes")
+    }
+    let line = straight(points)
+    if !(line.slope > 0.0) { return .Err("The response does not rise with what was added") }
+    if !(line.intercept > 0.0) { return .Err("The sample shows no response of its own: the line reaches zero with nothing added or less") }
+    let n = points.len().to_f64()
+    let spare = points.len() - 2
+    let scatter = (line.left / spare.to_f64()).sqrt()
+    let error = scatter / line.slope * (1.0 / n + line.mean_y * line.mean_y / (line.slope * line.slope * line.spread_x)).sqrt()
+    let amount = line.intercept / line.slope
+    if !(amount.is_finite() && error.is_finite()) { return .Err("These points do not define a line") }
+    .Ok(Addition { intercept: line.intercept, slope: line.slope, amount, error, r2: line.r2, spare })
+}

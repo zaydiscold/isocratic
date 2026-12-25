@@ -1,0 +1,1271 @@
+// Two runs against each other, peak by peak: what is new, what is gone, and how much more or less
+// there is of the rest.
+namespace iso.numbers.two
+
+const REACH: f64 = 0.10
+const STRETCH: f64 = 0.08
+const ALIKE: f64 = 0.45
+const SURE: f64 = 0.70
+const CLEAR: f64 = 4.0
+const SEEN: f64 = 6.0
+const OVER: f64 = 5.0
+const TALL: u64 = 60
+const POINTS: u64 = 6000
+const MOST: u64 = 5000
+
+// Lining up -------------------------------------------------------------
+
+/// Time and height of the tallest peaks, in the order of time.
+fn tall2(peaks: [iso.model.Peak], count: u64) -> Vec<[f64; 2]> {
+    let v: Vec<[f64; 2]> = Vec.new()
+    for p in peaks { v.push([p.retention_min, p.height]) }
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(b[1], a[1]) }
+    v.truncate(count)
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(a[0], b[0]) }
+    v
+}
+
+/// How alike two patterns of peaks are once the second is moved.
+fn alike2(x: Vec<[f64; 2]>, y: Vec<[f64; 2]>, m: iso.numbers.together.Move, tolerance: f64) -> (f64, Vec<(u64, u64)>) {
+    let moved: Vec<[f64; 2]> = Vec.new()
+    for p in y { moved.push([iso.numbers.together.Move.go(m, p[0]), p[1]]) }
+    let pairs = iso.numbers.together.match_peaks(x.clone(), moved.clone(), tolerance)
+    let sum_x = {
+        let s = 0.0f64
+        for p in x { s += p[1].sqrt() }
+        s
+    }
+    let sum_y = {
+        let s = 0.0f64
+        for p in y { s += p[1].sqrt() }
+        s
+    }
+    let shared = 0.0f64
+    for ab in pairs.clone() {
+        let i = ab.0
+        let j = ab.1
+        let far = (x[i][0] - moved[j][0]) / tolerance
+        let weight = iso.maths.pow(x[i][1] * y[j][1], 0.25)
+        shared += iso.maths.exp(-iso.maths.pow(far, 2.0)) * weight
+    }
+    let whole = (sum_x * sum_y).sqrt()
+    (if whole > 0.0 { shared / whole } else { 0.0 }, pairs)
+}
+
+fn through_left(pairs: Vec<[f64; 2]>, m: iso.numbers.together.Move) -> f64 {
+    let s = 0.0f64
+    for p in pairs { s += (iso.numbers.together.Move.go(m, p[0]) - p[1]).abs() }
+    s / pairs.len().to_f64()
+}
+
+/// The straight line through the pairs, or a plain move where they do not ask for more.
+fn through2(pairs: Vec<[f64; 2]>, span: f64, tolerance: f64) -> iso.numbers.together.Move {
+    let diffs: Vec<f64> = Vec.new()
+    for p in pairs { diffs.push(p[1] - p[0]) }
+    let still = iso.numbers.together.Move { at: iso.numbers.together.middle(mut diffs), by: 1.0 }
+    let low = std.f64.MAX
+    let high = std.f64.MIN
+    for p in pairs {
+        if p[0] < low { low = p[0] }
+        if p[0] > high { high = p[0] }
+    }
+    if pairs.len() < 4 || high - low < 0.2 * span { return still }
+    let slopes: Vec<f64> = Vec.new()
+    for i in 0..pairs.len() {
+        let a = pairs[i]
+        for j in i + 1..pairs.len() {
+            let b = pairs[j]
+            if b[0] - a[0] > 0.1 * span { slopes.push((b[1] - a[1]) / (b[0] - a[0])) }
+        }
+    }
+    if slopes.len() == 0 { return still }
+    let by = iso.numbers.together.middle(mut slopes)
+    let ats: Vec<f64> = Vec.new()
+    for p in pairs { ats.push(p[1] - by * p[0]) }
+    let bent = iso.numbers.together.Move { at: iso.numbers.together.middle(mut ats), by }
+    let l_bent = through_left(pairs.clone(), bent)
+    let l_still = through_left(pairs, still)
+    if (by - 1.0).abs() <= STRETCH && l_bent < 0.7 * l_still && l_still > 0.03 * tolerance { bent } else { still }
+}
+
+fn few9(peaks: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    let v = peaks.clone()
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(b[1], a[1]) }
+    v.truncate(9)
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(a[0], b[0]) }
+    v
+}
+
+fn move_cost(m: iso.numbers.together.Move, mid: f64, reach: f64) -> f64 {
+    0.05 * (iso.numbers.together.Move.go(m, mid) - mid).abs() / reach + 0.05 * (m.by - 1.0).abs() / STRETCH
+}
+
+fn line_up2(x: Vec<[f64; 2]>, y: Vec<[f64; 2]>, span: f64, tolerance: f64) -> (iso.numbers.together.Move, f64, u64, Option<f64>) {
+    if x.len() == 0 || y.len() == 0 {
+        return (iso.numbers.together.Move.NONE(), 0.0, 0, .None)
+    }
+    let reach = REACH * span + 1e-9
+    let tries: Vec<iso.numbers.together.Move> = Vec.new()
+    tries.push(iso.numbers.together.Move.NONE())
+    for a in x {
+        for b in y {
+            if (a[0] - b[0]).abs() <= reach {
+                tries.push(iso.numbers.together.Move { at: a[0] - b[0], by: 1.0 })
+            }
+        }
+    }
+    let fx = few9(x.clone())
+    let fy = few9(y.clone())
+    for i in 0..fx.len() {
+        let a = fx[i]
+        for bi in i + 1..fx.len() {
+            let b = fx[bi]
+            if b[0] - a[0] > 0.25 * span {
+                for k in 0..fy.len() {
+                    let c = fy[k]
+                    if (c[0] - a[0]).abs() <= reach {
+                        for di in k + 1..fy.len() {
+                            let d = fy[di]
+                            if (d[0] - b[0]).abs() <= reach {
+                                let by = (b[0] - a[0]) / (d[0] - c[0])
+                                if (by - 1.0).abs() <= STRETCH {
+                                    tries.push(iso.numbers.together.Move { at: a[0] - by * c[0], by })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mid = {
+        let s = 0.0f64
+        for p in x { s += p[0] }
+        s / x.len().to_f64()
+    }
+    let scores: Vec<f64> = Vec.new()
+    for tr in tries {
+        let sc = alike2(x.clone(), y.clone(), tr, tolerance).0 - move_cost(tr, mid, reach)
+        scores.push(sc)
+    }
+    let best_i: u64 = 0
+    for i in 0..scores.len() {
+        if scores[i] > scores[best_i] + 1e-12 { best_i = i }
+    }
+    let best = tries[best_i]
+    for _ in 0..4 {
+        let (now, pairs) = alike2(x.clone(), y.clone(), best, tolerance)
+        let next = if pairs.len() == 0 { best } else {
+            let ps: Vec<[f64; 2]> = Vec.new()
+            for ab in pairs { ps.push([y[ab.1][0], x[ab.0][0]]) }
+            through2(ps, span, tolerance)
+        }
+        if alike2(x.clone(), y.clone(), next, tolerance).0 <= now + 1e-9 { break }
+        best = next
+    }
+    let (score, pairs) = alike2(x.clone(), y.clone(), best, tolerance)
+    let rival: Option<(f64, f64)> = .None
+    let rival_raw: f64 = 0.0
+    for i in 0..tries.len() {
+        let m = tries[i]
+        let sc = scores[i]
+        if (iso.numbers.together.Move.go(m, mid) - iso.numbers.together.Move.go(best, mid)).abs() > 2.0 * tolerance {
+            let is_rival = match rival {
+                .None => true,
+                .Some(_) => {
+                    let o = iso.numbers.support.total_cmp(sc, rival_raw)
+                    o is .Greater || o is .Equal
+                }
+            }
+            if is_rival {
+                rival = .Some((iso.numbers.together.Move.back(m, mid) - mid, sc + move_cost(m, mid, reach)))
+                rival_raw = sc
+            }
+        }
+    }
+    let rival_out: Option<f64> = .None
+    match rival {
+        .Some(r) => if r.1 > score - 0.03 && (if x.len() < y.len() { x.len() } else { y.len() }) > 1 {
+            rival_out = .Some(r.0)
+        }
+        .None => {}
+    }
+    let minlen = if x.len() < y.len() { x.len() } else { y.len() }
+    let need = {
+        let third = minlen / 3
+        if third > 3 { third } else { 3 }
+    }
+    if score < ALIKE || (score < SURE && pairs.len() < need) {
+        return (iso.numbers.together.Move.NONE(), score, 0, .None)
+    }
+    (best, score, pairs.len(), rival_out)
+}
+
+// Comparing -------------------------------------------------------------
+
+pub struct Side {
+    pub id: u64
+    pub name: str
+    pub signal: iso.model.Signal
+    pub peaks: Vec<iso.model.Peak>
+    pub noise: f64
+    pub seen: (f64, f64)
+    pub waves: Vec<str>
+}
+
+fn cut_peak(p: iso.model.Peak) -> bool {
+    for w in p.warnings {
+        if w.starts_with("Flat top") || w.starts_with("Cut off") { return true }
+    }
+    false
+}
+
+fn gap_blocks(s: iso.model.Signal, t: f64, half: f64) -> bool {
+    for g in s.gaps {
+        if t + half > g[0] && t - half < g[1] { return true }
+    }
+    false
+}
+
+fn side_read(s: Side, t: f64, half: f64) -> bool {
+    t - half >= s.seen.0 - s.signal.step_min && t + half <= s.seen.1 + s.signal.step_min && !gap_blocks(s.signal, t, half)
+}
+
+fn side_doubt(s: Side, p: iso.model.Peak) -> f64 {
+    let points = iso.maths.max((p.end_min - p.start_min) / s.signal.step_min, 1.0)
+    s.noise * s.signal.step_min * iso.model.Signal.area_factor(s.signal) * (points + points * points / 12.0).sqrt()
+}
+
+fn side_room(s: Side, t: f64) -> Option<(u64, f64)> {
+    let found: u64 = 0
+    let has = false
+    for i in 0..s.peaks.len() {
+        let p = s.peaks[i]
+        if t > p.start_min && t < p.end_min { found = i; has = true; break }
+    }
+    if !has { return .None }
+    let p = s.peaks[found]
+    let sg = s.signal
+    let x = iso.maths.clamp((t - sg.start_min) / sg.step_min, 0.0, sg.values.len().to_f64() - 1.0)
+    let level = p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / iso.maths.max(p.end_min - p.start_min, 1e-12)
+    let idx = x.round().to_u64()
+    .Some((found, sg.values[idx] - level))
+}
+
+fn mean_range(s: iso.model.Signal, from: f64, to: f64) -> Option<f64> {
+    let a = ((from - s.start_min) / s.step_min).round()
+    let b = ((to - s.start_min) / s.step_min).round()
+    if a >= 0.0 && b < s.values.len().to_f64() && b >= a {
+        let lo = a.to_u64()
+        let hi = b.to_u64()
+        let sum = 0.0f64
+        for i in lo..=hi { sum += s.values[i] }
+        .Some(sum / (hi - lo + 1).to_f64())
+    } else { .None }
+}
+
+fn bump(s: iso.model.Signal, t: f64, width: f64) -> Option<f64> {
+    let mid = mean_range(s, t - 0.35 * width, t + 0.35 * width)
+    let l = mean_range(s, t - 2.0 * width, t - 1.3 * width)
+    let r = mean_range(s, t + 1.3 * width, t + 2.0 * width)
+    match mid {
+        .Some(m) => match l {
+            .Some(lv) => match r {
+                .Some(rv) => .Some(m - (lv + rv) / 2.0),
+                .None => .None,
+            }
+            .None => .None,
+        }
+        .None => .None,
+    }
+}
+
+fn percent2(v: f64) -> str {
+    let a = v.abs()
+    if a >= 1000.0 { "${iso.numbers.support.fixed(a, 0)}%" }
+    else if a >= 10.0 { "${iso.numbers.support.fixed(a, 0)}%" }
+    else { "${iso.numbers.support.fixed(a, 1)}%" }
+}
+
+fn listed2(v: Vec<str>) -> str {
+    if v.len() == 0 { return "" }
+    if v.len() == 1 { return v[0].clone() }
+    let some: Vec<str> = Vec.new()
+    for i in 0..v.len() - 1 { some.push(v[i].clone()) }
+    "${iso.numbers.support.join_str(some, ", ")} and ${v[v.len() - 1]}"
+}
+
+fn capital(s: str) -> str { iso.numbers.support.upper_first(s) }
+
+/// The ground under a trace: medians of short stretches outside the peaks.
+fn level_of(y: [f64], peaks: Vec<[f64; 2]>) -> Vec<f64> {
+    let free: Vec<bool> = Vec.new()
+    for v in y { free.push(v.is_finite()) }
+    for pe in peaks {
+        let s0 = iso.maths.max(pe[0].floor(), 0.0).to_u64()
+        let c0 = iso.maths.max(pe[1].ceil(), 0.0).to_u64()
+        let lim = if y.len() > 0 { y.len() - 1 } else { 0 }
+        let e0 = if c0 < lim { c0 } else { lim }
+        let i = s0
+        while i <= e0 { free[i] = false; i += 1 }
+    }
+    let block = {
+        let b = y.len() / 80
+        if b > 4 { b } else { 4 }
+    }
+    let anchors: Vec<[f64; 2]> = Vec.new()
+    let k: u64 = 0
+    while k < y.len() {
+        let end = if k + block < y.len() { k + block } else { y.len() }
+        let list: Vec<u64> = Vec.new()
+        for i in k..end { if free[i] { list.push(i) } }
+        if list.len() > 0 {
+            let sumi = 0.0f64
+            let vals: Vec<f64> = Vec.new()
+            for i in list { sumi += i.to_f64(); vals.push(y[i]) }
+            anchors.push([sumi / list.len().to_f64(), iso.numbers.together.middle(mut vals)])
+        }
+        k += block
+    }
+    let out: Vec<f64> = Vec.new()
+    if anchors.len() == 0 {
+        let low = iso.maths.min(std.f64.MAX, {
+            let m = std.f64.MAX
+            for v in y { if v.is_finite() && v < m { m = v } }
+            m
+        })
+        let val = if low < std.f64.MAX { low } else { 0.0 }
+        for _ in 0..y.len() { out.push(val) }
+        return out
+    }
+    let first = anchors[0]
+    let last = anchors[anchors.len() - 1]
+    let ai: u64 = 0
+    for i in 0..y.len() {
+        let x = i.to_f64()
+        if x <= first[0] { out.push(first[1]); continue }
+        if x >= last[0] { out.push(last[1]); continue }
+        while anchors[ai + 1][0] < x { ai += 1 }
+        let p = anchors[ai]
+        let q = anchors[ai + 1]
+        out.push(p[1] + (q[1] - p[1]) * (x - p[0]) / (q[0] - p[0]))
+    }
+    out
+}
+
+fn widest_of(p: iso.model.Peak, width: f64) -> f64 {
+    match p.width_half_min {
+        .Some(w) => w,
+        .None => width,
+    }
+}
+
+fn axis_same(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+fn signal_ends(s: iso.model.Signal) -> (f64, f64) {
+    let n = if s.values.len() > 0 { s.values.len() } else { 1 }
+    (s.start_min, iso.model.Signal.time(s, n - 1))
+}
+
+fn sound_refusal(s: Side) -> Option<str> {
+    if !(s.signal.values.len() > 3 && s.signal.step_min > 0.0 && s.signal.step_min.is_finite() && s.signal.start_min.is_finite()) {
+        return .Some("${s.name} holds too few points to compare")
+    }
+    if s.peaks.len() > MOST {
+        return .Some("${s.name} has ${s.peaks.len()} peaks. More than ${MOST} are noise, or no chromatogram")
+    }
+    .None
+}
+
+fn measured_sides(mut e: iso.engine.Engine, method: iso.model.Method, runs: Vec<iso.model.Item>) -> Vec<Side> fails { iso.numbers.support.Fault } {
+    let w0 = match method.integration.from_min { .Some(v) => v, .None => std.f64.MIN }
+    let w1 = match method.integration.to_min { .Some(v) => v, .None => std.f64.MAX }
+    let found = iso.numbers.parts.measured(mut e, method.clone(), runs.clone(), true)?
+    let out: Vec<Side> = Vec.new()
+    for i in 0..runs.len() {
+        let item = runs[i]
+        let row = found[i]
+        let name = iso.numbers.sums.Row.name(row)
+        let sig = row.run.signals[row.signal].clone()
+        let nz = iso.numbers.sums.noise(sig.values)
+        let ends = signal_ends(sig)
+        let peaks: Vec<iso.model.Peak> = Vec.new()
+        for p in row.peaks {
+            if p.area > 0.0 && p.height > 0.0 && !p.dip { peaks.push(p.clone()) }
+        }
+        let waves: Vec<str> = Vec.new()
+        for n in row.notes {
+            if n.starts_with("A regular ripple") || n.starts_with("The baseline swings") { waves.push(n.clone()) }
+        }
+        out.push(Side { id: item.id.to_u64(), name, signal: sig, peaks, noise: nz, seen: (iso.maths.max(ends.0, w0), iso.maths.min(ends.1, w1)), waves })
+    }
+    out
+}
+
+fn name_at_of(compounds: Vec<iso.model.Compound>, t: f64) -> Option<str> {
+    let best: Option<(f64, str)> = .None
+    for c in compounds {
+        let d = (c.retention_min - t).abs()
+        if d <= c.window_min {
+            let take = match best {
+                .None => true,
+                .Some(b) => iso.numbers.support.total_cmp(d, b.0) is .Less,
+            }
+            if take { best = .Some((d, c.name.clone())) }
+        }
+    }
+    match best { .Some(b) => .Some(b.1), .None => .None }
+}
+
+fn called_name(compounds: Vec<iso.model.Compound>, t: f64, along: str) -> str {
+    match name_at_of(compounds, t) {
+        .Some(n) => n,
+        .None => "the peak at ${iso.numbers.support.fixed(t, 2)} ${along}",
+    }
+}
+
+fn share_of_peak(p: iso.model.Peak, sum: f64) -> f64 {
+    if sum > 0.0 { 100.0 * p.area / sum } else { 0.0 }
+}
+
+fn cell_json(s: Side, p: iso.model.Peak, sum: f64) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("at_min", iso.json.float(p.retention_min))
+    o.put("area", iso.json.float(p.area))
+    o.put("height", iso.json.float(p.height))
+    o.put("share_percent", iso.json.float(share_of_peak(p, sum)))
+    o.put("start_min", iso.json.float(p.start_min))
+    o.put("end_min", iso.json.float(p.end_min))
+    o.put("width_half_min", iso.numbers.support.jopt_f(p.width_half_min))
+    o.put("doubt", iso.json.float(side_doubt(s, p)))
+    let ws: Vec<iso.json.Value> = Vec.new()
+    for w in p.warnings { ws.push(.Str(w.clone())) }
+    o.put("warnings", .Array(ws))
+    .Object(o)
+}
+
+fn merged_peak(p: iso.model.Peak) -> bool {
+    match p.resolution {
+        .Some(r) => if r < 1.0 { true } else { false },
+        .None => false,
+    } || p.shoulders.len() > 0
+}
+
+fn alone_row(own: Side, other: Side, k: u64, at: f64, there: f64, scale: f64, new: bool, a: Side, b: Side, to_a: iso.numbers.together.Move, compounds: Vec<iso.model.Compound>, sum_a: f64, sum_b: f64, along: str, width: f64) -> (f64, iso.json.Value) {
+    let p = own.peaks[k]
+    let word = if new { "new" } else { "gone" }
+    let sum = if new { sum_b } else { sum_a }
+    let need = p.height * scale
+    let half = 0.5 * widest_of(p, width)
+    let kind: str = ""
+    let why: str = ""
+    if !side_read(other, there, half) {
+        let gone = signal_ends(other.signal)
+        let past = there - half < gone.0 || there + half > gone.1 || (there > other.seen.0 && there < other.seen.1)
+        kind = "uncertain"
+        why = if past { "${other.name} was not recorded at that time" }
+            else { "In ${other.name} it would stand outside the stretch that is compared" }
+    } else if other.waves.len() > 0 {
+        kind = "uncertain"
+        why = "A regular wave was taken out of ${other.name}, and this peak may have gone with it"
+    } else if own.peaks[k].area < CLEAR * side_doubt(own, p) || need < SEEN * other.noise {
+        kind = "uncertain"
+        why = "Too small to be sure that the other run does not hold it too"
+    } else {
+        let room = side_room(other, there)
+        let hidden = false
+        match room {
+            .Some(rh) => {
+                if rh.1 >= 0.8 * need {
+                    let t0 = other.peaks[rh.0].retention_min
+                    let t = if new { t0 } else { iso.numbers.together.Move.go(to_a, t0) }
+                    kind = "uncertain"
+                    why = "It could be hidden under ${called_name(compounds.clone(), t, along)}, which is there at that time in the other run"
+                    hidden = true
+                }
+            }
+            .None => {}
+        }
+        if !hidden {
+            let bump_hit = false
+            match bump(own.signal, p.retention_min, widest_of(p, width)) {
+                .Some(x) => match bump(other.signal, there, widest_of(p, width)) {
+                    .Some(y) => if x > 0.0 && y > 0.3 * x * scale { bump_hit = true },
+                    .None => {}
+                }
+                .None => {}
+            }
+            if bump_hit {
+                kind = "uncertain"
+                why = "${other.name} rises at that time too, but not clearly enough to count as a peak"
+            } else {
+                kind = word.clone()
+                why = "${percent2(share_of_peak(p, sum))} of all peak area in ${own.name}. The other run shows nothing of it there"
+            }
+        }
+    }
+    let c = cell_json(own, p, sum)
+    let row = iso.json.Object.new()
+    row.put("kind", .Str(kind.clone()))
+    row.put("only_in", .Str(if new { "run" } else { "reference" }))
+    row.put("name", iso.numbers.support.jopt_str(name_at_of(compounds.clone(), at)))
+    row.put("at_min", iso.json.float(at))
+    if new { row.put("reference", .Null); row.put("run", c.clone()) } else { row.put("reference", c.clone()); row.put("run", .Null) }
+    row.put("change_percent", .Null)
+    row.put("sized_percent", .Null)
+    row.put("late_min", .Null)
+    row.put("doubt_percent", iso.json.float(100.0 * side_doubt(own, p) / p.area))
+    row.put("why", .Str(why))
+    (at, .Object(row))
+}
+
+fn row_kind(r: iso.json.Value) -> str {
+    match iso.numbers.support.jstr(iso.numbers.support.jget(r, "kind")) { .Some(s) => s, .None => "" }
+}
+
+fn row_title(r: iso.json.Value, along: str) -> str {
+    match iso.numbers.support.jstr(iso.numbers.support.jget(r, "name")) {
+        .Some(n) => n,
+        .None => {
+            let at = match iso.numbers.support.jnum(iso.numbers.support.jget(r, "at_min")) { .Some(v) => v, .None => 0.0 }
+            "${iso.numbers.support.fixed(at, 2)} ${along}"
+        }
+    }
+}
+
+fn row_part(r: iso.json.Value, side: str) -> f64 {
+    let cell = iso.numbers.support.jget(r, side)
+    match iso.numbers.support.jnum(iso.numbers.support.jget(cell, "share_percent")) {
+        .Some(v) => v,
+        .None => 0.0,
+    }
+}
+
+fn rows_of_kind(rows: Vec<iso.json.Value>, kind: str) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for r in rows {
+        if row_kind(r.clone()) == kind { out.push(r.clone()) }
+    }
+    out
+}
+
+fn largest_said(mut v: Vec<iso.json.Value>, mode: str, along: str) -> str {
+    if mode == "new" || mode == "gone" {
+        let side = if mode == "new" { "run" } else { "reference" }
+        iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(row_part(b.clone(), side), row_part(a.clone(), side)) }
+        let more = if v.len() > 4 { v.len() - 4 } else { 0 }
+        let words: Vec<str> = Vec.new()
+        for i in 0..v.len() {
+            if i >= 4 { break }
+            let r = v[i].clone()
+            words.push("${row_title(r.clone(), along)} (${percent2(row_part(r, side))} of the area)")
+        }
+        if more > 0 { words.push("${more} more") }
+        return listed2(words)
+    }
+    iso.maths.stable(mut v) { a, b =>
+        let va = match iso.numbers.support.jnum(iso.numbers.support.jget(a.clone(), "sized_percent")) { .Some(x) => x.abs(), .None => 0.0 }
+        let vb = match iso.numbers.support.jnum(iso.numbers.support.jget(b.clone(), "sized_percent")) { .Some(x) => x.abs(), .None => 0.0 }
+        iso.numbers.support.total_cmp(vb, va)
+    }
+    let more = if v.len() > 4 { v.len() - 4 } else { 0 }
+    let words: Vec<str> = Vec.new()
+    for i in 0..v.len() {
+        if i >= 4 { break }
+        let r = v[i].clone()
+        let sized = match iso.numbers.support.jnum(iso.numbers.support.jget(r.clone(), "sized_percent")) { .Some(x) => x, .None => 0.0 }
+        words.push("${row_title(r, along)} by ${percent2(sized)}")
+    }
+    if more > 0 { words.push("${more} more") }
+    listed2(words)
+}
+
+fn convert_side(move s: Side, k: f64, units: str) -> Side {
+    let out = s
+    for i in 0..out.signal.values.len() { out.signal.values[i] *= k }
+    out.signal.units = units.clone()
+    out.noise *= k
+    for i in 0..out.peaks.len() {
+        let p = out.peaks[i].clone()
+        p.area *= k
+        p.height *= k
+        p.baseline[0] *= k
+        p.baseline[1] *= k
+        out.peaks[i] = p
+    }
+    out
+}
+
+fn lay_of(x: Vec<[f64; 2]>, y: Vec<[f64; 2]>, wanted: bool, span: f64, tolerance: f64) -> (iso.numbers.together.Move, f64, u64, Option<f64>) {
+    if wanted {
+        line_up2(x, y, span, tolerance)
+    } else {
+        let (sc, _) = alike2(x, y, iso.numbers.together.Move.NONE(), tolerance)
+        (iso.numbers.together.Move.NONE(), sc, 0, .None)
+    }
+}
+
+fn known_two_key(k: str) -> bool {
+    k == "method" || k == "runs" || k == "over_percent" || k == "same_size" || k == "line_up" || k == "traces"
+}
+
+fn compare(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    match params {
+        .Object(o) => {
+            let unknown: Vec<str> = Vec.new()
+            for m in o.members {
+                if !known_two_key(m.key) { unknown.push(m.key.clone()) }
+            }
+            if unknown.len() > 0 {
+                iso.maths.stable(mut unknown) { a, b => std.text.cmp(a.clone(), b.clone()) }
+                fail iso.numbers.support.Fault { text: "comparing two runs knows no \"${unknown[0]}\"" }
+            }
+        }
+        _ => {}
+    }
+    let method_val = if iso.numbers.support.jhas(params, "method") { iso.numbers.support.jget(params, "method") } else { iso.json.Value.Object(iso.json.Object.new()) }
+    let bo = iso.json.Object.new()
+    bo.put("method", method_val)
+    bo.put("runs", iso.numbers.support.jget(params, "runs"))
+    let batch0 = try { iso.model.Batch.from_json(iso.json.Value.Object(bo))? } catch { b => fail iso.numbers.support.Fault { text: b.text() } }
+    if batch0.runs.len() != 2 {
+        fail iso.numbers.support.Fault { text: "this compares exactly two runs: the reference first, then the other" }
+    }
+    let method = batch0.method.clone()
+    let compounds = method.compounds.clone()
+    method.compounds.clear()
+    method.calibration = iso.model.Calibration.default()
+    method.related = .None
+    method.uniformity = .None
+    let from = method.integration.from_min
+    let to = method.integration.to_min
+    let over = match iso.numbers.support.jnum(iso.numbers.support.jget(params, "over_percent")) {
+        .Some(v) => v,
+        .None => OVER,
+    }
+    if !(over >= 0.0 && over <= 1000.0) {
+        fail iso.numbers.support.Fault { text: "the smallest change to remark on is given in percent, from 0 to 1000" }
+    }
+    let runs = batch0.runs.clone()
+    for i in 0..runs.len() { runs[i].role = "".clone() }
+    let sides = measured_sides(mut e, method.clone(), runs.clone())?
+    if sides.len() == 0 { fail iso.numbers.support.Fault { text: "two runs are needed" } }
+    let b = sides[sides.len() - 1].clone()
+    let a: Side = Side { id: 0, name: "", signal: iso.model.Signal.default(), peaks: Vec.new(), noise: 0.0, seen: (0.0, 0.0), waves: Vec.new() }
+    if sides.len() < 2 { fail iso.numbers.support.Fault { text: "two runs are needed" } }
+    a = sides[sides.len() - 2].clone()
+    match sound_refusal(a.clone()) {
+        .Some(msg) => fail iso.numbers.support.Fault { text: msg },
+        .None => {}
+    }
+    match sound_refusal(b.clone()) {
+        .Some(msg) => fail iso.numbers.support.Fault { text: msg },
+        .None => {}
+    }
+    if !axis_same(a.signal.axis, b.signal.axis) {
+        let ua = iso.model.Signal.along(a.signal)
+        let ub = iso.model.Signal.along(b.signal)
+        fail iso.numbers.support.Fault { text: "${a.name} is measured in ${ua} and ${b.name} in ${ub}. The two have no scale in common" }
+    }
+    let along = iso.model.Signal.along(a.signal)
+    let own_unit = b.signal.units.clone()
+    let turned0 = iso.numbers.sums.in_units_of(a.signal, b.signal)
+    let turned: Option<f64> = match turned0 {
+        .Some(k) => if k != 1.0 { .Some(k) } else { .None },
+        .None => .None,
+    }
+    let bside = b.clone()
+    match turned {
+        .Some(k) => bside = convert_side(bside, k, a.signal.units.clone()),
+        .None => {}
+    }
+    let same_unit = iso.numbers.sums.comparable(a.signal, bside.signal)
+    if iso.maths.min(bside.seen.1, a.seen.1) - iso.maths.max(bside.seen.0, a.seen.0) <= 0.0 {
+        fail iso.numbers.support.Fault { text: "The runs have no stretch of time in common" }
+    }
+    let held_a = ((a.seen.1 - a.seen.0) / a.signal.step_min).round() + 1.0
+    if held_a < 10.0 {
+        fail iso.numbers.support.Fault { text: "${a.name} holds only ${iso.numbers.support.shortest(held_a)} readings in the stretch to compare. Give a wider one" }
+    }
+    let held_b = ((bside.seen.1 - bside.seen.0) / bside.signal.step_min).round() + 1.0
+    if held_b < 10.0 {
+        fail iso.numbers.support.Fault { text: "${bside.name} holds only ${iso.numbers.support.shortest(held_b)} readings in the stretch to compare. Give a wider one" }
+    }
+    let span = iso.maths.max(a.seen.1 - a.seen.0, bside.seen.1 - bside.seen.0)
+    let widths: Vec<f64> = Vec.new()
+    for p in a.peaks { match p.width_half_min { .Some(w) => if w > 0.0 { widths.push(w) }, .None => {} } }
+    for p in bside.peaks { match p.width_half_min { .Some(w) => if w > 0.0 { widths.push(w) }, .None => {} } }
+    let step = iso.maths.max(a.signal.step_min, bside.signal.step_min)
+    let width0 = if widths.len() == 0 { span / 100.0 } else { iso.numbers.together.middle(mut widths) }
+    let width = iso.maths.max(iso.maths.min(width0, span / 4.0), step)
+    let tolerance = iso.maths.max(0.9 * width, 2.0 * step)
+    let x = tall2(a.peaks.clone(), TALL)
+    let wanted = match iso.numbers.support.jget(params, "line_up") { .Bool(v) => v, _ => true }
+    let (to_a, likeness, held, rival) = lay_of(x.clone(), tall2(bside.peaks.clone(), TALL), wanted, span, tolerance)
+    let to_a = to_a
+    let likeness = likeness
+    let held = held
+    let rival = rival
+    let b2 = bside.clone()
+    let to_a2 = to_a
+    let likeness2 = likeness
+    let held2 = held
+    let rival2 = rival
+    let moved_window = false
+    if held2 > 0 && (from is .Some(_) || to is .Some(_)) {
+        let far = false
+        match from {
+            .Some(t) => if (iso.numbers.together.Move.back(to_a2, t) - t).abs() > 0.1 * width { far = true },
+            .None => {}
+        }
+        match to {
+            .Some(t) => if (iso.numbers.together.Move.back(to_a2, t) - t).abs() > 0.1 * width { far = true },
+            .None => {}
+        }
+        if far {
+            let moved = method.clone()
+            moved.integration.from_min = match from { .Some(t) => .Some(iso.numbers.together.Move.back(to_a2, t)), .None => .None }
+            moved.integration.to_min = match to { .Some(t) => .Some(iso.numbers.together.Move.back(to_a2, t)), .None => .None }
+            let again_list = measured_sides(mut e, moved, runs.clone())?
+            if again_list.len() > 0 {
+                let again = again_list[again_list.len() - 1].clone()
+                match turned {
+                    .Some(k) => again = convert_side(again, k, a.signal.units.clone()),
+                    .None => {}
+                }
+                if again.seen.1 > again.seen.0 {
+                    b2 = again
+                    let lay = lay_of(x.clone(), tall2(b2.peaks.clone(), TALL), wanted, span, tolerance)
+                    to_a2 = lay.0
+                    likeness2 = lay.1
+                    held2 = lay.2
+                    rival2 = lay.3
+                    moved_window = true
+                }
+            }
+        }
+    }
+    let b = b2
+    let to_a = to_a2
+    let likeness = likeness2
+    let held = held2
+    let rival = rival2
+    let _ = moved_window
+    let low = iso.maths.min(a.seen.0, iso.numbers.together.Move.go(to_a, b.seen.0))
+    let high = iso.maths.max(a.seen.1, iso.numbers.together.Move.go(to_a, b.seen.1))
+    let shown = high - low
+    let lined = wanted && held > 0
+    let xs: Vec<[f64; 2]> = Vec.new()
+    for p in a.peaks { xs.push([p.retention_min, p.height]) }
+    let ys: Vec<[f64; 2]> = Vec.new()
+    for p in b.peaks { ys.push([iso.numbers.together.Move.go(to_a, p.retention_min), p.height]) }
+    let pairs_all = iso.numbers.together.match_peaks(xs.clone(), ys.clone(), tolerance)
+    let pairs: Vec<(u64, u64)> = Vec.new()
+    for ab in pairs_all {
+        let i = ab.0
+        let j = ab.1
+        let reach = 0.9 * iso.maths.max(iso.maths.max(widest_of(a.peaks[i], width), widest_of(b.peaks[j], width)), 2.0 * step)
+        if (xs[i][0] - ys[j][0]).abs() <= reach { pairs.push(ab) }
+    }
+    let ratios: Vec<f64> = Vec.new()
+    for ab in pairs.clone() {
+        let i = ab.0
+        let j = ab.1
+        if !cut_peak(a.peaks[i].clone()) && !cut_peak(b.peaks[j].clone()) && side_doubt(a, a.peaks[i].clone()) < 0.05 * a.peaks[i].area && side_doubt(b, b.peaks[j].clone()) < 0.05 * b.peaks[j].area {
+            ratios.push(b.peaks[j].area / a.peaks[i].area)
+        }
+    }
+    let good = ratios.len()
+    let group: Vec<f64> = Vec.new()
+    for r in ratios.clone() {
+        let g = near_of(ratios.clone(), r)
+        if g.len() > group.len() { group = g }
+    }
+    let agree = group.len()
+    let common = if good >= 3 { iso.numbers.together.middle(mut group) } else { 1.0 }
+    let second: u64 = {
+        let mx: u64 = 0
+        for r in ratios.clone() {
+            if iso.maths.log(r / common).abs() > 0.06 {
+                let len = near_of(ratios.clone(), r).len()
+                if len > mx { mx = len }
+            }
+        }
+        mx
+    }
+    let settled = good >= 3 && (3 * agree >= 2 * good || (agree >= 4 && 10 * agree >= 3 * good && agree >= 2 * second))
+    let factor = settled && (common - 1.0).abs() > 0.02
+    let open = good >= 3 && !settled && (iso.numbers.together.middle(mut ratios.clone()) - 1.0).abs() > 0.05
+    let same_size = match iso.numbers.support.jget(params, "same_size") { .Bool(v) => v, _ => true }
+    let taken_out = (same_unit && factor && same_size) || !same_unit
+    let sum_a = {
+        let s = -0.0f64
+        for p in a.peaks { s += p.area }
+        s
+    }
+    let sum_b = {
+        let s = -0.0f64
+        for p in b.peaks { s += p.area }
+        s
+    }
+    let size = if !same_unit {
+        if factor { common } else if sum_a > 0.0 { sum_b / sum_a } else { 1.0 }
+    } else if taken_out { common } else { 1.0 }
+    let rows: Vec<(f64, iso.json.Value)> = Vec.new()
+    for ab in pairs.clone() {
+        let i = ab.0
+        let j = ab.1
+        let p = a.peaks[i].clone()
+        let q = b.peaks[j].clone()
+        let plain = 100.0 * (q.area / p.area - 1.0)
+        let sized = 100.0 * (q.area / size / p.area - 1.0)
+        let doubt = ((side_doubt(a, p.clone()) / p.area) * (side_doubt(a, p.clone()) / p.area) + (side_doubt(b, q.clone()) / q.area) * (side_doubt(b, q.clone()) / q.area)).sqrt() * 100.0
+        let far = sized.abs() > over
+        let ad = side_doubt(a, p.clone())
+        let bd = side_doubt(b, q.clone()) / size
+        let clear = (q.area / size - p.area).abs() > CLEAR * (ad * ad + bd * bd).sqrt()
+        let cp = cut_peak(p.clone())
+        let cq = cut_peak(q.clone())
+        let blind = if cp && cq { true } else if cp { sized > -over } else if cq { sized < over } else { false }
+        let torn = !side_read(a, p.retention_min, 0.5 * widest_of(p, width)) || !side_read(b, q.retention_min, 0.5 * widest_of(q, width))
+        let kind = if blind || (torn && far) { "uncertain" } else if !far || !clear { "same" } else if sized > 0.0 { "more" } else { "less" }
+        let why: str = if kind == "uncertain" && blind {
+            let which = if cp && cq { "both runs".clone() } else if cp { a.name.clone() } else { b.name.clone() }
+            "It is cut off in ${which}, so how large it really is there is not known"
+        } else if kind == "uncertain" {
+            "Readings are missing under it, or it stands at the edge of what is compared".clone()
+        } else if kind == "same" && far {
+            "${percent2(sized)} ${if sized > 0.0 { "larger" } else { "smaller" }}, which noise alone can do to a peak this small"
+        } else if kind == "more" || kind == "less" {
+            "${percent2(sized)} ${if sized > 0.0 { "larger" } else { "smaller" }}${if taken_out { " once the size of the whole run is taken out" } else { "" }}"
+        } else { "".clone() }
+        let why2 = why
+        if (kind == "more" || kind == "less") && (merged_peak(p.clone()) || merged_peak(q.clone())) {
+            why2.push(". It is merged with a neighbour, so part of this may be where the two were divided")
+        }
+        let row = iso.json.Object.new()
+        row.put("kind", .Str(kind.clone()))
+        row.put("name", iso.numbers.support.jopt_str(name_at_of(compounds.clone(), p.retention_min)))
+        row.put("at_min", iso.json.float(xs[i][0]))
+        row.put("reference", cell_json(a, p.clone(), sum_a))
+        row.put("run", cell_json(b, q.clone(), sum_b))
+        row.put("change_percent", if same_unit { iso.json.float(plain) } else { .Null })
+        row.put("sized_percent", iso.json.float(sized))
+        row.put("late_min", iso.json.float(ys[j][0] - xs[i][0]))
+        row.put("doubt_percent", iso.json.float(doubt))
+        row.put("why", .Str(why2))
+        rows.push((xs[i][0], .Object(row)))
+    }
+    let height_scale = size
+    for i in 0..a.peaks.len() {
+        let matched = false
+        for ab in pairs.clone() { if ab.0 == i { matched = true; break } }
+        if !matched {
+            rows.push(alone_row(a.clone(), b.clone(), i, xs[i][0], iso.numbers.together.Move.back(to_a, xs[i][0]), height_scale, false, a.clone(), b.clone(), to_a, compounds.clone(), sum_a, sum_b, along, width))
+        }
+    }
+    for j in 0..b.peaks.len() {
+        let matched = false
+        for ab in pairs.clone() { if ab.1 == j { matched = true; break } }
+        if !matched {
+            rows.push(alone_row(b.clone(), a.clone(), j, ys[j][0], ys[j][0], 1.0 / height_scale, true, a.clone(), b.clone(), to_a, compounds.clone(), sum_a, sum_b, along, width))
+        }
+    }
+    iso.maths.stable(mut rows) { p, q => iso.numbers.support.total_cmp(p.0, q.0) }
+    let row_values: Vec<iso.json.Value> = Vec.new()
+    for r in rows { row_values.push(r.1.clone()) }
+    let new_rows = rows_of_kind(row_values.clone(), "new")
+    let gone_rows = rows_of_kind(row_values.clone(), "gone")
+    let more_rows = rows_of_kind(row_values.clone(), "more")
+    let less_rows = rows_of_kind(row_values.clone(), "less")
+    let unsure_rows = rows_of_kind(row_values.clone(), "uncertain")
+    let differ = new_rows.len() + gone_rows.len() + more_rows.len() + less_rows.len()
+    let said: Vec<str> = Vec.new()
+    if a.peaks.len() == 0 || b.peaks.len() == 0 {
+        let who = if a.peaks.len() == 0 && b.peaks.len() == 0 { "either run".clone() } else if a.peaks.len() == 0 { a.name.clone() } else { b.name.clone() }
+        said.push("No peak was found in ${who}, so there is nothing to compare")
+    } else {
+        let summary = if differ == 0 && unsure_rows.len() > 0 {
+            "No difference found in ${row_values.len() - unsure_rows.len()} of ${row_values.len()} peaks"
+        } else if differ == 0 {
+            "No difference found in ${row_values.len()} peaks"
+        } else if differ == 1 {
+            "1 of ${row_values.len()} peaks differs"
+        } else {
+            "${differ} of ${row_values.len()} peaks differ"
+        }
+        said.push(summary)
+        if new_rows.len() > 0 { said.push("New: ${largest_said(mut new_rows.clone(), "new", along)}") }
+        if gone_rows.len() > 0 { said.push("Gone: ${largest_said(mut gone_rows.clone(), "gone", along)}") }
+        if more_rows.len() > 0 { said.push("Larger: ${largest_said(mut more_rows.clone(), "moved", along)}") }
+        if less_rows.len() > 0 { said.push("Smaller: ${largest_said(mut less_rows.clone(), "moved", along)}") }
+        if unsure_rows.len() > 0 {
+            let about = if unsure_rows.len() == 1 { row_title(unsure_rows[0].clone(), along) } else { "${unsure_rows.len()} others" }
+            said.push("Not sure about ${about}")
+        }
+    }
+    let mid = (low + high) / 2.0
+    let facts: Vec<str> = Vec.new()
+    let notes: Vec<str> = Vec.new()
+    let main: Option<(iso.json.Value, f64, f64)> = .None
+    for r in row_values.clone() {
+        if iso.numbers.support.jget(r, "reference") is .Object(_) && iso.numbers.support.jget(r, "run") is .Object(_) {
+            let p = row_part(r.clone(), "reference")
+            let q = row_part(r, "run")
+            let take = match main {
+                .None => true,
+                .Some(b) => {
+                    let o = iso.numbers.support.total_cmp(p, b.1)
+                    o is .Greater || o is .Equal
+                }
+            }
+            if take { main = .Some((r.clone(), p, q)) }
+        }
+    }
+    match main {
+        .Some(m) => {
+            if m.1 >= 50.0 && (m.1 - m.2).abs() >= 0.05 {
+                facts.push("${capital(row_title(m.0, along))} makes up ${iso.numbers.support.fixed(m.1, 2)}% of all peak area in ${a.name} and ${iso.numbers.support.fixed(m.2, 2)}% in ${b.name}")
+            }
+        }
+        .None => {}
+    }
+    match turned {
+        .Some(_) => notes.push("${b.name} is recorded in ${own_unit} and ${a.name} in ${a.signal.units}. Its areas are given in ${a.signal.units} here"),
+        .None => {}
+    }
+    let clipped: u64 = {
+        let c: u64 = 0
+        for ab in pairs.clone() {
+            if cut_peak(a.peaks[ab.0].clone()) || cut_peak(b.peaks[ab.1].clone()) { c += 1 }
+        }
+        c
+    }
+    if clipped > 0 {
+        notes.push("${clipped} of the shared peaks ${if clipped == 1 { "is" } else { "are" }} cut off, at the limit of the detector or the end of the run. ${if clipped == 1 { "Its" } else { "Their" }} true size is not known, and ${if clipped == 1 { "it is" } else { "they are" }} left out where the size of the injection is worked out")
+    }
+    for si in 0..2 {
+        let s = if si == 0 { a.clone() } else { b.clone() }
+        for w in s.waves.clone() { notes.push("${s.name}: ${w}") }
+        if s.signal.gaps.len() > 0 {
+            let g = s.signal.gaps[0]
+            let extra = if s.signal.gaps.len() > 1 { ", and in ${s.signal.gaps.len() - 1} more places" } else { "" }
+            notes.push("${s.name}: readings are missing from ${iso.numbers.support.fixed(g[0], 2)} to ${iso.numbers.support.fixed(g[1], 2)} ${along}${extra}")
+        }
+    }
+    if open && same_unit {
+        notes.push("The peaks differ by many different factors, so it cannot be told how much of that is the size of the injection. Nothing was taken out. An internal standard, or the same amount in both runs, settles it".clone())
+    }
+    let swayed: Vec<str> = Vec.new()
+    for r in row_values.clone() {
+        if swayed.len() >= 3 { break }
+        if row_kind(r.clone()) == "same" {
+            match iso.numbers.support.jnum(iso.numbers.support.jget(r.clone(), "sized_percent")) {
+                .Some(v) => if v.abs() > over {
+                    swayed.push("${row_title(r.clone(), along)} by ${percent2(v)}")
+                },
+                .None => {}
+            }
+        }
+    }
+    if swayed.len() > 0 {
+        facts.push("Counted as the same, because noise alone can do this: ${listed2(swayed)}")
+    }
+    if !same_unit {
+        let tail = if factor { "the runs are compared by the factor that most of their peaks share" } else { "each peak is compared as a part of its own run" }
+        notes.push("${a.name} is recorded in ${a.signal.units} and ${b.name} in ${b.signal.units}. Areas in one cannot be set against areas in the other, so ${tail}")
+    } else if factor {
+        let up = common > 1.0
+        let tail = if taken_out { "That is taken out before the peaks are compared" } else { "It is left in, as you asked" }
+        facts.push("Nearly every peak is about ${percent2(100.0 * (common - 1.0))} ${if up { "larger" } else { "smaller" }}, like a ${if up { "larger" } else { "smaller" }} injection or a ${if up { "stronger" } else { "weaker" }} sample. ${tail}")
+    }
+    if a.peaks.len() > 0 && b.peaks.len() > 0 {
+        if wanted && !lined {
+            notes.push("The two patterns of peaks are too unlike to be laid on each other. They are compared at the times they were recorded, so a peak that only moved counts as gone and new".clone())
+        } else if lined {
+            match rival {
+                .Some(late) => notes.push("The runs can be laid on each other in another way that fits as well, with the second ${iso.numbers.support.fixed(late.abs(), 2)} ${along} ${if late > 0.0 { "later" } else { "earlier" }}. Check that the right peaks stand beside each other, or compare without moving them"),
+                .None => {
+                    if held < 3 {
+                        notes.push("Only ${held} peak${if held == 1 { "" } else { "s" }} hold the two together, so the times of the rest rest on little")
+                    }
+                }
+            }
+        }
+    }
+    let late = iso.numbers.together.Move.back(to_a, mid) - mid
+    let caught = named_list_said(said)
+    let out = iso.json.Object.new()
+    out.put("verdict", .Str("${caught}."))
+    out.put("differ", .Uint(differ))
+    out.put("uncertain", .Uint(unsure_rows.len()))
+    out.put("peaks", .Array(row_values.clone()))
+    let note_vals: Vec<iso.json.Value> = Vec.new()
+    for n in notes.clone() { note_vals.push(.Str("${n}.")) }
+    out.put("notes", .Array(note_vals))
+    let fact_vals: Vec<iso.json.Value> = Vec.new()
+    for n in facts.clone() { fact_vals.push(.Str("${n}.")) }
+    out.put("facts", .Array(fact_vals))
+    let ro = iso.json.Object.new()
+    ro.put("id", .Uint(a.id))
+    ro.put("name", .Str(a.name.clone()))
+    ro.put("units", .Str(a.signal.units.clone()))
+    ro.put("area", iso.json.float(sum_a))
+    ro.put("count", .Uint(a.peaks.len()))
+    ro.put("noise", iso.json.float(a.noise))
+    out.put("reference", .Object(ro))
+    let bo2 = iso.json.Object.new()
+    bo2.put("id", .Uint(b.id))
+    bo2.put("name", .Str(b.name.clone()))
+    bo2.put("units", .Str(b.signal.units.clone()))
+    bo2.put("area", iso.json.float(sum_b))
+    bo2.put("count", .Uint(b.peaks.len()))
+    bo2.put("noise", iso.json.float(b.noise))
+    out.put("run", .Object(bo2))
+    out.put("lined_up", .Bool(lined))
+    out.put("other_way_min", iso.numbers.support.jopt_f(if lined { rival } else { .None }))
+    out.put("alike", iso.json.float(likeness))
+    out.put("held_by", .Uint(held))
+    out.put("late_min", iso.json.float(late))
+    out.put("stretch_percent", iso.json.float(100.0 * (1.0 / to_a.by - 1.0)))
+    out.put("at", iso.json.float(to_a.at))
+    out.put("by", iso.json.float(to_a.by))
+    out.put("size", iso.json.float(size))
+    out.put("size_taken_out", .Bool(taken_out))
+    out.put("over_percent", iso.json.float(over))
+    out.put("measured_in", .Str(along.clone()))
+    out.put("from_min", iso.json.float(low))
+    out.put("to_min", iso.json.float(high))
+    let want_traces = match iso.numbers.support.jget(params, "traces") { .Bool(v) => v, _ => false }
+    if want_traces {
+        let top = (shown / iso.maths.min(a.signal.step_min, b.signal.step_min)).to_u64() + 1
+        let cap = if POINTS < top { POINTS } else { top }
+        let n = if cap < 8 { 8 } else { cap }
+        let tstep = shown / (n - 1).to_f64()
+        let ca = clean_trace(a.clone(), iso.numbers.together.Move.NONE(), 1.0, low, tstep, n)
+        let cb = clean_trace(b.clone(), to_a, size, low, tstep, n)
+        let grid = iso.json.Object.new()
+        grid.put("start_min", iso.json.float(low))
+        grid.put("step_min", iso.json.float(tstep))
+        grid.put("points", .Uint(n))
+        out.put("grid", .Object(grid))
+        out.put("trace", .Array([.Array(ca), .Array(cb)]))
+    }
+    .Object(out)
+}
+
+fn named_list_said(parts: Vec<str>) -> str { iso.numbers.support.join_str(parts, ". ") }
+
+fn clean_trace(s: Side, m: iso.numbers.together.Move, by: f64, low: f64, step: f64, n: u64) -> Vec<iso.json.Value> {
+    let y = iso.numbers.together.sample(s.signal.clone(), m, low, step, n)
+    let pgrid: Vec<[f64; 2]> = Vec.new()
+    for p in s.peaks {
+        pgrid.push([(iso.numbers.together.Move.go(m, p.start_min) - low) / step, (iso.numbers.together.Move.go(m, p.end_min) - low) / step])
+    }
+    let g = level_of(y.clone(), pgrid)
+    let out: Vec<iso.json.Value> = Vec.new()
+    for i in 0..y.len() {
+        if y[i].is_finite() {
+            out.push(iso.json.float(((y[i] - g[i]) / by * 1e4).round() / 1e4))
+        } else {
+            out.push(.Null)
+        }
+    }
+    out
+}
+
+fn near_of(ratios: Vec<f64>, r: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for q in ratios { if iso.maths.log(q / r).abs() < 0.03 { out.push(q) } }
+    out
+}
+
+// Example pairs to try it on --------------------------------------------
+
+pub struct Demo {
+    pub name: str
+    pub about: str
+    pub runs: [str; 2]
+    pub units: str
+    pub detector: str
+    pub minutes: f64
+    pub step: f64
+    pub width: [f64; 2]
+    pub tail: f64
+    pub late: f64
+    pub stretch: f64
+    pub load: f64
+    pub noise: f64
+    pub rise: f64
+    pub parts: Vec<(str, f64, f64, f64)>
+}
+
+fn part(name: str, t: f64, a: f64, b: f64) -> (str, f64, f64, f64) { (name.clone(), t, a, b) }
+
+/// Nothing here was measured. Times, sizes and faults are chosen, in the manner of such methods.
+pub fn demos() -> Vec<Demo> {
+    let out: Vec<Demo> = Vec.new()
+    let parts1: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts1.push(part("Fragment 1-13", 7.42, 0.0, 62.0))
+    parts1.push(part("Truncated", 12.05, 31.0, 32.0))
+    parts1.push(part("Oxidised", 16.60, 45.0, 171.0))
+    parts1.push(part("Deamidated", 18.02, 38.0, 118.0))
+    parts1.push(part("Peptide", 18.85, 9200.0, 8790.0))
+    parts1.push(part("D-isomer", 19.62, 52.0, 53.0))
+    parts1.push(part("Dimer", 24.30, 18.0, 60.0))
+    out.push(Demo { name: "Peptide, heat stress".clone(), about: "A GLP-1 peptide fresh and after four weeks in the heat, reversed phase at 214 nm".clone(), runs: ["Peptide lot 21, fresh".clone(), "Peptide lot 21, 4 weeks at 40 C".clone()], units: "mAU".clone(), detector: "214 nm".clone(), minutes: 30.0, step: 0.005, width: [0.055, 0.075], tail: 0.35, late: 0.15, stretch: 0.004, load: 1.0, noise: 0.06, rise: 38.0, parts: parts1 })
+    let parts2: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts2.push(part("Aggregate", 6.60, 0.0, 41.0))
+    parts2.push(part("Dimer", 8.55, 72.0, 190.0))
+    parts2.push(part("Monomer", 10.40, 5400.0, 5190.0))
+    parts2.push(part("Fragment", 13.10, 40.0, 41.0))
+    parts2.push(part("Buffer", 16.40, 260.0, 258.0))
+    out.push(Demo { name: "Antibody, freeze and thaw".clone(), about: "A monoclonal antibody before and after five freeze and thaw cycles, size exclusion at 280 nm".clone(), runs: ["Antibody, before".clone(), "Antibody, after 5 freeze-thaw cycles".clone()], units: "mAU".clone(), detector: "280 nm".clone(), minutes: 20.0, step: 0.0167, width: [0.24, 0.24], tail: 0.4, late: 0.0, stretch: 0.0, load: 1.0, noise: 0.02, rise: 0.0, parts: parts2 })
+    let parts3: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts3.push(part("Dimethyl sulfone", 3.12, 410.0, 0.0))
+    parts3.push(part("Amphetamine", 5.21, 22.0, 22.4))
+    parts3.push(part("Methamphetamine", 5.84, 3900.0, 3890.0))
+    parts3.push(part("Impurity A", 7.35, 14.0, 14.2))
+    parts3.push(part("Impurity B", 8.02, 9.5, 9.4))
+    parts3.push(part("Tetracosane, internal standard", 11.90, 800.0, 803.0))
+    parts3.push(part("Caffeine", 9.40, 0.0, 610.0))
+    parts3.push(part("Impurity C", 13.44, 17.0, 17.1))
+    out.push(Demo { name: "Seized methamphetamine, two bags".clone(), about: "Do two seized samples share a source? Impurities and cutting agents by gas chromatography".clone(), runs: ["Exhibit 4A".clone(), "Exhibit 7C".clone()], units: "pA".clone(), detector: "FID".clone(), minutes: 18.0, step: 0.0017, width: [0.014, 0.022], tail: 0.9, late: -0.02, stretch: 0.0, load: 0.82, noise: 0.03, rise: 3.0, parts: parts3 })
+    let parts4: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts4.push(part("MDP2P", 6.92, 24.0, 0.0))
+    parts4.push(part("MDA", 7.35, 18.0, 18.2))
+    parts4.push(part("MDMA", 7.88, 4100.0, 2050.0))
+    parts4.push(part("N-methyl-MDMA", 8.31, 12.0, 47.0))
+    parts4.push(part("Caffeine", 9.62, 0.0, 1480.0))
+    parts4.push(part("Tetracosane, internal standard", 12.40, 800.0, 802.0))
+    parts4.push(part("Impurity D", 14.75, 9.0, 9.1))
+    out.push(Demo { name: "Ecstasy tablets, two batches".clone(), about: "MDMA in two batches of tablets with one stamp. Same press, same recipe? Gas chromatography".clone(), runs: ["Tablets, batch A".clone(), "Tablets, batch B".clone()], units: "pA".clone(), detector: "FID".clone(), minutes: 20.0, step: 0.0017, width: [0.014, 0.022], tail: 0.9, late: 0.03, stretch: 0.0, load: 1.0, noise: 0.03, rise: 3.0, parts: parts4 })
+    let parts5: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts5.push(part("n-3", 12.60, 40.0, 41.0))
+    parts5.push(part("n-2", 13.10, 75.0, 76.0))
+    parts5.push(part("n-1", 13.58, 210.0, 470.0))
+    parts5.push(part("21-mer", 14.02, 6900.0, 6880.0))
+    parts5.push(part("n+1", 14.42, 95.0, 96.0))
+    parts5.push(part("Thioate loss", 11.30, 60.0, 60.5))
+    out.push(Demo { name: "Oligonucleotide, two syntheses".clone(), about: "A 21-mer from two syntheses, ion pair chromatography at 260 nm".clone(), runs: ["21-mer, synthesis 1".clone(), "21-mer, synthesis 2".clone()], units: "mAU".clone(), detector: "260 nm".clone(), minutes: 25.0, step: 0.005, width: [0.05, 0.07], tail: 0.3, late: 0.08, stretch: 0.0, load: 1.1, noise: 0.05, rise: 12.0, parts: parts5 })
+    let parts6: Vec<(str, f64, f64, f64)> = Vec.new()
+    parts6.push(part("Nicotine N-oxide", 2.85, 14.0, 88.0))
+    parts6.push(part("Cotinine", 4.10, 9.0, 9.1))
+    parts6.push(part("Nicotine", 6.02, 1450.0, 1010.0))
+    parts6.push(part("Myosmine", 7.20, 11.0, 11.2))
+    parts6.push(part("Vanillin", 8.45, 320.0, 322.0))
+    parts6.push(part("Ethyl vanillin", 9.80, 0.0, 240.0))
+    parts6.push(part("Benzoic acid", 11.60, 500.0, 497.0))
+    out.push(Demo { name: "Nicotine liquid, label and content".clone(), about: "An e-liquid beside the brand it claims to be, reversed phase at 260 nm".clone(), runs: ["E-liquid, from the brand".clone(), "E-liquid, bought online".clone()], units: "mAU".clone(), detector: "260 nm".clone(), minutes: 14.0, step: 0.004, width: [0.05, 0.08], tail: 0.8, late: 0.03, stretch: 0.0, load: 1.0, noise: 0.03, rise: 2.0, parts: parts6 })
+    out
+}
+
+pub fn Demo.made(d: Demo) -> iso.json.Value {
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for which in 0..2u64 {
+        let seed = d.minutes.to_u64()
+        let base = which + 7 + seed * 31
+        let rng = iso.numbers.demo.Random { state: std.u64.wrapping_mul(base, 0x9E37_79B9_7F4A_7C15) | 1 }
+        for _ in 0..20 { iso.numbers.demo.Random.uniform(mut rng) }
+        let n = (d.minutes / d.step).to_u64() + 1
+        let second = which == 1
+        let v: Vec<f64> = Vec.new()
+        for i in 0..n {
+            let partv = i.to_f64() / n.to_f64()
+            v.push(1.5 + d.rise * partv * partv * (3.0 - 2.0 * partv))
+        }
+        for pr in d.parts.clone() {
+            let t0 = pr.1
+            let area = pr.2
+            let t = t0
+            if second {
+                area = pr.3 * d.load
+                t = t0 * (1.0 + d.stretch) + d.late
+            }
+            if area <= 0.0 { continue }
+            let w = d.width[0] + (d.width[1] - d.width[0]) * t / d.minutes
+            let k = iso.maths.exp((0.0 - d.step) / (d.tail * w))
+            let shape: Vec<f64> = Vec.new()
+            let y = 0.0f64
+            for i in 0..n {
+                let z = (i.to_f64() * d.step - t + d.tail * w) / w
+                let zz = (0.0 - 0.5) * z * z
+                y = k * y + (1.0 - k) * iso.maths.exp(zz)
+                shape.push(y)
+            }
+            let sum0 = 0.0f64
+            for s in shape.clone() { sum0 += s }
+            let sum = sum0 * d.step * 60.0
+            for i in 0..n { v[i] = v[i] + shape[i] * area / sum }
+        }
+        let chunks: Vec<str> = Vec.new()
+        chunks.push("Time (min),${d.detector} (${d.units})\n")
+        for i in 0..n {
+            let normal = iso.numbers.demo.Random.normal(mut rng)
+            let line = "${iso.numbers.support.fixed(i.to_f64() * d.step, 4)},${iso.numbers.support.fixed(v[i] + d.noise * normal, 4)}\n"
+            chunks.push(line)
+        }
+        let text = iso.numbers.support.join_str(chunks, "")
+        let ro = iso.json.Object.new()
+        ro.put("name", .Str("${d.runs[which].clone()}.csv"))
+        ro.put("text", .Str(text))
+        runs.push(.Object(ro))
+    }
+    let compounds: Vec<iso.json.Value> = Vec.new()
+    for p in d.parts.clone() {
+        let co = iso.json.Object.new()
+        co.put("name", .Str(p.0.clone()))
+        co.put("retention_min", iso.json.float(p.1))
+        co.put("window_min", iso.json.float(3.0 * d.width[1]))
+        compounds.push(.Object(co))
+    }
+    let truth: Vec<iso.json.Value> = Vec.new()
+    for p in d.parts.clone() {
+        let to = iso.json.Object.new()
+        to.put("name", .Str(p.0.clone()))
+        to.put("at_min", iso.json.float(p.1))
+        to.put("reference", iso.json.float(p.2))
+        to.put("run", iso.json.float(p.3 * d.load))
+        truth.push(.Object(to))
+    }
+    let out = iso.json.Object.new()
+    out.put("name", .Str(d.name.clone()))
+    out.put("about", .Str(d.about.clone()))
+    out.put("runs", .Array(runs))
+    out.put("compounds", .Array(compounds))
+    out.put("truth", .Array(truth))
+    .Object(out)
+}
+
+/// Answers the operations of this part, or nothing when `op` is not one of them.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, _data: [u8]) -> Option<iso.json.Value> fails { iso.numbers.support.Fault } {
+    if op == "two" {
+        return .Some(compare(mut e, params)?)
+    }
+    if op == "two_demos" {
+        let out: Vec<iso.json.Value> = Vec.new()
+        for d in demos() {
+            let o = iso.json.Object.new()
+            o.put("name", .Str(d.name.clone()))
+            o.put("about", .Str(d.about.clone()))
+            out.push(.Object(o))
+        }
+        return .Some(.Array(out))
+    }
+    if op == "two_demo" {
+        let wanted: Option<str> = match iso.numbers.support.jget(params, "name") { .Str(s) => .Some(s), _ => .None }
+        for d in demos() {
+            match wanted {
+                .Some(n) => if std.text.eq_ignore_ascii_case(n, d.name) { return .Some(Demo.made(d)) },
+                .None => return .Some(Demo.made(d)),
+            }
+        }
+        fail iso.numbers.support.Fault { text: "there is no such example" }
+    }
+    .None
+}

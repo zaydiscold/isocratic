@@ -1,0 +1,192 @@
+// Every operation of the engine by name, with what a person or an agent needs to ask for it.
+//
+// `call` in all.blood sends an operation to its part only when it stands here. So an operation
+// cannot be reached while it is missing from this list, and its own tests say so at once.
+// The command line reads the list for `isocratic calculate`, its help and its schema, and the
+// tool server for the tool `calculate`: a new row shows up in all of them with no other change.
+//
+// To add an operation:
+//   1. In `call` (all.blood), send its name to the function that answers it.
+//   2. Here, add one row to `ROWS` and count it in its length: the name, its part, what it needs beside its request, the doc
+//      that describes it, one line on what it gives, and a request that it answers.
+//   3. `blood test engine/all -k "operation"`. The tests fail for a row whose example is refused,
+//      and for an operation that `call` knows and this list does not (tools/cli/operations.py
+//      holds the source of `call` to the list as well).
+namespace iso.all
+
+pub struct Operation {
+    name: str,
+    /// The part of the engine it belongs to, by the name of its package. "wire" for what the
+    /// shells of 1.0 call for themselves: those have commands of their own and are no calculation.
+    part: str,
+    /// What it needs beside its request. "" for nothing, "runs" for runs that were opened
+    /// before, "file" for the bytes of one file, "file runs" for both.
+    needs: str,
+    /// For one that takes a whole sequence: where its method and runs stand in the request.
+    /// "." for the top, as `process` takes them, or the key they stand under. "" for none.
+    /// A shell that has opened a project puts them there when the request leaves them out.
+    /// "saved" for one that reads a project as its file holds it: method, runs and trail go to
+    /// the top of the request as they are written, and no run is opened.
+    batch_at: str,
+    doc: str,
+    about: str,
+    /// A request it answers, as JSON.
+    example: str,
+    /// What a caller must know beside that: where runs are named in the request, which runs or
+    /// which file the example is about. "" when the example stands alone.
+    ready: str,
+}
+
+/// What the shells of 1.0 call for: the engine itself, files, spectra, runs side by side,
+/// exports, and the planning of a gradient.
+priv const WIRE: [str; 33] = ["version", "defaults", "open", "demo", "close", "compare", "process", "report", "record", "seal", "verify",
+    "raw_files", "raw_pack", "inside", "highest", "picture", "spectrum", "evenness", "band", "bands",
+    "together", "thirty", "two", "two_demos", "two_demo", "steady", "explain", "export", "figure", "print_report", "plan", "plan_match", "plan_demo"]
+
+/// The operations that are asked for by name, part by part. In each row: name, part, needs,
+/// batch_at, doc, about, example, ready, as in `Operation`.
+priv const ROWS: [[str; 8]; 53] = [
+    // iso.numbers
+    ["interval", "numbers", "", "", "docs/inside/numbers.md", "Interval around an amount read off a calibration curve, from the scatter of the standards", "{\"points\":[[1,10.1],[2,19.8],[4,40.3],[8,79.9]],\"curve\":\"linear\",\"weight\":\"none\",\"response\":30}", "Give response or amount. Needs more standards than curve terms. No cubic, power or point_to_point."],
+    ["intervals", "numbers", "runs", ".", "docs/inside/numbers.md", "Interval on every amount of a processed batch, from the scatter of the standards", "{\"method\":{\"compounds\":[{\"name\":\"Theobromine\",\"retention_min\":3.92,\"window_min\":0.15},{\"name\":\"Theophylline\",\"retention_min\":5.36,\"window_min\":0.15},{\"name\":\"Catechin\",\"retention_min\":6.02,\"window_min\":0.15},{\"name\":\"Caffeine\",\"retention_min\":8.47,\"window_min\":0.15}],\"void_min\":1.28,\"calibration\":{\"unit\":\"mg/L\"},\"integration\":{\"from_min\":1.6}},\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2,\"role\":\"standard\",\"amount\":1},{\"id\":3,\"role\":\"standard\",\"amount\":2.5},{\"id\":4,\"role\":\"standard\",\"amount\":5},{\"id\":5,\"role\":\"standard\",\"amount\":10},{\"id\":6,\"role\":\"standard\",\"amount\":25},{\"id\":7,\"role\":\"standard\",\"amount\":50},{\"id\":9,\"role\":\"unknown\"}]}", "Takes the method and the runs as process takes them, each run by its id, and level if wanted. The example is about the runs of the demo: give --project demo"],
+    ["standard_addition", "numbers", "", ".", "docs/inside/curves.md", "Amount in a sample from known additions to it, with its interval", "{\"points\":[[0,2],[1,3],[2,4],[3,5]]}", "Needs at least three different added amounts. The only weight is none. To read the responses from runs, give method, runs and compound in place of points"],
+    ["recovery", "numbers", "", ".", "docs/inside/numbers.md", "Recovery of matrix spikes and the difference between duplicates", "{\"parent\":1.22,\"spikes\":[{\"found\":2.24,\"added\":1}]}", "An amount can be read from a run: write {\"run\": 1, \"compound\": name} for parent, for found or for duplicate, and give the method and the runs"],
+    ["chiral", "numbers", "", ".", "docs/inside/numbers.md", "Minor fraction and enantiomeric excess of a chiral pair", "{\"first\":{\"name\":\"R\",\"area\":75},\"second\":{\"name\":\"S\",\"area\":25}}", "The areas can be read from runs: give first.run and second.run, with the method and the runs"],
+    ["balance", "numbers", "", ".", "docs/inside/numbers.md", "Ion balance of a water, the charge of the cations against that of the anions", "{\"ions\":[{\"name\":\"Calcium\",\"amount\":1,\"charge\":2,\"unit\":\"mmol/L\"},{\"name\":\"Chloride\",\"amount\":2,\"charge\":-1,\"unit\":\"mmol/L\"}]}", "The default unit is mg/L, which needs the molar mass of each ion as mass. Amounts can be read from runs: cations and anions as run numbers, or amount.run in an ion"],
+    // iso.calibration
+    ["internal_standards", "calibration", "", "", "docs/inside/calibration.md", "Amounts in a sample where each compound has its own internal standard", "{\"compounds\":[{\"name\":\"A\",\"internal\":\"I\"},{\"name\":\"C\",\"internal\":\"I\",\"curve\":\"A\",\"factor\":2}],\"standards\":[{\"peaks\":[{\"name\":\"A\",\"amount\":1,\"area\":2},{\"name\":\"I\",\"amount\":1,\"area\":1}]},{\"peaks\":[{\"name\":\"A\",\"amount\":2,\"area\":8},{\"name\":\"I\",\"amount\":2,\"area\":4}]},{\"peaks\":[{\"name\":\"A\",\"amount\":3,\"area\":6},{\"name\":\"I\",\"amount\":1,\"area\":1}]}],\"peaks\":[{\"name\":\"C\",\"area\":12},{\"name\":\"A\",\"area\":12},{\"name\":\"I\",\"amount\":1,\"area\":3}]}", "Needs three different standard amounts."],
+    ["calibration_options", "calibration", "", "", "docs/inside/calibration.md", "Straight line calibration with a choice of weights, relative areas and averaged replicates", "{\"sequence\":\"May\",\"replicates\":\"means\",\"weight\":\"inverse_variance\",\"basis\":\"relative_area\",\"standards\":[{\"amount\":1,\"area\":9,\"total_area\":100},{\"amount\":1,\"area\":22,\"total_area\":200},{\"amount\":2,\"area\":18,\"total_area\":100},{\"amount\":2,\"area\":20,\"total_area\":100},{\"amount\":2,\"area\":22,\"total_area\":100},{\"amount\":3,\"area\":29,\"total_area\":100},{\"amount\":3,\"area\":35,\"total_area\":100}],\"samples\":[{\"name\":\"new\",\"area\":50,\"total_area\":200}]}", ""],
+    ["calibrate_group", "calibration", "", "", "docs/inside/calibration.md", "One amount for a group of peaks, picked by name or time window", "{\"name\":\"impurities\",\"curve\":\"main\",\"members\":[\"A\"],\"windows\":[{\"start_min\":0,\"end_min\":2},{\"start_min\":2,\"end_min\":4},{\"start_min\":3,\"end_min\":5}],\"peaks\":[{\"id\":\"1\",\"name\":\"A\",\"retention_min\":2,\"area\":4},{\"id\":\"2\",\"retention_min\":3.5,\"area\":6},{\"id\":\"3\",\"retention_min\":6,\"area\":80}],\"standards\":[{\"amount\":1,\"area\":5},{\"amount\":2,\"area\":10},{\"amount\":3,\"area\":15}]}", ""],
+    ["suitability_tests", "calibration", "", "", "docs/inside/calibration.md", "Pass or fail of system suitability limits on measured peaks from one or more runs", "{\"runs\":[{\"name\":\"x\",\"peaks\":[{\"name\":\"A\",\"retention_min\":4,\"width_half_min\":0.2,\"width_tangent_min\":0.4}]}],\"tests\":[{\"name\":\"N\",\"metric\":\"plates_half\",\"peak\":\"A\",\"runs\":[\"x\"],\"statistic\":\"value\",\"min\":2000}]}", "Runs are described in the request, not opened. For runs in files use suitability"],
+    ["formula_column", "calibration", "", "", "docs/inside/calibration.md", "A result column worked out for each run from a formula you write", "{\"formula\":\"peak.A.area / run.mass + 2 * sqrt(9)\",\"runs\":[{\"name\":\"a\",\"values\":{\"mass\":4},\"peaks\":[{\"name\":\"A\",\"area\":12}]}]}", ""],
+    // iso.moving
+    ["read_cmbx", "moving", "file", "", "docs/inside/moving-in.md", "Sequence, methods and compound tables from a Chromeleon archive", "{}", "A Chromeleon archive, .cmbx, of at most 128 MiB. The request can be left out"],
+    ["read_vendor", "moving", "file", "", "docs/inside/moving-in.md", "Result tables stored by ChemStation, Allotrope, Waters or LabSolutions files", "{\"format\":\"chemstation\"}", "The request names the format: chemstation (REPORT01.CSV or Result.xml), asm (Allotrope .json), arw (Waters .arw) or lcd (LabSolutions .lcd)"],
+    ["vendor_beside", "moving", "runs", "", "docs/inside/moving-in.md", "The vendor's peaks set beside ours, with the difference and the reason for each", "{\"run\":1,\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"peaks\":[{\"time\":90,\"time_unit\":\"s\",\"start\":0.8,\"end\":2.1,\"area\":15,\"area_unit\":\"mAU.min\",\"height\":0.03,\"height_unit\":\"AU\"},{\"time\":40}]}", "run is the number of the run. Without peaks it takes the vendor's own from the run"],
+    ["propose_import", "moving", "runs", "", "docs/inside/moving-in.md", "A method and sequence proposed from a vendor file, for review before use", "{\"source\":{\"sequence\":[{\"name\":\"A\",\"type\":\"Standard\",\"level\":\"L2\"}],\"compounds\":[{\"name\":\"glucose\",\"time\":1.5,\"window\":0.2,\"unit\":\"ppm\",\"levels\":[{\"level\":\"L2\",\"amount\":10}]}]},\"calibration\":{\"unit\":\"ppm\",\"curve\":\"one_point\"},\"links\":[{\"run\":1}]}", "links names a run for each row of source.sequence, by run, or null. Send again with confirm set to the confirm_with it answered, to get the sequence"],
+    ["read_compounds", "moving", "file", "", "docs/inside/moving-in.md", "Compound table with times, windows and calibration levels read from a CSV file", "{}", "A compound table as text with commas or semicolons: a line name,time,window,level,amount,unit and then lines such as A,1.5,0.2,1,10,ppm. The request can be left out"],
+    ["write_compounds", "moving", "", "", "docs/inside/moving-in.md", "Compound table written as CSV text that a spreadsheet can open safely", "{\"compounds\":[{\"name\":\"A; B\",\"time\":1.75,\"window\":0.25,\"unit\":\"ppm\",\"levels\":[{\"level\":\"1\",\"amount\":0.5}]}]}", ""],
+    // iso.looks
+    ["peak_choices", "looks", "runs", "batch", "docs/inside/looks.md", "Five ways to integrate a peak or an overlapping pair, side by side", "{\"batch\":{\"runs\":[{\"id\":1}]},\"row\":0,\"start_min\":0,\"valley_min\":2.14,\"end_min\":4}", "row picks the run, from 0. Leave out valley_min for a single peak. The example is about a run with two peaks that touch between 0 and 4 min"],
+    ["suitability", "looks", "runs", ".", "docs/inside/looks.md", "Plates, tailing, resolution and signal to noise of every peak, each with its formula", "{\"runs\":[{\"id\":1}]}", "Takes runs, each by its id, and the method if wanted"],
+    ["reference_spectrum", "looks", "runs", "", "docs/inside/looks.md", "The clean spectrum at a peak's top, kept as a named reference", "{\"name\":\"self\",\"run\":1,\"start_min\":14.8,\"end_min\":15.65}", "run is a diode array run, and blank another if wanted. Readings can stand in for the run: times, nm and data"],
+    ["spectrum_match", "looks", "runs", "", "docs/inside/looks.md", "The reference spectrum closest to a peak, or why none can be named", "{\"run\":1,\"start_min\":14.8,\"end_min\":15.65,\"references\":[{\"name\":\"self\",\"run\":1,\"start_min\":14.8,\"end_min\":15.65}]}", "run and the run of each reference are diode array runs. A reference may also be an answer of reference_spectrum. Readings can stand in for runs"],
+    ["spectrum_overlay", "looks", "runs", "", "docs/inside/looks.md", "Spectra at the front, top and tail of one or two peaks", "{\"peaks\":[{\"run\":1,\"start_min\":14.8,\"end_min\":15.65}]}", "One or two peaks, each with the run it is in, a diode array run. Readings can stand in for runs"],
+    ["standard_areas", "looks", "runs", "", "docs/inside/looks.md", "Areas of overlapping compounds, split by the spectra of their pure standards", "{\"run\":3,\"start_min\":0,\"end_min\":1,\"limit\":100,\"wings\":8,\"profile_scatter\":0.002,\"transfer_scatter\":0.001,\"references\":[{\"name\":\"A\",\"run\":1,\"start_min\":0,\"end_min\":1},{\"name\":\"B\",\"run\":2,\"start_min\":0,\"end_min\":1}]}", "run is the mixture and the run of each reference a pure standard, one to four of them, all diode array runs. Readings can stand in for runs"],
+    ["track_compounds", "looks", "", "", "docs/inside/looks.md", "The same compound followed across runs by time and spectrum", "{\"window_min\":0.06,\"runs\":[{\"id\":8,\"total_area\":100,\"peaks\":[{\"apex_min\":0.5,\"area\":60,\"nm\":[210,220,230],\"values\":[1,2,1],\"noise\":0}]},{\"id\":1,\"total_area\":100,\"peaks\":[{\"apex_min\":0.52,\"area\":60,\"nm\":[210,220,230],\"values\":[1,2,1],\"noise\":0}]}],\"references\":[{\"name\":\"A\",\"apex_min\":0.5,\"nm\":[210,220,230],\"values\":[1,2,1],\"noise\":0}]}", "Spectra can be read from runs: give run in a peak, the same as the id of its run, and run in a reference"],
+    ["review_queue", "looks", "", "", "docs/inside/looks.md", "Runs that need a look, worst first, with the reasons", "{\"runs\":[{\"id\":1,\"checks\":[],\"peaks\":[{\"warnings\":[]}]},{\"id\":2,\"checks\":[{\"compound\":\"A\",\"check\":\"Plates\",\"pass\":false}],\"peaks\":[{\"warnings\":[]}]}],\"problems\":[],\"untested\":[]}", "Send the whole answer of process as the request."],
+    // iso.studies
+    ["qualify", "studies", "runs", "", "docs/inside/studies.md", "Whether a compound is confirmed by the area ratios of its qualifier signals", "{\"run\":1,\"compound\":\"X\",\"main\":\"A\",\"retention_min\":1.5,\"window_min\":0.1,\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"standards\":[2,3],\"qualifiers\":[{\"signal\":\"B\",\"relative_percent\":5}]}", "run is the sample and standards are runs too, by number. Each run holds the signals that main and the qualifiers name"],
+    ["validation", "studies", "", "", "docs/inside/studies.md", "Accuracy, precision, linearity and detection limits of a method validation study", "{\"levels\":[{\"amount\":10,\"responses\":[21,22],\"found\":[9,10,11],\"groups\":[[9,11],[10,12,11],[13,12,14,13]]},{\"amount\":20,\"responses\":[39,42]},{\"amount\":30,\"responses\":[59,60,61],\"found\":[29,30,31],\"groups\":[[29,31],[28,32],[29,31]]},{\"amount\":40,\"responses\":[83,81]},{\"amount\":50,\"responses\":[100,101],\"found\":[49,50,51],\"groups\":[[48,49],[50,51],[52,53]]}],\"limits\":{\"min_p\":0.05,\"min_recovery\":90,\"range_low\":10,\"range_high\":50}}", "Needs at least five levels, three of them with found and groups."],
+    ["compare_methods", "studies", "", "", "docs/inside/studies.md", "Agreement of two methods on the same samples, by Bland-Altman, Deming and Passing-Bablok", "{\"variance_y_over_x\":2,\"margin\":1,\"pairs\":[[7,7.9],[8.3,8.2],[10.5,9.6],[9,9],[5.1,6.5],[8.2,7.3],[10.2,10.2],[10.3,10.6]]}", ""],
+    ["trends", "studies", "", "", "docs/inside/studies.md", "Control chart of new results against a fixed baseline, with the Western Electric rules", "{\"chart\":\"individuals\",\"baseline\":[49.6,47.6,49.9,51.3,47.8,51.2,52.6,52.4,53.6,52.1],\"results\":[60,51,55,54,54,54,54,54]}", ""],
+    ["project_trends", "studies", "", "", "docs/inside/studies.md", "Control chart of one compound's result across processed projects", "{\"settings\":{\"chart\":\"individuals\",\"baseline\":[9,10,11],\"metric\":\"area\",\"compound\":\"X\",\"role\":\"check\"},\"projects\":[{\"name\":\"one\",\"result\":{\"runs\":[{\"role\":\"check\",\"sample\":\"A\",\"signal\":\"UV\",\"area_unit\":\"mAU s\",\"amounts\":[{\"compound\":\"X\",\"peak\":2}],\"peaks\":[{\"peak\":1,\"area\":1},{\"peak\":2,\"area\":12}]}]}},{\"name\":\"two\",\"result\":{\"runs\":[{\"role\":\"check\",\"sample\":\"A\",\"signal\":\"UV\",\"area_unit\":\"mAU s\",\"amounts\":[{\"compound\":\"X\",\"peak\":1}],\"peaks\":[{\"peak\":1,\"area\":14}]}]}}]}", "Each result needs peaks numbered from one, as the command line prints them."],
+    // iso.plan
+    ["plan_transfer", "plan", "", "", "docs/methods.md", "A gradient method carried to another column, flow or instrument", "{\"method\":{\"flow_ml_min\":1.0,\"program\":[[0,5],[20,95]],\"injection_ul\":10,\"dead_min\":1.55},\"from\":{\"length_mm\":150,\"id_mm\":4.6,\"particle_um\":5,\"dwell_ml\":1.1},\"to\":{\"length_mm\":100,\"id_mm\":2.1,\"particle_um\":5,\"dwell_ml\":0.35},\"peaks\":[{\"name\":\"main\",\"at_min\":9.3}]}", ""],
+    ["plan_at", "plan", "", "", "docs/methods.md", "Retention times and resolution predicted for one condition", "{\"study\":{\"dead_min\":1.0,\"dwell_min\":0.8,\"runs\":[{\"name\":\"10 min at 30 C\",\"program\":[[0,5],[10,95]],\"temp_c\":30},{\"name\":\"30 min at 30 C\",\"program\":[[0,5],[30,95]],\"temp_c\":30},{\"name\":\"10 min at 50 C\",\"program\":[[0,5],[10,95]],\"temp_c\":50},{\"name\":\"30 min at 50 C\",\"program\":[[0,5],[30,95]],\"temp_c\":50}],\"compounds\":[{\"name\":\"acid\",\"at_min\":[6.375,11.635,6.001,10.573]},{\"name\":\"main\",\"at_min\":[7.115,14.448,6.683,13.167]},{\"name\":\"imp\",\"at_min\":[6.795,13.875,6.578,13.227]}]},\"at\":{\"temp_c\":40,\"gradient_min\":20}}", "The runs in study are typed in as programs and times, not opened."],
+    ["plan_map", "plan", "", "", "docs/methods.md", "Map of the smallest resolution over one to three method settings", "{\"study\":{\"dead_min\":1.0,\"dwell_min\":0.8,\"runs\":[{\"name\":\"10 min at 30 C\",\"program\":[[0,5],[10,95]],\"temp_c\":30},{\"name\":\"30 min at 30 C\",\"program\":[[0,5],[30,95]],\"temp_c\":30},{\"name\":\"10 min at 50 C\",\"program\":[[0,5],[10,95]],\"temp_c\":50},{\"name\":\"30 min at 50 C\",\"program\":[[0,5],[30,95]],\"temp_c\":50}],\"compounds\":[{\"name\":\"acid\",\"at_min\":[6.375,11.635,6.001,10.573]},{\"name\":\"main\",\"at_min\":[7.115,14.448,6.683,13.167]},{\"name\":\"imp\",\"at_min\":[6.795,13.875,6.578,13.227]}]},\"axes\":[{\"of\":\"gradient_min\",\"values\":[10,20,30]},{\"of\":\"temp_c\",\"values\":[30,40,50]}]}", "The runs in study are typed in as programs and times, not opened."],
+    ["plan_robust", "plan", "", "", "docs/methods.md", "Whether a method holds when its settings drift within their tolerances", "{\"study\":{\"dead_min\":1.0,\"dwell_min\":0.8,\"runs\":[{\"name\":\"10 min at 30 C\",\"program\":[[0,5],[10,95]],\"temp_c\":30},{\"name\":\"30 min at 30 C\",\"program\":[[0,5],[30,95]],\"temp_c\":30},{\"name\":\"10 min at 50 C\",\"program\":[[0,5],[10,95]],\"temp_c\":50},{\"name\":\"30 min at 50 C\",\"program\":[[0,5],[30,95]],\"temp_c\":50}],\"compounds\":[{\"name\":\"acid\",\"at_min\":[6.375,11.635,6.001,10.573]},{\"name\":\"main\",\"at_min\":[7.115,14.448,6.683,13.167]},{\"name\":\"imp\",\"at_min\":[6.795,13.875,6.578,13.227]}],\"goal\":2.0,\"flow_ml_min\":1.0},\"at\":{\"gradient_min\":20,\"temp_c\":38},\"tolerances\":{\"gradient_min\":2,\"temp_c\":5,\"flow_ml_min\":0.1,\"start\":2,\"end\":2,\"dwell_min\":0.2}}", "Goal and flow go inside study, whose runs are typed in, not opened."],
+    ["plan_columns", "plan", "", "", "docs/methods.md", "Settings at which the same compounds separate on every column compared", "{\"columns\":[{\"name\":\"C18\",\"study\":{\"dead_min\":1.0,\"dwell_min\":0.8,\"runs\":[{\"name\":\"10 min at 30 C\",\"program\":[[0,5],[10,95]],\"temp_c\":30},{\"name\":\"30 min at 30 C\",\"program\":[[0,5],[30,95]],\"temp_c\":30},{\"name\":\"10 min at 50 C\",\"program\":[[0,5],[10,95]],\"temp_c\":50},{\"name\":\"30 min at 50 C\",\"program\":[[0,5],[30,95]],\"temp_c\":50}],\"compounds\":[{\"name\":\"acid\",\"at_min\":[6.375,11.635,6.001,10.573]},{\"name\":\"main\",\"at_min\":[7.115,14.448,6.683,13.167]},{\"name\":\"imp\",\"at_min\":[6.795,13.875,6.578,13.227]}]}},{\"name\":\"copy\",\"study\":{\"dead_min\":1.0,\"dwell_min\":0.8,\"runs\":[{\"name\":\"10 min at 30 C\",\"program\":[[0,5],[10,95]],\"temp_c\":30},{\"name\":\"30 min at 30 C\",\"program\":[[0,5],[30,95]],\"temp_c\":30},{\"name\":\"10 min at 50 C\",\"program\":[[0,5],[10,95]],\"temp_c\":50},{\"name\":\"30 min at 50 C\",\"program\":[[0,5],[30,95]],\"temp_c\":50}],\"compounds\":[{\"name\":\"acid\",\"at_min\":[6.375,11.635,6.001,10.573]},{\"name\":\"main\",\"at_min\":[7.115,14.448,6.683,13.167]},{\"name\":\"imp\",\"at_min\":[6.795,13.875,6.578,13.227]}]}}],\"axes\":[{\"of\":\"gradient_min\",\"values\":[10,20,30]},{\"of\":\"temp_c\",\"values\":[30,40,50]}]}", "The runs in study are typed in as programs and times, not opened."],
+    ["plan_next", "plan", "", "", "docs/methods.md", "The scouting runs to make first, or the next run worth making", "{\"dead_min\":1,\"ph\":4}", "Give dead_min or gradient_min before any run is made. Add study to get the next run."],
+    ["plan_budget", "plan", "", "", "docs/methods.md", "Solvent and time a sequence takes, and when a bottle runs dry", "{\"flow_ml_min\":1,\"program\":[[0,5],[10,95],[12,95]],\"return_min\":1,\"equilibration_min\":5,\"sequence\":[{\"name\":\"blank\",\"count\":2},{\"name\":\"sample\",\"count\":10}],\"bottles\":{\"A\":100,\"B\":100}}", ""],
+    ["plan_pressure", "plan", "", "", "docs/inside/backgrounds.md", "Estimated column pressure and plate count for planned methods", "{\"limit_bar\":100,\"methods\":[{\"column\":{\"length_mm\":150,\"id_mm\":4.6,\"particle_um\":5,\"porosity\":0.68},\"flow_ml_min\":1,\"solvent\":\"methanol\",\"temperature_c\":25,\"organic_pct\":40,\"spread\":{\"a_um\":5,\"b_um_mm_s\":2,\"c_um_s_mm\":2,\"retention_min\":4,\"extra_sd_ul\":15}}]}", "Methanol or acetonitrile in water, 25 to 180 C. The spread settings are required."],
+    // iso.sep
+    ["sep_calibration", "sep", "", "", "docs/inside/separations.md", "Size exclusion calibration from standards, as a line and a cubic with residuals", "{\"standards\":[{\"name\":\"PS 1\",\"m\":1000000,\"at_min\":9},{\"name\":\"PS 2\",\"m\":200000,\"at_min\":10.6},{\"name\":\"PS 3\",\"m\":50000,\"at_min\":12},{\"name\":\"PS 4\",\"m\":10000,\"at_min\":13.7},{\"name\":\"PS 5\",\"m\":2000,\"at_min\":15.2}]}", ""],
+    ["sep_sec", "sep", "", "", "docs/inside/separations.md", "Molar mass averages and dispersity of a polymer from size exclusion", "{\"curve\":\"line\",\"standards\":[{\"m\":5000,\"at_min\":10},{\"m\":3000,\"at_min\":12}],\"slices\":[[10,5],[12,9]]}", "Give slices, or a trace with its window."],
+    ["sep_distillation", "sep", "", "", "docs/inside/separations.md", "Boiling points by percent off from a simulated distillation run", "{\"alkanes\":[{\"carbon\":5,\"at_min\":1,\"bp_c\":60},{\"carbon\":10,\"at_min\":5,\"bp_c\":180},{\"carbon\":15,\"at_min\":9,\"bp_c\":300},{\"carbon\":20,\"at_min\":13,\"bp_c\":420}],\"trace\":[[1,0],[2.999999,0],[3,5],[9,5],[9.000001,0],[13,0]],\"percents\":[1,25,50,75,99]}", ""],
+    ["sep_index", "sep", "", "", "docs/inside/separations.md", "Retention indices of peaks on a ladder of n-alkanes", "{\"kind\":\"programmed\",\"alkanes\":[{\"carbon\":8,\"at_min\":2.1},{\"carbon\":9,\"at_min\":3.0},{\"carbon\":10,\"at_min\":3.9}],\"peaks\":[{\"name\":\"limonene\",\"at_min\":3.6},{\"name\":\"late\",\"at_min\":5}]}", "The isothermal kind also needs dead_min."],
+    ["sep_fractions", "sep", "", "", "docs/inside/separations.md", "What each collected tube holds, with its purity and recovery", "{\"flow\":[[0,1],[5,1],[5,2]],\"delay_ml\":0.5,\"tubes\":[{\"name\":\"A\",\"from_min\":4,\"to_min\":5.5},{\"name\":\"B\",\"from_min\":5.5,\"to_min\":6.5}],\"compounds\":[{\"name\":\"x\",\"trace\":[[3,0],[3.999999,0],[4,10],[6,10],[6.000001,0],[7,0]]}]}", ""],
+    ["sep_pool", "sep", "", "", "docs/inside/separations.md", "The tubes to pool for the most product at a wanted purity", "{\"tubes\":[{\"name\":\"7\",\"amounts\":{\"product\":12,\"impurity\":3}},{\"name\":\"8\",\"amounts\":{\"product\":40,\"impurity\":0.2}},{\"name\":\"9\",\"amounts\":{\"product\":18,\"impurity\":2}}],\"target\":\"product\",\"purity_percent\":95}", "Give take, a list of tube names, to measure a pool you choose."],
+    // iso.windows
+    ["windows", "windows", "", "", "docs/inside/windows.md", "Area in named time ranges, as the sum of peaks and as the whole signal", "{\"times\":[0,1,2,3,4],\"values\":[0,2,2,2,0],\"peaks\":[{\"start_min\":1,\"retention_min\":2,\"end_min\":3,\"area\":60,\"area_percent\":100,\"height\":1,\"baseline\":[1,1],\"kind\":\"BB\",\"manual\":false,\"warnings\":[]}],\"markers\":{\"standard\":0},\"windows\":[{\"name\":\"total\",\"start_min\":0,\"end_min\":4,\"baseline\":\"straight\"}]}", "Peaks take the form process answers them in."],
+    ["window_rules", "windows", "", "", "docs/inside/windows.md", "The peak edits a list of integration rules would make in each run, as a preview", "{\"rules\":[{\"kind\":\"set\",\"start_min\":1,\"end_min\":4}],\"runs\":[{\"name\":\"first\",\"times\":[0,1,2,3,4],\"values\":[0,0,2,1,0],\"peaks\":[]}]}", "Runs carry their own times and values: nothing is opened"],
+    ["correct_times", "windows", "", "", "docs/inside/windows.md", "Retention times corrected to reference peaks, straight between them", "{\"references\":[[1,2],[3,5],[7,7]],\"times\":[1,2,3,5,7]}", "No time may lie outside the references."],
+    ["residuals", "windows", "", "", "docs/inside/backgrounds.md", "What a fit leaves over in a trace, with stretches that may hide a missed peak", "{\"times\":[0,1,2,3,5,6],\"values\":[1,5,7,7,5,1],\"background\":[1,1,1,1,1,1],\"components\":[],\"peaks\":[],\"noise_sd\":1}", "Give fitted, or background with components, never both. Peaks is required and may be empty."],
+    // iso.traces
+    ["trace", "traces", "", "", "docs/inside/traces.md", "Arithmetic and smoothing on a trace, one step after another", "{\"trace\":{\"step_min\":0.5,\"values\":[1,4,9,16,25],\"units\":\"mAU\"},\"steps\":[{\"do\":\"derivative\"}]}", "A run can stand in for trace: give run, and run in a step for a second trace. With run and keep, the result is added to that run as a signal"],
+    // The joint itself (rules.blood)
+    ["apply_rules", "rules", "", "", "docs/inside/rules-record.md", "Peak edits made by integration rules, with a record of which rule made each", "{\"rules\":[{\"kind\":\"remove\",\"start_min\":9,\"end_min\":9.5},{\"kind\":\"set\",\"start_min\":1,\"end_min\":4}],\"runs\":[{\"name\":\"first\",\"times\":[0,1,2,3,4],\"values\":[0,0,2,1,0],\"peaks\":[],\"hand\":[{\"kind\":\"remove\",\"start_min\":0.1,\"end_min\":0.2}]},{\"name\":\"short\",\"times\":[0,1,2,3],\"values\":[0,0,2,1],\"peaks\":[]}]}", "Takes what window_rules takes. Runs carry their own readings: nothing is opened"],
+    // iso.all, reasons for changes by hand
+    ["hand_changes", "reasons", "", "saved", "docs/inside/reasons.md", "Every change made by hand in a project, with the reason given for it, who gave it and when, and whether the project was reviewed since", "{\"runs\":[{\"file\":\"lot_b.csv\",\"sha256\":\"0f3a\",\"edits\":[{\"kind\":\"remove\",\"start_min\":9,\"end_min\":9.5}]}],\"trail\":[]}", "Give runs and trail as the saved project holds them, and the method too to judge whether the last review still stands. A trail that was altered is refused"],
+    ["give_reasons", "reasons", "", "saved", "docs/inside/reasons.md", "The entry for the audit trail that gives a reason to changes made by hand", "{\"runs\":[{\"file\":\"lot_b.csv\",\"sha256\":\"0f3a\",\"edits\":[{\"kind\":\"remove\",\"start_min\":9,\"end_min\":9.5}]}],\"trail\":[],\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\"Carryover from the wash, seen in the blank before it\"}]}", "run and change count from one, as hand_changes lists them. The answer is an entry: add who, when and engine and give it to the operation record, which puts it on the trail. A change made by a rule takes no reason. This is no electronic signature: a name is what somebody typed"],
+    ["review_project", "reasons", "", "saved", "docs/inside/reasons.md", "The entry for the audit trail that says somebody reviewed the project as it stands", "{\"method\":{\"compounds\":[{\"name\":\"Caffeine\",\"retention_min\":7.5}]},\"runs\":[{\"file\":\"lot_b.csv\",\"sha256\":\"0f3a\"}],\"trail\":[],\"note\":\"Every run looked at beside its blank\"}", "Refused while a change made by hand has no reason. The answer is an entry for the operation record. A change to the method or the runs afterwards makes the review no longer current. This is no electronic signature"],
+]
+
+/// Every operation `call` answers.
+pub fn operations() -> Vec<Operation> {
+    let all: Vec<Operation> = Vec.new()
+    for n in WIRE { all.push(Operation { name: n.clone(), part: "wire", needs: "", batch_at: "", doc: "", about: "", example: "", ready: "" }) }
+    for r in ROWS { all.push(Operation { name: r[0].clone(), part: r[1].clone(), needs: r[2].clone(), batch_at: r[3].clone(), doc: r[4].clone(), about: r[5].clone(), example: r[6].clone(), ready: r[7].clone() }) }
+    all
+}
+
+/// The operation of this name, if there is one.
+pub fn operation(name: str) -> Option<Operation> {
+    for o in operations() { if o.name == name { return .Some(o.clone()) } }
+    .None
+}
+
+/// Whether this is the name of an operation. `call` asks before it sends a name anywhere.
+pub fn is_operation(name: str) -> bool {
+    for n in WIRE { if n == name { return true } }
+    for r in ROWS { if r[0] == name { return true } }
+    false
+}
+
+/// The operations that are asked for by name and have no command of their own.
+pub fn calculations() -> Vec<Operation> {
+    let out: Vec<Operation> = Vec.new()
+    for o in operations() { if o.part != "wire" { out.push(o.clone()) } }
+    out
+}
+
+test "operation: each one that stands alone answers its example" {
+    let wrong = ""
+    let alone: u64 = 0
+    for o in calculations() {
+        if o.about == "" || o.doc == "" || o.example == "" { wrong.push("${o.name}: a row needs its doc, a line about it and an example\n") }
+        if o.needs != "" { continue }
+        alone += 1
+        let e = engine()
+        let request = iso.json.read(o.example) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+        if request is .Null { wrong.push("${o.name}: the example is not JSON\n") }
+        match try call(mut e, o.name, request, []) {
+            .Ok(_) => {}
+            .Err(iso.engine.Refused { why }) => wrong.push("${o.name}: its example is refused: $why\n"),
+        }
+    }
+    assert wrong == ""
+    assert alone >= 37
+}
+
+test "operation: those that need runs or a file are reached, and a name that is not listed is not" {
+    let e = engine()
+    let unknown = match try call(mut e, "no_such_operation", iso.json.Value.Null, []) {
+        .Ok(_) => "",
+        .Err(iso.engine.Refused { why }) => why,
+    }
+    assert unknown != ""
+    let wrong = ""
+    for o in calculations() {
+        if o.needs == "" { continue }
+        let request = iso.json.read(o.example) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+        let said = match try call(mut e, o.name, request, []) {
+            .Ok(_) => "",
+            .Err(iso.engine.Refused { why }) => why,
+        }
+        if said == std.text.replace(unknown, "no_such_operation", o.name) { wrong.push("${o.name}: listed, and `call` does not know it\n") }
+    }
+    assert wrong == ""
+    assert !is_operation("no_such_operation") && is_operation("process") && is_operation("interval") && operation("open") is .Some(o) && o.part == "wire"
+    // The names are told apart: none stands twice.
+    let all = operations()
+    for i in 0..all.len() { for k in 0..i { assert all[i].name != all[k].name } }
+}
+
+test "operation: one that takes a whole sequence answers on the runs of the demo" {
+    let e = engine()
+    assert (try call(mut e, "demo", iso.json.Value.Null, [])) is .Ok(_)
+    let .Some(o) = operation("intervals") else { assert false; return }
+    let request = iso.json.read(o.example) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    assert (try call(mut e, "intervals", request, [])) is .Ok(_)
+}

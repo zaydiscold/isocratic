@@ -1,0 +1,198 @@
+// The Checks page: one card for each missed limit, with a small picture of who missed it and what
+// can be done about it. It is not on the first screen, so it arrives with the tools. From why.js of 1.0.
+// Part: tools
+namespace page
+
+/// The setting behind a missed limit and what the method page calls it. Nothing where no one setting stands behind it.
+priv fn limit_of(f: Fault) -> Option<(str, str)> {
+    if f.check == "Tailing" { return if f.low { .Some(("min_tailing", "Tailing at least")) } else { .Some(("max_tailing", "Tailing at most")) } }
+    if f.check == "Plates" { return .Some(("min_plates", "Plates at least")) }
+    if f.check == "Resolution" { return .Some(("min_resolution", "Resolution at least")) }
+    if f.check == "Signal to noise" { return .Some(("min_signal_to_noise", "Signal to noise at least")) }
+    if f.check == "Error %" { return .Some(("max_error_percent", "Error at most (%)")) }
+    .None
+}
+
+/// `a[key] === b[key]` for settings that are numbers or nothing.
+priv fn same_setting(a: J, b: J, key: str) -> bool {
+    if a.get(key) is .Some(x) {
+        if b.get(key) is .Some(y) { return alike(x, y) }
+        return false
+    }
+    b.get(key) is .None
+}
+
+priv fn open_at(run: u64, fault: u64) -> Vec<J> {
+    let go = deed("openAt")
+    go.push(.Num(run.to_f64()))
+    go.push(.Num(fault.to_f64()))
+    go
+}
+
+priv fn left(at: f64) -> str { "left:${number_text(at)}%" }
+
+priv struct Dot { at: At, value: f64, left: f64, row: u64 }
+
+/// Every value beside its limit: red where it was missed, grey where it was kept. Nothing where no value was measured.
+priv fn dots(seen: Seen, fi: u64) -> Option<J> {
+    let placed: Vec<Dot> = []
+    for i in 0..seen.faults[fi].tried.len() {
+        let run = seen.faults[fi].tried[i].run
+        let check = seen.faults[fi].tried[i].check
+        if seen.runs[run].checks[check].value is .Some(v) { placed.push(Dot { at: At { run, check }, value: v, left: 0.0, row: 0 }) }
+    }
+    if placed.len() == 0 { return .None }
+    let name = seen.faults[fi].check
+    let u = percent_of(name)
+    let limit = to_number(seen.faults[fi].limit)
+    let lines: Vec<f64> = []
+    if name == "Error %" { lines.push(0.0 - limit) }
+    lines.push(limit)
+    let lo = placed[0].value
+    let hi = placed[0].value
+    for i in 0..placed.len() {
+        if placed[i].value < lo { lo = placed[i].value }
+        if placed[i].value > hi { hi = placed[i].value }
+    }
+    for i in 0..lines.len() {
+        if lines[i] < lo { lo = lines[i] }
+        if lines[i] > hi { hi = lines[i] }
+    }
+    let wide = hi - lo
+    if wide == 0.0 { wide = std.f64.abs(hi) }
+    if wide == 0.0 { wide = 1.0 }
+    let i: u64 = 1
+    while i < placed.len() {
+        let k = i
+        while k > 0 && placed[k - 1].value > placed[k].value {
+            placed.swap(k - 1, k)
+            k -= 1
+        }
+        i += 1
+    }
+    // Dots that would cover each other stand on top of each other.
+    let rows: Vec<f64> = []
+    for i in 0..placed.len() {
+        let at = 4.0 + (92.0 * (placed[i].value - lo)) / wide
+        let k: u64 = 0
+        while k < 5 && k < rows.len() && at - rows[k] < 1.9 { k += 1 }
+        if k == 5 { k = 0 }
+        if k == rows.len() { rows.push(at) } else { rows[k] = at }
+        placed[i].left = at
+        placed[i].row = k
+    }
+    let props: Vec<Pair> = []
+    say(mut props, "className", "against")
+    say(mut props, "role", "img")
+    say(mut props, "aria-label", "${seen.faults[fi].list.len()} of ${placed.len()} values miss the limit of ${plain(seen.faults[fi].limit)}$u")
+    say(mut props, "style", "--rows:${rows.len()}")
+    let e = element("div", move props)
+    for i in 0..lines.len() {
+        let at = left(4.0 + (92.0 * (lines[i] - lo)) / wide)
+        let mark: Vec<Pair> = []
+        say(mut mark, "className", "limit")
+        say(mut mark, "style", at)
+        e.push(.List(element("i", move mark)))
+        let word: Vec<Pair> = []
+        say(mut word, "className", "limit")
+        say(mut word, "style", at)
+        let span = element("span", move word)
+        span.push(.Str("limit ${if lines[i] < 0.0 { "−" } else { "" }}${plain(.Num(std.f64.abs(lines[i])))}$u"))
+        put_list(mut e, move span)
+    }
+    for i in 0..placed.len() {
+        let c = placed[i].at
+        let dot: Vec<Pair> = []
+        say(mut dot, "className", if seen.runs[c.run].checks[c.check].pass { "v" } else { "v out" })
+        say(mut dot, "style", "${left(placed[i].left)};--k:${placed[i].row}")
+        say(mut dot, "title", "${seen.runs[c.run].name}: ${value_text(name, .Some(placed[i].value))}$u")
+        dot.push(Pair { key: "onclick", value: .List(open_at(c.run, fi)) })
+        e.push(.List(element("i", move dot)))
+    }
+    let last = placed.len() - 1
+    let ends: Vec<u64> = []
+    ends.push(0)
+    if placed[last].left - placed[0].left > 11.0 { ends.push(last) }
+    for i in 0..ends.len() {
+        let end: Vec<Pair> = []
+        say(mut end, "className", "end")
+        say(mut end, "style", left(placed[ends[i]].left))
+        let span = element("span", move end)
+        span.push(.Str("${value_text(name, .Some(placed[ends[i]].value))}$u"))
+        put_list(mut e, move span)
+    }
+    .Some(.List(e))
+}
+
+/// One missed limit each: a sentence, a small picture, and what can be done about it. `unfolded`
+/// names the ones whose runs are listed, `limits` are the method's, `usual` those a new method
+/// starts with, and `changed` what the audit trail says was changed in the method.
+pub fn fault_cards(seen: Seen, unfolded: [str], usual: J, limits: J, changed: [str]) -> J {
+    let cards: Vec<J> = []
+    for i in 0..seen.faults.len() {
+        let all: Vec<At> = []
+        for k in 0..seen.faults[i].list.len() { all.push(At { run: seen.faults[i].list[k].run, check: seen.faults[i].list[k].check }) }
+        let t = fault_text(seen.runs, seen.faults[i], all)
+        let key = "${seen.faults[i].key}\n${seen.faults[i].low_text}"
+        let on = place_of(unfolded, key) < unfolded.len()
+        let n = all.len()
+        let setting = limit_of(seen.faults[i])
+        let props: Vec<Pair> = []
+        say(mut props, "className", if seen.faults[i].hard { "fault hard" } else { "fault" })
+        say(mut props, "data-fault", "$i")
+        props.push(Pair { key: "tabIndex", value: .Num(-1.0) })
+        let card = element("article", move props)
+        let none: Vec<Pair> = []
+        put(mut card, worded_element("h2", "", "${t.text}."))
+        if t.detail.len() > 0 {
+            let own = false
+            if setting is .Some(s) {
+                own = same_setting(limits, usual, s.0)
+                for c in 0..changed.len() { if changed[c].starts_with(s.1) { own = false } }
+            }
+            put(mut card, worded_element("p", "soft", "${t.detail}${if own { ". It is the one Isocratic starts with: nobody has set it for this method" } else { "" }}."))
+        }
+        if dots(seen, i) is .Some(picture) { card.push(picture.clone()) }
+        let row_props: Vec<Pair> = []
+        say(mut row_props, "className", "row")
+        let row = element("div", move row_props)
+        if setting is .Some(s) {
+            let change = deed("changeLimit")
+            change.push(.Num(i.to_f64()))
+            change.push(.Str(s.0.clone()))
+            change.push(.Str(s.1.clone()))
+            put(mut row, button_element("Change the limit", "btn", move change, none))
+        }
+        if n == 1 {
+            put(mut row, button_element("Look at the peak", "btn quiet", open_at(all[0].run, i), none))
+        } else {
+            let unfold = deed("unfold")
+            unfold.push(.Str(key.clone()))
+            let more: Vec<Pair> = []
+            say(mut more, "aria-expanded", if on { "true" } else { "false" })
+            put(mut row, button_element("The $n runs", "btn quiet", move unfold, more))
+        }
+        put_list(mut card, move row)
+        if on && n > 1 {
+            let list_props: Vec<Pair> = []
+            say(mut list_props, "className", "plainlist")
+            let list = element("ul", move list_props)
+            for k in 0..n {
+                let no_props: Vec<Pair> = []
+                let item = element("li", move no_props)
+                let link: Vec<Pair> = []
+                say(mut link, "type", "button")
+                say(mut link, "className", "link")
+                link.push(Pair { key: "onclick", value: .List(open_at(all[k].run, i)) })
+                let b = element("button", move link)
+                b.push(.Str(one_run(seen.runs, all[k].run)))
+                put_list(mut item, move b)
+                put(mut item, worded_element("span", "", if seen.faults[i].check == "Found" { "not found" } else { "${value_text(seen.faults[i].check, seen.runs[all[k].run].checks[all[k].check].value)}${percent_of(seen.faults[i].check)}" }))
+                put_list(mut list, move item)
+            }
+            put_list(mut card, move list)
+        }
+        cards.push(.List(card))
+    }
+    .List(cards)
+}

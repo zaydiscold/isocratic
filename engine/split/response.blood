@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+// A measured temporal response under the same method. The centre sample
+// is the mode. Interpolation uses the four nearest equally spaced samples.
+priv fn shifted(kernel: [f64], n: u64, centre: f64, stretch: f64) -> Vec<f64> {
+    let y = iso.matrix.zeros(n)
+    for i in 0..n {
+        let at = (kernel.len() / 2).to_f64() + (i.to_f64() - centre) / stretch
+        if at < 1.0 || at >= (kernel.len() - 2).to_f64() { continue }
+        let j = at.to_u64()
+        let t = at - j.to_f64()
+        y[i] = std.num.max(0.0, (1.0 - t) * (2.0 - t) * ((1.0 + t) * kernel[j] / 2.0 - t * kernel[j - 1] / 6.0)
+            + t * (1.0 + t) * ((2.0 - t) * kernel[j + 1] / 2.0 - (1.0 - t) * kernel[j + 2] / 6.0))
+    }
+    let length = norm(y)
+    if length > 0.0 { for v in mut y { v /= length } }
+    move y
+}
+
+priv struct Direction {
+    y: Vec<f64>
+    a: f64
+    b: f64
+}
+
+priv fn direction(kernel: [f64], u: iso.matrix.Matrix, centre: f64, stretch: f64) -> Direction {
+    let y = shifted(kernel, u.rows, centre, stretch)
+    let a = 0.0f64
+    let b = 0.0f64
+    for i in 0..u.rows {
+        a += y[i] * u.data[i * u.cols]
+        b += y[i] * u.data[i * u.cols + 1]
+    }
+    Direction { y, a, b }
+}
+
+// The loss is the squared distance between two time subspaces. Each
+// independent direction counts equally, even for unequal UV responses.
+priv fn angle(a: Direction, b: Direction) -> f64 {
+    let c = iso.matrix.dot(a.y, b.y)
+    if c >= 0.999 { return 3.0 }
+    2.0 - (a.a * a.a + b.a * b.a + a.b * a.b + b.b * b.b - 2.0 * c * (a.a * b.a + a.b * b.b)) / (1.0 - c * c)
+}
+
+priv fn locate(kernel: [f64], u: iso.matrix.Matrix, pad: u64) -> Option<Vec<f64>> {
+    let grid: Vec<Direction> = []
+    let step = 2 + u.rows / 128
+    let p: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    let best = 3.0f64
+    let i = pad
+    while i < u.rows - pad {
+        let b = direction(kernel, u, i.to_f64(), 1.0)
+        for j in 0..grid.len() {
+            let cost = angle(grid[j], b)
+            if cost < best {
+                best = cost
+                p[0] = (pad + step * j).to_f64()
+                p[1] = i.to_f64()
+            }
+        }
+        grid.push(move b)
+        i += step
+    }
+    let scale = 1.0f64
+    for _ in 0..8u64 {
+        for _ in 0..6u64 {
+            let previous = best
+            for j in 0..4u64 {
+                for sign in [-1.0f64, 1.0] {
+                    let q = p.clone()
+                    q[j] += sign * scale * (if j < 2 { step.to_f64() / 2.0 } else { 0.08 })
+                    if q[0] < pad.to_f64() || q[1] >= (u.rows - pad).to_f64() || q[1] - q[0] < 1.0 { continue }
+                    if q[2] < 0.8 || q[3] < 0.8 || q[2] > 1.2 || q[3] > 1.2 { continue }
+                    let cost = angle(direction(kernel, u, q[0], q[2]), direction(kernel, u, q[1], q[3]))
+                    if cost < best {
+                        best = cost
+                        p = move q
+                    }
+                }
+            }
+            if best == previous { break }
+        }
+        scale *= 0.5
+    }
+    if best > 0.01 { return .None }
+    .Some(move p)
+}
+
+priv fn inferred(y: [f64], m: u64, kernel: [f64], u: iso.matrix.Matrix, pad: u64) -> Option<Vec<f64>> {
+    let p = locate(kernel, u, pad)?
+    let a = shifted(kernel, u.rows, p[0], p[2])
+    let b = shifted(kernel, u.rows, p[1], p[3])
+    let c = iso.matrix.dot(a, b)
+    // Greater overlap admits large rotations of the unknown spectra.
+    if c > 0.36 { return .None }
+    let refs = iso.matrix.zeros(2 * m)
+    for w in 0..m {
+        let x = 0.0f64
+        let z = 0.0f64
+        for i in 0..u.rows {
+            x += y[i * m + w] * a[i]
+            z += y[i * m + w] * b[i]
+        }
+        refs[w] = std.num.max(0.0, x - c * z)
+        refs[m + w] = std.num.max(0.0, z - c * x)
+    }
+    .Some(move refs)
+}
+
+/// No reference spectra. Use only after recording a blank and measuring
+/// the method response and its variation on independent isolated peaks.
+/// Kernels are consecutive odd-length time profiles centred on their mode.
+pub fn measured_pair(times: [f64], wavelengths: [f64], data: [f64], kernels: [f64], length: u64, detector: Detector) -> Assay {
+    let n = times.len()
+    let m = wavelengths.len()
+    let pad = detector.wings
+    if n < 25 || n > 512 || m < 3 || m > 96 || data.len() != n * m || pad < 4 || pad > n / 3 || length < 7 || length > 1025
+        || length % 2 == 0 || kernels.len() % length != 0 || kernels.len() < 2 * length || kernels.len() > 12 * length {
+        return refused("Supply a short detector window and at least two centred response profiles.")
+    }
+    for v in data {
+        if !v.is_finite() || v.abs() > 1.0e30 || v >= detector.limit {
+            return refused("Check the calibrated detector range. Dilute and repeat.")
+        }
+    }
+    for v in kernels {
+        if !v.is_finite() || v.abs() > 1.0e30 { return refused("Check the measured peak profiles.") }
+    }
+    let a = straighten(data, n, m, pad)
+    let y = iso.matrix.Matrix { rows: n, cols: m, data: a.residual }
+    let .Some(s) = iso.matrix.svd(y) else { return refused("The measured signal is unstable. Check the detector grid.") }
+    let err = (a.noise_rms * (n * m).to_f64().sqrt()).hypot(detector.profile_scatter * norm(y.data))
+    if s.s[1] <= 3.0 * err || norm(s.s[2..s.s.len()]) > 3.0 * err {
+        return refused("The detector does not support exactly two independent profiles. Check the blank or supply standards.")
+    }
+    let result = Assay { report: Report {} }
+    let low = iso.matrix.zeros(2)
+    let high = iso.matrix.zeros(2)
+    for h in 0..kernels.len() / length {
+        let kernel = kernels[h * length..(h + 1) * length]
+        let .Some(refs) = inferred(y.data, m, kernel, s.u, pad) else {
+            return refused("The two profiles overlap too much or differ from the measured response. Supply spectra or improve separation.")
+        }
+        let fit = assay(times, wavelengths, data, refs, detector)
+        if fit.report.peaks.len() != 2 { return move fit }
+        for j in 0..2u64 {
+            let v = fit.report.peaks[j].area
+            if h == 0 || v < low[j] { low[j] = v }
+            high[j] = std.num.max(high[j], v)
+        }
+        if h == 0 {
+            result = move fit
+        } else {
+            if !fit.report.warning.is_empty() { result.report.warning = fit.report.warning.clone() }
+            for j in 0..2u64 {
+                let lower = std.num.min(result.report.peaks[j].lower, fit.report.peaks[j].lower)
+                let upper = std.num.max(result.report.peaks[j].upper, fit.report.peaks[j].upper)
+                result.report.peaks[j].lower = lower
+                result.report.peaks[j].upper = upper
+            }
+        }
+    }
+    for j in 0..2u64 {
+        if high[j] > 1.1 * low[j] {
+            result.report.warning = "Measured response profiles disagree by over 10%. Supply standards or improve separation."
+        }
+    }
+    move result
+}

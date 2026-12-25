@@ -1,0 +1,86 @@
+namespace iso.calibration
+
+pub struct Refused { pub why: str }
+priv fn no(move why: str) -> Refused { Refused { why } }
+
+priv fn keys(v: iso.json.Value, known: [str]) fails { Refused } {
+    let .Some(o) = v.as_object() else { fail no("Give a record with named fields.") }
+    for m in o.members {
+        let found = false
+        for key in known { if key == m.key { found = true } }
+        if !found { fail no("Unknown field '${m.key}'.") }
+    }
+}
+
+priv fn field(v: iso.json.Value, key: str) -> view iso.json.Value from { v } fails { Refused } {
+    let .Some(x) = v.get(key) else { fail no("Please give $key.") }
+    x
+}
+
+priv fn list(v: iso.json.Value, key: str, cap: u64) -> view Vec<iso.json.Value> from { v } fails { Refused } {
+    let .Some(xs) = field(v,key)?.as_array() else { fail no("Give $key as a list.") }
+    if xs.len() > cap { fail no("Give at most $cap entries in $key.") }
+    xs
+}
+
+priv fn label(v: iso.json.Value, key: str) -> str fails { Refused } {
+    let .Some(s) = v.as_str() else { fail no("Give $key as text.") }
+    if s.len() == 0 || s.len() > 128 || s.trim() != s { fail no("Give a short $key without leading or trailing space.") }
+    s.clone()
+}
+
+priv fn word(v: iso.json.Value, key: str) -> str fails { Refused } {
+    label(field(v,key)?,key)?
+}
+
+priv fn option(v: iso.json.Value, key: str, fallback: str) -> str fails { Refused } {
+    if v.get(key).is_some() { return word(v,key)? }
+    fallback.clone()
+}
+
+priv fn checked(x: f64, key: str) -> f64 fails { Refused } {
+    if !x.is_finite() || x.abs() > 1e30 || (x != 0.0 && x.abs() < 1e-30) {
+        fail no("The value of $key is outside the supported range.")
+    }
+    x
+}
+
+priv fn number(v: iso.json.Value, key: str) -> f64 fails { Refused } {
+    let .Some(x) = field(v,key)?.as_f64() else { fail no("Give $key as a number.") }
+    checked(x,key)?
+}
+
+priv fn positive(v: iso.json.Value, key: str) -> f64 fails { Refused } {
+    let x = number(v,key)?
+    if x <= 0.0 { fail no("Give $key above zero.") }
+    x
+}
+
+priv fn unique(rows: [iso.json.Value]) fails { Refused } {
+    let names: Vec<str> = []
+    for row in rows {
+        let name = word(row,"name")?
+        if names.contains(name) { fail no("The name '$name' occurs twice.") }
+        names.push(name)
+    }
+}
+
+priv fn named(rows: [iso.json.Value], name: str) -> view iso.json.Value from { rows } fails { Refused } {
+    for row in rows {
+        if row.get("name") is .Some(.Str(s)) && s == name { return row }
+    }
+    fail no("No entry named '$name' was found.")
+}
+
+priv fn usable(row: iso.json.Value) fails { Refused } {
+    if row.get("failed") is .Some(v) {
+        let .Some(b) = v.as_bool() else { fail no("Give failed as true or false.") }
+        if b { fail no("The measurement of '${word(row,"name")?}' failed.") }
+    }
+}
+
+priv fn table(move key: str, move rows: Vec<iso.json.Value>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put(key,.Array(rows))
+    .Object(o)
+}

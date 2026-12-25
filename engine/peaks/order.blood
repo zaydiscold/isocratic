@@ -1,0 +1,192 @@
+// What Rust's standard library does with lists of numbers, done the same way: the order that puts
+// every number somewhere (NaN and the two zeros too), sums, the middle one of a list.
+namespace iso.peaks
+
+/// Minus zero. Rust starts every sum of doubles from it, so an empty sum is minus zero.
+const NEG_ZERO: f64 = std.f64.from_bits(0x8000000000000000)
+
+/// A whole number that sorts as Rust's `total_cmp` sorts the double.
+@inline
+fn rank(x: f64) -> i64 {
+    let b = x.to_bits().to_i64()
+    b ^ ((b >> 63).to_u64() >> 1).to_i64()
+}
+
+/// `a.total_cmp(b)` is Less.
+@inline
+fn below(a: f64, b: f64) -> bool { rank(a) < rank(b) }
+
+/// The same for single precision.
+@inline
+fn rank32(x: f32) -> i32 {
+    let b = x.to_bits().to_i32()
+    b ^ ((b >> 31).to_u32() >> 1).to_i32()
+}
+
+/// The sum of a list, added up from the first to the last as Rust's `sum` does.
+fn total(v: [f64]) -> f64 {
+    let s = NEG_ZERO
+    for x in v { s += x }
+    s
+}
+
+/// The middle one of three ranks.
+@inline
+priv fn mid_rank(a: i64, b: i64, c: i64) -> i64 {
+    if a < b {
+        if b < c { b } else if a < c { c } else { a }
+    } else {
+        if a < c { a } else if b < c { c } else { b }
+    }
+}
+
+/// Brings every value of `v` that ranks below `p` to the front and returns where the
+/// others start. Every value is moved the same way whatever it is, so the processor has nothing
+/// to guess: on noise a loop that swaps only when it must guesses wrong half the time.
+priv fn front_below(mut v: [f64], p: i64) -> u64 {
+    let store: u64 = 0
+    for i in 0..v.len() {
+        let x = v[i]
+        v[i] = v[store]
+        v[store] = x
+        store += if rank(x) < p { 1 } else { 0 }
+    }
+    store
+}
+
+/// The same for every value that does not rank above `p`.
+priv fn front_up_to(mut v: [f64], p: i64) -> u64 {
+    let store: u64 = 0
+    for i in 0..v.len() {
+        let x = v[i]
+        v[i] = v[store]
+        v[store] = x
+        store += if rank(x) <= p { 1 } else { 0 }
+    }
+    store
+}
+
+/// The value that would stand at `k` if `v` were sorted by `total_cmp`. Reorders `v`. There is
+/// only one such value, whatever way it is found, because no two different doubles rank the same.
+fn nth(mut v: [f64], k: u64) -> f64 { nth_within(mut v, k, 64) }
+
+/// The same with a limit on the cuts. A cut takes about half away, so a trace of any length needs
+/// far fewer than 64. A list made to give a bad cut every time would need one for every few values
+/// and never end on a long trace. After `cuts` of them what is left is sorted.
+fn nth_within(mut v: [f64], k: u64, cuts: u64) -> f64 {
+    let lo: u64 = 0
+    let hi: u64 = v.len() - 1
+    let left = cuts
+    while hi - lo >= 16 {
+        if left == 0 {
+            sort_total(mut v[lo..hi + 1])
+            return v[k]
+        }
+        left -= 1
+        let n = hi - lo + 1
+        let half = lo + n / 2
+        let p = if n < 200 {
+            mid_rank(rank(v[lo]), rank(v[half]), rank(v[hi]))
+        } else {
+            // The middle of three middles, taken from nine places spread over the stretch.
+            let e = n / 8
+            mid_rank(mid_rank(rank(v[lo]), rank(v[lo + e]), rank(v[lo + 2 * e])), mid_rank(rank(v[half - e]), rank(v[half]), rank(v[half + e])), mid_rank(rank(v[hi - 2 * e]), rank(v[hi - e]), rank(v[hi])))
+        }
+        // Separate ties only if keeping the upper part would leave the whole stretch.
+        // In that case at least one value equals the pivot, so the next cut is shorter.
+        let first = lo + front_below(mut v[lo..hi + 1], p)
+        if k < first {
+            hi = first - 1
+        } else if first > lo {
+            lo = first
+        } else {
+            let after = first + front_up_to(mut v[first..hi + 1], p)
+            if k < after { return v[k] }
+            lo = after
+        }
+    }
+    let i = lo + 1
+    while i <= hi {
+        let x = v[i]
+        let j = i
+        while j > lo && below(x, v[j - 1]) {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+        i += 1
+    }
+    v[k]
+}
+
+/// The middle one of a list, 0 for an empty one. Rust: `median`.
+fn median(move v: Vec<f64>) -> f64 {
+    if v.len() == 0 { return 0.0 }
+    let mid = v.len() / 2
+    nth(mut v, mid)
+}
+
+/// The middle one of a list that is not empty. Rust: `middle`, which stops on an empty list.
+fn middle(move v: Vec<f64>) -> f64 {
+    let mid = v.len() / 2
+    nth(mut v, mid)
+}
+
+/// Standard deviation estimated from the median absolute deviation.
+fn spread(v: [f64]) -> f64 {
+    let a = copied(v)
+    spread_in(mut a)
+}
+
+/// When the caller is done with the samples, both selections can use the same storage.
+fn spread_in(mut a: [f64]) -> f64 {
+    if a.len() == 0 { return 0.0 }
+    let mid = a.len() / 2
+    let m = nth(mut a, mid)
+    for i in 0..a.len() { a[i] = (a[i] - m).abs() }
+    nth(mut a, mid) / 0.6744897502
+}
+
+/// Sorts by `total_cmp`. Equal doubles are the same double, so there is one right answer.
+fn sort_total(mut v: [f64]) {
+    let n = v.len()
+    if n < 2 { return }
+    if n <= 24 {
+        for i in 1..n {
+            let x = v[i]
+            let j = i
+            while j > 0 && below(x, v[j - 1]) {
+                v[j] = v[j - 1]
+                j -= 1
+            }
+            v[j] = x
+        }
+        return
+    }
+    let mid = n / 2
+    sort_total(mut v[..mid])
+    sort_total(mut v[mid..])
+    let left: Vec<f64> = Vec.with_capacity<f64>(mid)
+    for i in 0..mid { left.push(v[i]) }
+    let (i, j, k) = (0u64, mid, 0u64)
+    while i < mid && j < n {
+        if below(v[j], left[i]) {
+            v[k] = v[j]
+            j += 1
+        } else {
+            v[k] = left[i]
+            i += 1
+        }
+        k += 1
+    }
+    while i < mid {
+        v[k] = left[i]
+        i += 1
+        k += 1
+    }
+}
+
+/// A list of its own with the same values. Rust: `to_vec`.
+fn copied(v: [f64]) -> Vec<f64> {
+    v.to_vec()
+}

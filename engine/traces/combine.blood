@@ -1,0 +1,111 @@
+// One trace added to another or taken off it, at the first one's times. Where the two were not
+// sampled alike, the sentence that comes back says what was done about it (docs/inside/traces.md).
+namespace iso.traces
+
+pub struct Refused { pub why: str }
+
+pub fn no(move why: str) -> Refused { Refused { why } }
+
+/// A number as a sentence shows it, to four places.
+pub fn shown(x: f64) -> str { iso.numbers.support.shortest((x * 1e4).round() / 1e4) }
+
+/// First and last time at which a trace has a reading.
+priv fn span(s: iso.model.Signal) -> (f64, f64) fails { Refused } {
+    if s.measured is .Some(m) && m.time_min.len() > 0 { return (m.time_min[0], m.time_min[m.time_min.len() - 1]) }
+    if s.values.len() == 0 { fail no("${s.name} holds no readings") }
+    (s.start_min, s.time(s.values.len() - 1))
+}
+
+/// The reading at time `t`, along the straight line between the two readings around it. Before the
+/// first and after the last it is that reading. The points of the file count where it kept them.
+priv fn at(s: iso.model.Signal, t: f64) -> f64 {
+    if s.measured is .Some(m) && m.time_min.len() > 0 {
+        let n = std.num.min(m.time_min.len(), m.values.len())
+        let i = iso.maths.first_above(m.time_min, t)
+        if i == 0 { return m.values[0] }
+        if i >= n { return m.values[n - 1] }
+        let wide = m.time_min[i] - m.time_min[i - 1]
+        if !(wide > 0.0) { return m.values[i] }
+        return m.values[i - 1] + (m.values[i] - m.values[i - 1]) * (t - m.time_min[i - 1]) / wide
+    }
+    let last = s.values.len() - 1
+    let x = iso.maths.clamp((t - s.start_min) / s.step_min, 0.0, last.to_f64())
+    let i = x.to_u64()
+    if i >= last { return s.values[last] }
+    s.values[i] + (s.values[i + 1] - s.values[i]) * (x - i.to_f64())
+}
+
+/// How many times larger the numbers of `b` are in the unit of `a`.
+priv fn factor(a: iso.model.Signal, b: iso.model.Signal) -> (f64, str) fails { Refused } {
+    let (x, y) = (a.units.trim(), b.units.trim())
+    if x == y { return (1.0, "") }
+    if x == "" || y == "" { return (1.0, ". One of the two names no unit, so both are taken to be in the same") }
+    if iso.numbers.sums.in_units_of(a, b) is .Some(f) { return (f, ". $y is turned into $x") }
+    fail no("${b.name} is in $y and ${a.name} in $x, which cannot be turned into each other")
+}
+
+fn pace(s: iso.model.Signal) -> str {
+    match s.axis {
+        .Some(a) => "${shown(s.step_min)} $a",
+        .None => "${shown(s.step_min * 60.0)} s",
+    }
+}
+
+/// `a + scale * b`, where `b` is read `shift` later than it was measured. The result has the times,
+/// name and unit of `a`, and the sentence says how `b` was read.
+pub fn combine(a: iso.model.Signal, b: iso.model.Signal, scale: f64, shift: f64) -> (iso.model.Signal, str) fails { Refused } {
+    if a.along() != b.along() { fail no("${a.name} is measured along ${a.along()} and ${b.name} along ${b.along()}") }
+    let (unit, turned) = factor(a, b)?
+    let (first, last) = span(b)?
+    let n = a.values.len()
+    if n == 0 { fail no("${a.name} holds no readings") }
+    if !(a.step_min > 0.0) || !(b.step_min > 0.0) { fail no("A trace needs a step above zero between its readings") }
+    let close = 1e-6 * a.step_min
+    let same = shift == 0.0 && b.measured is .None && b.values.len() == n && (b.start_min - a.start_min).abs() <= close && (b.step_min - a.step_min).abs() * n.to_f64() <= close
+    let out = a.clone()
+    out.measured = .None
+    let outside: u64 = 0
+    for i in 0..n {
+        let t = a.time(i) - shift
+        if !same && (t < first - close || t > last + close) { outside += 1 }
+        let other = if same { b.values[i] } else { at(b, t) }
+        let v = a.values[i] + scale * unit * other
+        if !v.is_finite() { fail no("The two traces give a reading that is not a number at ${shown(a.time(i))} ${a.along()}") }
+        out.values[i] = v
+    }
+    if outside == n { fail no("${a.name} and ${b.name} share no time") }
+    for g in b.gaps { out.gaps.push([g[0] + shift, g[1] + shift]) }
+    out.gaps.sort_by { x, y => iso.maths.total_cmp(x[0], y[0]) }
+    let how = if same {
+        "point for point"
+    } else {
+        "read at the times of this run along straight lines between its own points (one every ${pace(b)} there, every ${pace(a)} here)"
+    }
+    if shift != 0.0 { how.push(", moved ${shown(shift)} ${a.along()} later") }
+    if outside > 0 {
+        how.push(". It covers ${shown(first + shift)} to ${shown(last + shift)} ${a.along()}. Outside that its first and last readings are held, on $outside of $n points")
+    }
+    how.push(turned)
+    (out, how)
+}
+
+/// The blank's trace of the same detector taken off a run's: the part `take_blank` of the engine.
+pub fn take_blank(s: iso.model.Signal, blank: iso.model.Run) -> std.Result<iso.engine.Taken, str> {
+    let found: Option<u64> = .None
+    for i in 0..blank.signals.len() {
+        if found is .None && blank.signals[i].name == s.name { found = .Some(i) }
+    }
+    let k = match found {
+        .Some(i) => i,
+        .None => if blank.signals.len() == 1 { 0 } else { return .Err("the blank ${blank.file} has no signal called ${s.name}") },
+    }
+    let b = blank.signals[k]
+    let named = if b.name == s.name { b.name.clone() } else { "${b.name}, the only signal it has" }
+    match try combine(s, b, -1.0, 0.0) {
+        .Ok(got) => {
+            let said = "Blank taken off before the search: ${blank.file} ($named), ${got.1}. The readings of the run are kept as measured"
+            .Ok(iso.engine.Taken { trace: got.0.clone(), from: blank.id, said })
+        }
+        .Err(r) => .Err(r.why),
+    }
+}

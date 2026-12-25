@@ -1,0 +1,121 @@
+// The predicted chromatogram and gradient handles.
+// Part: tools
+namespace page
+
+priv struct PlanPeak { name: str, time: f64, other: Option<f64>, sigma: f64, high: f64, colour: str }
+priv struct PlanLabel { a: f64, b: f64, y: f64 }
+
+priv fn plan_room(used: [PlanLabel], x: f64, y: f64, half: f64) -> bool {
+    for u in used { if std.f64.abs(u.y - y) < 12.0 && x - half < u.b + 4.0 && x + half > u.a - 4.0 { return false } }
+    true
+}
+
+priv fn plan_b(bottom: f64, v: f64) -> f64 { bottom - v / 100.0 * (bottom - 16.0) }
+
+priv fn plan_peaks(seen: Seen, p: J, look: J, palette: [J]) -> (Vec<PlanPeak>, f64) {
+    let runs = listed(p, "runs")
+    let files = plan_list(recall(seen, "planFiles"))
+    let compounds = listed(p, "compounds")
+    let lists: Vec<Vec<J>> = []
+    for r in runs {
+        let (list, _) = plan_held(seen, plan_index(files, r), counted(p, "dead_min"), false)
+        lists.push(list)
+    }
+    let peaks: Vec<PlanPeak> = []
+    let top = -std.f64.INFINITY
+    for q in listed(look, "peaks") {
+        let name = told(q, "name")
+        let i = 0u64
+        while i < compounds.len() && told(compounds[i], "name") != name { i += 1 }
+        let times = listed(given(compounds, i), "at_min")
+        let share = 1.0 / compounds.len().to_f64()
+        for k in 0..lists.len() {
+            let at = plan_near(lists[k], given(times, k))
+            if at < lists[k].len() { share = counted(lists[k][at], "share"); break }
+        }
+        let sigma = counted(q, "width_half_min") / 2.35482
+        let high = share / sigma
+        top = larger(top, high)
+        peaks.push(PlanPeak { name, time: counted(q, "at_min"), other: under(q, "other_model_min").number(), sigma, high, colour: said_at(palette, i % 8) })
+    }
+    (peaks, top)
+}
+
+priv fn plan_chart(mut pen: Pen, seen: Seen, w: f64, h: f64, look: J, program: J, held: J, c: J, palette: [J]) -> J {
+    let steps = plan_list(program)
+    if !look.truthy() || steps.len() == 0 { return .Null }
+    let last = steps[steps.len() - 1]
+    let x1 = held.number() ?? larger(counted(look, "last_min") * 1.06, plan_coord(last, 0) * 1.04)
+    let right = w - 40.0
+    let bottom = h - 36.0
+    let (peaks, top) = plan_peaks(seen, recall(seen, "planNow"), look, palette)
+    let f = frame_in(w, h, 0.0, x1, 0.0, top, 12.0, 40.0, 42.0, 36.0)
+    pen_font(mut pen, "400 11px $FONT"); pen_width(mut pen, 1.0)
+    pen_baseline(mut pen, "top"); pen_align(mut pen, "center")
+    let xs = ticks(0.0, x1, larger(3.0, (right - 12.0) / 80.0))
+    let labels = axis_text(xs)
+    for i in 0..xs.len() {
+        let x = frame_x(f, xs[i])
+        let at = plan_round(x, 1.0) + 0.5
+        pen_line_ink(mut pen, told(c, "grid")); pen_begin(mut pen)
+        plan_line(mut pen, at, 16.0, at, bottom); pen_stroke(mut pen)
+        pen_ink(mut pen, told(c, "soft")); pen_text(mut pen, labels[i], x, bottom + 6.0)
+    }
+    pen_text(mut pen, "Time (min)", (12.0 + right) / 2.0, bottom + 20.0)
+    pen_align(mut pen, "left"); pen_baseline(mut pen, "middle")
+    for v in [0.0f64, 50.0, 100.0] { pen_text(mut pen, "${number_text(v)}%", right + 6.0, plan_b(bottom, v)) }
+    let path: Vec<f64> = [12.0f64, plan_b(bottom, plan_coord(steps[0], 1))]
+    for q in steps {
+        path.push(frame_x(f, smaller(plan_coord(q, 0), x1)))
+        path.push(plan_b(bottom, plan_coord(q, 1)))
+    }
+    path.push(frame_x(f, x1)); path.push(plan_b(bottom, plan_coord(last, 1)))
+    let focus = told(c, "focus")
+    pen_begin(mut pen); pen_path(mut pen, path)
+    pen_line(mut pen, frame_x(f, x1), bottom); pen_line(mut pen, 12.0, bottom); pen_close(mut pen)
+    pen_ink(mut pen, focus); pen_alpha(mut pen, 0.07); pen_fill(mut pen); pen_alpha(mut pen, 1.0)
+    pen_begin(mut pen); pen_path(mut pen, path); pen_line_ink(mut pen, focus); pen_width(mut pen, 1.5); pen_stroke(mut pen)
+
+    // exp(-0.5 * (k/10)^2), rounded as on the original canvas. Every peak uses the same 41 heights.
+    let bell = [1.0f64, 0.9950124791926823, 0.9801986733067553, 0.9559974818331, 0.9231163463866358, 0.8824969025845955, 0.835270211411272, 0.7827045382418683, 0.7261490370736909, 0.6669768108584744, 0.6065306597126334, 0.5460744266397094, 0.4867522559599717, 0.4295573582107391, 0.37531109885139957, 0.32465246735834974, 0.2780373004531941, 0.23574607655586358, 0.19789869908361465, 0.1644744565771549, 0.1353352832366127, 0.11025052530448522, 0.0889216174593863, 0.07100535373963701, 0.056134762834133725, 0.04393693362340742, 0.03404745473459933, 0.026121409853918223, 0.019841094744370298, 0.014920786069067842, 0.011108996538242306, 0.008188701014374074, 0.0059760228950059375, 0.0043178400076330815, 0.0030887154082367718, 0.002187491118182885, 0.001533810679324463, 0.0010647662366679196, 0.0007318024188804728, 0.0004979554215032739, 0.00033546262790251185]
+    for q in peaks {
+        let line: Vec<f64> = [frame_x(f, q.time - 4.0 * q.sigma), bottom]
+        for k in 0..81u64 {
+            let t = (k.to_f64() - 40.0) / 10.0
+            line.push(frame_x(f, q.time + t * q.sigma))
+            line.push(frame_y(f, q.high * bell[if k < 40 { 40 - k } else { k - 40 }]))
+        }
+        pen_begin(mut pen); pen_path(mut pen, line)
+        pen_line_ink(mut pen, q.colour); pen_ink(mut pen, q.colour)
+        pen_alpha(mut pen, 0.25); pen_fill(mut pen); pen_alpha(mut pen, 1.0); pen_width(mut pen, 1.6); pen_stroke(mut pen)
+        if q.other is .Some(time) {
+            let x = frame_x(f, time)
+            pen_begin(mut pen); plan_line(mut pen, x, bottom + 1.0, x - 3.0, bottom + 6.0)
+            pen_line(mut pen, x + 3.0, bottom + 6.0); pen_close(mut pen); pen_fill(mut pen)
+        }
+    }
+    pen_line_ink(mut pen, told(c, "axis")); pen_width(mut pen, 1.0); pen_begin(mut pen)
+    plan_line(mut pen, 12.0, bottom + 0.5, right, bottom + 0.5); pen_stroke(mut pen)
+    pen_font(mut pen, "600 10.5px $FONT"); pen_align(mut pen, "center"); pen_baseline(mut pen, "middle")
+    let used: Vec<PlanLabel> = []
+    for q in peaks {
+        let half = pen_wide(mut pen, seen, q.name) / 2.0
+        let x = larger(12.0 + half, smaller(right - half, frame_x(f, q.time)))
+        let y = larger(16.0, frame_y(f, q.high) - 9.0)
+        while !plan_room(used, x, y, half) && y > 8.0 { y -= 12.0 }
+        if !plan_room(used, x, y, half) { continue }
+        used.push(PlanLabel { a: x - half, b: x + half, y })
+        pen_width(mut pen, 3.0); pen_line_ink(mut pen, told(c, "card")); pen_text_rim(mut pen, q.name, x, y)
+        pen_ink(mut pen, told(c, "ink")); pen_text(mut pen, q.name, x, y)
+    }
+    let handles: Vec<J> = []
+    for q in steps {
+        let x = frame_x(f, plan_coord(q, 0))
+        let y = plan_b(bottom, plan_coord(q, 1))
+        handles.push(plan_step(x, y))
+        pen_begin(mut pen); pen_arc(mut pen, x, y, 6.0, 0.0, 7.0)
+        pen_ink(mut pen, told(c, "card")); pen_fill(mut pen)
+        pen_line_ink(mut pen, focus); pen_width(mut pen, 2.0); pen_stroke(mut pen)
+    }
+    plan_object(["box", "x1", "handles"], [plan_box(12.0, right, 16.0, bottom), .Num(x1), .List(handles)])
+}

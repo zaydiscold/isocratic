@@ -1,0 +1,306 @@
+namespace iso.split
+
+priv fn fixture() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let t = Vec.from_fn(181) { i => 0.01 * i.to_f64() }
+    let w: Vec<f64> = [220.0, 235.0, 250.0, 280.0, 300.0, 315.0]
+    let r: Vec<f64> = [1.6, 1.3, 1.1, 0.9, 0.7, 0.4, 0.5, 0.7, 0.9, 1.1, 1.3, 1.5]
+    let y: Vec<f64> = []
+    for i in 0..t.len() {
+        let a = (t[i] - 0.8) / 0.07
+        let b = (t[i] - 0.96) / 0.05
+        for j in 0..w.len() {
+            let signal = 0.3989422804014327 * (3.0 / 0.07 * (-0.5 * a * a).exp() * r[j] + 0.5 / 0.05 * (-0.5 * b * b).exp() * r[6 + j])
+            let noise = 0.001 * ((i * 17 + j * 5) % 7).to_f64()
+            y.push(signal + noise + 0.5 + t[i] * j.to_f64())
+        }
+    }
+    (move t, move w, move r, move y)
+}
+
+priv fn check_pair(f: Report) {
+    assert f.peaks.len() == 2
+    for j in 0..2u64 {
+        let target = if j == 0 { 3.0f64 } else { 0.5f64 }
+        assert (f.peaks[j].area - target).abs() < 0.01
+        assert f.peaks[j].lower < f.peaks[j].area && f.peaks[j].area < f.peaks[j].upper
+        let sum = 0.0f64
+        for x in f.peaks[j].spectrum {
+            assert x >= 0.0
+            sum += x
+        }
+        assert (sum - 6.0).abs() < 1.0e-8
+    }
+}
+
+test "distinct spectra, linear drift, unequal widths, both modes" {
+    let (t, w, r, y) = fixture()
+    let opt = Settings { noise: [0.002, 0.002, 0.002, 0.002, 0.002, 0.002] }
+    check_pair(split(t, w, y, r, opt))
+    check_pair(split(t, w, y, [], opt))
+}
+
+test "malformed input and identical references" {
+    let (t, w, r, y) = fixture()
+    let opt = Settings {}
+    assert split(t, w, [], r, opt).peaks.is_empty()
+    assert split(t, w, y, [1.0], opt).peaks.is_empty()
+    assert split(t, w, y, r, Settings { offsets: [1.0] }).peaks.is_empty()
+    for j in 0..6u64 { r[6 + j] = r[j] }
+    assert !split(t, w, y, r, opt).warning.is_empty()
+    y[4] = std.f64.INFINITY
+    assert split(t, w, y, [], opt).peaks.is_empty()
+    t[6] = t[5]
+    assert split(t, w, y, [], opt).peaks.is_empty()
+}
+
+test "saturation never silent" {
+    let (t, w, r, y) = fixture()
+    for v in mut y { v = std.num.min(v, 20.0) }
+    let result = split(t, w, y, r, Settings {})
+    assert result.masked > 0 && !result.warning.is_empty() && result.peaks.is_empty()
+}
+
+test "EMG derivatives" {
+    let (t, w, r, y) = fixture()
+    let .Some(win) = prepare(t, w, y, r, Settings {}) else { assert false
+        return
+    }
+    let q = Shape { centre: 78.0, width: 5.7, tail: 7.8 }
+    let d = design(win, [q])
+    for j in 0..3u64 {
+        let p = q
+        if j == 0 { p.centre += 0.00001 } else if j == 1 { p.width += 0.00001 } else { p.tail += 0.00001 }
+        let b = design(win, [p])
+        for i in 0..t.len() {
+            let observed = (b.profiles[0][i] - d.profiles[0][i]) / 0.00001
+            assert (observed - d.derivatives[j][i]).abs() < 1.0e-7
+        }
+    }
+}
+
+test "no bumps in an affine blank" {
+    let (t, w, _, y) = fixture()
+    for i in 0..t.len() {
+        for j in 0..w.len() { y[i * w.len() + j] = t[i] * 1.5 + j.to_f64() }
+    }
+    let opt = Settings { noise: [0.01, 0.01, 0.01, 0.01, 0.01, 0.01] }
+    assert split(t, w, y, [], opt).peaks.is_empty()
+}
+
+test "one supported profile has a combined area warning" {
+    let (t, w, _, y) = fixture()
+    for i in 0..t.len() {
+        let u = (t[i] - 0.9) / 0.07
+        for j in 0..w.len() {
+            y[i * w.len() + j] = (1.0 + j.to_f64()) * (-0.5 * u * u).exp()
+        }
+    }
+    let opt = Settings { noise: [0.01, 0.01, 0.01, 0.01, 0.01, 0.01] }
+    let f = split(t, w, y, [], opt)
+    assert f.peaks.len() == 1 && f.warning.contains("combined")
+}
+
+test "fronting and two-release derivatives" {
+    let (t, w, r, y) = fixture()
+    let .Some(win) = prepare(t, w, y, r, Settings {}) else { assert false
+        return
+    }
+    let shapes: Vec<Shape> = [
+        Shape { centre: 85.0, width: 5.5, tail: -6.2 },
+        Shape { centre: 70.0, width: 6.5, tail: 3.1, slow: 15.4, fraction: 0.28 }
+    ]
+    for q in shapes {
+        let d = design(win, [q])
+        for j in 0..d.derivatives.len() {
+            let a = q
+            let h = 0.000001f64
+            if j == 0 { a.centre += h }
+            if j == 1 { a.width += h }
+            if j == 2 { a.tail += if q.tail < 0.0 { -h } else { h } }
+            if j == 3 { a.slow += h }
+            if j == 4 { a.fraction += h }
+            let shifted = design(win, [a])
+            for i in 0..t.len() {
+                let slope = (shifted.profiles[0][i] - d.profiles[0][i]) / h
+                assert (slope - d.derivatives[j][i]).abs() < 1.0e-7
+            }
+        }
+    }
+}
+
+test "interval spans competing shapes and excludes implausible ones" {
+    let a = AreaRange { loss: 90.0, area: [1.0, 0.4], radius: [0.005, 0.005] }
+    let b = AreaRange { loss: 94.0, area: [0.93, 0.47], radius: [0.01, 0.01] }
+    let c = AreaRange { loss: 123.0, area: [0.1, 1.3], radius: [0.005, 0.005] }
+    let e = envelope(a, [a.clone(), b, c], 10.0)
+    assert e.disagreement && e.unstable
+    assert (e.lower[0] - 0.92).abs() < 1.0e-10 && (e.upper[1] - 0.48).abs() < 1.0e-10
+}
+
+test "a continuous UV change across a single peak is withheld" {
+    let (t, w, _, y) = fixture()
+    for i in 0..t.len() {
+        let u = (t[i] - 0.85) / 0.07
+        let f = 1.0 / (1.0 + (2.0 * u).exp())
+        for j in 0..w.len() {
+            let x = j.to_f64() * 0.24 - 0.6
+            y[i * w.len() + j] = (1.0 + (2.0 * f - 1.0) * x) * (-0.5 * u * u).exp()
+        }
+    }
+    let opt = Settings { noise: [0.004, 0.004, 0.004, 0.004, 0.004, 0.004] }
+    assert !split(t, w, y, [], opt).warning.is_empty()
+}
+
+test "area normalized flattened peak derivatives" {
+    let (t, w, r, y) = fixture()
+    let .Some(win) = prepare(t, w, y, r, Settings {}) else { assert false
+        return
+    }
+    let q = Shape { centre: 81.1, width: 5.2, load: 4.0, skew: 0.21 }
+    let d = design(win, [q])
+    for j in 0..4u64 {
+        let a = q
+        let h = 0.0000001f64
+        if j == 0 { a.centre += h }
+        if j == 1 { a.width += h }
+        if j == 2 { a.load += h }
+        if j == 3 { a.skew += h }
+        let shifted = design(win, [a])
+        for i in 0..t.len() {
+            let slope = (shifted.profiles[0][i] - d.profiles[0][i]) / h
+            assert (slope - d.derivatives[j][i]).abs() < 1.0e-7
+        }
+    }
+}
+
+test "short plateaus and a supplied one-scan ceiling" {
+    let (t, w, r, y) = fixture()
+    y[300] = 90.0
+    assert clipping_level(y, w.len(), 0.0) == std.f64.INFINITY
+    assert split(t, w, y, r, Settings { ceiling: 89.0 }).masked == 1
+    y[306] = 90.0
+    assert split(t, w, y, [], Settings {}).masked == 2
+    y[312] = 90.0
+    let f = split(t, w, y, r, Settings {})
+    assert f.masked == 3 && f.peaks.is_empty()
+}
+
+test "a real third peak needs the same void evidence as a solvent front" {
+    let (t, w, r, y) = fixture()
+    let report = split(t, w, y, r, Settings {})
+    assert report.peaks.len() == 2
+    report.warning = ""
+    let third = report.peaks[0].clone()
+    report.peaks.push(third)
+    check_front(mut report, .None, true)
+    assert report.warning.contains("solvent")
+    report.warning = ""
+    check_front(mut report, .Some(0.1), true)
+    assert report.warning.is_empty()
+    check_front(mut report, .Some(0.8), false)
+    assert report.warning.contains("solvent")
+}
+
+test "direct assay separates standards and returns the complete unexplained trace" {
+    let (t, w, r, y) = fixture()
+    let d = Detector { wings: 25, limit: 100.0, profile_scatter: 0.001, transfer_scatter: 0.001 }
+    let a = assay(t, w, y, r, d)
+    check_pair(a.report)
+    assert a.report.warning.is_empty() && a.unexplained.len() == t.len()
+    for i in 0..t.len() {
+        for j in 0..w.len() {
+            let k = i * w.len() + j
+            let fit = a.profiles[2 * i] * r[j] + a.profiles[2 * i + 1] * r[w.len() + j]
+            assert (y[k] - a.baseline[k] - fit - a.residual[k]).abs() < 1.0e-10
+        }
+    }
+    let missing = assay(t, w, y, r[0..w.len()], d)
+    assert !missing.report.warning.is_empty() && missing.unexplained[96] > 0.5
+    assert assay(t, w, y, [], d).report.peaks.is_empty()
+    y[103] = 102.0
+    assert assay(t, w, y, r, d).report.peaks.is_empty()
+}
+
+test "measured response search rejects a single direction and separates distinct profiles" {
+    let t = Vec.from_fn(81) { i => i.to_f64() }
+    let w: Vec<f64> = [220.0, 230.0, 240.0, 250.0, 270.0]
+    let curves: Vec<f64> = []
+    for width in [3.0f64, 3.2] {
+        for i in 0..81u64 {
+            let x = (t[i] - 40.0) / width
+            curves.push((-0.5 * x * x).exp())
+        }
+    }
+    let d = Detector { wings: 15, limit: 100.0, profile_scatter: 0.01, transfer_scatter: 0.005 }
+    let a = shifted(curves[0..81], 81, 35.3, 1.0)
+    let b = shifted(curves[0..81], 81, 45.6, 1.0)
+    let y = Vec.from_fn(405) { i => (1.0 + (i % 5).to_f64()) * a[i / 5] }
+    assert !measured_pair(t, w, y, curves, 81, d).report.warning.is_empty()
+    for i in 0..405u64 { y[i] += (5.0 - (i % 5).to_f64()) * b[i / 5] }
+    let f = measured_pair(t, w, y, curves, 81, d)
+    assert f.report.peaks.len() == 2 && f.report.warning.is_empty()
+    assert (f.report.peaks[0].apex - 35.0).abs() < 1.0
+    assert (f.report.peaks[1].apex - 46.0).abs() < 1.0
+}
+
+priv fn two_bands(t: [f64], r: [f64], gap: f64, weight: f64) -> Vec<f64> {
+    Vec.from_fn(t.len() * 6) { i =>
+        let x = t[i / 6] - 0.7
+        let a = x / 0.062
+        let b = (x - gap) / 0.062
+        let j = i % 6
+        let noise = 0.00001 * ((i * 11) % 17).to_f64()
+        weight * (-0.5 * a * a).exp() * r[j] + (-0.5 * b * b).exp() * r[j + 6] + noise
+    }
+}
+
+test "spectral rotations bracket a known share and conserve the group area" {
+    let (t, w, r, _) = fixture()
+    let y = two_bands(t, r, 0.29, 2.0)
+    let .Some(win) = prepare(t, w, y, [], Settings {}) else { assert false
+        return
+    }
+    let .Some(p) = plane(y, t.len(), w.len(), t.len() / 5) else { assert false
+        return
+    }
+    let .Some(result) = band(win, p) else { assert false
+        return
+    }
+    let .Some(share) = result.share else { assert false
+        return
+    }
+    assert share.low < 2.0 / 3.0 && share.high > 2.0 / 3.0
+    assert result.warning.is_empty()
+    assert (result.peaks[0].lower + result.peaks[1].upper - p.total * win.step).abs() < 1.0e-10
+    assert (result.peaks[1].lower + result.peaks[0].upper - p.total * win.step).abs() < 1.0e-10
+}
+
+test "a better separation tightens a repeat without assuming a common ratio" {
+    let (t, w, r, _) = fixture()
+    let first = two_bands(t, r, 0.29, 2.0)
+    let second = two_bands(t, r, 0.13, 1.0)
+    let result = shared_ranges(t, w, [first.clone(), second.clone()], Settings {})
+    assert result.warning.is_empty() && result.shares.len() == 2
+    assert result.shares[0].low < 2.0 / 3.0 && result.shares[0].high > 2.0 / 3.0
+    assert result.shares[1].low < 0.5 && result.shares[1].high > 0.5
+    assert result.shares[1].high - result.shares[1].low < 0.1
+    assert shared_ranges(t, w, [first, second], Settings { ceiling: 0.4 }).shares.is_empty()
+}
+
+test "two standards at the same time retain their own integrated areas" {
+    let t = Vec.from_fn(121) { i => i.to_f64() * 0.02 }
+    let w: Vec<f64> = [220.0, 240.0, 260.0, 280.0]
+    let r: Vec<f64> = [1.6, 1.2, 0.8, 0.4, 0.4, 0.8, 1.2, 1.6]
+    let y: Vec<f64> = []
+    for x in t {
+        let h = std.num.max(0.0, 1.0 - (x - 1.2).abs() / 0.4)
+        for j in 0..4u64 { y.push(0.1 * x + h * (8.0 * r[j] + 2.0 * r[j + 4])) }
+    }
+    let d = Detector { wings: 16, limit: 50.0, profile_scatter: 0.001, transfer_scatter: 0.001 }
+    let a = assay(t, w, y, r, d)
+    assert a.report.warning.is_empty() && a.report.peaks.len() == 2
+    assert (a.report.peaks[0].area - 3.2).abs() < 1.0e-10
+    assert (a.report.peaks[1].area - 0.8).abs() < 1.0e-10
+    for j in 0..4u64 { r[j + 4] = r[j] }
+    assert assay(t, w, y, r, d).report.peaks.is_empty()
+}

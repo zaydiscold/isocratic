@@ -1,0 +1,4 @@
+namespace iso.model
+
+/// The version that every result, export and program names as its maker. `tools/as_first.sh` rewrites this one line.
+pub const VERSION: str = "2.0.0"

@@ -1,0 +1,119 @@
+// The next gradient. The engine matches the peaks by order and share of the area.
+// Part: tools
+namespace page
+
+@inline(never)
+priv fn plan_object(keys: [str], values: [J]) -> J {
+    let pairs: Vec<Pair> = []
+    for i in 0..keys.len() { pairs.push(Pair { key: keys[i].clone(), value: values[i].clone() }) }
+    .Map(pairs)
+}
+
+priv fn plan_list(v: J) -> Vec<J> {
+    let out: Vec<J> = []
+    if v is .List(all) { for x in all { out.push(x.clone()) } }
+    out
+}
+
+priv fn plan_mark(r: J) -> str {
+    let hash = under(r, "sha256")
+    let file = if hash is .Null { told(r, "file") } else { hash.text() }
+    let injection = under(r, "injection")
+    if injection is .Null { file } else { "$file ${injection.text()}" }
+}
+
+priv fn plan_index(files: [J], scout: J) -> u64 {
+    let from = told(scout, "from")
+    for i in 0..files.len() { if plan_mark(files[i]) == from { return i } }
+    files.len()
+}
+
+priv fn plan_held(seen: Seen, index: u64, dead: f64, big: bool) -> (Vec<J>, u64) {
+    let peaks = plan_list(run_part(seen, index, "peaks"))
+    let held: Vec<J> = []
+    let sum = 0.0
+    for q in peaks {
+        let area = counted(q, "area")
+        if area > 0.0 && counted(q, "retention_min") > dead * 1.05 {
+            held.push(q.clone())
+            sum += area
+        }
+    }
+    let out: Vec<J> = []
+    let small = 0u64
+    for q in held {
+        let area = counted(q, "area")
+        if area < 0.01 * sum { small += 1 }
+        let share = area / sum
+        if big && !(share >= 0.01) { continue }
+        out.push(plan_object(["at", "wide", "share"], [under(q, "retention_min"), under(q, "width_half_min"), .Num(share)]))
+    }
+    (out, small)
+}
+
+priv fn plan_match(seen: Seen, p: J, files: [J], match_rows: J) -> J {
+    let runs = listed(p, "runs")
+    let lists: Vec<Vec<J>> = []
+    let spots: Vec<J> = []
+    for r in runs {
+        let (held, _) = plan_held(seen, plan_index(files, r), counted(p, "dead_min"), true)
+        if held.len() == 0 { return .Null }
+        let row: Vec<J> = []
+        for q in held { row.push(plan_object(["at_min", "area"], [under(q, "at"), under(q, "share")])) }
+        spots.push(.List(row))
+        lists.push(held)
+    }
+    if match_rows is .Null { return .List(spots) }
+    let out: Vec<J> = []
+    for row in plan_list(match_rows) {
+        let indices = listed(row, "peaks")
+        let times: Vec<J> = []
+        let widths: Vec<J> = []
+        for i in 0..lists.len() {
+            let peak = given(lists[i], place_at(indices, i) ?? lists[i].len())
+            times.push(under(peak, "at"))
+            widths.push(under(peak, "wide"))
+        }
+        out.push(plan_object(["name", "at_min", "width_half_min"], [J.Str("Peak ${out.len() + 1}"), .List(times), .List(widths)]))
+    }
+    .List(out)
+}
+
+pub fn plan_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "planMove" { return .Some(plan_move(args)) }
+    if name == "planSay" { return .Some(plan_say(given(args, 0), said_at(args, 1))) }
+    if name == "planDrag" { return .Some(plan_drag(args)) }
+    if name == "planPage" { return .Some(plan_page(seen, args)) }
+    if name == "planMissing" { return .Some(plan_missing(given(args, 0))) }
+    if name == "planChosen" { return .Some(plan_chosen(given(args, 0))) }
+    if name == "planRead" { return .Some(plan_read(said_at(args, 0))) }
+    if name == "planWords" { return .Some(.Str(plan_words(given(args, 0), given(args, 1).truthy()))) }
+    if name == "planSummary" { return .Some(plan_summary(given(args, 0), given(args, 1))) }
+    if name == "planDialog" { return .Some(plan_dialog(plan_list(given(args, 0)))) }
+    if name == "planUse" { return .Some(.Str(plan_use(place_at(args, 0) ?? 0))) }
+    if name == "planEmpty" { return .Some(plan_object(["dead_min", "dwell_min", "goal", "runs", "compounds"], [J.Null, .Null, .Num(1.5), no_acts(), no_acts()])) }
+    if name == "planMatch" { return .Some(plan_match(seen, given(args, 0), plan_list(given(args, 1)), given(args, 2))) }
+    .None
+}
+
+pub fn plan_do(mut seen: Seen, name: str, args: [J], value: J) -> Option<J> fails { Refused } {
+    if name == "planSync" {
+        remember(mut seen, "planNow", given(args, 0))
+        remember(mut seen, "planFiles", given(args, 1))
+        return .Some(no_acts())
+    }
+    if name != "planEdit" && name != "planTyped" { return .None }
+    let p = recall(seen, "planNow")
+    let files = plan_list(recall(seen, "planFiles"))
+    if name == "planTyped" { return .Some(plan_edit(mut seen, p, files, [J.Str("typed")], value)?) }
+    .Some(plan_edit(mut seen, p, files, args, value)?)
+}
+pub fn plan_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "planMap" { return .Some(plan_map(mut pen, number_at(args, 0), number_at(args, 1), given(args, 2), number_at(args, 3), given(args, 4), given(args, 5))) }
+    if name == "planChart" { return .Some(plan_chart(mut pen, seen, number_at(args, 0), number_at(args, 1), given(args, 2), given(args, 3), given(args, 4), given(args, 5), plan_list(given(args, 6)))) }
+    .None
+}
+
+test "plan distinguishes injections of a single file" {
+    assert plan_mark(plan_object(["file", "injection"], [J.Str("one"), .Num(0.0)])) == "one 0"
+}

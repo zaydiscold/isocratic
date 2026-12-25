@@ -1,0 +1,342 @@
+// More about one compound: an internal standard of its own, a curve borrowed from another, several peaks counted as
+// one, signals that confirm it, and the spectrum it must match. The table of compounds says in a few words what is
+// set; here one compound at a time stands open.
+// Part: tools
+namespace page
+
+/// What is set for a compound beside its time, in a few words, or nothing.
+priv fn method_detail_said(c: J) -> str {
+    let parts: Vec<str> = []
+    let group = under(c, "group")
+    if group.truthy() {
+        let of: Vec<str> = []
+        for m in listed(group, "members") { of.push(method_name(m.text())) }
+        for w in listed(group, "windows") { of.push("${plain(under(w, "start_min"))} to ${plain(under(w, "end_min"))}") }
+        parts.push("Several peaks as one: ${joined_texts(of, ", ")}")
+    }
+    if method_said(c, "internal") != "" { parts.push("Internal standard ${method_name(method_said(c, "internal"))}") }
+    if method_said(c, "curve") != "" { parts.push("Read off the curve of ${method_name(method_said(c, "curve"))}, response ${plain(under(c, "factor"))} times as strong") }
+    let signals: Vec<str> = []
+    for q in listed(c, "qualifiers") { signals.push(method_name(method_said(q, "signal"))) }
+    if signals.len() > 0 { parts.push("Confirmed by ${joined_texts(signals, ", ")}") }
+    if under(c, "reference_spectrum").truthy() { parts.push("Held to a reference spectrum") }
+    joined_texts(parts, ". ")
+}
+
+/// The row below a compound in the table that says what else is set for it.
+priv fn method_detail_row(c: J, i: u64) -> J {
+    let words = method_detail_said(c)
+    if words == "" { return .Null }
+    fill("tr.m-says data-more='' (td.l colSpan=3 ($) td($))", [J.Str(words), method_button("Details", "of ${method_said(c, "name")}", "methodOpen", [J.Num(i.to_f64())])])
+}
+
+/// The compound that is open, by its place, or the count of compounds.
+priv fn method_open_at(seen: Seen) -> u64 {
+    let names = app_compounds(seen)
+    place_of(names, recall(seen, "methodCompound").said())
+}
+
+/// Whether another compound may name this one: the engine takes up to 128 bytes there.
+priv fn method_points_to(name: str) -> bool { name.len() <= 128 && trim(name) != "" }
+
+/// Whether somebody measures against this compound.
+priv fn method_is_marker(seen: Seen, name: str) -> bool {
+    for c in listed(seen.method, "compounds") { if method_said(c, "internal") == name { return true } }
+    method_said(method_cal(seen), "internal") == name
+}
+
+/// Who reads the curve of this compound.
+priv fn method_borrower(seen: Seen, name: str) -> str {
+    for c in listed(seen.method, "compounds") { if method_said(c, "curve") == name { return method_said(c, "name") } }
+    ""
+}
+
+priv fn method_qualifier_said(q: J) -> str {
+    let ratio = under(q, "ratio")
+    let off = under(q, "relative_percent")
+    "${method_name(method_said(q, "signal"))}: ${if ratio is .Null { "the ratio of the standards" } else { "ratio ${plain(ratio)}" }}, give or take ${if off is .Null { plain(under(q, "absolute")) } else { "${plain(off)}%" }}"
+}
+
+priv fn method_detail_card(seen: Seen) -> J {
+    let names = app_compounds(seen)
+    let i = method_open_at(seen)
+    let card = method_card("More about a compound", "Its own internal standard, a borrowed curve, several peaks as one, and what confirms it.")
+    let options: Vec<Choice> = [choice("", "Choose a compound")]
+    for n in names { options.push(choice(n, n)) }
+    let pick = method_select("Compound", options, if i < names.len() { names[i] } else { "" }, deed("methodCompound"))
+    put(mut card, app_more(pick, [Pair { key: "id", value: .Str("method-compound") }]))
+    if i >= names.len() { return .List(card) }
+    let compounds = listed(seen.method, "compounds")
+    let c = compounds[i]
+    let name = names[i]
+    let at = J.Num(i.to_f64())
+    let group = under(c, "group")
+    let marker = method_is_marker(seen, name)
+
+    // Its peak, or its peaks.
+    let single = !group.truthy()
+    let no_group = if marker { "Several peaks as one are not offered: it is an internal standard." } else if listed(c, "qualifiers").len() > 0 || under(c, "reference_spectrum").truthy() { "Several peaks as one are not offered while something confirms its one peak." } else { method_why_not(seen, "group") }
+    let member = ""
+    for x in compounds { for m in listed(under(x, "group"), "members") { if m.text() == name { member = method_said(x, "name") } } }
+    if no_group == "" && member != "" { no_group = "It is counted in ${method_name(member)}, so it stands for one peak." }
+    if single && no_group != "" { put(mut card, method_note(no_group)) } else {
+        put(mut card, app_stack("Stands for", [app_choice("one", "One peak", ""), app_choice("several", "Several peaks", "Their areas are added up and read as one amount")], if single { "one" } else { "several" }, "methodGroup"))
+    }
+    if !single { method_group_part(seen, mut card, i, group) }
+
+    // What it is measured against.
+    let why = method_why_not(seen, "own")
+    if marker { put(mut card, method_note("Other compounds are measured against it, so it has no internal standard and no borrowed curve itself.")) } else {
+        if why == "" || method_said(c, "internal") != "" {
+            let who: Vec<Choice> = [choice("", "None")]
+            for k in 0..names.len() { if k != i && !under(compounds[k], "group").truthy() && method_said(compounds[k], "internal") == "" && method_said(compounds[k], "curve") == "" && method_borrower(seen, names[k]) == "" && method_points_to(names[k]) { who.push(choice(names[k], names[k])) } }
+            if method_said(c, "curve") != "" { put(mut card, method_note("It takes the internal standard of ${method_name(method_said(c, "curve"))}, whose curve it uses.")) } else { put(mut card, method_select("Internal standard", who, method_said(c, "internal"), deed("methodInternal"))) }
+        } else { put(mut card, method_note(why)) }
+        if method_said(c, "internal") != "" { put(mut card, fill("div.m-line(span($) $)", [J.Str(method_amounts_said(seen, method_said(c, "internal"))), app_button("Enter its amounts", "btn quiet", "methodAmounts", [])])) }
+        let no_curve = method_why_not(seen, "lent")
+        let borrower = method_borrower(seen, name)
+        if borrower != "" { put(mut card, method_note("${method_name(borrower)} is read off its curve, so it needs a curve of its own.")) } else if no_curve == "" || method_said(c, "curve") != "" {
+            let who: Vec<Choice> = [choice("", "Its own")]
+            for k in 0..names.len() { if k != i && method_said(compounds[k], "curve") == "" && !method_is_marker(seen, names[k]) && method_points_to(names[k]) { who.push(choice(names[k], names[k])) } }
+            put(mut card, method_select("Curve", who, method_said(c, "curve"), deed("methodBorrow")))
+            if method_said(c, "curve") != "" { put(mut card, field_element("field-method-factor", "Response against that curve", plain(under(c, "factor")), deed("methodFactor"), "How strongly it answers beside the other compound at the same amount. The response is divided by it", "")) }
+        } else if no_curve != why { put(mut card, method_note(no_curve)) }
+    }
+
+    // What confirms it.
+    if single {
+        put(mut card, worded_element("h3", "m-part", "Confirmed by"))
+        let list = listed(c, "qualifiers")
+        for k in 0..list.len() { put(mut card, method_line(method_qualifier_said(list[k]), method_said(list[k], "signal"), app_deed("methodQualify", []), app_deed("methodUnqualify", [J.Num(k.to_f64())]))) }
+        let s = under(c, "reference_spectrum")
+        if s.truthy() {
+            let nm = listed(s, "nm")
+            let top = under(s, "apex_min")
+            put(mut card, method_line("Its spectrum from ${plain(given(nm, 0))} to ${plain(given(nm, nm.len() - 1))} nm${if top is .Null { "" } else { ", taken at ${short(to_number(top), 5)} min" }}", "the reference spectrum", app_deed("methodSpectrum", []), app_deed("methodNoSpectrum", [])))
+        }
+        let foot = classed("div", "m-foot")
+        if list.len() == 0 { put(mut foot, app_button("Confirm by a second signal", "btn", "methodQualify", [])) }
+        if !s.truthy() { put(mut foot, app_button("Take a reference spectrum", "btn", "methodSpectrum", [])) }
+        if foot.len() > 2 { put_list(mut card, move foot) }
+    }
+    .List(card)
+}
+
+/// How many runs say what they hold of an internal standard.
+priv fn method_amounts_said(seen: Seen, marker: str) -> str {
+    let runs = listed(seen.shown, "runs")
+    let (some, all) = (0u64, 0u64)
+    for r in runs {
+        if method_said(r, "role") == "blank" { continue }
+        all += 1
+        if !(under(under(r, "amounts"), marker) is .Null) { some += 1 }
+    }
+    if some == all { "Every run says how much ${method_name(marker)} was added." } else { "Every run needs the amount of ${method_name(marker)} that was added. ${if some == 0 { "None has one yet." } else { "$some of $all have one." }}" }
+}
+
+/// Where a compound is best looked at. A spectrum comes from the run on screen if it has a peak there, then from a
+/// standard, then from any run. What confirms a peak is tried on a sample, as the standards are what it is held
+/// to. Answers the run and the peak, and the count of runs where there is none.
+priv fn method_best_peak(seen: Seen, who: str, confirm: bool) -> (u64, u64) {
+    let shown = under(seen.view, "at").said()
+    for turn in 0..3 {
+        for ri in 0..seen.runs.len() {
+            let standard = seen.runs[ri].role == "standard"
+            if (turn == 0 && (seen.runs[ri].id.said() != shown || (confirm && standard))) || (turn == 1 && standard == confirm) { continue }
+            let peaks = calc_all(run_part(seen, ri, "peaks"))
+            for k in 0..peaks.len() { if calc_name_of(seen, peaks[k], ri, k) == who { return (ri, k) } }
+        }
+    }
+    (seen.runs.len(), 0)
+}
+
+/// The peaks that a group adds up: other compounds by name, and stretches of time.
+priv fn method_group_part(seen: Seen, mut card: Vec<J>, i: u64, group: J) {
+    let along = app_along(seen)
+    let compounds = listed(seen.method, "compounds")
+    let members = listed(group, "members")
+    let has: Vec<str> = []
+    for k in 0..members.len() {
+        has.push(members[k].text())
+        put(mut card, method_line("The peak of ${method_name(members[k].text())}", "the peak of ${members[k].text()}", .Null, app_deed("methodPeakOut", [J.Num(k.to_f64())])))
+    }
+    let windows = listed(group, "windows")
+    for k in 0..windows.len() + 1 {
+        let fresh = k == windows.len()
+        if fresh && windows.len() >= 256 { break }
+        let e = classed("div", "m-pair")
+        for key in ["start_min", "end_min"] {
+            let word = if key == "start_min" { "from" } else { "to" }
+            put(mut e, fill("input id=$ aria-label=$ placeholder=$ value=$ inputMode=decimal autocomplete=off onchange=$", [J.Str("field-group-$k-$key"), .Str("Peaks $word, ${if fresh { "new stretch" } else { "stretch ${k + 1}" }}"), .Str("${if fresh { "all peaks $word" } else { word }} ($along)"), .Str(if fresh { if key == "start_min" { plain(recall(seen, "methodFrom")) } else { "" } } else { plain(under(windows[k], key)) }), app_deed("methodStretch", [J.Num(k.to_f64()), .Str(key.clone())])]))
+        }
+        put(mut e, if fresh { worded_element("span", "", "") } else { method_button("Remove", "stretch ${k + 1}", "methodStretchOut", [J.Num(k.to_f64())]) })
+        put_list(mut card, move e)
+    }
+    let more: Vec<Choice> = [choice("", "Choose a compound")]
+    for k in 0..compounds.len() { let n = method_said(compounds[k], "name"); if k != i && !under(compounds[k], "group").truthy() && !holds_name(has, n) && method_points_to(n) { more.push(choice(n, n)) } }
+    if more.len() > 1 && members.len() < 256 { put(mut card, method_select("Add the peak of", more, "", deed("methodPeakIn"))) }
+}
+
+// What is used --------------------------------------------------------------------
+
+/// The compound that is open under a new shape, with words for the trail.
+priv fn method_compound_changed(seen: Seen, i: u64, c: J, words: str) -> J {
+    let patches: Vec<J> = []
+    let way = in_method(["compounds"])
+    put(mut way, .Num(i.to_f64()))
+    put_at(mut patches, move way, c.clone())
+    changed("Change compound", "${method_said(c, "name")}, $words", move patches)
+}
+
+priv fn method_detail_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    let names = app_compounds(seen)
+    let v = given.said()
+    if name == "methodCompound" {
+        remember(mut seen, "methodCompound", .Str(v.clone()))
+        remember(mut seen, "methodFrom", .Null)
+        return .Some(method_again())
+    }
+    if name == "methodOpen" {
+        let at = place_at(args, 0) ?? names.len()
+        if at < names.len() { remember(mut seen, "methodCompound", .Str(names[at].clone())) }
+        return .Some(.List([J.List([J.Str("set"), .List([])]), .List([J.Str("app"), .Str("focus"), .Str("#method-compound select")])]))
+    }
+    if name == "methodAmounts" {
+        let set: Vec<J> = []
+        put_at(mut set, deed("each"), .Bool(true))
+        return .Some(.List([J.List([J.Str("set"), .List(set)]), .List([J.Str("go"), .Str("Sequence")])]))
+    }
+    let i = method_open_at(seen)
+    if i >= names.len() { return .None }
+    let compounds = listed(seen.method, "compounds")
+    let c = compounds[i].clone()
+    let who = names[i].clone()
+    if name == "methodQualify" || name == "methodSpectrum" {
+        let qualify = name == "methodQualify"
+        let p = calc_with(calc_map(), if qualify { "compound" } else { "name" }, .Str(who.clone()))
+        if qualify && listed(c, "qualifiers").len() > 0 { p = calc_with(p, "qualifiers", under(c, "qualifiers")) }
+        let op = if qualify { "qualify" } else { "reference_spectrum" }
+        let acts = method_form(seen, op, .Null, .Null)
+        let state = given_state(acts)
+        // The form opens at a run where the compound has a peak, and the compound brings the numbers of that peak along.
+        // What the method holds stands over them.
+        if calc_entry(op) is .Some(e) {
+            let ctx = calc_context(seen, .Null)
+            let (ri, k) = method_best_peak(seen, who, qualify)
+            let run = calc_field_of(e, "run")
+            if ri < seen.runs.len() { state = calc_set(state, run, .Str(seen.runs[ri].id.said()), "") }
+            if qualify {
+                state = calc_set(state, "compound", .Str(who.clone()), "")
+                state = calc_from_open(seen, e, ctx, state, "compound")
+            } else {
+                state = calc_from_open(seen, e, ctx, state, run)
+                if ri < seen.runs.len() { state = calc_from_open(seen, e, ctx, calc_set(state, "~peak", .Str("$k"), ""), "~peak") }
+                state = calc_set(state, "name", .Str(who.clone()), "")
+            }
+            let filled = calc_filled_with(e, p, "")
+            if under(filled, "v") is .Map(all) { for q in all { state = calc_set(state, q.key, q.value.clone(), "") } }
+        }
+        return .Some(method_to_form(state))
+    }
+    if name == "methodUnqualify" {
+        let left: Vec<J> = []
+        let gone = ""
+        let list = listed(c, "qualifiers")
+        for k in 0..list.len() { if place_at(args, 0) == .Some(k) { gone = method_said(list[k], "signal") } else { left.push(list[k].clone()) } }
+        return .Some(method_compound_changed(seen, i, method_with_list(c, "qualifiers", move left), "no longer confirmed by $gone"))
+    }
+    if name == "methodNoSpectrum" { return .Some(method_compound_changed(seen, i, calc_less(c, "reference_spectrum"), "no reference spectrum")) }
+    if name == "methodInternal" {
+        // Who reads the curve of this one is measured the same way.
+        let patches: Vec<J> = []
+        for k in 0..compounds.len() {
+            if k != i && method_said(compounds[k], "curve") != who { continue }
+            let way = in_method(["compounds"])
+            put(mut way, .Num(k.to_f64()))
+            put_text(mut way, "internal")
+            if v == "" { drop_at(mut patches, move way) } else { put_at(mut patches, move way, .Str(v.clone())) }
+        }
+        return .Some(changed("Change compound", "$who, internal standard: ${if v == "" { "none" } else { v }}", move patches))
+    }
+    if name == "methodBorrow" {
+        let next = calc_less(c, "internal")
+        let words = "a curve of its own"
+        if v == "" { next = calc_less(calc_less(c, "curve"), "factor") } else {
+            let owner = place_of(names, v)
+            if owner >= names.len() { return .Some(no_acts()) }
+            next = calc_with(next, "curve", .Str(v.clone()))
+            if under(c, "factor") is .Null { next = calc_with(next, "factor", .Num(1.0)) }
+            if method_said(compounds[owner], "internal") != "" { next = calc_with(next, "internal", under(compounds[owner], "internal")) }
+            words = "read off the curve of $v"
+        }
+        return .Some(method_compound_changed(seen, i, next, words))
+    }
+    if name == "methodFactor" {
+        let x = above_zero(read_number(trim(v)))?
+        return .Some(method_compound_changed(seen, i, calc_with(c, "factor", .Num(x)), "response against the curve of ${method_said(c, "curve")}: ${app_plain(x)}"))
+    }
+    // The peaks of a group.
+    let group = under(c, "group")
+    if name == "methodGroup" {
+        let several = said_at(args, 0) == "several"
+        if several == group.truthy() { return .Some(no_acts()) }
+        if several {
+            let at = to_number(under(c, "retention_min"))
+            let wide = under(c, "window_min").number() ?? 0.15
+            let one = calc_with(calc_with(calc_map(), "start_min", .Num(rounded_time(at - wide))), "end_min", .Num(rounded_time(at + wide)))
+            let next = calc_with(calc_less(calc_less(c, "retention_min"), "window_min"), "group", calc_with(calc_map(), "windows", .List([one])))
+            return .Some(method_compound_changed(seen, i, next, "several peaks as one"))
+        }
+        // One peak again: in the middle of the first stretch, or where the first of its peaks was.
+        let at: f64 = 0.0
+        let wide: f64 = 0.15
+        let windows = listed(group, "windows")
+        if windows.len() > 0 {
+            let a = to_number(under(windows[0], "start_min"))
+            let b = to_number(under(windows[0], "end_min"))
+            at = (a + b) / 2.0
+            wide = (b - a) / 2.0
+        } else { for m in listed(group, "members") { let k = place_of(names, m.text()); if k < names.len() { at = to_number(under(compounds[k], "retention_min")); break } } }
+        return .Some(method_compound_changed(seen, i, calc_with(calc_with(calc_less(c, "group"), "retention_min", .Num(rounded_time(at))), "window_min", .Num(rounded_time(wide))), "one peak"))
+    }
+    let members = listed(group, "members")
+    let windows = listed(group, "windows")
+    let at = place_at(args, 0) ?? 100000
+    let words = ""
+    if name == "methodPeakIn" {
+        if v == "" { return .Some(no_acts()) }
+        members.push(.Str(v.clone()))
+        words = "with the peak of $v"
+    } else if name == "methodPeakOut" {
+        let left: Vec<J> = []
+        for k in 0..members.len() { if k != at { left.push(members[k].clone()) } else { words = "without the peak of ${members[k].text()}" } }
+        members = left
+    } else if name == "methodStretchOut" {
+        let left: Vec<J> = []
+        for k in 0..windows.len() { if k != at { left.push(windows[k].clone()) } else { words = "without the peaks from ${plain(under(windows[k], "start_min"))} to ${plain(under(windows[k], "end_min"))}" } }
+        windows = left
+    } else if name == "methodStretch" {
+        let key = said_at(args, 1)
+        let .Some(x) = typed_number("A stretch", given)? else { return .Some(no_acts()) }
+        if at >= windows.len() {
+            // A new stretch is one when both of its ends are there.
+            if key == "start_min" {
+                remember(mut seen, "methodFrom", .Num(x))
+                return .Some(no_acts())
+            }
+            let from = recall(seen, "methodFrom")
+            if from is .Null { fail Refused { why: "Say first from when" } }
+            windows.push(calc_with(calc_with(calc_map(), "start_min", from), "end_min", .Num(x)))
+        } else { windows[at] = calc_with(windows[at], key, .Num(x)) }
+        let one = windows[if at < windows.len() { at } else { windows.len() - 1 }]
+        if !(to_number(under(one, "end_min")) > to_number(under(one, "start_min"))) { fail Refused { why: "A stretch ends later than it starts" } }
+        remember(mut seen, "methodFrom", .Null)
+        words = "with the peaks from ${plain(under(one, "start_min"))} to ${plain(under(one, "end_min"))}"
+    } else { return .None }
+    if members.len() + windows.len() == 0 { fail Refused { why: "$who needs at least one peak. Choose One peak to end the group" } }
+    let next = method_with_list(method_with_list(group, "members", move members), "windows", move windows)
+    .Some(method_compound_changed(seen, i, calc_with(c, "group", next), words))
+}
+
+/// A time that was worked out, to the places a person would type.
+priv fn rounded_time(v: f64) -> f64 { read_number(fixed(v, 4)) ?? v }

@@ -1,0 +1,263 @@
+// The whole engine: everything that is ported, plugged together. A program calls this.
+//
+// This is the one place where a package joins in. It adds itself to `deps` in package.blood, hands
+// its parts to the engine in `engine`, and puts its operations in `call`, one line each.
+namespace iso.all
+
+/// An engine with nothing open and every ported part plugged in.
+pub fn engine() -> iso.engine.Engine {
+    let e = iso.engine.Engine.new()
+    e.parts.confirm = .Some(confirm_rows)
+    e.parts.read = .Some(read)
+    e.parts.unread = .Some(iso.io.unread)
+    e.parts.tables = .Some(iso.io.report)
+    e.parts.same_signal = .Some(iso.io.same_signal)
+    e.parts.settle = .Some(iso.peaks.settle)
+    e.parts.join = .Some(iso.peaks.join)
+    e.parts.widths_for = .Some(iso.peaks.widths_for)
+    e.parts.scan = .Some(iso.peaks.scan)
+    e.parts.find = .Some(iso.peaks.find_scanned)
+    e.parts.complete = .Some(iso.peaks.complete_scanned)
+    e.parts.ruled = .Some(iso.peaks.complete_ruled)
+    e.parts.identify = .Some(iso.numbers.parts.identify)
+    e.parts.moved = .Some(iso.numbers.parts.moved)
+    e.parts.related_sound = .Some(iso.numbers.parts.related_sound)
+    e.parts.item_sensible = .Some(iso.numbers.parts.item_sensible)
+    e.parts.comparable = .Some(iso.numbers.parts.comparable)
+    e.parts.work_out = .Some(iso.numbers.parts.work_out)
+    e.parts.demo = .Some(iso.numbers.parts.demo)
+    e.parts.take_blank = .Some(iso.traces.take_blank)
+    e
+}
+
+@inline(never)
+priv fn confirm_rows(mut e: iso.engine.Engine, move batch: iso.model.Batch, move settings: iso.model.Settings, mut rows: Vec<iso.engine.Row>) {
+    for q in batch.method.compounds {
+        if q.reference_spectrum.is_some() {
+            iso.looks.confirm_spectra(e,batch,mut rows)
+            break
+        }
+    }
+    let qualifiers = false
+    for q in batch.method.compounds { if !q.qualifiers.is_empty() { qualifiers = true } }
+    if qualifiers { iso.studies.confirm_rows(mut e,move batch,move settings,mut rows) }
+}
+
+/// iso.io reads the file. The engine gives the run its id, name, digest and notes on gaps.
+priv fn read(name: str, b: [u8], unit: Option<str>, injection: iso.json.Value) -> std.Result<iso.model.Run, str> {
+    match try iso.io.open(name, b, unit, iso.io.choice(injection)) {
+        .Ok(opened) => .Ok(iso.io.into_run(move opened, name, "")),
+        .Err(e) => .Err(e.message),
+    }
+}
+
+/// `inside`: the injections a file holds, numbered from one, or null when it holds one run.
+priv fn inside(data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let held = iso.io.contents(data) catch { iso.io.ReadError { message } => fail iso.engine.Refused { why: message } }
+    let .Some(list) = held else { return iso.engine.one("injections", .Null) }
+    let out: Vec<iso.json.Value> = Vec.with_capacity(list.len())
+    for i in 0..list.len() {
+        let o = iso.json.Object.new()
+        o.put("number", .Uint(i + 1))
+        o.put("name", .Str(list[i].0.clone()))
+        o.put("empty", .Bool(list[i].1))
+        out.push(.Object(move o))
+    }
+    iso.engine.one("injections", .Array(move out))
+}
+
+/// Runs one operation. `data` carries file bytes for `open` and `report`.
+///
+/// An operation of 1.0 that is not ported yet is refused in words that start with "not ported
+/// yet", and so is one whose answer needs a part that is not plugged in. Either way `e.lacking`
+/// names what was missing; clear it before the call to know about this call alone.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    // What does not stand in the list of operations (operations.blood) is none, and the engine
+    // of 1.0 says so in its own words. So nothing is reached that the list does not show.
+    if !is_operation(op) { return e.call(op, params, data)? }
+    // Measured tables, see docs/inside/calibration.md.
+    if op == "internal_standards" {
+        return iso.calibration.internal_standards(params) catch { iso.calibration.Refused { why } => fail iso.engine.Refused { why } }
+    }
+    if op == "calibration_options" {
+        return iso.calibration.calibration_options(params) catch { iso.calibration.Refused { why } => fail iso.engine.Refused { why } }
+    }
+    if op == "calibrate_group" {
+        return iso.calibration.calibrate_group(params) catch { iso.calibration.Refused { why } => fail iso.engine.Refused { why } }
+    }
+    if op == "suitability_tests" {
+        return iso.calibration.suitability_tests(params) catch { iso.calibration.Refused { why } => fail iso.engine.Refused { why } }
+    }
+    if op == "formula_column" {
+        return iso.calibration.formula_column(params) catch { iso.calibration.Refused { why } => fail iso.engine.Refused { why } }
+    }
+    // iso.io (engine.rs: raw_files, raw_pack, inside)
+    if op == "raw_files" { return raw_files(params, data)? }
+    if op == "raw_pack" { return raw_pack(params, data)? }
+    if op == "inside" { return inside(data)? }
+    if op == "read_cmbx" { return iso.moving.cmbx(data)? }
+    if op == "read_vendor" { return iso.moving.vendor(params,data)? }
+    if op == "vendor_beside" { return iso.moving.beside(mut e,params)? }
+    if op == "propose_import" { return iso.moving.proposal(mut e,params)? }
+    if op == "read_compounds" { return iso.moving.read_csv(data)? }
+    if op == "write_compounds" { return iso.moving.write_csv(params)? }
+    if op == "peak_choices" { return iso.looks.choices(mut e, params)? }
+    if op == "suitability" { return iso.looks.suitability(mut e, params)? }
+    if op == "reference_spectrum" { return iso.looks.reference(e, params)? }
+    if op == "spectrum_match" { return iso.looks.match_peak(e, params)? }
+    if op == "spectrum_overlay" { return iso.looks.overlay(e, params)? }
+    if op == "standard_areas" { return iso.looks.areas(e, params)? }
+    if op == "track_compounds" { return iso.looks.track(e, params)? }
+    if op == "review_queue" { return iso.looks.review(params)? }
+    // iso.peaks (spectra.rs)
+    if op == "highest" { return iso.peaks.highest(mut e, params)? }
+    if op == "picture" { return iso.peaks.picture(mut e, params)? }
+    if op == "spectrum" { return iso.peaks.spectrum(mut e, params)? }
+    if op == "evenness" { return iso.peaks.evenness(mut e, params)? }
+    if op == "band" { return iso.peaks.band_asked(mut e, params)? }
+    if op == "bands" { return iso.peaks.bands(mut e, params)? }
+    // iso.numbers (together.rs, two.rs, steady.rs, and what this version adds: docs/inside/numbers.md, section D)
+    if op == "together" || op == "thirty" || op == "two" || op == "two_demos" || op == "two_demo" || op == "steady" || op == "explain" || op == "interval" || op == "intervals" || op == "standard_addition" || op == "recovery" || op == "chiral" || op == "balance" {
+        if iso.numbers.parts.call(mut e, op, params, data)? is .Some(v) { return v }
+    }
+    if op == "qualify" { return iso.studies.qualify(mut e, params)? }
+    if op == "validation" { return iso.studies.validation(params)? }
+    if op == "compare_methods" { return iso.studies.compare_methods(params)? }
+    if op == "trends" { return iso.studies.trends(params)? }
+    if op == "project_trends" { return iso.studies.project_trends(params)? }
+    // iso.output (export.rs)
+    if op == "export" { return iso.output.export(mut e, params)? }
+    if op == "figure" { return iso.output.figure(e, params)? }
+    if op == "print_report" { return iso.output.print_report(mut e, params, hand_of(params))? }
+    // iso.plan (plan.rs): plan, plan_match, plan_demo, and this version's own plan_transfer, plan_at, plan_map,
+    // plan_robust, plan_columns, plan_next, plan_budget, plan_pressure (docs/inside/methods.md)
+    if op.starts_with("plan") {
+        let answer = iso.plan.call(op, params) catch { iso.plan.Refused { why } => fail iso.engine.Refused { why } }
+        if answer is .Some(v) { return v }
+    }
+    // iso.sep, new in this version (docs/inside/separations.md): sep_calibration, sep_sec, sep_distillation, sep_index,
+    // sep_fractions, sep_pool
+    if op.starts_with("sep_") {
+        let answer = iso.sep.call(op, params) catch { iso.sep.Refused { why } => fail iso.engine.Refused { why } }
+        if answer is .Some(v) { return v }
+    }
+    // iso.windows, new in this version (docs/inside/windows.md): windows, window_rules, correct_times, residuals
+    if op == "residuals" || op == "windows" || op == "window_rules" || op == "correct_times" {
+        let answer = iso.windows.call(op, params) catch { iso.windows.Refused { why } => fail iso.engine.Refused { why } }
+        if answer is .Some(v) { return v }
+    }
+    // iso.traces, new in this version (docs/inside/traces.md)
+    if op == "trace" {
+        let answer = iso.traces.call(mut e, op, params) catch { iso.traces.Refused { why } => fail iso.engine.Refused { why } }
+        if answer is .Some(v) { return v }
+    }
+    // The joint's own: the rules applied, with which rule made which edit (rules.blood)
+    if op == "apply_rules" { return apply_rules(params)? }
+    // Why a change was made by hand, and who looked at it (reasons.blood)
+    if op == "hand_changes" { return hand_changes(params)? }
+    if op == "give_reasons" { return give_reasons(params)? }
+    if op == "review_project" { return review_project(params)? }
+    if op == "process" && !params.null_at("rules") { return process_with_rules(mut e, params)? }
+    // engine.rs itself: version, defaults, open, demo, close, compare, process, report, record, seal, verify
+    e.call(op, params, data)?
+}
+
+/// The same for a shell: parameters as JSON text in, the reply as JSON text out, or the words of a
+/// refusal. The text is read the way serde_json reads it, as 1.0's shells do.
+pub fn ask(mut e: iso.engine.Engine, op: str, params: [u8], data: [u8]) -> std.Result<str, str> {
+    match try iso.json.read(params) {
+        .Ok(v) => match try call(mut e, op, v, data) {
+            .Ok(reply) => .Ok(iso.json.write(reply)),
+            .Err(r) => .Err(r.why),
+        },
+        .Err(b) => .Err(b.text()),
+    }
+}
+
+test "every operation of 1.0 has a place" {
+    let e = engine()
+    let known = [
+        "apply_rules",
+        "band",
+        "bands",
+        "close",
+        "compare_methods",
+        "correct_times",
+        "defaults",
+        "evenness",
+        "export",
+        "figure",
+        "give_reasons",
+        "hand_changes",
+        "highest",
+        "inside",
+        "open",
+        "peak_choices",
+        "picture",
+        "plan",
+        "plan_at",
+        "plan_budget",
+        "plan_columns",
+        "plan_demo",
+        "plan_map",
+        "plan_match",
+        "plan_next",
+        "plan_pressure",
+        "plan_robust",
+        "plan_transfer",
+        "print_report",
+        "project_trends",
+        "qualify",
+        "raw_files",
+        "raw_pack",
+        "record",
+        "reference_spectrum",
+        "residuals",
+        "review_project",
+        "review_queue",
+        "seal",
+        "sep_calibration",
+        "sep_distillation",
+        "sep_fractions",
+        "sep_index",
+        "sep_pool",
+        "sep_sec",
+        "spectrum",
+        "spectrum_match",
+        "spectrum_overlay",
+        "standard_addition",
+        "standard_areas",
+        "suitability",
+        "trace",
+        "track_compounds",
+        "trends",
+        "validation",
+        "verify",
+        "version",
+        "window_rules",
+        "windows",
+    ]
+    for op in known {
+        let said = match ask(mut e, op, "{\"entry\":1}", "") {
+            .Ok(s) => s,
+            .Err(s) => s,
+        }
+        assert !said.starts_with("unknown operation") && !said.starts_with("not ported yet")
+    }
+    assert (ask(mut e, "nonsense", "{}", "") is .Err(why)) && why == "unknown operation nonsense"
+    assert (ask(mut e, "plan_nothing", "{}", "") is .Err(why)) && why == "unknown operation plan_nothing"
+    assert (ask(mut e, "sep_nothing", "{}", "") is .Err(why)) && why == "unknown operation sep_nothing"
+    assert (ask(mut e, "version", "{", "") is .Err(why)) && why == "EOF while parsing an object at line 1 column 1"
+}
+
+test "the windows, the rules and the time correction answer through the joint" {
+    let e = engine()
+    let asked = "{\"times\":[0,1,2,3,4],\"values\":[0,2,2,2,0],\"peaks\":[{\"start_min\":1,\"retention_min\":2,\"end_min\":3,\"area\":60,\"area_percent\":100,\"height\":1,\"baseline\":[1,1],\"kind\":\"BB\",\"manual\":false,\"warnings\":[]}],\"markers\":{\"standard\":0},\"windows\":[{\"name\":\"total\",\"start_min\":0,\"end_min\":4,\"baseline\":\"straight\"}]}"
+    let .Ok(said) = ask(mut e, "windows", asked, "") else { assert false; return }
+    let .Ok(v) = try iso.json.read(said) else { assert false; return }
+    let .Some(.Array(rows)) = v.get("windows") else { assert false; return }
+    assert rows.len() == 1 && (rows[0].get("peak_sum") is .Some(a)) && a.as_f64() == .Some(60.0) && (rows[0].get("whole_area") is .Some(b)) && b.as_f64() == .Some(360.0)
+    assert (ask(mut e, "correct_times", "{\"references\":[[1,2],[3,5],[7,7]],\"times\":[1,2,3,5,7]}", "") is .Ok(t)) && t.contains("[2.0,3.5]") && t.contains("[5.0,6.0]")
+    assert (ask(mut e, "window_rules", "{\"rules\":[{\"kind\":\"set\",\"start_min\":1,\"end_min\":4}],\"runs\":[{\"name\":\"first\",\"times\":[0,1,2,3,4],\"values\":[0,0,2,1,0],\"peaks\":[]}]}", "") is .Ok(r)) && r.contains("\"rule_edits\"")
+    assert (ask(mut e, "windows", "{\"nonsense\":1}", "") is .Err(why)) && !why.starts_with("unknown operation")
+}

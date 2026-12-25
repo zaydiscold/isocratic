@@ -1,0 +1,339 @@
+// The picture of two runs: the traces mirrored or laid over each other, what differs filled in, the
+// difference on a scale of its own below, and the names of what differs. Strokes are those of paintTwo in two.js of
+// 1.0, in their order.
+// Part: tools
+namespace page
+
+/// The colours of the two comparing pages. More than usual, and less, are told apart by colour-blind readers, on white and on the dark card.
+pub struct ComparedInks { ink: str, soft: str, axis: str, grid: str, plain: str, focus: str, wash: str, warn: str, more: str, less: str }
+
+pub fn compared_inks(v: J) -> ComparedInks {
+    let dark = under(v, "dark").truthy()
+    ComparedInks { ink: told(v, "ink"), soft: told(v, "soft"), axis: told(v, "axis"), grid: told(v, "grid"), plain: told(v, "plain"), focus: told(v, "focus"), wash: told(v, "wash"), warn: told(v, "warn"), more: if dark { "#FE9C54" } else { "#AB5809" }, less: if dark { "#6FADFD" } else { "#0859AC" } }
+}
+
+/// Where things stand: the frame of the picture, the times at its sides, the line both runs stand on and the height they have.
+priv struct TwoFrame { left: f64, right: f64, iw: f64, x0: f64, x1: f64, high: f64, mid: f64, room: f64, mirror: bool, start: f64, step: f64, from: u64, to: u64 }
+
+priv fn two_x(f: TwoFrame, t: f64) -> f64 { f.left + ((t - f.x0) / (f.x1 - f.x0)) * f.iw }
+/// The place of a point of the grid.
+priv fn two_k(f: TwoFrame, k: u64) -> f64 { two_x(f, f.start + k.to_f64() * f.step) }
+/// A height, upwards for the reference and downwards for the other run where they are mirrored.
+priv fn two_y(f: TwoFrame, v: f64, up: bool) -> f64 {
+    let by = (smaller(v, f.high * 1.2) / f.high) * f.room
+    if up || !f.mirror { f.mid - by } else { f.mid + by }
+}
+
+/// A trace, the lowest and highest of every few points, so a spike never vanishes.
+priv fn two_line(mut pen: Pen, f: TwoFrame, v: [f64], up: bool) {
+    pen_begin(mut pen)
+    let per = larger(1.0, std.f64.floor((f.to.to_f64() - f.from.to_f64()) / (f.iw * 2.0))).to_u64()
+    let line: Vec<f64> = []
+    let k = f.from
+    while k <= f.to {
+        let lo: Option<u64> = .None
+        let hi: Option<u64> = .None
+        for q in k..(if k + per < f.to + 1 { k + per } else { f.to + 1 }) {
+            if q >= v.len() || std.f64.is_nan(v[q]) { continue }
+            if lo is .Some(i) { if v[q] < v[i] { lo = .Some(q) } } else { lo = .Some(q) }
+            if hi is .Some(i) { if v[q] > v[i] { hi = .Some(q) } } else { hi = .Some(q) }
+        }
+        k += per
+        let .Some(a) = lo else {
+            if line.len() > 0 { pen_path(mut pen, line) }
+            line = []
+            continue
+        }
+        let b = hi ?? a
+        let first = if a < b { a } else { b }
+        line.push(two_k(f, first))
+        line.push(two_y(f, v[first], up))
+        if a != b {
+            let other = if a < b { b } else { a }
+            line.push(two_k(f, other))
+            line.push(two_y(f, v[other], up))
+        }
+    }
+    if line.len() > 0 { pen_path(mut pen, line) }
+}
+
+/// Fills a peak between the line both runs stand on and its trace.
+priv fn two_area(mut pen: Pen, f: TwoFrame, v: [f64], up: bool, start: f64, end: f64) {
+    let a = larger(f.from.to_f64(), std.f64.ceil((start - f.start) / f.step))
+    let b = smaller(f.to.to_f64(), std.f64.floor((end - f.start) / f.step))
+    if !(b > a) { return }
+    let line: Vec<f64> = []
+    line.push(two_k(f, a.to_u64()))
+    line.push(f.mid)
+    for k in a.to_u64()..b.to_u64() + 1 {
+        line.push(two_k(f, k))
+        line.push(two_y(f, if k < v.len() { larger(0.0, two_or_none(v[k])) } else { 0.0 }, up))
+    }
+    line.push(two_k(f, b.to_u64()))
+    line.push(f.mid)
+    pen_begin(mut pen)
+    pen_path(mut pen, line)
+    pen_close(mut pen)
+    pen_fill(mut pen)
+}
+
+priv fn two_or_none(v: f64) -> f64 { if std.f64.is_nan(v) { 0.0 } else { v } }
+
+/// Letters with a rim in the colour behind them.
+pub fn compared_rimmed(mut pen: Pen, c: ComparedInks, text: str, x: f64, y: f64, align: str, fill: str) {
+    pen_align(mut pen, align)
+    pen_baseline(mut pen, "middle")
+    spectra_stroke(mut pen, c.wash, 3.0)
+    pen_text_rim(mut pen, text, x, y)
+    pen_ink(mut pen, fill)
+    pen_text(mut pen, text, x, y)
+}
+
+/// Where letters stand already: from, to, and the height.
+priv fn two_taken(used: [(f64, f64, f64)], from: f64, to: f64, y: f64) -> bool {
+    for u in used { if from < u.1 + 6.0 && to > u.0 - 6.0 && std.f64.abs(u.2 - y) < 14.0 { return true } }
+    false
+}
+
+/// A line of dashes down the picture where the pointer is.
+pub fn compared_pointer(mut pen: Pen, c: ComparedInks, x: f64, top: f64, bottom: f64) {
+    pen_line_ink(mut pen, c.axis)
+    pen_dash(mut pen, [3.0f64, 3.0])
+    spectra_line(mut pen, x, top, x, bottom)
+    pen_dash(mut pen, [])
+}
+
+/// The stretch being chosen.
+pub fn compared_stretch(mut pen: Pen, c: ComparedInks, a: f64, b: f64, top: f64, bottom: f64, alpha: f64) {
+    pen_ink(mut pen, c.focus)
+    pen_alpha(mut pen, alpha)
+    pen_fill_rect(mut pen, a, top, b - a, bottom - top)
+    pen_alpha(mut pen, 1.0)
+}
+
+/// The axis of time below a picture, with its numbers. `x` is where 0 and 1 stand for the two sides.
+pub fn compared_axis(mut pen: Pen, c: ComparedInks, left: f64, iw: f64, x0: f64, x1: f64, base: f64) {
+    let right = left + iw
+    let xt = ticks(x0, x1, iw / 90.0)
+    let words = axis_text(xt)
+    spectra_stroke(mut pen, c.axis, 1.0)
+    pen_begin(mut pen)
+    pen_move(mut pen, left, base + 0.5)
+    pen_line(mut pen, right, base + 0.5)
+    for v in xt {
+        let p = spectra_round(left + ((v - x0) / (x1 - x0)) * iw) + 0.5
+        pen_move(mut pen, p, base)
+        pen_line(mut pen, p, base + 4.0)
+    }
+    pen_stroke(mut pen)
+    for i in 0..xt.len() { spectra_say(mut pen, words[i], spectra_within(left + ((xt[i] - x0) / (x1 - x0)) * iw, left + 6.0, right - 8.0), base + 7.0, "center", "top", c.soft) }
+}
+
+/// Draws the two runs and answers where the picture stands: left, right, and the times there.
+pub fn two_picture(mut pen: Pen, seen: Seen, o: iso.json.Value, l: TwoLook, w: f64, h: f64, c: ComparedInks) -> J {
+    let peaks = two_peaks(o)
+    let mirror = l.way == "Mirrored"
+    let along = compared_along(o)
+    let size = number_of_key(o, "size")
+    let left = 46.0
+    let right = w - 8.0
+    let iw = right - left
+    let top = 26.0
+    let strip = 58.0
+    let base = h - 34.0
+    let body = base - strip - 10.0
+    let (x0, x1) = l.x ?? (number_of_key(o, "from_min"), number_of_key(o, "to_min"))
+    let (most, low) = two_heights(o, peaks)
+    let high = if two_small(l, low) { low ?? most } else { most * 1.06 }
+    let mid = if mirror { (top + body) / 2.0 } else { body }
+    let start = spectra_number_in(o, "grid", "start_min")
+    let step = spectra_number_in(o, "grid", "step_min")
+    let last = spectra_number_in(o, "grid", "points") - 1.0
+    let from = larger(0.0, std.f64.floor((x0 - start) / step))
+    let to = larger(from, smaller(last, std.f64.ceil((x1 - start) / step)))
+    let f = TwoFrame { left, right, iw, x0, x1, high, mid, room: if mirror { mid - top - 4.0 } else { body - top }, mirror, start, step, from: from.to_u64(), to: to.to_u64() }
+    let a = two_trace(o, 0)
+    let b = two_trace(o, 1)
+
+    pen_ink(mut pen, c.wash)
+    pen_fill_rect(mut pen, left, top, iw, body - top)
+    spectra_window(mut pen, left, top, iw, base - top)
+    let chosen: Option<u64> = .None
+    if l.at is .Some(k) { if k >= 0.0 && k < peaks.len().to_f64() { chosen = .Some(k.to_u64()) } }
+    if chosen is .Some(k) {
+        let (s, e) = two_reach(o, peaks[k])
+        compared_stretch(mut pen, c, two_x(f, s), two_x(f, e), top, base, 0.08)
+    }
+    // A peak taller than the picture ends at its edge.
+    pen_begin(mut pen)
+    pen_rect(mut pen, left, top, iw, body - top)
+    pen_clip(mut pen)
+    // What differs is filled in, on the side where there is more of it.
+    pen_alpha(mut pen, 0.5)
+    for p in peaks {
+        if !p.tells { continue }
+        pen_ink(mut pen, if p.more { c.more } else { c.less })
+        if p.reference is .Some(s) { if mirror || !p.more { two_area(mut pen, f, a, true, s.start, s.end) } }
+        if p.run is .Some(s) { if mirror || p.more {
+            let (u, v) = two_moved(o, s)
+            two_area(mut pen, f, b, false, u, v)
+        } }
+    }
+    pen_alpha(mut pen, 1.0)
+    pen_join(mut pen, "round")
+    spectra_stroke(mut pen, if mirror { c.ink } else { c.soft }, 1.4)
+    two_line(mut pen, f, a, true)
+    pen_stroke(mut pen)
+    pen_line_ink(mut pen, c.ink)
+    two_line(mut pen, f, b, false)
+    pen_stroke(mut pen)
+    if mirror {
+        spectra_stroke(mut pen, c.axis, 1.0)
+        spectra_line(mut pen, left, spectra_round(mid) + 0.5, right, spectra_round(mid) + 0.5)
+    }
+    pen_restore(mut pen)
+    spectra_window(mut pen, left, top, iw, base - top)
+
+    // The difference, on a scale of its own.
+    let s0 = body + 10.0
+    let sm = s0 + strip / 2.0
+    pen_alpha(mut pen, 0.75)
+    for more in [true, false] {
+        let line: Vec<f64> = []
+        line.push(two_k(f, f.from))
+        line.push(sm)
+        for k in f.from..f.to + 1 {
+            let gap = if k < a.len() && k < b.len() { two_or_none(b[k] - a[k]) } else { 0.0 }
+            let d = if more { larger(0.0, gap) } else { smaller(0.0, gap) }
+            line.push(two_k(f, k))
+            line.push(sm - spectra_within(d / (high * 0.6), -1.0, 1.0) * (strip / 2.0 - 3.0))
+        }
+        line.push(two_k(f, f.to))
+        line.push(sm)
+        pen_ink(mut pen, if more { c.more } else { c.less })
+        pen_begin(mut pen)
+        pen_path(mut pen, line)
+        pen_close(mut pen)
+        pen_fill(mut pen)
+    }
+    pen_alpha(mut pen, 1.0)
+    spectra_stroke(mut pen, c.grid, 1.0)
+    spectra_line(mut pen, left, spectra_round(sm) + 0.5, right, spectra_round(sm) + 0.5)
+
+    two_labels(mut pen, seen, o, f, w, top, body, peaks, chosen, c)
+    if l.hover is .Some(t) { compared_pointer(mut pen, c, two_x(f, t), top, base) }
+    if l.drag is .Some(d) { if d.b is .Some(e) { compared_stretch(mut pen, c, two_x(f, smaller(d.a, e)), two_x(f, larger(d.a, e)), top, base, 0.14) } }
+    pen_restore(mut pen)
+
+    // What the pointer is on, or what the colours mean.
+    spectra_font(mut pen, "400 11px")
+    if l.hover is .Some(t) {
+        let k = spectra_within(spectra_round((t - start) / step), 0.0, last).to_u64()
+        spectra_say(mut pen, "${fixed(t, 2)} $along   reference ${two_height_text(a, k)}   run ${two_height_text(b, k)}", left, 11.0, "left", "middle", c.soft)
+    } else {
+        let narrow = w < 560.0
+        let px = left
+        if !mirror {
+            compared_item(mut pen, seen, mut px, c, c.soft, if narrow { "Reference" } else { two_name(o, "reference") })
+            compared_item(mut pen, seen, mut px, c, c.ink, if narrow { "Run" } else { two_name(o, "run") })
+        }
+        compared_item(mut pen, seen, mut px, c, c.more, if narrow { "More" } else { "More in the run, or new" })
+        compared_item(mut pen, seen, mut px, c, c.less, if narrow { "Less" } else { "Less in the run, or gone" })
+    }
+    // Heights and time.
+    spectra_font(mut pen, "400 10.5px")
+    let vt = ticks(0.0, high, if mirror { 3.0 } else { 5.0 })
+    let words = axis_text(vt)
+    for i in 0..vt.len() {
+        if vt[i] > high { continue }
+        spectra_say(mut pen, words[i], left - 6.0, two_y(f, vt[i], true), "right", "middle", c.soft)
+        if mirror && vt[i] > 0.0 { spectra_say(mut pen, words[i], left - 6.0, two_y(f, vt[i], false), "right", "middle", c.soft) }
+    }
+    spectra_font(mut pen, "400 11px")
+    spectra_say(mut pen, if along == "min" { "minutes" } else { along }, right, base + 19.0, "right", "top", c.soft)
+    compared_axis(mut pen, c, left, iw, x0, x1, base)
+    spectra_say(mut pen, "Difference", left + 6.0, s0 + 1.0, "left", "top", c.soft)
+    let shape: Vec<J> = []
+    for v in [left, right, x0, x1] { shape.push(.Num(v)) }
+    .List(shape)
+}
+
+priv fn two_height_text(v: [f64], k: u64) -> str { if k >= v.len() || std.f64.is_nan(v[k]) { "nothing" } else { fixed(v[k], 2) } }
+
+/// A colour and what it means, one after the other along the top.
+pub fn compared_item(mut pen: Pen, seen: Seen, mut px: f64, c: ComparedInks, ink: str, text: str) {
+    if ink != "" {
+        pen_ink(mut pen, ink)
+        pen_fill_rect(mut pen, px, 6.0, 14.0, 10.0)
+        px += 20.0
+    }
+    spectra_say(mut pen, text, px, 11.0, "left", "middle", c.soft)
+    px += pen_wide(mut pen, seen, text) + 16.0
+}
+
+/// Names of what differs, where it is. The largest difference finds its place first.
+priv fn two_labels(mut pen: Pen, seen: Seen, o: iso.json.Value, f: TwoFrame, w: f64, top: f64, body: f64, peaks: [TwoPeak], chosen: Option<u64>, c: ComparedInks) {
+    let size = number_of_key(o, "size")
+    let used: Vec<(f64, f64, f64)> = []
+    if f.mirror {
+        spectra_font(mut pen, "600 11px")
+        for which in ["reference", "run"] {
+            let text = two_name(o, which)
+            let y = if which == "run" { body - 11.0 } else { top + 12.0 }
+            used.push((f.left, f.left + 16.0 + pen_wide(mut pen, seen, text), y))
+            compared_rimmed(mut pen, c, text, f.left + 9.0, y, "left", c.ink)
+        }
+    }
+    let main: Option<u64> = .None
+    let largest = 0.0
+    let order: Vec<u64> = []
+    for i in 0..peaks.len() {
+        let area = if peaks[i].reference is .Some(s) { s.area } else { 0.0 }
+        if area > largest {
+            largest = area
+            main = .Some(i)
+        }
+        order.push(i)
+        let at = i
+        while at > 0 && two_before(peaks[i], peaks[order[at - 1]]) {
+            order.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    for i in order {
+        let p = peaks[i]
+        let px = two_x(f, p.at)
+        if px < f.left || px > f.right || (!p.tells && chosen != .Some(i) && (!two_named(o, i) || (w < 560.0 && main != .Some(i)))) { continue }
+        let change = p.sized ?? 0.0
+        let word = if p.kind == "new" { " new" } else if p.kind == "gone" { " gone" } else if p.tells { " ${if change > 0.0 { "+" } else { "−" }}${fixed(std.f64.abs(change), 0)}%" } else { "" }
+        let text = "${p.name}$word"
+        let below = f.mirror && p.more
+        let mine = if p.reference is .Some(s) { s.height } else { 0.0 }
+        let other = if p.run is .Some(s) { s.height / size } else { 0.0 }
+        let y = if below { smaller(body - 9.0, two_y(f, other, false) + 11.0) } else { larger(top + 10.0, two_y(f, larger(mine, if f.mirror { 0.0 } else { other }), true) - 10.0) }
+        spectra_font(mut pen, if p.tells { "600 11px" } else { "400 11px" })
+        let half = pen_wide(mut pen, seen, text) / 2.0
+        let cx = larger(f.left + half + 5.0, smaller(f.right - half - 5.0, px))
+        for k in [0.0f64, 14.0, 28.0, 42.0] {
+            let at = if below || y - k > top + 9.0 { y - k } else { y + k }
+            if two_taken(used, cx - half, cx + half, at) { continue }
+            used.push((cx - half, cx + half, at))
+            compared_rimmed(mut pen, c, text, cx, at, "center", if !p.tells { c.soft } else if p.more { c.more } else { c.less })
+            break
+        }
+    }
+}
+
+/// Whether the engine gave the peak a name.
+priv fn two_named(o: iso.json.Value, i: u64) -> bool {
+    if o.get("peaks") is .Some(x) { if x is .Array(all) { return holds(all[i], "name") } }
+    false
+}
+
+/// Which of two peaks is named first: what tells the runs apart, then the larger.
+priv fn two_before(p: TwoPeak, q: TwoPeak) -> bool {
+    if p.tells != q.tells { return p.tells }
+    two_largest(p) > two_largest(q)
+}
+
+priv fn two_largest(p: TwoPeak) -> f64 { larger(if p.run is .Some(s) { s.area } else { 0.0 }, if p.reference is .Some(s) { s.area } else { 0.0 }) }

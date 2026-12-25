@@ -1,0 +1,43 @@
+namespace iso.all
+
+test "moving: compare a real processing call, ties, missing peaks and scales" {
+    let e = engine()
+    let _ = asked(mut e,"open","{\"name\":\"sample.csv\",\"time_unit\":\"min\"}",made(30.0))
+    let p = "{\"run\":1,\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"peaks\":["
+    let peak = "{\"time\":90,\"time_unit\":\"s\",\"start\":0.8,\"end\":2.1,\"area\":15,\"area_unit\":\"mAU.min\",\"height\":0.03,\"height_unit\":\"AU\"}"
+    let both = asked(mut e,"vendor_beside","$p$peak,{\"time\":40}]}", "")
+    let row = item(part(both,"rows"),0)
+    let delta = part(row,"difference")
+    assert (part(delta,"area").as_f64() ?? 100.0).abs() < 1.0
+    assert (part(delta,"height").as_f64() ?? 100.0).abs() < 0.1
+    assert iso.json.write(row).contains("reported span")
+    assert item(part(both,"rows"),1).null_at("ours")
+    let tie = asked(mut e,"vendor_beside","$p$peak,$peak]}", "")
+    assert iso.numbers.support.jlen(part(tie,"rows")) == 3
+    assert item(part(tie,"rows"),2).null_at("theirs")
+    let wrong = asked(mut e,"vendor_beside","$p{\"time\":1,\"time_unit\":\"mL\"}]}", "")
+    assert !wrong.null_at("error")
+}
+
+test "moving: review, confirm and process with an exact level" {
+    let e = engine()
+    let _ = asked(mut e,"open","{\"name\":\"sample.csv\",\"time_unit\":\"min\"}",made(30.0))
+    let text = """
+        {"source":{"sequence":[{"name":"A","type":"Standard","level":"L2"}],
+        "compounds":[{"name":"glucose","time":1.5,"window":0.2,"unit":"ppm","levels":[{"level":"L2","amount":10}]}]},
+        "calibration":{"unit":"ppm","curve":"one_point"},"links":[{"run":1}]}
+        """
+    let p = iso.json.read(text)?
+    let draft = call(mut e,"propose_import",p,"")?
+    assert draft.null_at("batch")
+    let confirm = iso.numbers.support.jset(p,"confirm",part(draft,"confirm_with"))
+    let result = call(mut e,"propose_import",confirm,"")?
+    let batch = part(result,"batch")
+    assert iso.json.write(batch).contains("\"glucose\":10.0")
+    let computed = call(mut e,"process",batch,"")?
+    assert iso.numbers.support.jlen(part(computed,"runs")) == 1
+    let changed = iso.numbers.support.jset(confirm,"calibration",.Null)
+    assert (try call(mut e,"propose_import",changed,"")) is .Err(_)
+    let wrong = "{\"source\":{\"methods\":[{\"name\":\"A\"}],\"sequence\":[{\"method\":\"B\"}]},\"method\":\"A\",\"links\":[{\"run\":1}]}"
+    assert iso.json.write(asked(mut e,"propose_import",wrong,"")).contains("not linked")
+}

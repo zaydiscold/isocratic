@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+/// Characterize the detector on independent single standards and paired blanks.
+/// Scatter is a relative RMS across all bands, limit is in input units.
+@derive(Copy)
+pub struct Detector {
+    pub wings: u64
+    pub profile_scatter: f64
+    pub transfer_scatter: f64
+    pub limit: f64
+    pub void_until: Option<f64> = .None
+}
+
+pub struct Assay {
+    pub report: Report
+    pub baseline: Vec<f64> = []
+    pub profiles: Vec<f64> = []
+    pub residual: Vec<f64> = []
+    pub unexplained: Vec<f64> = []
+    pub relative_residual: f64 = 0.0
+    pub noise_rms: f64 = 0.0
+}
+
+priv fn refused(message: str) -> Assay {
+    Assay { report: Report { warning: message.clone() } }
+}
+
+// Fit the line from the two mean wing readings. The integral includes
+// the noise in both intercepts. Endpoints are the wing centroids.
+priv fn straighten(data: [f64], n: u64, m: u64, pad: u64) -> Assay {
+    let a = Assay { report: Report {}, baseline: iso.matrix.zeros(n * m), residual: iso.matrix.zeros(n * m), unexplained: iso.matrix.zeros(n) }
+    let ss = 0.0f64
+    for w in 0..m {
+        let left = 0.0f64
+        let right = 0.0f64
+        for i in 0..pad {
+            left += data[i * m + w] / pad.to_f64()
+            right += data[(n - i - 1) * m + w] / pad.to_f64()
+        }
+        for i in 0..n {
+            let f = (i.to_f64() - 0.5 * (pad - 1).to_f64()) / (n - pad).to_f64()
+            let j = i * m + w
+            a.baseline[j] = left + (right - left) * f
+            a.residual[j] = data[j] - a.baseline[j]
+            if i < pad || i >= n - pad { ss += a.residual[j] * a.residual[j] }
+        }
+    }
+    a.noise_rms = (ss / (2 * m * (pad - 1)).to_f64()).sqrt()
+    move a
+}
+
+// Project first, then estimate the long-run variance on each wing. This
+// preserves wavelength covariance and keeps a peak out of its noise estimate.
+priv fn integrated_sd(y: [f64], pad: u64) -> f64 {
+    let n = y.len()
+    let ss = 0.0f64
+    for lag in 0..pad / 2 {
+        let cross = 0.0f64
+        for i in lag..pad {
+            cross += y[i] * y[i - lag] + y[n - i - 1] * y[n - i - 1 + lag]
+        }
+        if lag > 0 && cross <= 0.0 { break }
+        ss += if lag == 0 { cross } else { 2.0 * cross }
+    }
+    let core = (n - 2 * pad).to_f64()
+    (ss * core * (1.0 + core / (2 * pad).to_f64()) / (2 * pad - 2).to_f64()).sqrt()
+}
+
+priv fn projector(refs: Vec<Vec<f64>>, m: u64) -> Option<iso.matrix.Matrix> {
+    let k = refs.len()
+    let gram = iso.matrix.dense(k, k)
+    for i in 0..k {
+        for j in 0..k { gram.data[i * k + j] = iso.matrix.dot(refs[i], refs[j]) }
+    }
+    let inv = inverse(gram)?
+    let out = iso.matrix.dense(k, m)
+    for i in 0..k {
+        if inv.data[i * k + i] * gram.data[i * k + i] > 1.0e6 { return .None }
+        for w in 0..m {
+            for j in 0..k { out.data[i * m + w] += inv.data[i * k + j] * refs[j][w] }
+        }
+    }
+    .Some(move out)
+}
+
+priv fn norm(v: [f64]) -> f64 {
+    iso.matrix.dot(v, v).sqrt()
+}
+
+// Signed scores avoid a positive pedestal on every quiet scan. Negative
+// totals are never published as areas. Leave unexplained absorbance signed.
+priv fn resolve(mut a: Assay, win: Window, opt: Detector) -> bool {
+    let m = win.m
+    let n = win.n
+    let k = win.refs.len()
+    let .Some(proj) = projector(win.refs, m) else { return false }
+    let energy = norm(a.residual)
+    if energy <= 1.0e-25 { return false }
+    let sum = iso.matrix.zeros(m)
+    for i in 0..n {
+        for w in 0..m { sum[w] += a.residual[i * m + w] }
+    }
+    let total = norm(sum)
+    let areas = times_vector(proj, sum)
+    a.profiles = iso.matrix.zeros(n * k)
+    for i in 0..n {
+        let x = times_vector(proj, a.residual[i * m..(i + 1) * m])
+        for j in 0..k {
+            a.profiles[i * k + j] = x[j]
+            for w in 0..m { a.residual[i * m + w] -= x[j] * win.refs[j][w] }
+        }
+        a.unexplained[i] = norm(a.residual[i * m..(i + 1) * m]) / m.to_f64().sqrt()
+    }
+    a.relative_residual = norm(a.residual) / energy
+    let expected = (a.noise_rms * (n * m).to_f64().sqrt()).hypot(opt.profile_scatter * energy)
+    if norm(a.residual) > 3.0 * expected {
+        a.report.warning = "The standards leave a UV signal unexplained. Inspect the residual trace and check the library."
+    }
+    for j in 0..k {
+        let profile = Vec.from_fn(n) { i => a.profiles[i * k + j] }
+        let sensitivity = norm(proj.data[j * m..(j + 1) * m])
+        let transfer = opt.transfer_scatter * total * sensitivity
+        let sd = integrated_sd(profile, opt.wings)
+        let radius = 1.96 * sd.hypot(transfer)
+        let top = 0u64
+        let negative = 0.0f64
+        for i in 0..n {
+            if profile[i] > profile[top] { top = i }
+            if profile[i] < 0.0 { negative += profile[i] * profile[i] }
+        }
+        if negative.sqrt() > 3.0 * expected * sensitivity {
+            a.report.warning = "A standard would require negative absorbance. Check the blank and reference spectra."
+        }
+        if top < opt.wings || top >= n - opt.wings || areas[j] <= 0.0 || radius > 0.1 * areas[j] {
+            a.report.warning = "A standard is too weak or too close to the baseline scans. Use a wider cut or a more distinct spectrum."
+        }
+        let left = top
+        let right = top
+        while left > 0 && profile[left - 1] > 0.5 * profile[top] { left -= 1 }
+        while right + 1 < n && profile[right + 1] > 0.5 * profile[top] { right += 1 }
+        let area = std.num.max(0.0, areas[j]) * win.step
+        a.report.peaks.push(Peak {
+            apex: win.origin + win.step * win.t[top], sigma: win.step * (right - left + 1).to_f64() / 2.35482,
+            area, lower: std.num.max(0.0, area - radius * win.step), upper: area + radius * win.step,
+            tau: 0.0, spectrum: win.refs[j].clone()
+        })
+    }
+    check_front(mut a.report, opt.void_until, false)
+    true
+}
+
+/// Direct integration in reference order. Supply a blank-corrected window
+/// with quiet ends. Baseline and residual are scan-major, as are the scores.
+pub fn assay(times: [f64], wavelengths: [f64], data: [f64], references: [f64], detector: Detector) -> Assay {
+    let n = times.len()
+    let m = wavelengths.len()
+    if m < 2 || m > 1024 || n < 25 || n > 8192 || detector.wings < 4 || detector.wings > n / 3 || references.len() == 0 || references.len() / m >= m
+        || !(detector.limit > 0.0 && detector.limit.is_finite()) || !(detector.profile_scatter >= 0.0 && detector.profile_scatter < 0.1)
+        || !(detector.transfer_scatter >= 0.0 && detector.transfer_scatter < 0.1) {
+        return refused("Check the detector limits, number of standards and quiet scans at both ends.")
+    }
+    let cfg = Settings { noise: Vec.from_fn(m) { _ => 1.0f64 }, void_until: detector.void_until }
+    let .Some(win) = prepare(times, wavelengths, data, references, cfg) else {
+        return refused("Check the detector grid, clipping and spectra.")
+    }
+    if win.masked > 0 { return refused("A repeated ceiling suggests clipping. Dilute and repeat.") }
+    for v in data {
+        if v >= detector.limit { return refused("Above the calibrated detector range. Dilute and repeat.") }
+    }
+    let a = straighten(data, n, m, detector.wings)
+    if !resolve(mut a, win, detector) {
+        return refused("No signal or indistinguishable standards. Check the blank and UV spectra.")
+    }
+    move a
+}

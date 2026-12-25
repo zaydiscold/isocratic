@@ -1,0 +1,62 @@
+// What the rules of a method take, at their edges (docs/inside/rules.md).
+namespace iso.model
+
+priv fn read(text: str) -> std.Result<Cut, str> {
+    Cut.read(iso.json.read(text) catch { iso.json.Bad { .. } => iso.json.Value.Null })
+}
+
+priv fn cuts(texts: [str]) -> Vec<Cut> {
+    let out: Vec<Cut> = Vec.new()
+    for t in texts {
+        if read(t) is .Ok(c) { out.push(c.clone()) }
+    }
+    out
+}
+
+/// Which rule takes each area, as a digit counted from one, or a point where none does.
+priv fn takes(rules: [Cut], areas: [f64]) -> str {
+    let digits = ["1", "2", "3"]
+    let out: str = ""
+    for by in too_small(rules, areas) { out = "$out${if by is .Some(r) { digits[r] } else { "." }}" }
+    out
+}
+
+test "sizes: equal, nought, negative, huge, tiny and not a number" {
+    let share = cuts(["{\"kind\":\"smallest_share\",\"percent\":100}"])
+    // The largest is never smaller than itself, nor are its equals.
+    assert takes(share, [5.0, 5.0, 4.999]) == "..1"
+    assert takes(share, []) == ""
+    assert takes(share, [0.0f64, 0.0]) == ".."
+    // A dip counts by its size, for the largest and for the one that is judged.
+    assert takes(share, [-9.0f64, 8.0]) == ".1"
+    assert takes(share, [1e308f64, 1e-308]) == ".1"
+    let nan = 0.0f64 / 0.0
+    // An area that is not a number is not judged, and does not stop the others being judged.
+    assert takes(share, [nan, 2.0, 1.0]) == "..1"
+    let both = cuts(["{\"kind\":\"smallest_share\",\"percent\":50}", "{\"kind\":\"smallest_area\",\"area\":1}"])
+    // The floor is named before the share, whichever was written first.
+    assert takes(both, [10.0f64, 4.0, 0.5]) == ".12"
+    assert takes(cuts(["{\"kind\":\"smallest_area\",\"area\":0}"]), [0.0f64, 1e-300]) == ".."
+    assert takes([], [1.0f64]) == "."
+}
+
+test "stretches: both ends belong, and the first rule of the kind that holds a time takes it" {
+    let two = cuts(["{\"kind\":\"leave_out\",\"stretches\":[[1,2]]}", "{\"kind\":\"leave_out\",\"stretches\":[[2,3],[-1,0]]}", "{\"kind\":\"flat\"}"])
+    assert holding(two, .LeaveOut, 1.0) == .Some(0u64) && holding(two, .LeaveOut, 2.0) == .Some(0u64)
+    assert holding(two, .LeaveOut, 2.5) == .Some(1u64) && holding(two, .LeaveOut, -0.5) == .Some(1u64)
+    assert holding(two, .LeaveOut, 0.5) is .None && holding(two, .SmallestArea, 1.0) is .None
+    // A flat rule with no times holds over the whole run.
+    assert holding(two, .Flat, -1e300) == .Some(2u64) && holding(two, .Flat, 1e300) == .Some(2u64)
+}
+
+test "rules: too many stretches, and numbers JSON cannot hold" {
+    let long: str = "{\"kind\":\"leave_out\",\"stretches\":[[0,1]"
+    for _ in 0..256 { long = "$long,[0,1]" }
+    long = "$long]}"
+    assert read(long) is .Err(_)
+    assert read("{\"kind\":\"smallest_area\",\"area\":\"3\"}") is .Err(_)
+    assert read("{\"kind\":\"smallest_share\",\"percent\":null}") is .Err(_)
+    assert read("{\"kind\":\"leave_out\",\"stretches\":[[1,2,3]]}") is .Err(_)
+    assert read("{\"kind\":\"flat\",\"start_min\":\"a\"}") is .Err(_)
+    assert read("{\"kind\":\"flat\",\"end_min\":5}") is .Ok(_)
+}

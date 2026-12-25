@@ -1,0 +1,121 @@
+// 1.0 uses signed trapezoids for hand edits and smooths only the endpoints of a new chord.
+// Keep that calculation separate from the positive area of a whole range.
+namespace iso.windows
+
+priv fn grid(r: Trace) -> f64 fails { Refused } {
+    let dt = (r.t[r.t.len()-1]-r.t[0])/(r.t.len()-1).to_f64()
+    if dt < 1e-12 { fail no("The sample interval is too small for edits") }
+    for i in 0..r.t.len() {
+        if (r.t[0]+i.to_f64()*dt-r.t[i]).abs() > dt*1e-5 {
+            fail no("Hand edits need evenly spaced times. Use the trace as sampled by the finder")
+        }
+    }
+    dt
+}
+
+priv fn index(r: Trace, dt: f64, t: f64) -> u64 {
+    std.num.min(((t-r.t[0])/dt).round().to_u64(),r.t.len()-1)
+}
+
+// Start at the same reset as integrate.rs one_by_one. Only the last block is needed.
+priv fn smooth_at(y: [f64], half: u64, at: u64) -> f64 {
+    let last = y.len()-1
+    let start: u64 = 0
+    while start < at {
+        let m = std.num.min(half,std.num.min(start,last-start))
+        let jump = m/2+1
+        if start+jump > at { break }
+        if m == half { start += (std.num.min(at,last-half)-start)/jump*jump }
+        if start+jump > at { break }
+        start += jump
+    }
+    let v0: f64 = 0.0
+    let v1: f64 = 0.0
+    let v2: f64 = 0.0
+    let lo: u64 = 0
+    let hi: u64 = 0
+    let m: u64 = 0
+    for i in start..=at {
+        m = std.num.min(half,std.num.min(i,last-i))
+        let a = i-m
+        let b = i+m
+        if i == start {
+            lo = a
+            hi = a
+        } else {
+            v2 += v0-2.0*v1
+            v1 -= v0
+        }
+        for k in hi..b+1 {
+            let x = k.to_f64()-i.to_f64()
+            v0 += y[k]
+            v1 += x*y[k]
+            v2 += x*x*y[k]
+        }
+        for k in lo..a {
+            let x = k.to_f64()-i.to_f64()
+            v0 += -1.0*y[k]
+            v1 += -1.0*x*y[k]
+            v2 += -1.0*x*x*y[k]
+        }
+        lo = a
+        hi = b+1
+    }
+    if m == 0 { return y[at] }
+    let f = m.to_f64()
+    let norm = (2.0*f-1.0)*(2.0*f+1.0)*(2.0*f+3.0)/3.0
+    ((3.0*f*f+3.0*f-1.0)*v0-5.0*v2)/norm
+}
+
+priv fn drawn(p: iso.model.Peak, t: f64) -> f64 {
+    if p.baseline_curve is .Some(c) {
+        let lo: u64 = 1
+        let hi = c.len()-1
+        while lo < hi {
+            let mid = (lo+hi)/2
+            if c[mid][0] < t { lo = mid+1 } else { hi = mid }
+        }
+        let l = c[lo-1]
+        let h = c[lo]
+        if h[0] <= l[0] { return h[1] }
+        let at = iso.maths.clamp(t,c[0][0],c[c.len()-1][0])
+        return l[1]+(h[1]-l[1])*(at-l[0])/(h[0]-l[0])
+    }
+    p.baseline[0]+(p.baseline[1]-p.baseline[0])*(t-p.start_min)/(p.end_min-p.start_min)
+}
+
+/// The area of a peak above a flat line.
+priv fn level_area(r: Trace, dt: f64, p: iso.model.Peak, level: f64) -> f64 {
+    let a = index(r,dt,p.start_min)
+    let b = index(r,dt,p.end_min)
+    let sum = -0.0
+    for i in a+1..=b { sum += (r.y[i-1]-level+r.y[i]-level)/2.0 }
+    sum*dt*60.0
+}
+
+priv fn cut_area(r: Trace, dt: f64, p: iso.model.Peak, a: u64, b: u64) -> f64 {
+    let sum = -0.0
+    let last = r.y[a]-drawn(p,r.t[0]+a.to_f64()*dt)
+    for i in a+1..=b {
+        let y = r.y[i]-drawn(p,r.t[0]+i.to_f64()*dt)
+        sum += (last+y)/2.0
+        last = y
+    }
+    sum*dt*60.0
+}
+
+priv fn set_area(r: Trace, dt: f64, s: Span, width: f64) -> f64 {
+    let a = index(r,dt,s.a)
+    let b = index(r,dt,s.b)
+    let half = std.num.clamp((width/dt/2.0).round().to_u64(),2,1000)
+    let ya = smooth_at(r.y,half,a)
+    let yb = smooth_at(r.y,half,b)
+    let sum = -0.0
+    let last = r.y[a]-ya
+    for i in a+1..=b {
+        let y = r.y[i]-(ya+(yb-ya)*(i-a).to_f64()/(b-a).to_f64())
+        sum += (last+y)/2.0
+        last = y
+    }
+    sum*dt*60.0
+}

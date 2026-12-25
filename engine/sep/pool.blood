@@ -1,0 +1,262 @@
+// Which tubes to pool ("sep_pool"): purity and recovery of a set of tubes, and the set that gives
+// the most of the target compound at or above a wanted purity. Purity is the target's share of
+// everything in the pool, by the amounts given; an amount below zero counts as none.
+namespace iso.sep
+
+priv const POOL_KEYS: [str; 5] = ["tubes", "totals", "take", "target", "purity_percent"]
+priv const HELD_KEYS: [str; 2] = ["name", "amounts"]
+priv const MOST_STEPS: u64 = 2000000
+
+priv struct Tube {
+    name: str,
+    amounts: Vec<f64>,
+}
+
+priv fn by_name(names: [str], values: [f64]) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    for k in 0..names.len() { out.put(names[k].clone(), num(values[k])) }
+    .Object(out)
+}
+
+/// Each compound's share of what is there, or null when nothing is.
+priv fn purities(names: [str], amounts: [f64]) -> iso.json.Value {
+    let whole = 0.0f64
+    for a in amounts { whole += iso.maths.max(a, 0.0) }
+    let out = iso.json.Object.new()
+    for k in 0..names.len() {
+        out.put(names[k].clone(), if whole > 0.0 { num(iso.maths.max(amounts[k], 0.0) / whole * 100.0) } else { iso.json.Value.Null })
+    }
+    .Object(out)
+}
+
+priv fn goal_of(o: iso.json.Object, names: [str]) -> (u64, f64) fails { Refused } {
+    let target = text_of(o, "target", "a pool to a wanted purity")?
+    let wanted = number_of(o, "purity_percent", "a pool to a wanted purity")?
+    if !(wanted > 0.0 && wanted <= 100.0) { fail no("purity_percent is above 0 and at most 100") }
+    for k in 0..names.len() {
+        if names[k] == target { return (k, wanted / 100.0) }
+    }
+    fail no("No compound is called $target")
+}
+
+priv fn pool_report(tubes: [Tube], names: [str], totals: [f64], taken: [bool]) -> iso.json.Object {
+    let sum: Vec<f64> = []
+    for k in 0..names.len() { sum.push(0.0) }
+    let positive = sum.clone()
+    let used: Vec<iso.json.Value> = []
+    for i in 0..tubes.len() {
+        if !taken[i] { continue }
+        used.push(.Str(tubes[i].name.clone()))
+        for k in 0..names.len() {
+            sum[k] += tubes[i].amounts[k]
+            positive[k] += iso.maths.max(tubes[i].amounts[k], 0.0)
+        }
+    }
+    let recovered: Vec<f64> = []
+    for k in 0..names.len() { recovered.push(if totals[k] > 0.0 { sum[k] / totals[k] * 100.0 } else { 0.0 }) }
+    let out = iso.json.Object.new()
+    out.put("tubes", .Array(move used))
+    out.put("amounts", by_name(names, sum))
+    out.put("purity_percent", purities(names, positive))
+    out.put("recovery_percent", by_name(names, recovered))
+    out
+}
+
+/// A tube that lowers the purity: what it adds of the target, and what it takes from the surplus.
+@derive(Copy)
+priv struct Costly {
+    tube: u64,
+    gain: f64,
+    cost: f64,
+}
+
+priv struct Search {
+    best: f64,
+    best_set: Vec<bool>,
+    now: Vec<bool>,
+    steps: u64,
+    cut_short: bool,
+}
+
+/// The most that could still be gained from item `i` on, filling what is left with a part tube.
+priv fn ceiling_of(items: [Costly], i: u64, room: f64) -> f64 {
+    let left = room
+    let gain = 0.0f64
+    for j in i..items.len() {
+        if items[j].cost <= left {
+            left -= items[j].cost
+            gain += items[j].gain
+        } else {
+            return gain + items[j].gain * (left / items[j].cost)
+        }
+    }
+    gain
+}
+
+priv fn search(items: [Costly], i: u64, room: f64, gained: f64, mut s: Search) {
+    s.steps += 1
+    if gained > s.best {
+        s.best = gained
+        for k in 0..s.now.len() { s.best_set[k] = s.now[k] }
+    }
+    if i >= items.len() { return }
+    if s.steps > MOST_STEPS {
+        s.cut_short = true
+        return
+    }
+    if gained + ceiling_of(items, i, room) <= s.best * (1.0 + 1.0e-12) { return }
+    if items[i].cost <= room {
+        s.now[i] = true
+        search(items, i + 1, room - items[i].cost, gained + items[i].gain, mut s)
+        s.now[i] = false
+    }
+    search(items, i + 1, room, gained, mut s)
+}
+
+/// A tube is worth `target - wanted * everything` towards the purity. Every tube that adds to it is
+/// taken; the rest compete for the surplus those give, which is a knapsack solved exactly.
+priv fn best_pool(tubes: [Tube], names: [str], totals: [f64], target: u64, wanted: f64) -> iso.json.Value {
+    let taken: Vec<bool> = []
+    let items: Vec<Costly> = []
+    let room = 0.0f64
+    let purest = 0.0f64
+    let purest_at = 0u64
+    for i in 0..tubes.len() {
+        let whole = 0.0f64
+        for a in tubes[i].amounts { whole += iso.maths.max(a, 0.0) }
+        let gain = iso.maths.max(tubes[i].amounts[target], 0.0)
+        // Allow roundoff only on the mass actually pooled.
+        let worth = gain - wanted * whole + 1.0e-12 * wanted * whole
+        let good = whole > 0.0 && worth >= 0.0
+        taken.push(good)
+        if good {
+            room += iso.maths.max(worth, 0.0)
+        } else if gain > 0.0 {
+            items.push(Costly { tube: i, gain, cost: -worth })
+        }
+        if whole > 0.0 && gain / whole > purest {
+            purest = gain / whole
+            purest_at = i
+        }
+    }
+    iso.maths.stable(mut items) { a, b => iso.maths.total_cmp(b.gain / b.cost, a.gain / a.cost) }
+    let now: Vec<bool> = []
+    let best_set: Vec<bool> = []
+    for c in items {
+        now.push(false)
+        best_set.push(false)
+    }
+    let s = Search { best: 0.0, best_set, now, steps: 0, cut_short: false }
+    search(items, 0, room, 0.0, mut s)
+    for k in 0..items.len() {
+        if s.best_set[k] { taken[items[k].tube] = true }
+    }
+    let any = false
+    for i in 0..tubes.len() {
+        if taken[i] && tubes[i].amounts[target] > 0.0 { any = true }
+    }
+    if !any {
+        let out = iso.json.Object.new()
+        out.put("reached", flag(false))
+        out.put("purest_tube", if purest > 0.0 { .Str(tubes[purest_at].name.clone()) } else { iso.json.Value.Null })
+        out.put("purest_percent", num(purest * 100.0))
+        return .Object(out)
+    }
+    let out = pool_report(tubes, names, totals, taken)
+    out.put("reached", flag(true))
+    out.put("proven_best", flag(!s.cut_short))
+    out.put("target", .Str(names[target].clone()))
+    let sum = 0.0f64
+    let whole = 0.0f64
+    for i in 0..tubes.len() {
+        if !taken[i] { continue }
+        sum += tubes[i].amounts[target]
+        for a in tubes[i].amounts { whole += iso.maths.max(a, 0.0) }
+    }
+    out.put("target_purity_percent", num(sum / whole * 100.0))
+    out.put("target_recovery_percent", num(if totals[target] > 0.0 { sum / totals[target] * 100.0 } else { 0.0 }))
+    .Object(out)
+}
+
+/// The amounts of one tube, or the totals, spread over the compound names met so far.
+priv fn read_amounts(v: iso.json.Value, what: str, mut names: Vec<str>, fixed: bool) -> Vec<(u64, f64)> fails { Refused } {
+    let out: Vec<(u64, f64)> = []
+    match v {
+        .Object(o) => {
+            for m in o.members {
+                let k = 0u64
+                while k < names.len() && names[k] != m.key { k += 1 }
+                if k == names.len() {
+                    if fixed { fail no("$what names ${m.key}, which totals does not") }
+                    if names.len() >= 200 { fail no("More than 200 compounds") }
+                    names.push(m.key.clone())
+                }
+                out.push((k, a_number(m.value, "$what: ${m.key}")?))
+            }
+        },
+        _ => { fail no("$what must give amounts, as {\"compound\": amount}") },
+    }
+    out
+}
+
+priv fn pool_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", POOL_KEYS)?
+    let given = list_of(o, "tubes", "the question", MOST_TUBES)?
+    if given.len() == 0 { fail no("tubes is empty") }
+    let names: Vec<str> = []
+    let whole: Vec<(u64, f64)> = []
+    let fixed = has(o, "totals")
+    if fixed { whole = read_amounts(part_of(o, "totals"), "totals", mut names, false)? }
+    let read: Vec<Vec<(u64, f64)>> = []
+    let labels: Vec<str> = []
+    for i in 0..given.len() {
+        let what = "tube ${i + 1}"
+        let t = object_of(given[i], what, HELD_KEYS)?
+        let name = maybe_text(t, "name", what)? ?? "${i + 1}"
+        read.push(read_amounts(part_of(t, "amounts"), what, mut names, fixed)?)
+        labels.push(name)
+    }
+    if repeated(labels) is .Some(twice) { fail no("Two tubes are called $twice") }
+    if names.len() == 0 { fail no("No tube has anything in it") }
+    let tubes: Vec<Tube> = []
+    for i in 0..read.len() {
+        let amounts: Vec<f64> = []
+        for k in 0..names.len() { amounts.push(0.0) }
+        for p in read[i] { amounts[p.0] = p.1 }
+        tubes.push(Tube { name: labels[i].clone(), amounts })
+    }
+    let totals: Vec<f64> = []
+    for k in 0..names.len() {
+        let in_tubes = 0.0f64
+        for t in tubes { in_tubes += t.amounts[k] }
+        totals.push(in_tubes)
+    }
+    if fixed {
+        let stated: Vec<f64> = []
+        for k in 0..names.len() { stated.push(0.0) }
+        for p in whole { stated[p.0] = p.1 }
+        for k in 0..names.len() {
+            if stated[k] < totals[k] * (1.0 - 1.0e-9) { fail no("The tubes hold more ${names[k]} than totals says there was") }
+            totals[k] = stated[k]
+        }
+    }
+    if has(o, "take") {
+        if has(o, "purity_percent") { fail no("Give take to measure a pool, or purity_percent to have one chosen, not both") }
+        let taken: Vec<bool> = []
+        for t in tubes { taken.push(false) }
+        for v in list_of(o, "take", "the question", MOST_TUBES)? {
+            let wanted = match v {
+                .Str(s) => s.clone(),
+                _ => { fail no("take is a list of tube names") },
+            }
+            let i = 0u64
+            while i < tubes.len() && tubes[i].name != wanted { i += 1 }
+            if i == tubes.len() { fail no("take names tube $wanted, which there is not") }
+            if taken[i] { fail no("take names tube $wanted twice") }
+            taken[i] = true
+        }
+        return .Object(pool_report(tubes, names, totals, taken))
+    }
+    let (target, wanted) = goal_of(o, names)?
+    best_pool(tubes, names, totals, target, wanted)
+}

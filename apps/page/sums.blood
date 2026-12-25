@@ -1,0 +1,442 @@
+// What a sample is worth, in words and elements: the verdict on it and why, the standards around
+// it, its impurities and content uniformity. It reads the engine's answer and the method the page
+// showed. The texts are those of 1.0's sums.js.
+// Part: tools
+namespace page
+
+/// A percentage of impurities, rounded as the engine did: below 1% to the places the engine gives, or
+/// the threshold's places but at least two, from there on to one.
+pub fn share(seen: Seen, v: J, places: J) -> str {
+    if v is .Null { return "" }
+    let fine: u64 = 2
+    if places is .Num(n) {
+        fine = if n >= 0.0 && n <= 100.0 { n.to_u64() } else { 0 }
+    } else {
+        let t = under_k(under_k(seen.method, .related), .threshold_percent)
+        if to_number(t) > 0.0 {
+            let text = t.text()
+            let at = std.text.find(text, ".") catch { std.NotFound { .. } => { text.len() } }
+            if at < text.len() && text.len() - at - 1 > 2 { fine = text.len() - at - 1 }
+        }
+    }
+    let x = v.number() ?? std.f64.NAN
+    fixed(x, if to_number(v) >= 1.0 { 1 } else { fine })
+}
+
+/// What bears on a compound in every sample, for the head of its column. Nothing where nothing does.
+pub fn under_all(seen: Seen, name: str) -> J { under_spoken(seen, all_spoken(seen), name) }
+
+/// The same with what speaks against every sample at hand, for a table that asks it of every compound.
+priv fn under_spoken(seen: Seen, samples: [Vec<Spoken>], name: str) -> J {
+    if samples.len() == 0 { return .Null }
+    for k in 0..samples[0].len() {
+        if samples[0][k].compounds.len() == 0 { continue }
+        if samples[0][k].compounds[0] != name || !for_all(seen, samples, samples[0][k]) { continue }
+        let props: Vec<Pair> = []
+        say(mut props, "className", if samples[0][k].hard { "tiny wraps no" } else { "tiny wraps care" })
+        say(mut props, "title", "${samples[0][k].text}. ${samples[0][k].detail}")
+        let e = element("div", move props)
+        let brief = samples[0][k].brief ?? samples[0][k].text.clone()
+        put_text(mut e, sentence(brief))
+        return .List(e)
+    }
+    .Null
+}
+
+// Calibration -------------------------------------------------------------
+
+/// The equation of a curve, the highest power first.
+pub fn equation(coefficients: J) -> str {
+    let b: Vec<f64> = []
+    if coefficients is .List(all) { for i in 0..all.len() { b.push(all[i].number() ?? std.f64.NAN) } }
+    while b.len() < 3 { b.push(std.f64.NAN) }
+    let out = "y = ${short(b[1], 5)}x"
+    if !(b[2] == 0.0 || std.f64.is_nan(b[2])) { out.push(" ${if b[2] < 0.0 { "−" } else { "+" }} ${short(std.f64.abs(b[2]), 4)}x²") }
+    if !(b[0] == 0.0 || std.f64.is_nan(b[0])) { out.push(" ${if b[0] < 0.0 { "−" } else { "+" }} ${short(std.f64.abs(b[0]), 4)}") }
+    out
+}
+
+/// The same for a fit of any kind.
+priv fn fit_words(fit: J) -> str {
+    let kind = told(fit, "curve")
+    let co = under(fit, "coefficients")
+    if kind == "point_to_point" { return "Straight lines from each amount to the next" }
+    if kind == "power" { return "y = ${short(to_number(report_item(co, 0)), 5)} · x^${short(to_number(report_item(co, 1)), 5)}" }
+    if kind == "cubic" {
+        // The powers in their order, and what stands alone at the end.
+        let d = to_number(under(fit, "cubic"))
+        let a = to_number(report_item(co, 0))
+        let out = equation(.List([J.Num(0.0), report_item(co, 1), report_item(co, 2)]))
+        out.push(" ${if d < 0.0 { "−" } else { "+" }} ${short(std.f64.abs(d), 4)}x³")
+        if a != 0.0 { out.push(" ${if a < 0.0 { "−" } else { "+" }} ${short(std.f64.abs(a), 4)}") }
+        return out
+    }
+    let out = equation(co)
+    let spread = under(fit, "factor_rsd_percent")
+    if !(spread is .Null) { out.push(", the factors spread by ${short(to_number(spread), 3)}%") }
+    out
+}
+
+test "every kind of fit is written out" {
+    assert fit_words(read("{\"coefficients\":[28.6163,120.862,-0.960349],\"cubic\":0.00968822,\"curve\":\"cubic\"}")?) == "y = 120.86x − 0.9603x² + 0.009688x³ + 28.62"
+    assert fit_words(read("{\"coefficients\":[144.38178,0.9,0],\"curve\":\"power\"}")?) == "y = 144.38 · x^0.90000"
+    assert fit_words(read("{\"coefficients\":[0,120.224,0],\"curve\":\"average_factor\",\"factor_rsd_percent\":14.485}")?) == "y = 120.22x, the factors spread by 14.5%"
+}
+
+/// The name of the run with an id, as the page calls it.
+priv fn name_by(seen: Seen, id: J) -> str {
+    for i in 0..seen.runs.len() { if alike(seen.runs[i].id, id) { return seen.runs[i].name.clone() } }
+    "undefined"
+}
+
+/// "A", "A and B", or "A to F" for a longer row of runs.
+priv fn names_of(seen: Seen, ids: J) -> str {
+    let names: Vec<str> = []
+    if ids is .List(all) {
+        for i in 0..all.len() {
+            let name = name_by(seen, all[i])
+            if place_of(names, name) == names.len() { names.push(name) }
+        }
+    }
+    if names.len() > 2 { "${names[0]} to ${names[names.len() - 1]}" } else { joined_texts(names, " and ") }
+}
+
+/// A head cell of a table as the page's `heads` makes one.
+priv fn head_cell(text: str, class: Option<str>, title: str) -> J {
+    let props: Vec<Pair> = []
+    if class is .Some(c) { say(mut props, "className", c) }
+    if title.len() > 0 { say(mut props, "title", title) }
+    say(mut props, "scope", "col")
+    let th = element("th", move props)
+    put_text(mut th, text)
+    .List(th)
+}
+
+priv fn head_row(move cells: Vec<J>) -> J {
+    let tr = bare("tr")
+    for i in 0..cells.len() { put(mut tr, cells[i].clone()) }
+    let thead = bare("thead")
+    put_list(mut thead, move tr)
+    .List(thead)
+}
+
+/// A cell of a table with a class, where it has one, and what stands in it.
+priv fn cell(class: str, move inside: J) -> J {
+    let td = if class == "-" { bare("td") } else { classed("td", class) }
+    put(mut td, inside)
+    .List(td)
+}
+
+/// What a card says about its curve besides the points: drift, and one line per bracket.
+pub fn curve_more(seen: Seen, ci: u64) -> J {
+    let out: Vec<J> = []
+    let c: J = .Null
+    if seen.out.get("curves") is .Some(x) { if x is .Array(all) { if ci < all.len() { c = whole_of(all[ci]) } } }
+    let drift = out_of_k(seen, .drift)
+    if drift is .List(all) {
+        for i in 0..all.len() {
+            if !alike(under_k(all[i], .compound), under_k(c, .compound)) { continue }
+            let props: Vec<Pair> = []
+            let failed = if under_k(all[i], .pass) is .Bool(ok) { !ok } else { false }
+            say(mut props, "className", if failed { "no small" } else { "soft small" })
+            say(mut props, "style", "margin:4px 0")
+            let p = element("p", move props)
+            let percent = under_k(all[i], .percent)
+            let moved = signed(if percent is .Null { .None } else { .Some(to_number(percent)) }, 2)
+            let limit = under_k(all[i], .limit)
+            let within = if limit is .Null { "" } else { ", limit ${plain(limit)}%" }
+            put_text(mut p, "Standards from first to last set: $moved%$within")
+            out.push(.List(p))
+            break
+        }
+    }
+    let brackets = listed_k(c, .brackets)
+    if brackets.len() > 0 {
+        let curve = told_k(under_k(seen.method, .calibration), .curve)
+        let bent = curve == "quadratic" || curve == "cubic" || curve == "power" || curve == "point_to_point"
+        let table = bare("table")
+        let heads: Vec<J> = []
+        heads.push(head_cell("Samples between", .Some("l"), ""))
+        heads.push(head_cell(if bent { "Curve" } else { "Slope" }, .None, ""))
+        put(mut table, head_row(move heads))
+        let body = bare("tbody")
+        for i in 0..brackets.len() {
+            if !under_k(brackets[i], .before).truthy() || !under_k(brackets[i], .after).truthy() { continue }
+            let tr = bare("tr")
+            put(mut tr, cell("l", .Str("${names_of(seen, under_k(brackets[i], .before))}, ${names_of(seen, under_k(brackets[i], .after))}")))
+            let fit = under_k(brackets[i], .fit)
+            if fit.truthy() {
+                let co = under_k(fit, .coefficients)
+                let slope = if bent { fit_words(fit) } else { short(if co is .List(all) { if all.len() > 1 { all[1].number() ?? std.f64.NAN } else { std.f64.NAN } } else { std.f64.NAN }, 6) }
+                put(mut tr, cell("-", .Str(slope)))
+            } else {
+                let no = classed("span", "no")
+                put(mut no, under_k(brackets[i], .problem))
+                put(mut tr, cell("-", .List(no)))
+            }
+            put_list(mut body, move tr)
+        }
+        put_list(mut table, move body)
+        out.push(.List(table))
+    }
+    .List(out)
+}
+
+// Preparations ------------------------------------------------------------
+
+/// What a preparation comes to: the amount in a standard, the content of a sample.
+pub fn comes_to(seen: Seen, ri: u64) -> str {
+    let own = run_part_k(seen, ri, .prepared)
+    if own.truthy() {
+        let unit = under_k(under_k(seen.method, .calibration), .unit)
+        return if unit.truthy() { "${short(number_under_k(own, .amount), 4)} ${unit.text()}" } else { short(number_under_k(own, .amount), 4) }
+    }
+    let out = ""
+    let some = false
+    let amounts = run_part_k(seen, ri, .amounts)
+    if amounts is .List(all) {
+        for i in 0..all.len() {
+            let p = under_k(all[i], .prepared)
+            if !p.truthy() { continue }
+            if some { out.push("; ") }
+            some = true
+            out.push(content_text(p))
+        }
+    }
+    out
+}
+
+/// The sum behind a preparation, to read beside its cells.
+pub fn sum_of(seen: Seen, ri: u64) -> str {
+    let own = under_k(run_part_k(seen, ri, .prepared), .sum)
+    if !(own is .Null) { return own.text() }
+    let amounts = run_part_k(seen, ri, .amounts)
+    if amounts is .List(all) {
+        for i in 0..all.len() {
+            let p = under_k(all[i], .prepared)
+            if !p.truthy() { continue }
+            let sum = under_k(p, .sum)
+            return if sum is .Null { "" } else { sum.text() }
+        }
+    }
+    ""
+}
+
+// Impurities --------------------------------------------------------------
+
+/// A row that opens a run, a peak of it where one is named.
+priv fn opening(name: str, ri: u64, peak: J) -> J {
+    let go = deed(name)
+    put(mut go, .Num(ri.to_f64()))
+    if !(peak is .Null) { put(mut go, peak.clone()) }
+    .List(go)
+}
+
+/// `+x.toPrecision(6)` in plain words: six digits that count, rounded from the exact value.
+priv fn six_digits(x: f64) -> str {
+    if !std.f64.is_finite(x) || x == 0.0 { return plain(.Num(x)) }
+    let t = exponential(x, 5)
+    plain(.Num(read_number(t) ?? x))
+}
+
+/// `fail` where a limit was missed, and no class where it was kept or there is none.
+priv fn fail_class(pass: J) -> str { if pass is .Bool(ok) { if ok { "" } else { "fail" } } else { "" } }
+
+/// The page of impurities: every sample with its total, then every peak of the one that is chosen.
+pub fn related_part(seen: Seen, at: J) -> J {
+    let q = under_k(seen.method, .related)
+    let runs: Vec<u64> = []
+    let chosen: u64 = 0
+    let found = false
+    for i in 0..seen.runs.len() {
+        if !run_part_k(seen, i, .related).truthy() { continue }
+        if !found && alike(seen.runs[i].id, at) {
+            chosen = runs.len()
+            found = true
+        }
+        runs.push(i)
+    }
+    if runs.len() == 0 { return fixed_pattern("p.lead ('No sample to look at yet. Set the types under Sequence.')") }
+    let r = runs[chosen]
+    let how = told_k(q, .against)
+    let reference = under_k(q, .reference)
+    let beside = if how == "total" {
+        "all peaks that count"
+    } else if how == "main" {
+        "the peak of ${told_k(q, .main)}"
+    } else if how == "reference" {
+        let sample = under_k(reference, .sample)
+        "${if sample is .Null { "the reference solution" } else { sample.text() }}, which stands for ${plain(under_k(reference, .percent))}%"
+    } else { "undefined" }
+    let by = if under_k(under_k(seen.method, .calibration), .height).truthy() { "height" } else { "area" }
+    let threshold = under_k(q, .threshold_percent)
+    let reported = if to_number(threshold) > 0.0 { "Only peaks above ${plain(threshold)}% are reported and added up." } else { "No reporting threshold is set, so every peak counts." }
+    let limited = !(under_k(q, .limit_total_percent) is .Null)
+    let t = run_part_k(seen, r, .related)
+    let h: Vec<J> = []
+    put_text(mut h, "Percent by $by against $beside. $reported The total is added up first and rounded after.")
+    put(mut h, if limited { fixed_pattern("th scope=col ('Limit (%)')") } else { .Null })
+    let rows = bare("")
+    for x in 0..runs.len() {
+        let of = run_part_k(seen, runs[x], .related)
+        let c: Vec<J> = []
+        put_text(mut c, if runs[x] == r { "true" } else { "false" })
+        put(mut c, opening("pick", runs[x], .Null))
+        put_text(mut c, seen.runs[runs[x]].name)
+        let problem = under_k(of, .problem)
+        if problem.truthy() {
+            put(mut c, problem)
+            put(mut rows, fill("tr.pick aria-selected=$ onclick=$ (td.l($) td.l.no colSpan=4 ($))", c))
+            continue
+        }
+        let peaks = listed_k(of, .peaks)
+        let count: u64 = 0
+        let top: J = .Null
+        for p in 0..peaks.len() {
+            if !under_k(peaks[p], .reported).truthy() { continue }
+            count += 1
+            // The largest so far stays where it is at least as large.
+            let keep = if top is .Null { false } else { counted_k(top, .percent) >= counted_k(peaks[p], .percent) }
+            if !keep { top = peaks[p].clone() }
+        }
+        put_text(mut c, "$count")
+        put_text(mut c, if top is .Null { "none" } else { share(seen, under_k(top, .rounded), under_k(of, .places)) })
+        put_text(mut c, fail_class(under_k(of, .total_pass)))
+        put_text(mut c, share(seen, under_k(of, .total_rounded), under_k(of, .places)))
+        if limited {
+            let l: Vec<J> = []
+            put_text(mut l, plain(under_k(of, .total_limit)))
+            put(mut c, fill("td.soft($)", l))
+        }
+        put(mut rows, fill("tr.pick aria-selected=$ onclick=$ (td.l($) td($) td($) td class=$ ($) $)", c))
+    }
+    put_list(mut h, move rows)
+    put_text(mut h, seen.runs[r].name)
+    let problem = under_k(t, .problem)
+    if problem.truthy() {
+        put(mut h, problem)
+        return fill("p.lead($) table.fit style='margin-bottom:26px' (thead(tr(th.l scope=col ('Sample') th scope=col ('Reported') th scope=col ('Largest (%)') th scope=col ('Total (%)') $)) tbody($)) h2.part($) p.note.bad.wide($)", h)
+    }
+    let kind = told_k(t, .response_kind)
+    put_text(mut h, "Retention divided by that of ${told_k(q, .main)}")
+    put_text(mut h, "Relative response factor. The $kind is divided by it")
+    put_text(mut h, if kind == "height" { "Height" } else { "Area" })
+    let lines = bare("")
+    let peaks = listed_k(t, .peaks)
+    for k in 0..peaks.len() {
+        let p = peaks[k]
+        let c: Vec<J> = []
+        put_text(mut c, if under_k(p, .reported).truthy() || under_k(p, .main).truthy() { "pick" } else { "pick faded" })
+        put(mut c, opening("peak", r, under_k(p, .peak)))
+        let compound = under_k(p, .compound)
+        put_text(mut c, if compound is .Null { "Peak ${k + 1}" } else { compound.text() })
+        let percent = under_k(p, .percent)
+        put_text(mut c, fail_class(under_k(p, .pass)))
+        put_text(mut c, if percent is .Null { "" } else { "Before rounding: ${six_digits(to_number(percent))}" })
+        put_text(mut c, share(seen, under_k(p, .rounded), under_k(t, .places)))
+        put_text(mut c, plain(under_k(p, .limit)))
+        put_text(mut c, fixed(number_under_k(p, .retention_min), 3))
+        put_text(mut c, fixed(number_under_k(p, .relative_retention), 2))
+        put_text(mut c, plain(under_k(p, .relative_response)))
+        put_text(mut c, size(number_under_k(p, .response)))
+        let ignored = under_k(p, .ignored)
+        let warnings = listed_k(p, .warnings)
+        put_text(mut c, if under_k(p, .main).truthy() {
+            "main peak"
+        } else if ignored.truthy() {
+            "not counted, ${ignored.text()}"
+        } else if !under_k(p, .reported).truthy() {
+            "at or below the threshold"
+        } else if warnings.len() > 0 { warnings[0].said() } else { "" })
+        put(mut lines, fill("tr class=$ onclick=$ (td.l($) td class=$ title=$ ($) td.soft($) td($) td($) td.soft($) td($) td.l.soft.why($))", c))
+    }
+    put_list(mut h, move lines)
+    put_text(mut h, fail_class(under_k(t, .total_pass)))
+    put_text(mut h, "Before rounding: ${six_digits(counted_k(t, .total))}")
+    put_text(mut h, share(seen, under_k(t, .total_rounded), under_k(t, .places)))
+    put_text(mut h, plain(under_k(t, .total_limit)))
+    let notes = bare("")
+    for n in listed_k(t, .notes) {
+        let c: Vec<J> = []
+        put(mut c, n.clone())
+        put(mut notes, fill("p.note.wide($)", c))
+    }
+    put_list(mut h, move notes)
+    fill("p.lead($) table.fit style='margin-bottom:26px' (thead(tr(th.l scope=col ('Sample') th scope=col ('Reported') th scope=col ('Largest (%)') th scope=col ('Total (%)') $)) tbody($)) h2.part($) table.fit (thead(tr(th.l scope=col ('Peak') th scope=col ('Percent') th scope=col ('Limit (%)') th scope=col ('Retention') th class='' title=$ scope=col ('Relative') th class='' title=$ scope=col ('Response') th scope=col ($) th.l scope=col)) tbody($) tfoot(tr(td.l('Total') td class=$ title=$ ($) td.soft($) td colSpan=5))) $", h)
+}
+
+// Content uniformity ------------------------------------------------------
+
+/// A number with what it is called above and a note below.
+pub fn tile_element(what: str, value: str, move note: J) -> J {
+    let h: Vec<J> = []
+    put_text(mut h, what)
+    put_text(mut h, value)
+    put(mut h, note)
+    fill("div.tile(span.soft($) b($) small.soft($))", h)
+}
+
+/// What came of the test for content uniformity.
+priv fn uniform_word(verdict: str) -> str { if verdict == "pass" { "Passes" } else if verdict == "fail" { "Fails" } else { "Test 20 more units" } }
+
+/// The page of content uniformity: the acceptance value and what it is made of, then every unit.
+pub fn uniformity_part(seen: Seen) -> J {
+    let u = out_of_k(seen, .uniformity)
+    let h: Vec<J> = []
+    put_text(mut h, "Content uniformity of ${told_k(u, .compound)}, after USP ⟨905⟩ and Ph. Eur. 2.9.40. The acceptance value is how far the mean lies from the reference value, plus k times the standard deviation. It may be 15 at most.")
+    let problem = under_k(u, .problem)
+    if problem.truthy() {
+        let c: Vec<J> = []
+        put_text(mut c, "${problem.text()}.${if under_k(u, .without).truthy() { "" } else { " A unit is a sample with a label claim and a volume, and without a weight of its own." }}")
+        put(mut h, fill("p.note.wide($)", c))
+    } else {
+        let verdict = told_k(u, .verdict)
+        let c: Vec<J> = []
+        put_text(mut c, if verdict == "pass" { "yes" } else if verdict == "fail" { "no" } else { "care" })
+        put_text(mut c, uniform_word(verdict))
+        let tiles = classed("div", "tiles")
+        put(mut tiles, tile_element("Acceptance value", fixed(number_under_k(u, .acceptance_value), 2), fill("span class=$ ($)", c)))
+        put(mut tiles, tile_element("Mean", "${fixed(number_under_k(u, .mean), 2)}%", .Str("of label, ${told_k(u, .units)} units")))
+        put(mut tiles, tile_element("Standard deviation", fixed(number_under_k(u, .deviation), 3), .Str("k is ${fixed(number_under_k(u, .k), 1)}")))
+        let outside = under_k(u, .outside)
+        put(mut tiles, tile_element("Reference value", "${fixed(number_under_k(u, .reference), 2)}%", .Str(if outside.truthy() { "${outside.text()} outside 75 to 125% of it" } else { "every unit within 75 to 125% of it" })))
+        put_list(mut h, move tiles)
+    }
+    let list = listed_k(u, .runs)
+    if list.len() == 0 { return fill("p.lead($) $", h) }
+    let rows = bare("")
+    for x in 0..list.len() {
+        let id = under_k(list[x], .run)
+        let ri = seen.runs.len()
+        for i in 0..seen.runs.len() { if ri == seen.runs.len() && alike(seen.runs[i].id, id) { ri = i } }
+        if ri == seen.runs.len() { continue }
+        let c: Vec<J> = []
+        put(mut c, opening("review", ri, .Null))
+        put_text(mut c, seen.runs[ri].name)
+        put_text(mut c, fixed(number_under_k(list[x], .percent_of_label), 2))
+        let how = ""
+        let amounts = run_part_k(seen, ri, .amounts)
+        if amounts is .List(all) {
+            for a in 0..all.len() {
+                if !alike(under_k(all[a], .compound), under_k(u, .compound)) { continue }
+                let sum = under_k(under_k(all[a], .prepared), .sum)
+                if !(sum is .Null) { how = sum.text() }
+                break
+            }
+        }
+        put_text(mut c, how)
+        put(mut rows, fill("tr.pick onclick=$ (td.l($) td($) td.l.soft.why($))", c))
+    }
+    put_list(mut h, move rows)
+    fill("p.lead($) $ table.fit (thead(tr(th.l scope=col ('Unit') th scope=col ('% of label') th.l scope=col ('How'))) tbody($))", h)
+}
+
+test "a verdict, a content and an equation are worded" {
+    let v = read("{\"state\":\"partly usable\",\"not_usable\":[\"A\",\"B\"]}") catch { BadWire { .. } => .Null }
+    assert verdict_words(v) == "A and B not usable"
+    let p = read("{\"percent_of_label\":99.5,\"content\":4.975,\"of\":\"unit\"}") catch { BadWire { .. } => .Null }
+    assert content_text(p) == "99.50% of label, 4.975 in one unit" && content_text(.Null) == ""
+    let c = read("[-0.5,1.25,0.001]") catch { BadWire { .. } => .Null }
+    assert equation(c) == "y = 1.2500x + 0.001000x² − 0.5000"
+    assert six_digits(0.123456789) == "0.123457" && six_digits(1234.5678) == "1,234.57"
+}

@@ -1,0 +1,445 @@
+// The open sequence and what a change by hand does to it (work.js): which signal of a run is worked on,
+// what a run counts in, what follows a change, and compounds given a name, another name or none.
+//
+// The page keeps the state and carries out what is answered here. A change is answered as
+// `[action, detail, patches]`, with patches as deeds.blood describes them.
+namespace page
+
+/// An object with these keys, which are written with a space between them.
+@inline(never)
+priv fn work_map(keys: str, move values: Vec<J>) -> J {
+    let out: Vec<Pair> = []
+    let i: u64 = 0
+    for k in std.text.split(keys, " ") {
+        if i < values.len() { out.push(Pair { key: k.clone(), value: values[i].clone() }) }
+        i += 1
+    }
+    .Map(out)
+}
+
+/// The list given at a place, and an empty one where there is none.
+@inline(never)
+priv fn work_list(args: [J], i: u64) -> Vec<J> {
+    if i < args.len() { if args[i] is .List(all) { return all.clone() } }
+    []
+}
+
+/// Texts as a list, with a number in place of one of them.
+@inline(never)
+priv fn work_list_of(texts: [str], at: u64, n: f64) -> J {
+    let out: Vec<J> = []
+    for i in 0..texts.len() { out.push(if i == at { .Num(n) } else { .Str(texts[i].clone()) }) }
+    .List(out)
+}
+
+@inline(never)
+priv fn work_num(i: u64) -> J { .Num(i.to_f64()) }
+
+/// A change with its words for the audit trail and what it does.
+@inline(never)
+priv fn work_change(action: str, detail: str, move patches: Vec<J>) -> J { .List([.Str(action.clone()), .Str(detail.clone()), .List(patches)]) }
+
+// Signals and what they count in ------------------------------------------------
+
+/// The detector signal that is meant: nothing is the first, text is a channel name first and then a whole number from 0, and a number is its place.
+priv fn work_signal_at(names: [J], which: J) -> Option<u64> {
+    let at: f64 = -1.0
+    match which {
+        .Null => { at = 0.0 }
+        .Num(x) => { at = x }
+        .Str(s) => {
+            for i in 0..names.len() { if alike(names[i], which) { return .Some(i) } }
+            let cs = trimmed(points(s))
+            let from: u64 = if page.at(cs, 0) == '+' { 1 } else { 0 }
+            if from < cs.len() {
+                at = 0.0
+                for i in from..cs.len() { at = if digit(cs[i]) { at * 10.0 + (cs[i] - '0').to_f64() } else { std.f64.NAN } }
+            }
+        }
+        _ => {}
+    }
+    if at >= 0.0 && at < names.len().to_f64() && std.f64.floor(at) == at { .Some(at.to_u64()) } else { .None }
+}
+
+priv fn work_signal(file: J, names: [J], which: J) -> J fails { Refused } {
+    if work_signal_at(names, which) is .Some(i) { return work_num(i) }
+    let has = ""
+    for i in 0..names.len() {
+        if i > 0 { has.push(", ") }
+        has.push(work_says("# (#)", [work_num(i), names[i].clone()]))
+    }
+    fail Refused { why: work_says(if which is .Str(_) { "# has no signal “#”. It has #" } else { "# has no signal #. It has #" }, [file.clone(), which.clone(), .Str(has)]) }
+}
+
+/// What stands behind the headings of areas and heights, and behind an area in a table. Not every file names its unit.
+priv fn work_heads(axis: J, units: J) -> J {
+    let along: J = if axis is .Null { .Str("min") } else { axis.clone() }
+    let minutes = along.text() == "min"
+    let named = units.said()
+    let nameless = named.eq_ignore_ascii_case("unit") || named.eq_ignore_ascii_case("units") || named == ""
+    let t: J = if minutes { .Str("s") } else { along.clone() }
+    let area = if !nameless { " (# × #)" } else if t.text() == "s" { "" } else { " (##)" }
+    let whole = if minutes { "" } else if named == "" { " (##)" } else { " (# × #)" }
+    let unit: J = if nameless { .Str("") } else { units.clone() }
+    .List([along.clone(), .Str(work_says(area, [unit.clone(), t])), .Str(work_says(if nameless { "" } else { " (#)" }, [unit])), .Str(work_says(whole, [.Str(named), along]))])
+}
+
+priv fn work_fits(axes: [J], i: J, mine: str) -> bool { if i is .Num(k) { k < axes.len().to_f64() && axes[k.to_u64()].text() == mine } else { false } }
+
+/// Runs drawn over each other share an axis: the places of those that count as `mine` does, and of those left out.
+/// Of the chosen runs where there are any, and of all where none is chosen or none of them fits.
+priv fn work_alike(axes: [J], chosen: [J], mine: str) -> J {
+    let all: Vec<J> = []
+    for i in 0..axes.len() { all.push(work_num(i)) }
+    let from = if chosen.len() > 0 { chosen.to_vec() } else { all.clone() }
+    let like: Vec<J> = []
+    let left: Vec<J> = []
+    for i in from { if work_fits(axes, i, mine) { like.push(i.clone()) } else { left.push(i.clone()) } }
+    if like.len() == 0 { for i in all { if work_fits(axes, i, mine) { like.push(i.clone()) } } }
+    .List([.List(like), .List(left)])
+}
+
+priv fn work_notes_say(notes: [J], what: str) -> bool {
+    for n in notes { if n.text().contains(what) { return true } }
+    false
+}
+
+/// What the times of a run were read in, where a text file left minutes or seconds open or where that was settled by hand. Else nothing.
+priv fn work_loose(unit: J, notes: [J]) -> J {
+    if !(unit is .Null) { return unit.clone() }
+    if !work_notes_say(notes, "minutes or seconds") { return .Null }
+    .Str(if work_notes_say(notes, "read as seconds") { "seconds" } else { "minutes" })
+}
+
+/// Which signal of each run carries the name. A run without such a channel stays on its own.
+priv fn work_trace(runs: [J], name: J) -> J {
+    let out: Vec<J> = []
+    for names in runs {
+        if names is .List(all) { out.push(if work_signal_at(all, name) is .Some(i) { work_num(i) } else { .Null }) }
+    }
+    .List([.Str("Change detector signal"), name.clone(), .List(out)])
+}
+
+/// What is said of the runs that do not show the signal that was asked for.
+priv fn work_stay(shown: [J], name: J) -> J {
+    let missing: u64 = 0
+    for s in shown { if !alike(s, name) { missing += 1 } }
+    if missing == 0 { return .Null }
+    .Str(work_says("# of # runs do not have # and stay on their own signal", [work_num(missing), work_num(shown.len()), name.clone()]))
+}
+
+// What follows a change ---------------------------------------------------------
+
+priv fn work_missing(ids: [J], held: [J]) -> J {
+    let out: Vec<J> = []
+    for h in held {
+        let found = false
+        for i in ids { if alike(i, h) { found = true } }
+        if !found { out.push(h.clone()) }
+    }
+    .List(out)
+}
+
+/// Where each peak of a run stands and how wide it is, from the engine's newest answer.
+priv fn work_tops(seen: Seen, id: f64) -> Vec<[f64; 2]> {
+    let out: Vec<[f64; 2]> = []
+    if chart_result(seen, id) is .Some(r) { if r.get("peaks") is .Some(x) { if x is .Array(all) {
+        for p in all { out.push([plot_real(p, "retention_min"), plot_real(p, "width_half_min")]) }
+    } } }
+    out
+}
+
+/// What is looked at once the engine has measured anew: the run, the peak, and which runs are no longer chosen or marked.
+/// `was` is the run and the time and width of the peak that was looked at before, and the peak that now stands there is taken.
+priv fn work_settle(seen: Seen, args: [J]) -> J {
+    let ids = work_list(args, 0)
+    let at = given(args, 1)
+    let found = false
+    for i in ids { if alike(i, at) { found = true } }
+    if ids.len() > 0 && !found { at = ids[0].clone() }
+    let tops = if ids.len() > 0 { work_tops(seen, at.number() ?? std.f64.NAN) } else { [] }
+    let peak = given(args, 4)
+    if (peak.number() ?? 0.0) >= tops.len().to_f64() { peak = .Null }
+    let was = work_list(args, 5)
+    if was.len() == 3 && alike(was[0], at) { peak = work_hold(tops, number_at(was, 1), was[2].number() ?? 0.05) }
+    .List([at.clone(), peak, work_missing(ids, work_list(args, 2)), work_missing(ids, work_list(args, 3))])
+}
+
+/// The peak that now stands where one stood.
+priv fn work_hold(tops: [[f64; 2]], t: f64, wide: f64) -> J {
+    let best: J = .Null
+    let least = std.f64.INFINITY
+    for k in 0..tops.len() {
+        let d = std.f64.abs(tops[k][0] - t)
+        if d <= wide / 2.0 && d < least {
+            best = work_num(k)
+            least = d
+        }
+    }
+    best
+}
+
+/// Whether the second of two comes before the first: by what each is sorted by, names as a person counts, then by a number.
+@inline(never)
+priv fn work_later(keys: [J], nth: [f64], a: u64, b: u64) -> bool {
+    let d = if keys[a] is .Str(x) { in_order(x, keys[b].text()) } else { (keys[a].number() ?? 0.0) - (keys[b].number() ?? 0.0) }
+    if d == 0.0 && nth.len() > 0 { d = nth[a] - nth[b] }
+    d > 0.0
+}
+
+/// The places in order. Those alike stay as they stand. Pairs are merged into fours, those into eights: the general
+/// sort of the library is ten times this much code for each thing it sorts by.
+@inline(never)
+priv fn work_order(keys: [J], nth: [f64]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..keys.len() { order.push(i) }
+    let wide: u64 = 1
+    while wide < order.len() {
+        let next: Vec<u64> = []
+        let from: u64 = 0
+        while from < order.len() {
+            let i = from
+            let half = if from + wide < order.len() { from + wide } else { order.len() }
+            let j = half
+            let end = if half + wide < order.len() { half + wide } else { order.len() }
+            while i < half || j < end {
+                if j == end || (i < half && !work_later(keys, nth, order[i], order[j])) {
+                    next.push(order[i])
+                    i += 1
+                } else {
+                    next.push(order[j])
+                    j += 1
+                }
+            }
+            from = end
+        }
+        order = next
+        wide *= 2
+    }
+    order
+}
+
+priv fn work_sorted(keys: [J]) -> J {
+    let out: Vec<J> = []
+    for i in work_order(keys, []) { out.push(work_num(i)) }
+    .List(out)
+}
+
+/// A sentence with what belongs in it in place of each `#`.
+@inline(never)
+priv fn work_says(pattern: str, holes: [J]) -> str {
+    let out = ""
+    let k: u64 = 0
+    let from: u64 = 0
+    for i in 0..pattern.len() {
+        if pattern.byte(i) != '#' { continue }
+        out.push(pattern[from..i])
+        out.push(said_at(holes, k))
+        k += 1
+        from = i + 1
+    }
+    out.push(pattern[from..])
+    out
+}
+
+@inline(never)
+priv fn work_joined(texts: [J], between: str) -> str {
+    let out = ""
+    for i in 0..texts.len() {
+        if i > 0 { out.push(between) }
+        out.push(texts[i].said())
+    }
+    out
+}
+
+/// The words for runs that are taken out: for the audit trail, and at the bottom of the page. `bare` names the runs that
+/// had one of them taken off as their own blank. They go by the method again, which changes their results, so it is said.
+priv fn work_removed(files: [J], first: J, bare: [J]) -> J {
+    let many = files.len() > 1
+    let lost: J = .Str(if bare.len() == 0 { "" } else { work_says(". No blank of its own any more: #", [.Str(work_joined(bare, ", "))]) })
+    .List([.Str(if many { "Remove runs" } else { "Remove run" }), .Str(work_says("##", [.Str(work_joined(files, ", ")), lost.clone()])), .Str(work_says(if many { "# runs removed#" } else { "# removed#" }, [if many { work_num(files.len()) } else { first.clone() }, lost]))])
+}
+
+// Compounds -------------------------------------------------------------------
+
+/// A compound gets another name everywhere it is mentioned, or is taken out everywhere where `to` is nothing.
+/// The name it has already is no reason to lose the amounts that hang on it.
+priv fn work_renamed(seen: Seen, i: u64, to: J) -> J fails { Refused } {
+    let all = listed(seen.method, "compounds")
+    if i >= all.len() { fail Refused { why: "No compound stands at place $i" } }
+    let name = under(all[i], "name")
+    let from = name.text()
+    let gone = to is .Null
+    let patches: Vec<J> = []
+    if gone {
+        let rest: Vec<J> = []
+        for k in 0..all.len() { if k != i { put(mut rest, all[k].clone()) } }
+        put_at(mut patches, in_method(["compounds"]), .List(rest))
+    } else { put_at(mut patches, [.Str("method"), .Str("compounds"), work_num(i), .Str("name")], to.clone()) }
+    if alike(under(under(seen.method, "calibration"), "internal"), name) { put_at(mut patches, in_method(["calibration", "internal"]), to.clone()) }
+    for (part, key) in [("related", "main"), ("uniformity", "compound")] {
+        if !alike(under(under(seen.method, part), key), name) { continue }
+        if gone { drop_at(mut patches, in_method([part.clone()])) } else { put_at(mut patches, in_method([part.clone(), key.clone()]), to.clone()) }
+    }
+    let runs = listed(seen.shown, "runs")
+    for r in 0..runs.len() {
+        let skip: Vec<J> = []
+        let named = false
+        for s in listed(runs[r], "skip") { if alike(s, name) { named = true; if !gone { put(mut skip, to.clone()) } } else { put(mut skip, s.clone()) } }
+        if named { put_at(mut patches, [.Str("runs"), work_num(r), .Str("skip")], .List(skip)) }
+        work_moved(mut patches, [.Str("runs"), work_num(r), .Str("amounts")], under(runs[r], "amounts"), from, to)
+        work_moved(mut patches, [.Str("runs"), work_num(r), .Str("prep"), .Str("label_claims")], under(under(runs[r], "prep"), "label_claims"), from, to)
+    }
+    if gone { return work_change("Remove compound", from, move patches) }
+    work_change("Rename compound", work_says("# to #", [name, to.clone()]), move patches)
+}
+
+/// What stands under one name goes to another, or away.
+priv fn work_moved(mut patches: Vec<J>, way: [J], of: J, from: str, to: J) {
+    let .Some(v) = of.get(from) else { return }
+    if to is .Str(t) {
+        if t == from { return }
+        let there = way.to_vec()
+        there.push(to.clone())
+        put_at(mut patches, there, v.to_owned())
+    }
+    let here = way.to_vec()
+    here.push(.Str(from.clone()))
+    drop_at(mut patches, here)
+}
+
+@inline(never)
+priv fn work_places(v: f64, places: u64) -> J { read(std.text.fmt_f64_fixed(v, places)) catch { BadWire { .. } => .Null } }
+
+/// The selected peak gets a name: that of its compound is changed, or a new compound is made, which `true` at the end says.
+/// The run and the method have to count in the same unit.
+priv fn work_named(seen: Seen, args: [J]) -> J fails { Refused } {
+    let name = given(args, 0)
+    let axis = said_at(args, 3)
+    let counts = chart_method_axis(seen)
+    if axis != counts { return .Str(work_says("The method counts in # and this run in #, so its peaks cannot be named in the same method", [.Str(counts), .Str(axis)])) }
+    if place_at(args, 4) is .Some(i) { return work_renamed(seen, i, name)? }
+    let t = number_at(args, 1)
+    let wide = given(args, 2).number() ?? 0.1
+    let c = work_map("name retention_min window_min", [name.clone(), work_places(t, 4), work_places(std.f64.max(0.05, wide * 1.5), 3)])
+    let patches: Vec<J> = []
+    put_at(mut patches, [.Str("method"), .Str("compounds"), work_num(listed(seen.method, "compounds").len())], c)
+    .List([.Str("Add compound"), .Str(work_says("# at # #", [name, .Str(chart_told(t)), .Str(axis)])), .List(patches), .Bool(true)])
+}
+
+/// Takes the selected peak out: the words and the edit. The span is wide enough to find it again after a change of settings, and never reaches a neighbour.
+priv fn work_cut(seen: Seen, args: [J]) -> J {
+    let tops = work_tops(seen, number_at(args, 0))
+    let .Some(k) = place_at(args, 1) else { return .Null }
+    if k >= tops.len() { return .Null }
+    let t = tops[k][0]
+    let near = std.f64.INFINITY
+    if k > 0 { near = std.f64.abs(tops[k - 1][0] - t) }
+    if k + 1 < tops.len() { near = std.f64.min(near, std.f64.abs(tops[k + 1][0] - t)) }
+    let wide = tops[k][1]
+    let room = std.f64.min((if std.f64.is_nan(wide) { 0.02 } else { wide }) / 2.0, near / 2.5)
+    .List([.Str("Remove peak"), .Str(work_says("# at # #", [given(args, 2), .Str(chart_told(t)), given(args, 3)])), work_map("kind start_min end_min", [.Str("remove"), .Num(t - room), .Num(t + room)])])
+}
+
+/// The peak looked at after one was taken out: the one that has its place now, or the last.
+priv fn work_after(seen: Seen, id: f64, k: f64) -> J {
+    let n = work_tops(seen, id).len()
+    if n == 0 { .Null } else { .Num(std.f64.min(k, n.to_f64() - 1.0)) }
+}
+
+// Questions -------------------------------------------------------------------
+
+priv const WORK_ASKED: str = "Settle Heads Alike Loose Signal Trace Stay Sorted Removed Renamed Named Cut After Open Opening Faults Add Opened Demo DemoAt Save Leave"
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn work_first_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("work") { return .None }
+    let k: u64 = 0
+    let which: u64 = 99
+    for w in std.text.split(WORK_ASKED, " ") {
+        if work_stands(name, 4, w) && name.len() == w.len() + 4 { which = k }
+        k += 1
+    }
+    let a = given(args, 0)
+    let b = given(args, 1)
+    let c = given(args, 2)
+    let all = work_list(args, 0)
+    let more = work_list(args, 1)
+    let n = number_at(args, 0)
+    .Some(match which {
+        0 => work_settle(seen, args),
+        1 => work_heads(a, b),
+        2 => work_alike(all, more, c.text()),
+        3 => work_loose(a, more),
+        4 => work_signal(a, more, c)?,
+        5 => work_trace(all, b),
+        6 => work_stay(all, b),
+        7 => work_sorted(all),
+        8 => work_removed(all, b, work_list(args, 2)),
+        9 => work_renamed(seen, place_at(args, 0) ?? 0, b)?,
+        10 => work_named(seen, args)?,
+        11 => work_cut(seen, args),
+        12 => work_after(seen, n, number_at(args, 1)),
+        13 => work_open(all, b, c.said()),
+        14 => J.Str(work_says("Opening # of #", args)),
+        15 => work_faults(all, more, work_list(args, 2)),
+        16 => work_add(all, more, c),
+        17 => work_opened(a, more, c),
+        18 => work_list_of(["Coffee and tea (demo)", "", "Review", "Open demo", "Synthetic data"], 1, 8.0),
+        19 => work_demo_at(seen, n),
+        20 => work_saved(all, b),
+        21 => work_list_of([work_says("Save “#”?", args), "Your latest changes are not in a file yet.", "Save", "Don’t save", "Keep working"], 99, 0.0),
+        _ => return .None,
+    })
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn work_first_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn work_first_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+test "a signal is found by its name, then by its number" {
+    let names = work_list([read("[\"DAD1 A\",\"2\",\"FLD\"]")?], 0)
+    assert work_signal_at(names, .Null) == .Some(0) && work_signal_at(names, .Str("2")) == .Some(1) && work_signal_at(names, .Str(" +0 ")) == .Some(0) && work_signal_at(names, .Num(2.0)) == .Some(2)
+    assert work_signal_at(names, .Num(1.5)) is .None && work_signal_at(names, .Str("3")) is .None && work_signal_at(names, .Str("")) is .None && work_signal_at(names, .Str("-1")) is .None && work_signal_at([], .Null) is .None
+    match try work_signal(.Str("a.csv"), names, .Str("x")) {
+        .Err(e) => { assert e.why == "a.csv has no signal “x”. It has 0 (DAD1 A), 1 (2), 2 (FLD)" }
+        .Ok(_) => { assert false }
+    }
+}
+
+test "columns say what they count" {
+    assert write(work_heads(.Null, .Str("mAU"))) == "[\"min\",\" (mAU × s)\",\" (mAU)\",\"\"]"
+    assert write(work_heads(.Str("ml"), .Str("Units"))) == "[\"ml\",\" (ml)\",\"\",\" (Units × ml)\"]"
+    assert write(work_loose(.Null, [.Str("It does not say minutes or seconds, and was read as seconds")])) == "\"seconds\"" && work_loose(.Null, [.Str("x")]) is .Null && write(work_loose(.Str("minutes"), [])) == "\"minutes\""
+    assert write(work_alike([.Str("min"), .Str("ml"), .Str("min")], [], "min")) == "[[0,2],[1]]" && write(work_alike([.Str("min"), .Str("ml")], [.Num(1.0)], "min")) == "[[0],[1]]"
+}
+
+test "runs are ordered as a person counts, and those alike stay as they stand" {
+    assert write(work_sorted([.Str("Std 10"), .Str("Std 2"), .Str("std 2")])) == "[1,2,0]"
+    assert write(work_sorted([.Num(std.f64.INFINITY), .Num(3.0), .Num(std.f64.INFINITY), .Num(1.0)])) == "[3,1,0,2]"
+}
+
+priv fn work_shown() -> Seen {
+    let seen = Seen.none()
+    seen.method = read("{\"calibration\":{\"internal\":\"A\"},\"related\":{\"main\":\"A\"},\"uniformity\":{\"compound\":\"B\"},\"compounds\":[{\"name\":\"A\"},{\"name\":\"B\"}]}") catch { BadWire { .. } => .Null }
+    seen.shown = read("{\"runs\":[{\"id\":4,\"skip\":[\"A\",\"B\"],\"amounts\":{\"A\":5},\"prep\":{\"label_claims\":{\"A\":9}}},{\"id\":5,\"skip\":[],\"amounts\":{},\"prep\":null}]}") catch { BadWire { .. } => .Null }
+    seen
+}
+
+test "a compound is renamed or taken out wherever it is mentioned" {
+    let seen = work_shown()
+    assert write(work_renamed(seen, 0, .Str("C"))?) == "[\"Rename compound\",\"A to C\",[[[\"method\",\"compounds\",0,\"name\"],\"C\"],[[\"method\",\"calibration\",\"internal\"],\"C\"],[[\"method\",\"related\",\"main\"],\"C\"],[[\"runs\",0,\"skip\"],[\"C\",\"B\"]],[[\"runs\",0,\"amounts\",\"C\"],5],[[\"runs\",0,\"amounts\",\"A\"]],[[\"runs\",0,\"prep\",\"label_claims\",\"C\"],9],[[\"runs\",0,\"prep\",\"label_claims\",\"A\"]]]]"
+    assert write(work_renamed(seen, 0, .Null)?) == "[\"Remove compound\",\"A\",[[[\"method\",\"compounds\"],[{\"name\":\"B\"}]],[[\"method\",\"calibration\",\"internal\"],null],[[\"method\",\"related\"]],[[\"runs\",0,\"skip\"],[\"B\"]],[[\"runs\",0,\"amounts\",\"A\"]],[[\"runs\",0,\"prep\",\"label_claims\",\"A\"]]]]"
+}
+
+test "the name a compound has already costs it nothing" {
+    let said = write(work_renamed(work_shown(), 0, .Str("A"))?)
+    assert !said.contains("amounts") && !said.contains("label_claims")
+}
+
+test "a run that loses its own blank is named" {
+    assert write(work_removed([.Str("B")], .Str("b"), [])) == "[\"Remove run\",\"B\",\"b removed\"]"
+    assert write(work_removed([.Str("B")], .Str("b"), [.Str("Tea"), .Str("Coffee")])) == "[\"Remove run\",\"B. No blank of its own any more: Tea, Coffee\",\"b removed. No blank of its own any more: Tea, Coffee\"]"
+}

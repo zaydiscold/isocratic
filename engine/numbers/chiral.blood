@@ -1,0 +1,102 @@
+// Minor fraction and excess of a named chiral pair (D4). Only the pair is in the sum: whatever
+// else is in the run changes nothing here.
+namespace iso.numbers.chiral
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+/// What a pair comes to. The percentages are of the pair, each area over its response factor.
+pub struct Pair {
+    pub major: Option<str>
+    pub minor: Option<str>
+    pub minor_percent: Option<f64>
+    /// The first minus the second.
+    pub signed_percent: Option<f64>
+    pub excess_percent: Option<f64>
+    /// Where one of the two was not found but has a bound: the minor fraction lies below this,
+    pub minor_below: Option<f64>
+    /// and the excess above this, and at most 100.
+    pub excess_above: Option<f64>
+    pub why: Option<str>
+}
+
+priv fn unknown(why: str) -> Pair {
+    Pair { major: .None, minor: .None, minor_percent: .None, signed_percent: .None, excess_percent: .None, minor_below: .None, excess_above: .None, why: .Some(why.clone()) }
+}
+
+/// One of the pair present, the other under a bound.
+priv fn bounded(there: str, r: f64, gone: str, most: f64) -> Pair {
+    if !(r > most) {
+        return unknown("${gone} was not found, and its bound is no smaller than ${there}, so nothing can be said about the excess")
+    }
+    let below = 100.0 * most / (r + most)
+    let above = 100.0 * (r - most) / (r + most)
+    Pair {
+        major: .Some(there.clone()), minor: .Some(gone.clone()), minor_percent: .None, signed_percent: .None, excess_percent: .None,
+        minor_below: .Some(below), excess_above: .Some(above),
+        why: .Some("${gone} was not found. With its bound, the excess of ${there} lies above ${iso.numbers.support.fixed(above, 3)} % and is at most 100 %"),
+    }
+}
+
+/// The pair from two areas and their response factors.
+pub fn pair(first: str, a: iso.numbers.added.Quantity, fa: f64, second: str, b: iso.numbers.added.Quantity, fb: f64) -> Pair {
+    match a {
+        .Known(x) => match b {
+            .Known(y) => {
+                let r = x / fa
+                let s = y / fb
+                if !(r + s > 0.0) { return unknown("Neither ${first} nor ${second} has an area, so there is no pair") }
+                let signed = 100.0 * (r - s) / (r + s)
+                let minor = 100.0 * iso.maths.min(r, s) / (r + s)
+                let major: Option<str> = if r > s { .Some(first.clone()) } else if s > r { .Some(second.clone()) } else { .None }
+                let less: Option<str> = if r > s { .Some(second.clone()) } else if s > r { .Some(first.clone()) } else { .None }
+                Pair { major, minor: less, minor_percent: .Some(minor), signed_percent: .Some(signed), excess_percent: .Some(signed.abs()), minor_below: .None, excess_above: .None, why: .None }
+            }
+            .Below(most) => bounded(first, x / fa, second, most / fb),
+            .Missing => unknown("${second} was not found and has no bound, so the excess is unknown. Give the smallest area that would have been found"),
+        },
+        .Below(most) => match b {
+            .Known(y) => bounded(second, y / fb, first, most / fa),
+            _ => unknown("Neither ${first} nor ${second} was found, so there is no pair"),
+        },
+        .Missing => match b {
+            .Known(_) => unknown("${first} was not found and has no bound, so the excess is unknown. Give the smallest area that would have been found"),
+            _ => unknown("Neither ${first} nor ${second} was found, so there is no pair"),
+        },
+    }
+}
+
+priv fn member(v: iso.json.Value, b: iso.numbers.added.Batch) -> (str, iso.numbers.added.Quantity, f64) fails { iso.numbers.support.Fault } {
+    let .Some(name) = iso.numbers.support.jstr(get(v, "name")) else { fail refuse("Each of the pair has a name and an area") }
+    let factor = iso.numbers.support.jnum(get(v, "factor")) ?? 1.0
+    if !(factor > 0.0) || !factor.is_finite() { fail refuse("The response factor of ${name} must be above zero") }
+    // An area taken from a run is looked up under the name of the pair member.
+    let area = get(v, "area")
+    let asked = if area is .Null && iso.numbers.support.jhas(v, "run") {
+        let o = iso.json.Object.new()
+        o.put("run", get(v, "run"))
+        o.put("compound", .Str(name.clone()))
+        iso.json.Value.Object(o)
+    } else { area }
+    (name, iso.numbers.added.quantity(asked, b, "area")?, factor)
+}
+
+/// `first` and `second`, each with `name`, `area` (or `run`) and `factor`.
+pub fn chiral(p: iso.json.Value, b: iso.numbers.added.Batch) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let (first, a, fa) = member(get(p, "first"), b)?
+    let (second, c, fc) = member(get(p, "second"), b)?
+    if first == second { fail refuse("The pair needs two different names") }
+    let got = pair(first, a, fa, second, c, fc)
+    let o = iso.json.Object.new()
+    o.put("major", iso.numbers.support.jopt_str(got.major))
+    o.put("minor", iso.numbers.support.jopt_str(got.minor))
+    o.put("minor_percent", iso.numbers.added.shown(got.minor_percent))
+    o.put("signed_percent", iso.numbers.added.shown(got.signed_percent))
+    o.put("excess_percent", iso.numbers.added.shown(got.excess_percent))
+    o.put("minor_below", iso.numbers.added.shown(got.minor_below))
+    o.put("excess_above", iso.numbers.added.shown(got.excess_above))
+    o.put("signed_is", .Str("${first} minus ${second}"))
+    o.put("why", iso.numbers.support.jopt_str(got.why))
+    .Object(o)
+}

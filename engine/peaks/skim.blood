@@ -1,0 +1,286 @@
+// Small peaks that ride on the tail of a large one. Ported from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// Where the tail of a group runs to: on to the ground beyond its last peak, or along the baselines
+/// its peaks were drawn on.
+@derive(Copy)
+priv struct Tail {
+    runs_on: bool,
+    /// Where it reaches the ground and how high the trace is there.
+    end: f64,
+    low: f64,
+    /// Where the tallest peak starts and its baseline there.
+    start: f64,
+    base: f64,
+}
+
+/// The level under a group at one time.
+priv fn level_at(tail: Tail, group: [iso.model.Peak], t: f64) -> f64 {
+    if tail.runs_on { return tail.base + (tail.low - tail.base) * (t - tail.start) / (tail.end - tail.start) }
+    for p in group {
+        if t <= p.end_min { return drawn(p, t) }
+    }
+    drawn(group[group.len() - 1], t)
+}
+
+/// Two peaks that share a foot, neither of them a fitted curve.
+priv fn touch(p: iso.model.Peak, q: iso.model.Peak) -> bool { p.end_min == q.start_min && p.kind != "Fit" && q.kind != "Fit" }
+
+/// On a high tail they need not touch: the trace stays high between them.
+priv fn stays_high(sig: iso.model.Signal, loud: f64, from: iso.model.Peak, p: iso.model.Peak, q: iso.model.Peak) -> bool {
+    let y = sig.values
+    let (a, b) = (index(sig, p.end_min), index(sig, q.start_min))
+    let foot = iso.maths.max(y[a] - from.baseline[0], y[b] - from.baseline[0])
+    if !(q.kind != "Fit" && p.end_min <= q.start_min && q.start_min - p.end_min < 4.0 * (q.width_half_min ?? 0.0) && foot > iso.maths.max(0.005 * from.height, 20.0 * loud)) { return false }
+    for i in a..b + 1 {
+        if !(y[i] - from.baseline[0] > 0.4 * foot) { return false }
+    }
+    true
+}
+
+/// The straight baseline of a peak as two points, or its bent one.
+priv fn line_of(q: iso.model.Peak) -> Vec<[f64; 2]> {
+    if q.baseline_curve is .Some(c) { return c.clone() }
+    let out: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(2)
+    out.push([q.start_min, q.baseline[0]])
+    out.push([q.end_min, q.baseline[1]])
+    out
+}
+
+/// A cut at the valley gives a small peak on the tail of a large one all of the tail beneath it,
+/// often more than its own area. The tail beside it shows how it runs on below. So the small peak is
+/// measured from there, and what lies under it goes back to the large one.
+fn skim(sig: iso.model.Signal, mut found: iso.model.Found) {
+    let y = sig.values
+    let loud = noise(y)
+    let steps: Option<f64> = .None
+    let riders: Vec<str> = Vec.new()
+    let k: u64 = 0
+    while k < found.peaks.len() {
+        let (last, tallest) = (k, k)
+        while last + 1 < found.peaks.len() && (touch(found.peaks[last], found.peaks[last + 1]) || found.peaks[tallest].kind != "Fit" && stays_high(sig, loud, found.peaks[tallest], found.peaks[last], found.peaks[last + 1])) {
+            last += 1
+            if found.peaks[last].height > found.peaks[tallest].height { tallest = last }
+        }
+        let first = k
+        let group: Vec<iso.model.Peak> = Vec.with_capacity<iso.model.Peak>(last + 1 - k)
+        for i in k..last + 1 { group.push(found.peaks[i].clone()) }
+        k = last + 1
+        // The last of the tallest, as Rust's `max_by` picks it.
+        let big: u64 = 0
+        for i in 1..group.len() {
+            if !below(group[i].height, group[big].height) { big = i }
+        }
+        let seen: Option<f64> = if group[big].width_half_min is .Some(w) { .Some(w) } else { width_above(sig, group[big]) }
+        let .Some(broad) = seen else { continue }
+        // Where the group ends high up while the trace goes on falling, the tail runs on to the ground.
+        let (start, base) = (group[big].start_min, group[big].baseline[0])
+        let foot = iso.maths.max(group[group.len() - 1].baseline[1], group[big].baseline[1]) - base
+        let loose = false
+        for i in 1..group.len() {
+            if group[i - 1].end_min != group[i].start_min { loose = true }
+        }
+        let tail = Tail { runs_on: false, end: 0.0, low: 0.0, start, base }
+        if big < group.len() - 1 && (loose || foot > 0.02 * group[big].height) {
+            let len = most_of_two((0.5 * broad / sig.step_min).to_u64(), 10)
+            let stop = if last + 1 < found.peaks.len() { index(sig, found.peaks[last + 1].start_min) } else { y.len() }
+            let at = index(sig, group[group.len() - 1].end_min)
+            let still = 4.0 * iso.maths.max(noise_near(sig, sig.time(at), sig.time(at) + broad), grain_once(mut steps, y)) / len.to_f64().sqrt()
+            while at + 2 * len <= stop && total(y[at + len..at + 2 * len]) / len.to_f64() < total(y[at..at + len]) / len.to_f64() - still { at += len }
+            if at + len <= stop {
+                let mean = total(y[at..at + len]) / len.to_f64()
+                if mean - base < 0.5 * foot { tail = Tail { runs_on: true, end: sig.time(at), low: mean, start, base } }
+            }
+        }
+        let own: Vec<iso.model.Peak> = Vec.new()
+        for j in big + 1..group.len() {
+            let p = group[j]
+            let .Some(wide) = width_above(sig, p) else { break }
+            // It has to hold far less than the peak it rides on, and to stand on its tail, not its side.
+            let (at, beside) = (index(sig, p.retention_min), (1.3 * wide / sig.step_min).to_u64())
+            let ground = (y[less(at, beside)] + y[least_of_two(at + beside, y.len() - 1)]) / 2.0
+            let high = y[at] - ground
+            if wide < 5.0 * sig.step_min || high <= 0.0 || 5.0 * high * wide > group[big].height * broad || p.retention_min - group[big].retention_min < 3.0 * iso.maths.max(wide, broad / 3.0) { break }
+            let noise = iso.maths.max(noise_near(sig, p.start_min, p.end_min), grain_once(mut steps, y))
+            let left = if j == big + 1 { group[big].retention_min + 0.7 * broad } else { beside_of(sig, group[j - 1], 1.0, wide) }
+            let right = if first + j + 1 < found.peaks.len() { beside_of(sig, found.peaks[first + j + 1], -1.0, wide) } else { MOST }
+            let .Some(g) = tail_under(sig, p, wide, noise, (left, right), tail, group) else { break }
+            let to = g.from + g.line.len() - 1
+            let q = measure(sig, y, Span { start: g.from, apex: at, end: to }, g.line, RIDER.clone())
+            q.baseline_curve = .Some(traced(sig, g.from, to, g.line))
+            // Where next to nothing of the tail is left, a cut says the same and leaves the trace as it is.
+            let gain = p.area / q.area - 1.0
+            if q.area <= 0.0 || !tail.runs_on && gain < (if g.sure { 0.03 } else { 0.25 }) { break }
+            if !g.sure {
+                let (at_min, along) = (fixed(group[big].retention_min, 3), sig.along())
+                q.warnings.push("Rides on the tail of the peak at $at_min $along. The trace beside it does not show well how that tail runs on below it, so its area may be off")
+            }
+            own.push(move q)
+        }
+        if own.len() == 0 { continue }
+        if loose && !tail.runs_on || tail.runs_on && own.len() < group.len() - 1 - big { continue }
+        let end = group[big + own.len()].clone()
+        if tail.runs_on {
+            end.end_min = tail.end
+            end.baseline[1] = tail.low
+            end.kind = "BB"
+        }
+        let p = found.peaks[first + big].clone()
+        let (a, b) = (index(sig, p.start_min), index(sig, end.end_min))
+        let sum = NEG_ZERO
+        if a < b {
+            let here = y[a] - level_at(tail, group, sig.time(a))
+            for i in a..b {
+                let next = y[i + 1] - level_at(tail, group, sig.time(i + 1))
+                sum += (here + next) / 2.0
+                here = next
+            }
+        }
+        let all = sum * sig.step_min * sig.area_factor()
+        let riding = NEG_ZERO
+        for q in own { riding += q.area }
+        p.riders = riding
+        p.area = all - p.riders
+        let bend: Vec<[f64; 2]> = Vec.new()
+        if tail.runs_on {
+            bend.push([start, base])
+            bend.push([end.end_min, end.baseline[1]])
+        } else {
+            for i in big..big + own.len() + 1 {
+                for point in line_of(group[i]) { bend.push(point) }
+            }
+        }
+        let bent = false
+        for q in bend {
+            let straight = bend[0][1] + (end.baseline[1] - bend[0][1]) * (q[0] - bend[0][0]) / (end.end_min - bend[0][0])
+            if (q[1] - straight).abs() > 1e-6 * p.height { bent = true }
+        }
+        p.end_min = end.end_min
+        p.baseline[1] = end.baseline[1]
+        p.baseline_curve = if bent { .Some(bend) } else { .None }
+        let (front, back) = (p.kind[0..1].clone(), end.kind[1..end.kind.len()].clone())
+        p.kind = "$front$back"
+        // The trace, and under each rider the tail.
+        let by = most_of_two(less(b, a) / 600, 1)
+        let line = line_of(p)
+        let outline: Vec<[f64; 2]> = Vec.new()
+        outline.push(line[0])
+        let i = a
+        while i < b {
+            outline.push([sig.time(i), under_riders(sig, own, i)])
+            i += by
+        }
+        outline.push([sig.time(b), under_riders(sig, own, b)])
+        let back_from = line.len()
+        while back_from > 0 {
+            back_from -= 1
+            outline.push(line[back_from])
+        }
+        p.outline = .Some(outline)
+        if big == 0 { p.peak_to_valley = .None }
+        if big + own.len() == group.len() - 1 && big == 0 {
+            p.warnings.retain { w => !w.starts_with("Fitted curves did not match") && !w.starts_with("Too many merged peaks") }
+        }
+        found.peaks[first + big] = move p
+        for j in 0..own.len() {
+            riders.push(fixed(own[j].retention_min, 3))
+            found.peaks[first + big + 1 + j] = own[j].clone()
+        }
+    }
+    let along = sig.along()
+    if riders.len() == 1 {
+        let one = riders[0]
+        found.notes.push("The peak at $one $along rides on the tail of a larger one. It is measured from that tail, and the tail below it counts for the larger peak")
+    } else if riders.len() > 1 {
+        let all = listed(riders)
+        found.notes.push("The peaks at $all $along ride on the tail of a larger one. They are measured from that tail, and the tail below them counts for the larger peak")
+    }
+}
+
+/// The trace at one point, or the tail under the rider that stands there.
+priv fn under_riders(sig: iso.model.Signal, own: [iso.model.Peak], i: u64) -> f64 {
+    let t = sig.time(i)
+    for q in own {
+        if t > q.start_min && t < q.end_min && q.baseline_curve is .Some(_) { return drawn(q, t) }
+    }
+    sig.values[i]
+}
+
+/// How near a neighbour comes: its top, and 1.3 of its widths towards this side.
+priv fn beside_of(sig: iso.model.Signal, q: iso.model.Peak, side: f64, wide: f64) -> f64 {
+    let width = if width_above(sig, q) is .Some(w) { w } else { q.width_half_min ?? wide }
+    q.retention_min + side * 1.3 * iso.maths.min(width, 3.0 * wide)
+}
+
+/// The tail under a small peak: from which point of the trace, its level from there on, and
+/// whether the trace beside the peak settles it.
+priv struct Under {
+    from: u64,
+    line: Vec<f64>,
+    sure: bool,
+}
+
+/// The level of the tail under a small peak, from one foot to the other, and whether the trace
+/// beside it settles that. A tail dies away ever more slowly, so it is drawn as an exponential, or
+/// one whose rate changes, above the baseline of the whole group. Where neither runs through both
+/// sides as well as the noise allows, a plain curve is tried.
+priv fn tail_under(sig: iso.model.Signal, p: iso.model.Peak, wide: f64, noise: f64, free: (f64, f64), tail: Tail, group: [iso.model.Peak]) -> Option<Under> {
+    let y = sig.values
+    let n = y.len()
+    let long = iso.maths.max(1.5 * wide, 10.0 * sig.step_min)
+    let (last_from, last_area, has_last) = (0u64, 0.0f64, false)
+    let last_line: Vec<f64> = Vec.new()
+    let beside: Vec<(f64, f64)> = Vec.new()
+    for turn in 0..7u64 {
+        let (from, to) = (p.retention_min - FEET_FRONT[turn] * wide, p.retention_min + FEET_BACK[turn] * wide)
+        let left = iso.maths.max(iso.maths.max(from - long, free.0), sig.start_min)
+        let right = iso.maths.min(iso.maths.min(to + long, free.1), sig.time(n - 1))
+        if from - left < 0.3 * long || right - to < 0.3 * long { continue }
+        let (a, b, far_a, far_b) = (index(sig, from), index(sig, to), index(sig, left), index(sig, right))
+        beside.clear()
+        for i in far_a..a + 1 { beside.push(((sig.time(i) - p.retention_min) / wide, y[i] - level_at(tail, group, sig.time(i)))) }
+        for i in b..far_b + 1 { beside.push(((sig.time(i) - p.retention_min) / wide, y[i] - level_at(tail, group, sig.time(i)))) }
+        for way in 0..5u64 {
+            let bent = way < 2
+            let curve = if bent { decay_fit(beside, way + 1) } else { power_fit(beside, way - 1) }
+            let .Some(c) = curve else { continue }
+            // Every quarter of either side has to lie on it.
+            let (front, back) = (a + 1 - far_a, far_b + 1 - b)
+            if !(lies_on(beside, 0, front, c, bent, noise, 0.002 * p.height) && lies_on(beside, front, back, c, bent, noise, 0.002 * p.height)) { continue }
+            let area = NEG_ZERO
+            let ground: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+            for i in a..b + 1 {
+                let level = level_at(tail, group, sig.time(i))
+                let v = powers_at(c, (sig.time(i) - p.retention_min) / wide)
+                let at = if bent { iso.maths.exp(v) } else { v }
+                area += y[i] - level - at
+                ground.push(level + at)
+            }
+            if has_last && (last_area / area - 1.0).abs() < 0.02 { return .Some(Under { from: last_from, line: move last_line, sure: true }) }
+            last_from = a
+            last_line = move ground
+            last_area = area
+            has_last = true
+            break
+        }
+    }
+    if has_last && last_area > 0.0 { return .Some(Under { from: last_from, line: move last_line, sure: false }) }
+    // From foot to foot, dying away evenly.
+    let from = iso.maths.max(iso.maths.max(p.retention_min - 1.5 * wide, p.start_min), iso.maths.min(free.0, p.retention_min - wide))
+    let to = iso.maths.min(iso.maths.min(p.retention_min + 1.5 * wide, p.end_min), iso.maths.max(free.1, p.retention_min + wide))
+    let (a, b) = (index(sig, from), index(sig, to))
+    let few = least_of_two((0.1 * wide / sig.step_min).to_u64(), 20)
+    let (l, r) = (near_over(sig, tail, group, a, few), near_over(sig, tail, group, b, few))
+    if l <= 0.0 || r <= 0.0 || b < a + 4 { return .None }
+    let line: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+    for i in a..b + 1 { line.push(level_at(tail, group, sig.time(i)) + l * iso.maths.pow(r / l, (i - a).to_f64() / (b - a).to_f64())) }
+    .Some(Under { from: a, line: move line, sure: false })
+}
+
+/// The trace over the level of the group, averaged over a few points around one.
+priv fn near_over(sig: iso.model.Signal, tail: Tail, group: [iso.model.Peak], i: u64, few: u64) -> f64 {
+    let (from, to) = (less(i, few), least_of_two(i + few, sig.values.len() - 1))
+    let sum = NEG_ZERO
+    for j in from..to + 1 { sum += sig.values[j] - level_at(tail, group, sig.time(j)) }
+    sum / (to - from + 1).to_f64()
+}

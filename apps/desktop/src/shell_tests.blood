@@ -1,0 +1,102 @@
+namespace desktop
+
+priv fn js(acts: Vec<Act>, i: u64) -> str {
+    if acts.get_view(i) is .Some(a) { if a is .Say(s) { return s.clone() } }
+    "not said"
+}
+
+test "a name loses its folder and its last ending" {
+    assert stem("/a/b.c/run.1.isocratic") == "run.1"
+    assert stem("run") == "run"
+    assert stem("/a/.hidden") == ".hidden"
+    assert stem("/a/Größe.isocratic") == "Größe"
+}
+
+test "the page writes only where the person chose" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        std.sys.Fs.make_dir_all("/d")?
+        let refused = s.take("{\"id\":1,\"call\":\"save_text\",\"args\":{\"id\":0,\"body\":\"x\"}}")
+        assert js(refused, 0) == "__shell.tell(1,false,\"no place to save was chosen\")"
+        assert js(s.picked(2, .None), 0) == "__shell.tell(2,true,null)"
+        assert js(s.picked(3, .Some("/d/my run.isocratic")), 0) == "__shell.tell(3,true,{\"id\":0,\"name\":\"my run\"})"
+        let saved = s.take("{\"id\":4,\"call\":\"save_text\",\"args\":{\"id\":0,\"body\":\"µ \\\"x\\\"\"}}")
+        assert js(saved, 0) == "__shell.tell(4,true,null)"
+        assert std.sys.Fs.read_text("/d/my run.isocratic")? == "µ \"x\""
+        assert !std.sys.Fs.exists("/d/my run.isocratic.part")?
+        let _bytes = s.take("{\"id\":5,\"call\":\"save_bytes\",\"args\":{\"id\":0,\"data\":\"AAH/\"}}")
+        assert std.sys.Fs.read("/d/my run.isocratic")? == [0, 1, 255]
+        let wrong = s.take("{\"id\":6,\"call\":\"save_bytes\",\"args\":{\"id\":0,\"data\":\"A*H/\"}}")
+        assert js(wrong, 0) == "__shell.tell(6,false,\"that is not base64\")"
+        for at in ["1", "-1", "\"0\"", "null", "18446744073709551615", "1e3"] {
+            let w = s.take("{\"id\":7,\"call\":\"save_text\",\"args\":{\"id\":$at,\"body\":\"x\"}}")
+            assert js(w, 0) == "__shell.tell(7,false,\"no place to save was chosen\")"
+        }
+    } }
+}
+
+test "a save that fails says where and leaves the old file" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        let _place = s.picked(1, .Some("/nowhere/a.csv"))
+        assert js(s.take("{\"id\":2,\"call\":\"save_text\",\"args\":{\"id\":0,\"body\":\"x\"}}"), 0) == "__shell.tell(2,false,\"/nowhere/a.csv: No such file or directory\")"
+    } }
+}
+
+test "projects wait until the page asks, and one that is gone does not take the others with it" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        std.sys.Fs.write("/a.isocratic", b"{}")?
+        std.sys.Fs.write("/b.isocratic", b"[1]")?
+        assert js(s.opened(["/a.isocratic", "/gone.isocratic", "/b.isocratic"]), 0) == "__shell.hear(\"projects-waiting\",null)"
+        let first = s.take("{\"id\":1,\"call\":\"waiting_projects\"}")
+        assert js(first, 0) == "__shell.tell(1,false,\"/gone.isocratic: No such file or directory\")"
+        assert js(first, 1) == "__shell.hear(\"projects-waiting\",null)"
+        let then = js(s.take("{\"id\":2,\"call\":\"waiting_projects\"}"), 0)
+        assert then.contains("\"name\":\"a\"},\"{}\"]") && then.contains("\"name\":\"b\"},\"[1]\"]")
+        assert js(s.take("{\"id\":3,\"call\":\"waiting_projects\"}"), 0) == "__shell.tell(3,true,[])"
+    } }
+}
+
+test "only the three providers have a place, and only a key of sensible length" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        for from in ["", "ollama", "Anthropic", "anthropic ", "login", "anthropic\\u0000x"] {
+            for call in ["remember_key", "remembered_key", "forget_key"] {
+                assert js(s.take("{\"id\":1,\"call\":\"$call\",\"args\":{\"from\":\"$from\",\"key\":\"x\"}}"), 0) == "__shell.tell(1,false,\"there is no such provider\")"
+            }
+        }
+        for from in ["anthropic", "openai", "openrouter"] {
+            let acts = s.take("{\"id\":1,\"call\":\"remember_key\",\"args\":{\"from\":\"$from\",\"key\":\"k\"}}")
+            assert acts[0] is .Keep { .. }
+        }
+        let long = ""
+        for _ in 0..1001 { long.push("x") }
+        for key in ["", long] {
+            assert js(s.take("{\"id\":1,\"call\":\"remember_key\",\"args\":{\"from\":\"openai\",\"key\":\"$key\"}}"), 0) == "__shell.tell(1,false,\"that is not a key\")"
+        }
+        let elsewhere = Shell.new("", false)
+        assert js(elsewhere.take("{\"id\":1,\"call\":\"remembered_key\",\"args\":{\"from\":\"openai\"}}"), 0) == "__shell.tell(1,true,null)"
+    } }
+}
+
+test "anything else the page may send does nothing" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        for m in ["", "x", "[]", "{}", "{\"id\":-1,\"call\":\"destroy\"}", "{\"call\":\"destroy\"}", "null"] { assert s.take(m).len() == 0 }
+        for call in ["", "read", "open", "eval", "plugin:fs|read_file", "Destroy"] {
+            assert js(s.take("{\"id\":9,\"call\":\"$call\",\"args\":[]}"), 0) == "__shell.tell(9,false,\"there is no such call\")"
+        }
+    } }
+}
+
+test "the page is asked before the window closes, once it said it minds" {
+    provide { std.sys.Host, std.os.Libc } { provide { std.sys.MemFs } {
+        let s = Shell.new("", true)
+        assert s.closing()[0] is .Destroy
+        let _ok = s.take("{\"id\":1,\"call\":\"mind_closing\"}")
+        assert js(s.closing(), 0) == "__shell.hear(\"close-requested\",null)"
+        let _anew = s.take("{\"id\":1,\"call\":\"hello\"}")
+        assert s.closing()[0] is .Destroy
+    } }
+}

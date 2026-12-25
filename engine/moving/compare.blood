@@ -1,0 +1,195 @@
+namespace iso.moving
+
+@derive(Copy)
+priv struct Span { time: f64, left: Option<f64> = .None, right: Option<f64> = .None }
+
+priv fn Span.contains(s: Span, t: f64) -> bool {
+    if s.left is .Some(a) && s.right is .Some(b) { return a <= t && t <= b }
+    false
+}
+
+priv fn coordinate(v: iso.json.Value, key: str, axis: str) -> Option<f64> {
+    let x = number(v,key)?
+    let unit = v.str_at("${key}_unit") ?? axis.clone()
+    if unit == axis || (axis == "ml" && unit == "mL") { return .Some(x) }
+    if axis == "min" && unit == "s" { return .Some(x/60.0) }
+    .None
+}
+
+priv fn span(v: iso.json.Value, axis: str) -> Option<Span> {
+    let s = Span { time: coordinate(v,"time",axis)?, left: coordinate(v,"start",axis), right: coordinate(v,"end",axis) }
+    if s.left.is_none() && s.right.is_none() && v.null_at("start") && v.null_at("end") { return .Some(s) }
+    if s.contains(s.time) { return .Some(s) }
+    .None
+}
+
+priv fn unit_size(name: str) -> Option<f64> {
+    match name { "AU" => .Some(1.0), "mAU" => .Some(0.001), "uAU" | "µAU" => .Some(0.000001), _ => .None }
+}
+
+priv fn scale(given: str, ours: str, axis: str, area: bool) -> Option<f64> {
+    let top = given.clone()
+    let factor: f64 = 1.0
+    if area {
+        let at = given.rfind(".") ?? (given.rfind("*") ?? given.len())
+        if at == given.len() { return .None }
+        let bottom = given[at+1..given.len()].clone()
+        if axis == "min" && bottom == "min" { factor = 60.0 }
+        else if axis == "min" && bottom != "s" { return .None }
+        else if axis != "min" && bottom.ascii_lower_str() != axis.ascii_lower_str() { return .None }
+        top = given[0..at].clone()
+    }
+    if top == ours { return .Some(factor) }
+    .Some(factor*unit_size(top)?/unit_size(ours)?)
+}
+
+priv fn difference(ours: f64, theirs: f64) -> iso.json.Value fails { iso.engine.Refused } {
+    let d = ours-theirs
+    if !d.is_finite() { fail refuse("A difference is too large to represent.") }
+    .Float(d)
+}
+
+priv fn explain(v: iso.json.Value, p: iso.model.Peak, s: Span, axis: str, units: str, mut why: Vec<iso.json.Value>) -> iso.json.Value fails { iso.engine.Refused } {
+    let delta = iso.json.Object.new()
+    delta.put("time",difference(p.retention_min,s.time)?)
+    if v.str_at("time_unit") == .Some("s") && axis == "min" { why.push(.Str("The reported time was in seconds. It was divided by 60.")) }
+    if s.left is .Some(a) && s.right is .Some(b) && (a != p.start_min || b != p.end_min) {
+        why.push(.Str("The reported span is $a to $b $axis. Our span is ${p.start_min} to ${p.end_min} $axis."))
+    }
+    for key in ["area","height"] {
+        delta.put(key.clone(),.Null)
+        if key == "height" && !v.null_at("unit_conflict") && get(v,"unit_conflict").as_bool() != .Some(false) {
+            why.push(.Str("This row reports a height unit conflict. No height difference was calculated."))
+            continue
+        }
+        let .Some(x) = number(v,key) else { why.push(.Str("No numeric $key was reported.")); continue }
+        let factor: f64 = 1.0
+        if v.str_at("${key}_unit") is .Some(unit) {
+            let .Some(f) = scale(unit,units,axis,key == "area") else {
+                why.push(.Str("The $key unit $unit could not be matched to the trace."))
+                continue
+            }
+            factor = f
+            if factor != 1.0 { why.push(.Str("The reported $key in $unit was multiplied by $factor to match the trace.")) }
+        } else { why.push(.Str("The vendor $key unit is unknown. The difference uses the raw numbers.")) }
+        delta.put(key.clone(),difference(if key == "area" { p.area } else { p.height },x*factor)?)
+    }
+    .Object(move delta)
+}
+
+@derive(Copy)
+priv struct Nearest { index: Option<u64> = .None, distance: f64 = std.f64.INFINITY,
+    second: f64 = std.f64.INFINITY, count: u64 = 0 }
+priv fn Nearest.consider(mut best: Nearest, i: u64, d: f64) {
+    if d < best.distance {
+        best.second = best.distance
+        best.index = .Some(i)
+        best.distance = d
+    } else if d < best.second { best.second = d }
+}
+
+priv fn rounding(at: f64, distance: f64) -> f64 {
+    8.881784197001252e-16 * iso.maths.max(at.abs(),distance)
+}
+
+// Decimal coordinates can round in opposite directions around the same apex.
+priv fn unique_nearest(best: Nearest, at: f64) -> Option<u64> {
+    if best.second - best.distance <= rounding(at,best.distance) { return .None }
+    best.index
+}
+
+priv fn compare(vendor: [iso.json.Value], ours: [iso.model.Peak], axis: str, units: str, tolerance: Option<f64>) -> iso.json.Value fails { iso.engine.Refused } {
+    if vendor.is_empty() { fail refuse("The selected signal has no vendor peaks.") }
+    if vendor.len() > 20000 || ours.len() > 20000 || vendor.len()*ours.len() > 10000000 { fail refuse("Too many peak pairs for a comparison.") }
+    let a = Vec.from_fn(vendor.len(), { _ => Nearest {} })
+    let b = Vec.from_fn(ours.len(), { _ => Nearest {} })
+    let spans: Vec<Span> = []
+    for i in 0..vendor.len() {
+        let .Some(s) = span(vendor[i],axis) else { fail refuse("Check the time, units and span of vendor peak ${i+1}.") }
+        spans.push(s)
+        for j in 0..ours.len() {
+            let p = ours[j]
+            let d = (s.time-p.retention_min).abs()
+            let inside = p.start_min <= s.time && s.time <= p.end_min
+            if inside { b[j].count += 1 }
+            if s.contains(p.retention_min) { a[i].count += 1 }
+            let eligible = if tolerance is .Some(t) {
+                d <= t || (t > 0.0 && d-t <= rounding(p.retention_min,d))
+            } else { inside }
+            if eligible {
+                a[i].consider(j,d)
+                b[j].consider(i,d)
+            }
+        }
+    }
+    let rows: Vec<iso.json.Value> = []
+    let used = Vec.from_fn(ours.len(), { _ => false })
+    for i in 0..vendor.len() {
+        let row = iso.json.Object.new()
+        row.put("theirs",vendor[i].clone())
+        row.put("ours",.Null)
+        row.put("difference",.Null)
+        let why: Vec<iso.json.Value> = []
+        if a[i].count > 1 { why.push(.Str("Their span covers ${a[i].count} of our apices.")) }
+        if unique_nearest(a[i],spans[i].time) is .Some(j) && unique_nearest(b[j],ours[j].retention_min) == .Some(i) {
+            used[j] = true
+            if b[j].count > 1 { why.push(.Str("Our span covers ${b[j].count} reported apices.")) }
+            row.put("ours",ours[j].to_json())
+            row.put("difference",explain(vendor[i],ours[j],spans[i],axis,units,mut why)?)
+        } else { why.push(.Str("No unique two-way match within the allowed span.")) }
+        row.put("evidence",.Array(move why))
+        rows.push(.Object(move row))
+    }
+    for j in 0..ours.len() {
+        if used[j] { continue }
+        let row = iso.json.Object.new()
+        row.put("ours",ours[j].to_json())
+        row.put("theirs",.Null)
+        row.put("difference",.Null)
+        row.put("evidence",.Array([iso.json.Value.Str("No unique vendor match.")]))
+        rows.push(.Object(move row))
+    }
+    let o = iso.json.Object.new()
+    o.put("axis",.Str(axis.clone()))
+    o.put("units",.Str(units.clone()))
+    o.put("rows",.Array(move rows))
+    .Object(move o)
+}
+
+pub fn beside(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let at = linked_run(e,p)?
+    if e.runs[at].signals.len() > 1 && p.null_at("signal") { fail refuse("Choose a signal for the comparison.") }
+    let k = e.signal_in(at,p,"signal")?
+    let tolerance = number(p,"tolerance")
+    if !p.null_at("tolerance") && (tolerance ?? -1.0) < 0.0 { fail refuse("Set a nonnegative tolerance in axis units.") }
+    let vendor = list(p,"peaks")
+    if p.null_at("peaks") {
+        for v in e.runs[at].signals[k].vendor {
+            let row = iso.json.Object.new()
+            row.put("time",.Float(v.retention_min))
+            row.put("area",.Float(v.area))
+            row.put("height",.Float(v.height))
+            row.put("kind",.Str(v.kind.clone()))
+            row.put("number",.Uint(v.number.to_u64()))
+            if v.baseline is .Some(line) {
+                row.put("start",.Float(line[0][0]))
+                row.put("end",.Float(line[1][0]))
+            }
+            vendor.push(.Object(move row))
+        }
+    }
+    let item = iso.json.Object.new()
+    item.put("id",.Uint(e.runs[at].id.to_u64()))
+    item.put("signal",.Uint(k))
+    let request = iso.json.Object.new()
+    let method = iso.json.Object.new()
+    if !p.null_at("integration") { method.put("integration",get(p,"integration")) }
+    request.put("method",.Object(move method))
+    request.put("runs",.Array([iso.json.Value.Object(move item)]))
+    let out = e.process(iso.engine.checked_batch(.Object(move request))?)?
+    let runs = list(out,"runs")
+    if runs.len() != 1 { fail refuse("There is no processed run to compare.") }
+    let ours = iso.model.peaks_from_json(get(runs[0],"peaks")) catch { err => fail refuse(err.text()) }
+    let signal = e.runs[at].signals[k]
+    compare(vendor,ours,signal.axis ?? "min",signal.units,tolerance)?
+}

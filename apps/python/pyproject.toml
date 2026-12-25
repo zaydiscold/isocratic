@@ -1,0 +1,13 @@
+# The metadata is written by wheels.py, which is also the build backend.
+[build-system]
+requires = []
+build-backend = "wheels"
+backend-path = ["."]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests", "src/isocratic"]
+addopts = "--doctest-modules -p no:cacheprovider"
+
+[tool.mypy]
+files = ["src/isocratic", "wheels.py"]

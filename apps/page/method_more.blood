@@ -1,0 +1,282 @@
+// What a method can hold beside the settings of the first cards: rules for every run, checks and result columns of
+// your own, the blank, and the finer points of the calibration. Each stands in a plain sentence with Change and
+// Remove. A form that the Calculate page has is not written a second time: Change opens it, filled from the method.
+// Everything here carries `data-more`, by which the comparison with 1.0 leaves it out.
+// Part: tools
+namespace page
+
+const METHOD_STYLE: str = """
+    .m-more { display: contents; }
+    .m-line { display: flex; gap: 2px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--grid); }
+    .m-line > span { flex: 1; min-width: 0; max-height: 7.5em; overflow: auto; overflow-wrap: anywhere; } .m-line > .btn { flex: none; padding: 0 6px; height: 24px; }
+    .m-foot { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--grid); } .m-line + .m-ends { padding-bottom: 6px; }
+    .m-part { font-size: 12px; font-weight: 600; margin-top: 12px; } .m-more .field > select { width: 100%; min-width: 0; } .m-more .field.m-wide { grid-template-columns: 1fr 190px; }
+    .m-table { width: 100%; height: 132px; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: inherit; font: inherit; font-size: 12px; resize: vertical; white-space: pre; tab-size: 14; }
+    .m-pair { display: grid; grid-template-columns: 1fr 1fr 64px; gap: 6px; align-items: center; padding: 3px 0; } .m-pair input { width: 100%; min-width: 0; }
+    .m-says td { white-space: normal; overflow-wrap: anywhere; color: var(--soft); font-size: 12px; } .m-says td:first-child { max-width: none; padding: 0 0 7px 14px; } tr:has(+ .m-says) td { border-bottom: 0; }
+    """
+
+/// The words under a key, or none where there is no such key.
+priv fn method_said(v: J, key: str) -> str { under(v, key).said() }
+
+/// A name inside a sentence. One that turns the reading direction turns itself only.
+priv fn method_name(name: str) -> str {
+    for i in 0..name.len() { if name.byte(i) >= 214 { return "\u{2068}$name\u{2069}" } }
+    name.clone()
+}
+
+/// A list to choose from, beside its name.
+priv fn method_select(text: str, options: [Choice], on: str, move change: Vec<J>) -> J {
+    fill("div.field.m-wide(span.soft($) $)", [J.Str(text.clone()), select_element(text, options, on, move change)])
+}
+
+priv fn method_note(text: str) -> J { worded_element("p", "soft small", text) }
+
+/// A quiet button with a name that says what it is about.
+priv fn method_button(text: str, about: str, does: str, with: [J]) -> J {
+    let more: Vec<Pair> = []
+    say(mut more, "aria-label", if about == "" { text } else { "$text $about" })
+    app_more(app_button(text, "btn quiet", does, with), more)
+}
+
+/// One thing the method holds: its sentence, and Change and Remove behind it.
+priv fn method_line(text: str, about: str, change: J, remove: J) -> J {
+    let e = classed("div", "m-line")
+    put(mut e, worded_element("span", "", text))
+    if change is .List(does) { put(mut e, method_button("Change", about, does[0].said(), does[1..])) }
+    if remove is .List(does) { put(mut e, method_button("Remove", about, does[0].said(), does[1..])) }
+    .List(e)
+}
+
+/// What a value of a choice in a form of the Calculate page is called there.
+priv fn method_word(op: str, column: str, value: str) -> str {
+    if calc_entry(op) is .Some(e) { for f in e.fields { if f.kind == "table" { for c in calc_cols(f.opts) { if c.key == column {
+        for o in calc_choices(c.opts) { if o.value == value { return o.text.clone() } }
+    } } } } }
+    value.clone()
+}
+
+/// From where to where, in words.
+priv fn method_limits_said(v: J) -> str {
+    let low = under(v, "min")
+    let high = under(v, "max")
+    if low is .Null && high is .Null { return "" }
+    if low is .Null { return "at most ${plain(high)}" }
+    if high is .Null { return "at least ${plain(low)}" }
+    "${plain(low)} to ${plain(high)}"
+}
+
+priv fn method_rule_said(r: J, along: str) -> str {
+    let kind = method_said(r, "kind")
+    if kind == "leave_out" {
+        let parts: Vec<str> = []
+        for s in listed(r, "stretches") { parts.push("${plain(report_item(s, 0))} to ${plain(report_item(s, 1))}") }
+        return "Nothing is integrated from ${joined_texts(parts, ", ")} $along"
+    }
+    if kind == "smallest_area" { return "Peaks with an area below ${plain(under(r, "area"))} are left out" }
+    if kind == "smallest_share" { return "Peaks below ${plain(under(r, "percent"))}% of the largest are left out" }
+    if kind == "flat" {
+        let from = under(r, "start_min")
+        let to = under(r, "end_min")
+        return "The baseline is level from ${if from is .Null { "the start" } else { plain(from) }} to ${if to is .Null { "the end" } else { plain(to) }} $along, as high as at the ${if method_said(r, "level") == "end" { "end" } else { "start" }}"
+    }
+    write(r)
+}
+
+priv fn method_test_said(t: J) -> str {
+    let metric = method_word("suitability_tests", "metric", method_said(t, "metric"))
+    let statistic = method_said(t, "statistic")
+    let who = method_name(method_said(t, "peak"))
+    if method_said(t, "other") != "" { who.push(" from ${method_name(method_said(t, "other"))}") }
+    let runs: Vec<str> = []
+    for r in listed(t, "runs") { runs.push(method_name(r.text())) }
+    let over = if runs.len() == 0 { "in every run" } else if statistic == "value" { "in ${runs[0]}" } else { "over ${joined_texts(runs, ", ")}" }
+    let takes = if statistic == "value" { "" } else { ", ${lower(method_word("suitability_tests", "statistic", statistic))}" }
+    "${method_name(method_said(t, "name"))}: ${lower(metric)} of $who$takes $over, ${method_limits_said(t)}"
+}
+
+/// Every rule, check or column of one kind as a card.
+priv fn method_card(title: str, line: str) -> Vec<J> {
+    let card = classed("article", "card")
+    put(mut card, worded_element("h2", "", title))
+    put(mut card, method_note(line))
+    card
+}
+
+/// The line with what can be begun.
+priv fn method_foot(mut card: Vec<J>, move button: J) { put(mut card, fill("div.m-foot($)", [button])) }
+
+priv fn method_rules_card(seen: Seen) -> J {
+    let along = app_along(seen)
+    let card = method_card("Rules for every run", "Done to the peaks of each run, after what was changed by hand.")
+    let blank = method_said(seen.method, "blank")
+    put(mut card, app_stack("Blank", [app_choice("", "Leave it", "Traces are searched as they were measured"), app_choice("latest", "Take it off", "The blank listed last before a run is taken off its trace before peaks are looked for")], blank, "methodBlank"))
+    if blank != "" { put(mut card, method_note("Each run has the blank listed last before it in the sequence taken off.")) }
+    let rules = listed(seen.method, "rules")
+    for i in 0..rules.len() { put(mut card, method_line(method_rule_said(rules[i], along), "rule ${i + 1}", app_deed("methodRules", []), app_deed("methodDrop", [J.Str("rules"), .Num(i.to_f64())]))) }
+    if rules.len() < 128 { method_foot(mut card, app_button("Add a rule", "btn", "methodRules", [])) }
+    .List(card)
+}
+
+/// Whether the method holds checks or columns: with them the engine takes no compound of a longer name than 128 bytes.
+priv fn method_wants_short(seen: Seen) -> bool { listed(seen.method, "tests").len() + listed(seen.method, "columns").len() > 0 }
+
+/// What stands in place of the button for a new check or column where a name is too long for one.
+priv fn method_add(seen: Seen, mut card: Vec<J>, count: u64, move button: J) {
+    for c in listed(seen.method, "compounds") {
+        if !method_points_to(method_said(c, "name")) {
+            put(mut card, method_note("Not offered while a compound has a name of more than 128 letters."))
+            return
+        }
+    }
+    if count < 128 { method_foot(mut card, button) }
+}
+
+priv fn method_tests_card(seen: Seen) -> J {
+    let card = method_card("Checks of your own", "They stand on the Checks page beside the limits. One that covers the sequence holds back every result while it fails.")
+    let tests = listed(seen.method, "tests")
+    for i in 0..tests.len() { put(mut card, method_line(method_test_said(tests[i]), method_said(tests[i], "name"), app_deed("methodTest", [J.Num(i.to_f64())]), app_deed("methodDrop", [J.Str("tests"), .Num(i.to_f64())]))) }
+    method_add(seen, mut card, tests.len(), app_button("Add a check", "btn", "methodTest", []))
+    .List(card)
+}
+
+priv fn method_columns_card(seen: Seen) -> J {
+    let card = method_card("Result columns of your own", "One formula, worked out for every run. With a limit it is a check as well.")
+    let columns = listed(seen.method, "columns")
+    for i in 0..columns.len() {
+        let name = method_said(columns[i], "name")
+        let unit = method_said(columns[i], "unit")
+        let at = J.Num(i.to_f64())
+        put(mut card, method_line("${method_name(name)}: ${method_name(method_said(columns[i], "formula"))}${if unit == "" { "" } else { ", in ${method_name(unit)}" }}", name, app_deed("methodColumn", [at.clone()]), app_deed("methodDrop", [J.Str("columns"), at.clone()])))
+        let ends = classed("div", "m-ends")
+        for key in ["min", "max"] {
+            let word = if key == "min" { "at least" } else { "at most" }
+            put(mut ends, fill("div.field(label htmlFor=$ ($) input id=$ aria-label=$ value=$ inputMode=decimal placeholder='not tested' autocomplete=off onchange=$)", [J.Str("field-column-$i-$key"), .Str(sentence(word)), .Str("field-column-$i-$key"), .Str("$name, $word"), .Str(plain(under(columns[i], key))), app_deed("methodColumnEnd", [at.clone(), .Str(key.clone())])]))
+        }
+        put_list(mut card, move ends)
+    }
+    method_add(seen, mut card, columns.len(), app_button("Add a column", "btn", "methodColumn", []))
+    .List(card)
+}
+
+/// How the percentages of the impurities are rounded, on the card of 1.0, which had no place for it.
+priv fn method_rounding(q: J) -> J {
+    let first = under(q, "round_first").truthy()
+    let e = element("div", [Pair { key: "data-more", value: .Str("") }])
+    put(mut e, app_stack("Held against the limits", [app_choice("false", "As measured", "The percentage with all its places"), app_choice("true", "As printed", "The percentage rounded to the places it is printed with")], if first { "true" } else { "false" }, "methodRound"))
+    put(mut e, field_element("field-related-decimals", "Places below 1%", plain(under(q, "decimals")), deed("methodPlaces"), "How many places a percentage below 1 is printed with, from 0 to 6", "automatic"))
+    .List(e)
+}
+
+/// All that this file and its neighbours put on the page. Nothing stands there while the method names no compound and holds nothing of it.
+priv fn method_more(seen: Seen) -> J {
+    let some = false
+    for key in ["rules", "tests", "columns", "blank"] { if under(seen.method, key).truthy() { some = true } }
+    if listed(seen.method, "compounds").len() == 0 && !some && !method_fits(seen) { return .Null }
+    let all = element("div", [Pair { key: "className", value: .Str("m-more") }, Pair { key: "data-more", value: .Str("") }])
+    put_list(mut all, [.Str("style"), calc_map(), .Str(METHOD_STYLE)])
+    if listed(seen.method, "compounds").len() > 0 { put(mut all, method_detail_card(seen)) }
+    put(mut all, method_calibration_card(seen))
+    put(mut all, method_rules_card(seen))
+    put(mut all, method_tests_card(seen))
+    put(mut all, method_columns_card(seen))
+    .List(all)
+}
+
+// What is used ------------------------------------------------------------------
+
+/// A form of the Calculate page with what the method holds in it. `had` is the name of the thing it stands for,
+/// so that a new name takes its place; the use of the form leads back to the Method page.
+priv fn method_form(seen: Seen, op: str, params: J, move had: J) -> J {
+    let .Some(e) = calc_entry(op) else { return no_acts() }
+    let ctx = calc_context(seen, .Null)
+    let state = calc_start(seen, e, ctx, "open")
+    let filled = calc_filled_with(e, params, "")
+    if under(filled, "v") is .Map(all) { for p in all { state = calc_set(state, p.key, p.value.clone(), "") } }
+    method_to_form(calc_with(calc_with(state, "for", .Str("method")), "had", had))
+}
+
+priv fn method_to_form(move state: J) -> J {
+    let set: Vec<J> = []
+    put_at(mut set, [J.Str("calc")], state)
+    .List([J.List([J.Str("set"), .List(set)]), .List([J.Str("go"), .Str("Calculate")])])
+}
+
+/// The page as it stands is drawn again, with what Blood keeps of it.
+priv fn method_again() -> J { .List([J.List([J.Str("set"), .List([])])]) }
+
+/// A list of the method without its thing at a place, with its words for the trail.
+priv fn method_drop(seen: Seen, key: str, i: u64) -> J {
+    let list = listed(seen.method, key)
+    if i >= list.len() { return no_acts() }
+    let words = if key == "rules" { "Rule removed: ${method_rule_said(list[i], app_along(seen))}" } else if key == "tests" { "Check removed: ${method_said(list[i], "name")}" } else { "Column removed: ${method_said(list[i], "name")}" }
+    let left: Vec<J> = []
+    for k in 0..list.len() { if k != i { left.push(list[k].clone()) } }
+    let patches: Vec<J> = []
+    if left.len() == 0 { drop_at(mut patches, in_method([key.clone()])) } else { put_at(mut patches, in_method([key.clone()]), .List(left)) }
+    changed("Change method", words, move patches)
+}
+
+/// What using one of these elements does, or nothing where the deed is not one of theirs.
+priv fn method_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if !name.starts_with("method") { return .None }
+    let at = place_at(args, 0)
+    let patches: Vec<J> = []
+    if name == "methodBlank" {
+        let v = said_at(args, 0)
+        if v == method_said(seen.method, "blank") { return .Some(no_acts()) }
+        if v == "" { drop_at(mut patches, in_method(["blank"])) } else { put_at(mut patches, in_method(["blank"]), .Str(v.clone())) }
+        return .Some(changed("Change method", if v == "" { "Blank: left alone" } else { "Blank: the one listed last before a run is taken off" }, move patches))
+    }
+    if name == "methodRound" {
+        let v = said_at(args, 0) == "true"
+        if under(under(seen.method, "related"), "round_first").truthy() == v { return .Some(no_acts()) }
+        put_at(mut patches, in_method(["related", "round_first"]), .Bool(v))
+        return .Some(changed("Change method", "Impurities held against the limits: ${lower(said_at(args, 1))}", move patches))
+    }
+    if name == "methodPlaces" {
+        let v = typed_number("Places below 1%", given)?
+        if v is .Some(x) {
+            if !(x >= 0.0 && x <= 6.0) || std.f64.floor(x) != x { fail Refused { why: "That needs a whole number from 0 to 6" } }
+            put_at(mut patches, in_method(["related", "decimals"]), .Num(x))
+        } else { drop_at(mut patches, in_method(["related", "decimals"])) }
+        return .Some(changed("Change method", "Places below 1%: ${app_word(v, "automatic")}", move patches))
+    }
+    if name == "methodRules" { return .Some(method_form(seen, "window_rules", if listed(seen.method, "rules").len() == 0 { .Null } else { calc_with(calc_map(), "rules", under(seen.method, "rules")) }, .Null)) }
+    if name == "methodTest" {
+        let tests = listed(seen.method, "tests")
+        if at is .Some(i) { if i < tests.len() { return .Some(method_form(seen, "suitability_tests", calc_with(calc_map(), "tests", .List([tests[i].clone()])), .Str(method_said(tests[i], "name")))) } }
+        return .Some(method_form(seen, "suitability_tests", .Null, .Null))
+    }
+    if name == "methodColumn" {
+        let columns = listed(seen.method, "columns")
+        if at is .Some(i) { if i < columns.len() {
+            let had = method_said(columns[i], "name")
+            let acts = method_form(seen, "formula_column", calc_with(calc_map(), "formula", under(columns[i], "formula")), .Str(had.clone()))
+            let state = given_state(acts)
+            return .Some(method_to_form(calc_set(calc_set(state, "~title", .Str(had), ""), "~unit", .Str(method_said(columns[i], "unit")), "")))
+        } }
+        return .Some(method_form(seen, "formula_column", .Null, .Null))
+    }
+    if name == "methodColumnEnd" {
+        let columns = listed(seen.method, "columns")
+        let i = at ?? columns.len()
+        if i >= columns.len() { return .Some(no_acts()) }
+        let key = said_at(args, 1)
+        let who = method_said(columns[i], "name")
+        let v = typed_number("“$who”", given)?
+        let way = in_method(["columns"])
+        put(mut way, .Num(i.to_f64()))
+        put_text(mut way, key)
+        if v is .Some(x) { put_at(mut patches, move way, .Num(x)) } else { drop_at(mut patches, move way) }
+        return .Some(changed("Change method", "Column $who, ${if key == "min" { "at least" } else { "at most" }}: ${app_word(v, "not tested")}", move patches))
+    }
+    if name == "methodDrop" { if place_at(args, 1) is .Some(i) { return .Some(method_drop(seen, said_at(args, 0), i)) } }
+    if name == "methodRemove" { if at is .Some(i) { if i < app_compounds(seen).len() { return .Some(method_removed(seen, i)?) } } }
+    let fits = method_calibration_do(mut seen, name, args, given)?
+    if fits is .Some(v) { return .Some(v.clone()) }
+    method_detail_do(mut seen, name, args, given)?
+}
+
+/// The state of a form inside the acts that open it.
+priv fn given_state(acts: J) -> J { report_item(report_item(report_item(report_item(acts, 0), 1), 0), 1) }

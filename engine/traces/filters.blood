@@ -1,0 +1,97 @@
+// Filters over evenly spaced readings. Each gives back as many readings as it took.
+//
+// The moving average and the median take 2m+1 readings around each one. Nearer an end than m the
+// window shrinks to what stands on both sides. Savitzky-Golay fits a polynomial to each window,
+// and at the ends reads the polynomial of the first and the last whole window, as SciPy's
+// savgol_filter does with mode "interp".
+namespace iso.traces
+
+/// The mean of each window, or with `median` its middle value.
+pub fn running(y: [f64], points: u64, median: bool) -> Vec<f64> {
+    let n = y.len()
+    let half = points / 2
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let window: Vec<f64> = Vec.new()
+    for i in 0..n {
+        let m = std.num.min(half, std.num.min(i, n - 1 - i))
+        if median {
+            window.clear()
+            for k in i - m..i + m + 1 { window.push(y[k]) }
+            iso.numbers.support.sort_f64s(mut window)
+            out.push(window[m])
+        } else {
+            let sum = 0.0
+            for k in i - m..i + m + 1 { sum += y[k] }
+            out.push(sum / (2 * m + 1).to_f64())
+        }
+    }
+    out
+}
+
+/// Savitzky-Golay: a polynomial of degree `order` fitted by least squares to `points` readings
+/// around each one, and its value or its first or second derivative read there, per step.
+pub fn savitzky_golay(y: [f64], points: u64, order: u64, derivative: u64) -> Vec<f64> fails { Refused } {
+    let n = y.len()
+    if points > n { fail no("The window of $points points is longer than the trace of $n") }
+    let half = (points / 2).to_f64()
+    let terms = order + 1
+    // The normal equations on positions scaled to -1..1, solved once for every place in a window:
+    // weights[q][j] is what reading j adds to the coefficient of the q-th power.
+    let normal: Vec<f64> = Vec.new()
+    let weights: Vec<f64> = Vec.new()
+    for q in 0..terms {
+        for r in 0..terms {
+            let sum = 0.0
+            for j in 0..points { sum += iso.maths.powi((j.to_f64() - half) / half, (q + r).to_i64().to_i32()) }
+            normal.push(sum)
+        }
+        for j in 0..points { weights.push(iso.maths.powi((j.to_f64() - half) / half, q.to_i64().to_i32())) }
+    }
+    for i in 0..terms {
+        let pivot = normal[i * terms + i]
+        if !(pivot.abs() > 1e-12) { fail no("A polynomial of degree $order cannot be fitted to $points points") }
+        for r in 0..terms {
+            if r == i { continue }
+            let f = normal[r * terms + i] / pivot
+            for c in 0..terms { normal[r * terms + c] -= f * normal[i * terms + c] }
+            for j in 0..points { weights[r * points + j] -= f * weights[i * points + j] }
+        }
+    }
+    for q in 0..terms {
+        for j in 0..points { weights[q * points + j] /= normal[q * terms + q] }
+    }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let coefficients: Vec<f64> = Vec.with_capacity(terms)
+    for _ in 0..terms { coefficients.push(0.0) }
+    let held: u64 = n
+    for i in 0..n {
+        let lo = std.num.min(if i > points / 2 { i - points / 2 } else { 0 }, n - points)
+        if lo != held {
+            held = lo
+            for q in 0..terms {
+                let sum = 0.0
+                for j in 0..points { sum += weights[q * points + j] * y[lo + j] }
+                coefficients[q] = sum
+            }
+        }
+        let u = (i.to_f64() - lo.to_f64() - half) / half
+        let sum = 0.0
+        for q in derivative..terms {
+            let by = if derivative == 0 { 1.0 } else if derivative == 1 { q.to_f64() } else { (q * (q - 1)).to_f64() }
+            sum += by * coefficients[q] * iso.maths.powi(u, (q - derivative).to_i64().to_i32())
+        }
+        out.push(sum / iso.maths.powi(half, derivative.to_i64().to_i32()))
+    }
+    out
+}
+
+/// The slope at each reading, per step: from the two neighbours, and at the ends from the one.
+pub fn slope(y: [f64]) -> Vec<f64> {
+    let n = y.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let (a, b) = (if i > 0 { i - 1 } else { 0 }, if i + 1 < n { i + 1 } else { i })
+        out.push(if a == b { 0.0 } else { (y[b] - y[a]) / (b - a).to_f64() })
+    }
+    out
+}

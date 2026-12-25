@@ -9,7 +9,7 @@ import json, math, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 words = [a for a in sys.argv[1:] if not a.startswith("--")]
-program = words[0] if words else os.path.join(os.path.dirname(__file__), "..", "target", "release", "isocratic")
+program = words[0] if words else os.path.join(os.path.dirname(__file__), "..", "bin", "isocratic")
 random.seed(5)
 runs = []
 for i in range(300):

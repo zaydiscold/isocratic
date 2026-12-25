@@ -1,0 +1,72 @@
+// Links in an answer stay with the same run after sorting.
+// Part: tools
+namespace page
+
+priv fn assistant_place(seen: Seen, args: [J]) -> J {
+    let n = said_at(args, 0)
+    let i = (to_number(given(args, 0)) - 1.0).to_u64()
+    if i >= seen.runs.len() { return .Null }
+    let r = seen.runs[i]
+    let label = "Run $n"
+    let peak = given(args, 1)
+    let name = said_at(args, 2)
+    if !peak.truthy() && name == "" { return assistant_fields("id|label|title", [r.id.clone(), .Str(label), .Str(r.name.clone())]) }
+    let names = agent_names(seen)
+    let amounts = run_part(seen, i, "amounts")
+    let peaks = run_part(seen, i, "peaks")
+    let a: J = .Null
+    let k: J = .Null
+    if peak.truthy() {
+        k = .Num(to_number(peak) - 1.0)
+        if amounts is .List(all) {
+            for item in all { if alike(under(item, "peak"), k) { a = item.clone(); break } }
+        }
+    } else {
+        for j in 0..names.len() {
+            if lower(names[j].text()) == name {
+                a = agent_at(amounts, j)
+                k = under(a, "peak")
+                break
+            }
+        }
+    }
+    let q: J = .Null
+    if k is .Num(x) { if x >= 0.0 && x < r.peaks.len().to_f64() { q = agent_at(peaks, x.to_u64()) } }
+    if !q.truthy() && !a.truthy() { return .Null }
+    let compound = under(a, "compound")
+    let what = if compound is .Null { "peak ${peak.text()}" } else { compound.text() }
+    let title: Vec<str> = []
+    if r.name != "" { title.push(r.name.clone()) }
+    if compound.truthy() { title.push(compound.text()) }
+    if under(a, "amount") is .Num(v) { title.push("${short(v, 4)}${said_at(args, 4)}") }
+    else if under(a, "note").truthy() { title.push(told(a, "note")) }
+    if q.truthy() {
+        title.push("at ${fixed(counted(q, "retention_min"), 3)} ${said_at(args, 3)}")
+        title.push("area ${short(counted(q, "area"), 4)}")
+    }
+    assistant_fields("id|compound|at|label|title", [r.id.clone(), compound, under(q, "retention_min"), .Str("$label, $what"), .Str(joined_texts(title, ", "))])
+}
+
+priv fn assistant_go(seen: Seen, p: J) -> J {
+    let i = agent_index(seen, under(p, "id"))
+    if i >= seen.runs.len() { return .Str("That run is no longer open") }
+    let run: J = .Num((i + 1).to_f64())
+    if under(p, "at") is .Num(t) {
+        if run_part(seen, i, "peaks") is .List(peaks) {
+            let best = std.f64.INFINITY
+            let k: u64 = 0
+            for j in 0..peaks.len() {
+                let gap = std.f64.abs(counted(peaks[j], "retention_min") - t)
+                if gap < best { k = j; best = gap }
+            }
+            if k < peaks.len() && best <= larger(0.05, counted(peaks[k], "width_half_min")) {
+                return assistant_fields("run|peak", [run, .Num((k + 1).to_f64())])
+            }
+        }
+    }
+    let compound = under(p, "compound")
+    if compound.truthy() {
+        for name in agent_names(seen) { if alike(name, compound) { return assistant_fields("run|compound", [run, compound]) } }
+    }
+    assistant_fields("run|page", [run, .Str("review")])
+}

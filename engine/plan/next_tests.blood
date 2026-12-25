@@ -1,0 +1,69 @@
+// The scouting design and the next run (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+priv fn next_of(json: str) -> iso.json.Value fails { Refused, iso.json.Bad } { asked("plan_next", iso.json.read(json)?)? }
+
+priv fn values_of(runs: [iso.json.Value], key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for r in runs { add_level(mut out, number(r, key)) }
+    out
+}
+
+test "from nothing: two gradients 3 times apart at two temperatures 30 C apart and three pH 0.6 apart" {
+    let out = next_of("{\"dead_min\":1,\"ph\":4}")?
+    assert said(out, "design") == "scouting"
+    let runs = list(out, "runs")
+    assert runs.len() == 12
+    assert values_of(runs, "temp_c") == values_of(runs, "temp_c")
+    let temps = values_of(runs, "temp_c")
+    assert temps.len() == 2 && temps[1] - temps[0] == 30.0
+    let ph = values_of(runs, "ph")
+    assert ph.len() == 3 && (ph[1] - ph[0] - 0.6).abs() < 1e-9 && (ph[2] - ph[1] - 0.6).abs() < 1e-9
+    let lengths = values_of(runs, "program.1.0")
+    assert lengths.len() == 2 && lengths[1] == 3.0 * lengths[0]
+    assert lengths[0] == 10.0
+    // Three blends instead of pH: again 12.
+    assert list(next_of("{\"gradient_min\":15,\"blend_pct\":true}")?, "runs").len() == 12
+    assert list(next_of("{\"gradient_min\":15}")?, "runs").len() == 4
+    assert list(next_of("{\"gradient_min\":15,\"temp_c\":false}")?, "runs").len() == 2
+}
+
+test "with one run missing exactly that run is named" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_next", with_study(without_last_run(study), "{}")?)?
+    assert said(out, "design") == "complete the set"
+    let runs = list(out, "runs")
+    assert runs.len() == 1
+    assert number(runs[0], "temp_c") == 50.0
+    assert shown(runs[0], "program") == "[[0.0,5.0],[30.0,95.0]]"
+    // What it names can be put back as it is.
+    assert said(runs[0], "name") == "30 min, 50 C"
+}
+
+test "with a whole study the run proposed is inside what was run and not yet made" {
+    // Compounds that bend otherwise than either model, so the two disagree between the runs.
+    let study = made_study(truths(0.6), [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_next", with_study(study, "{}")?)?
+    let design = said(out, "design")
+    assert design == "teaches most" || design == "confirm"
+    let runs = list(out, "runs")
+    assert runs.len() == 1
+    let temp = number(runs[0], "temp_c")
+    let minutes = number(runs[0], "program.1.0")
+    assert temp >= 30.0 && temp <= 50.0
+    assert minutes >= 10.0 && minutes <= 30.0
+    assert !((temp == 30.0 || temp == 50.0) && (minutes == 10.0 || minutes == 30.0))
+    assert design == "teaches most"
+    assert said(out, "why").contains("disagree most")
+}
+
+test "two pH values ask for the one between, and runs that lack a factor are refused" {
+    let study = acid_study(acids(), [3.0, 7.0])
+    let out = asked("plan_next", with_study(study, "{}")?)?
+    let runs = list(out, "runs")
+    assert runs.len() == 2
+    assert number(runs[0], "ph") == 5.0 && number(runs[1], "ph") == 5.0
+    let cold = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    assert why("plan_next", with_study(cold, "{\"ph\":4}")?).contains("do not give ph")
+    assert why("plan_next", iso.json.read("{}")?).contains("dead_min or gradient_min")
+}

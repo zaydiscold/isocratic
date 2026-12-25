@@ -1,0 +1,11 @@
+namespace iso.all
+
+test "review: comparison needs a channel when the run has several" {
+    let e = engine()
+    let data = "time (min),a (mAU),b (mAU)\n"
+    for i in 0u64..60 { data.push("$i,$i,${60-i}\n") }
+    let run = asked(mut e,"open",r#"{"name":"pair.csv","time_unit":"min"}"#,data)
+    assert iso.numbers.support.jlen(part(run,"signals")) == 2
+    let q = r#"{"run":1,"peaks":[{"time":2}]}"#
+    assert !asked(mut e,"vendor_beside",q,"").null_at("error")
+}

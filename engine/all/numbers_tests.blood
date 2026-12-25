@@ -1,0 +1,70 @@
+// The new operations of iso.numbers (docs/inside/numbers.md, section D) through the whole engine, on
+// the demo runs: every amount gets its interval, and a quantity can be taken from a run.
+namespace iso.all
+
+priv fn at(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+test "numbers: intervals and quantities from runs, through the whole engine" {
+    let e = engine()
+    let none: Vec<u8> = Vec.new()
+    let d = call(mut e, "demo", .Null, none)?
+    // A run of the sequence is what the demo says about it, with the id of the opened run.
+    let items: Vec<iso.json.Value> = Vec.new()
+    for r in iso.numbers.support.jvals(at(d, "runs")) {
+        let o = iso.json.Object.new()
+        match r {
+            .Object(given) => for m in given.members {
+                if m.key != "run" { o.put(m.key.clone(), m.value.clone()) }
+            },
+            _ => {}
+        }
+        o.put("id", at(at(r, "run"), "id"))
+        items.push(.Object(o))
+    }
+    let asked = iso.json.Object.new()
+    asked.put("method", at(d, "method"))
+    asked.put("runs", .Array(items))
+    let params = iso.json.Value.Object(asked)
+    let plain = call(mut e, "process", params, none)?
+    let got = call(mut e, "intervals", params, none)?
+    let rows = iso.numbers.support.jvals(at(plain, "runs"))
+    let ranged = iso.numbers.support.jvals(at(got, "runs"))
+    assert rows.len() == ranged.len() && rows.len() > 3
+    let with: u64 = 0
+    let outside: u64 = 0
+    let said = ""
+    let parent: Option<iso.json.Value> = .None
+    let caffeine = 0.0f64
+    for i in 0..rows.len() {
+        let amounts = iso.numbers.support.jvals(at(rows[i], "amounts"))
+        let list = iso.numbers.support.jvals(at(ranged[i], "intervals"))
+        if amounts.len() != list.len() { said.push("\nrun ${i}: ${amounts.len()} amounts and ${list.len()} intervals") }
+        for k in 0..list.len() {
+            let .Some(amount) = iso.numbers.support.jnum(at(amounts[k], "amount")) else { continue }
+            let name = iso.numbers.support.jstr(at(list[k], "compound")) ?? ""
+            if name == "Caffeine" && parent is .None && (iso.numbers.support.jstr(at(rows[i], "role")) ?? "") != "standard" {
+                parent = .Some(at(rows[i], "id"))
+                caffeine = amount
+            }
+            let .Some(low) = iso.numbers.support.jnum(at(list[k], "low")) else {
+                said.push("\nrun ${i}, ${name}: ${iso.json.write(list[k])}")
+                continue
+            }
+            let high = iso.numbers.support.jnum(at(list[k], "high")) ?? low
+            let mid = iso.numbers.support.jnum(at(list[k], "amount")) ?? 0.0
+            with += 1
+            if at(list[k], "outside") is .Bool(true) { outside += 1 }
+            if !(low < amount && amount < high) || (mid - amount).abs() > 1e-9 * amount.abs() { said.push("\nrun ${i}, ${name}: ${amount} in ${low} to ${high}, shown as ${mid}") }
+        }
+    }
+    if said.len() > 0 || with == 0 { std.test.fail_msg("${with} intervals${said}") }
+    assert outside < with
+    // The same amount, taken from its run as the parent of a spike: 5 added, 5 more found.
+    let .Some(id) = parent else { std.test.fail_msg("no sample with caffeine in the demo") ; return }
+    let spiked = iso.json.read_exact("{\"spikes\": [{\"found\": ${iso.numbers.support.shortest(caffeine + 5.0)}, \"added\": 5}]}")?
+    let whole = iso.numbers.support.jset(iso.numbers.support.jset(iso.numbers.support.jset(spiked, "method", at(d, "method")), "runs", at(params, "runs")), "parent", iso.json.read_exact("{\"compound\": \"Caffeine\"}")?)
+    let from = iso.numbers.support.jset(whole, "parent", iso.numbers.support.jset(at(whole, "parent"), "run", id))
+    let r = call(mut e, "recovery", from, none)?
+    let recovery = iso.numbers.support.jnum(at(iso.numbers.support.jidx(at(r, "spikes"), 0), "recovery_percent")) ?? 0.0
+    if (recovery - 100.0).abs() > 1e-6 { std.test.fail_msg("recovery ${recovery} for a parent of ${caffeine}") }
+}

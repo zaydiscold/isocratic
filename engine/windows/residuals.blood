@@ -1,0 +1,154 @@
+namespace iso.windows
+
+priv fn add_term(mut sum: f64, mut correction: f64, x: f64) {
+    let next = sum+x
+    correction += if sum.abs() >= x.abs() { (sum-next)+x } else { (x-next)+sum }
+    sum = next
+}
+
+// A component is the contribution above background, sampled on the run's grid.
+priv fn differences(v: iso.json.Value, values: [f64]) -> Vec<f64> fails { Refused } {
+    let n = values.len()
+    let full = v.get("fitted").is_some()
+    if full && (v.get("components").is_some() || v.get("background").is_some()) {
+        fail no("Give either the final fitted trace or a background with components")
+    }
+    let z = vector(v,if full { "fitted" } else { "background" })?
+    if z.len() != n { fail no("Give one predicted reading at every sample time") }
+    let correction: Vec<f64> = []
+    if !full {
+        correction = [0.0f64 for x in z]
+        let components = list(v,"components",64)?
+        if components.len()*n > 8000000 { fail no("Supply the summed fit for this many component samples") }
+        for c in components[0..components.len()] {
+            let .Some(a) = c.as_array() else { fail no("Each component must be a list of readings") }
+            if a.len() != n { fail no("Each component must cover all sample times") }
+            for i in 0..n { add_term(mut z[i],mut correction[i],number(a[i],"component")?) }
+        }
+    }
+    for i in 0..n {
+        let lost = if full { 0.0 } else { correction[i] }
+        let x = z[i]+lost
+        if x != 0.0 && x.abs() < 1e-100 { fail no("Rescale very small fitted readings") }
+        z[i] = (values[i]-z[i])-lost
+    }
+    z
+}
+
+priv fn scaled(rms: f64, sd: f64) -> iso.json.Value {
+    if sd > 0.0 { .Float(rms/sd) } else { .Null }
+}
+
+priv fn score(t: [f64], d: [f64], sd: f64) -> iso.json.Object {
+    let area = 0.0
+    let correction = 0.0
+    let squares = 0.0
+    for i in 0..t.len() {
+        squares += d[i]*d[i]
+        if i > 0 {
+            let half = 30.0*(t[i]-t[i-1])
+            add_term(mut area,mut correction,half*d[i-1])
+            add_term(mut area,mut correction,half*d[i])
+        }
+    }
+    let rms = (squares/t.len().to_f64()).sqrt()
+    let o = iso.json.Object.new()
+    o.put("start_min",.Float(t[0]))
+    o.put("end_min",.Float(t[t.len()-1]))
+    o.put("signed_area",.Float(area+correction))
+    o.put("rms",.Float(rms))
+    o.put("rms_over_noise",scaled(rms,sd))
+    o
+}
+
+// Short differences underestimate noise when the detector smooths successive scans.
+// A separate robust floor for flagging leaves the run noise and RMS score intact.
+priv fn residual_scatter(d: [f64]) -> f64 {
+    let sorted = [x for x in d]
+    iso.maths.stable(mut sorted) { a,b => iso.maths.total_cmp(a,b) }
+    let n = d.len()
+    let middle = (sorted[(n-1)/2]+sorted[n/2])*0.5
+    for i in 0..n { sorted[i] = (d[i]-middle).abs() }
+    iso.maths.stable(mut sorted) { a,b => iso.maths.total_cmp(a,b) }
+    (sorted[(n-1)/2]+sorted[n/2])*0.5/0.6744897501960817
+}
+
+priv fn residuals(v: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(v,["times","values","peaks","quiet","noise_sd","fitted","components","background"],"residual review")?
+    let r = trace(v,true)?
+    supported_trace(r)?
+    let n = r.t.len()
+    let sd = 0.0
+    let source = "local_residuals"
+    if v.get("noise_sd") is .Some(x) {
+        if v.get("quiet").is_some() { fail no("Give noise_sd or a quiet interval") }
+        sd = number(x,"noise_sd")?
+        if sd < 0.0 || (sd > 0.0 && sd < 1e-100) { fail no("Give zero or a positive noise SD of at least 1e-100") }
+        source = "supplied"
+    } else {
+        let estimate = noise(r,v,Span { a: r.t[0],b: r.t[n-1] })?
+        sd = estimate.sd
+        if estimate.quiet { source = "quiet" }
+    }
+    let d = differences(v,r.y)?
+    let out = score(r.t,d,sd)
+    out.put("noise_sd",.Float(sd))
+    let threshold = if n >= 32 && source == "local_residuals" {
+        iso.maths.max(sd,residual_scatter(d))
+    } else { sd }
+    out.put("noise_source",.Str(source))
+    out.put("detection_sd",.Float(threshold))
+    if sd == 0.0 {
+        out.put("warning",.Str("Noise is zero. The RMS ratio is undefined and the detection threshold may be zero."))
+    }
+    // Merge overlapping picks. A pick between readings still breaks a stretch.
+    let spans = [Span { a: p.start_min,b: p.end_min } for p in r.peaks]
+    iso.maths.stable(mut spans) { a,b => iso.maths.total_cmp(a.a,b.a) }
+    let merged: Vec<Span> = []
+    for s in spans {
+        let k = merged.len()
+        if k > 0 && merged[k-1].b >= s.a {
+            let end = iso.maths.max(merged[k-1].b,s.b)
+            merged[k-1].b = end
+        } else { merged.push(s) }
+    }
+    let groups: Vec<iso.json.Value> = []
+    let gaps: Vec<iso.json.Value> = []
+    let from: u64 = 0
+    for s in merged {
+        let a = iso.maths.first_not_below(r.t,s.a)
+        let b = iso.maths.first_above(r.t,s.b)
+        stretches(r.t,d,from,a,threshold,mut gaps)
+        if b > a { groups.push(.Object(score(r.t[a..b],d[a..b],sd))) }
+        else { fail no("Each fitted group must contain at least one reading") }
+        from = b
+    }
+    stretches(r.t,d,from,n,threshold,mut gaps)
+    out.put("groups",.Array(groups))
+    out.put("unpicked",.Array(gaps))
+    out.put("residuals",iso.json.floats(d))
+    .Object(out)
+}
+
+priv fn stretches(t: [f64], d: [f64], start: u64, end: u64, sd: f64, mut gaps: Vec<iso.json.Value>) {
+    let i = start
+    while i < end {
+        if d[i] <= 3.0*sd { i += 1; continue }
+        let first = i
+        let height = d[i]
+        let area = 0.0
+        while i < end && d[i] > 3.0*sd {
+            height = iso.maths.max(height,d[i])
+            if i > first { area += 30.0*(t[i]-t[i-1])*(d[i]+d[i-1]) }
+            i += 1
+        }
+        if i-first >= 4 && height >= 5.0*sd {
+            let row = iso.json.Object.new()
+            row.put("start_min",.Float(t[first]))
+            row.put("end_min",.Float(t[i-1]))
+            row.put("height",.Float(height))
+            row.put("area",.Float(area))
+            gaps.push(.Object(row))
+        }
+    }
+}

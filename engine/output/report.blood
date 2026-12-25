@@ -1,0 +1,270 @@
+namespace iso.output
+
+priv const REPORT_COLUMNS: [str;15] = ["sample","role","file","compound","retention","area","height","area_percent","amount","error_percent","content","percent_of_label","tailing","plates","resolution"]
+priv const REPORT_SECTIONS: [str;5] = ["peaks","curves","repeats","charts","method"]
+
+priv fn choices(p: iso.json.Value, key: str, allowed: [str], move fallback: Vec<str>) -> Vec<str> fails { iso.engine.Refused } {
+    if p.null_at(key) { return move fallback }
+    let .Some(v) = p.get(key) else { fail iso.engine.Refused { why: "Choose $key from a list" } }
+    let .Array(list) = v else { fail iso.engine.Refused { why: "Choose $key from a list" } }
+    let selected: Vec<str> = []
+    for item in list {
+        let .Str(s) = item else { fail iso.engine.Refused { why: "Give the names of the $key" } }
+        if !range_has_str(allowed,s) { fail iso.engine.Refused { why: "Unknown choice in $key. Choose from ${join_str(allowed,", ")}" } }
+        if range_has_str(selected,s) { fail iso.engine.Refused { why: "Choose $s only once in $key" } }
+        selected.push(s.clone())
+    }
+    if key == "columns" && selected.is_empty() { fail iso.engine.Refused { why: "Choose at least one result column" } }
+    move selected
+}
+
+priv fn shown(v: iso.json.Value) -> str {
+    match v {
+        .Null => "No value",
+        .Str(s) => markup(s),
+        .Float(n) => exact(n),
+        _ => markup(iso.json.write(v)),
+    }
+}
+
+priv fn open_table(mut body: str, columns: [str]) {
+    body.push("<table><thead><tr><th>Run</th>")
+    for key in columns {
+        let title = key.replace("_"," ")
+        body.push("<th data-column=\"$key\">$title</th>")
+    }
+    body.push("</tr></thead><tbody>")
+}
+
+priv fn reading(r: iso.json.Value, a: iso.json.Value, peak: iso.json.Value, key: str) -> iso.json.Value {
+    if key == "sample" || key == "file" || key == "role" { return vfield(r,key) }
+    if key == "compound" || key == "amount" || key == "error_percent" { return vfield(a,key) }
+    if key == "content" || key == "percent_of_label" { return vfield(vfield(a,"prepared"),key) }
+    if key == "area" && a.get("area").is_some() { return vfield(a,"area") }
+    if key == "retention" { return vfield(peak,"retention_min") }
+    vfield(peak,key)
+}
+
+priv fn result_table(mut html: str, e: iso.engine.Engine, p: iso.json.Value, result: iso.json.Value, cols: [str], every: bool) fails { iso.engine.Refused } {
+    let unit = markup(vfield(vfield(p,"method"),"calibration").str_at("unit") ?? "")
+    let asked = vlist(vfield(p,"runs"))
+    let runs = vlist(vfield(result,"runs"))
+    open_table(mut html,cols)
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let j = e.run_of(r,"id")?
+        let k = e.signal_in(j,asked[i],"signal")?
+        let s = e.runs[j].signals[k]
+        let along = markup(s.along())
+        let detector = markup(s.units)
+        let area = if along == "min" { "$detector s" } else { "$detector $along" }
+        let amounts = vlist(vfield(r,"amounts"))
+        let peaks = vlist(vfield(r,"peaks"))
+        let bare = every || amounts.is_empty()
+        let count = if bare { peaks.len() } else { amounts.len() }
+        for n in 0..std.num.max(1u64,count) {
+            let a: iso.json.Value = if bare { .Null } else { amounts[n].clone() }
+            let index = if bare { n } else { a.u64_at("peak") ?? peaks.len() }
+            let peak: iso.json.Value = if index < peaks.len() { peaks[index].clone() } else { .Null }
+            let run = i+1
+            let file = markup(e.runs[j].file)
+            html.push("<tr><th scope=\"row\">$run · $file</th>")
+            for key in cols {
+                let v = reading(r,a,peak,key)
+                let text = shown(v)
+                let u = if v.is_null() { "" } else if key == "retention" { along }
+                    else if key == "height" { detector } else if key == "area" { area }
+                    else if key == "amount" { unit } else if key.contains("percent") { "%" } else { "" }
+                html.push("<td>$text")
+                if !u.is_empty() { html.push(" $u") }
+                html.push("</td>")
+            }
+            html.push("</tr>")
+            if html.len() > 33554432 { fail iso.engine.Refused { why: "Select fewer runs or columns for the report" } }
+        }
+    }
+    html.push("</tbody></table>")
+}
+
+priv fn note(mut html: str, label: str, v: iso.json.Value) {
+    if v.is_null() { return }
+    if v is .Array(items) && items.is_empty() { return }
+    if v is .Str(s) && s.is_empty() { return }
+    html.push("<li><strong>$label</strong> ${shown(v)}</li>")
+}
+
+priv fn attention(mut html: str, e: iso.engine.Engine, result: iso.json.Value) fails { iso.engine.Refused } {
+    html.push("<section id=\"attention\"><h2>Checks and notes</h2><p>${shown(vfield(result,"passed"))} passed · ${shown(vfield(result,"failed"))} failed</p><ul>")
+    note(mut html,"Problems",vfield(result,"problems"))
+    note(mut html,"Untested",vfield(result,"untested"))
+    note(mut html,"Notes",vfield(result,"notes"))
+    for curve in vlist(vfield(result,"curves")) {
+        if vfield(curve,"pass") is .Bool(false) { note(mut html,"Failed calibration",vfield(curve,"compound")) }
+        note(mut html,"Calibration",vfield(curve,"problem"))
+        note(mut html,"Calibration notes",vfield(curve,"notes"))
+    }
+    for r in vlist(vfield(result,"runs")) {
+        let j = e.run_of(r,"id")?
+        let label = markup(e.runs[j].file)
+        for text in e.runs[j].notes { note(mut html,label,.Str(text.clone())) }
+        note(mut html,label,vfield(r,"notes"))
+        note(mut html,label,vfield(r,"verdict"))
+        for check in vlist(vfield(r,"checks")) {
+            if vfield(check,"pass") is .Bool(false) { note(mut html,"$label · failed",check) }
+        }
+        for a in vlist(vfield(r,"amounts")) {
+            let name = markup(a.str_at("compound") ?? "")
+            note(mut html,"$label · $name",vfield(a,"flags"))
+            note(mut html,"$label · $name",vfield(a,"note"))
+        }
+        for peak in vlist(vfield(r,"peaks")) {
+            note(mut html,label,vfield(peak,"warnings"))
+            if is_true(vfield(peak,"manual")) { note(mut html,label,.Str("Baseline set by hand")) }
+        }
+    }
+    html.push("</ul></section>")
+}
+
+priv fn overview(mut html: str, result: iso.json.Value, key: str, columns: [str]) {
+    html.push("<table><thead><tr>")
+    for c in columns { html.push("<th>$c</th>") }
+    html.push("</tr></thead><tbody>")
+    for item in vlist(vfield(result,key)) {
+        html.push("<tr>")
+        for c in columns {
+            let v = if c == "coefficients" && !(vfield(item,"equation") is .Null) { vfield(item,"equation") }
+                else if c == "coefficients" || c == "r2" { vfield(vfield(item,"fit"),c) } else { vfield(item,c) }
+            html.push("<td>${shown(v)}</td>")
+        }
+        html.push("</tr>")
+    }
+    html.push("</tbody></table>")
+}
+
+/// A text somebody typed, on paper: no character that steers what stands around it, and its lines kept.
+priv fn typed(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let steers = (c < ' ' && c != '\n') || (c >= '\u{7F}' && c <= '\u{9F}') || c == '\u{61C}' || c == '\u{200E}' || c == '\u{200F}' || (c >= '\u{202A}' && c <= '\u{202E}') || (c >= '\u{2066}' && c <= '\u{2069}')
+        if steers { out.push("\u{FFFD}") } else { out.push_char(c) }
+    }
+    markup(out).replace("\n","<br>")
+}
+
+priv fn signed(v: iso.json.Value) -> str {
+    let who = v.str_at("who") ?? ""
+    if vfield(v,"by_agent") is .Bool(true) { return "${typed(who.strip_prefix("agent: ") ?? who)}, by an agent" }
+    typed(who)
+}
+
+/// The changes made by hand with their reasons, and the last review: what `hand_changes` answers for the
+/// project. Nothing at all while nobody gave a reason or reviewed.
+priv fn made_by_hand(mut html: str, hand: iso.json.Value) {
+    let review = vfield(hand,"review")
+    let changes = vlist(vfield(hand,"changes"))
+    let some = !(review is .Null)
+    for c in changes { if !(vfield(c,"reason") is .Null) { some = true } }
+    if hand.str_at("problem") is .Some(why) { html.push("<section id=\"by-hand\"><h2>Changes made by hand</h2><p>${typed(why)}</p></section>") }
+    if !some { return }
+    html.push("<section id=\"by-hand\">")
+    if changes.len() > 0 {
+        html.push("<h2>Changes made by hand</h2><table><thead><tr><th>Run</th><th>File</th><th>Change</th><th>Reason</th><th>Who</th><th>When</th></tr></thead><tbody>")
+        for c in changes {
+            let why = if vfield(c,"rule").as_u64() is .Some(n) { "Made by rule $n" } else if c.str_at("reason") is .Some(t) { typed(t) } else { "No reason given" }
+            html.push("<tr><td>${shown(vfield(c,"run"))}</td><td>${typed(c.str_at("file") ?? "")}</td><td>${typed(c.str_at("in_words") ?? "")}</td><td>$why</td><td>${signed(c)}</td><td>${typed(c.str_at("when") ?? "")}</td></tr>")
+        }
+        html.push("</tbody></table>")
+    }
+    if !(review is .Null) {
+        let stands = match vfield(review,"current") { .Bool(true) => " It stands: the method and the runs are as they were then.", .Bool(false) => " It no longer stands: the method or the runs were changed since.", _ => "" }
+        html.push("<h2>Review</h2><p>Reviewed by ${signed(review)}, ${typed(review.str_at("when") ?? "")}: ${typed(review.str_at("detail") ?? "")}.$stands This records a name that somebody typed. It is not an electronic signature.</p>")
+    }
+    html.push("</section>")
+}
+
+priv fn printable(e: iso.engine.Engine, p: iso.json.Value, hand: iso.json.Value, result: iso.json.Value, columns: [str], sections: [str]) -> str fails { iso.engine.Refused } {
+    let title = markup(p.str_at("title") ?? "Chromatography results")
+    let html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>$title</title><style>"
+    html.push("@page{size:landscape;margin:12mm}body{font:14px/1.45 system-ui,sans-serif;color:#162e30;max-width:1150px;margin:3em auto;padding:0 1em}h1{letter-spacing:-.025em}h2{font-size:17px;color:#08665f;break-after:avoid}section{margin:2em 0}table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}th,td{padding:.55em;text-align:right;border-bottom:1px solid #cfddda;overflow-wrap:anywhere}th:first-child{text-align:left}thead th{background:#edf5f3;text-transform:capitalize}tr,svg{break-inside:avoid}svg{width:100%;height:auto}pre{white-space:pre-wrap}li,pre,h1{overflow-wrap:anywhere}@media print{body{margin:0;padding:0}table{font-size:9pt}}</style></head><body>")
+    html.push("<h1>$title</h1><p>Not validated for regulated use.</p>")
+    attention(mut html,e,result)?
+    if result.get("method_record") is .Some(record) {
+        html.push("<section><h2>Method decisions</h2><p>${shown(vfield(record,"in_words"))}</p>")
+        overview(mut html,record,"runs",["row","compound","check","detail","why"])
+        let columns = vlist(vfield(vfield(record,"method"),"columns"))
+        if !columns.is_empty() {
+            html.push("<h2>Calculated columns</h2><table><thead><tr><th>Sample</th>")
+            for col in columns {
+                let unit = markup(col.str_at("unit") ?? "")
+                html.push("<th>${shown(vfield(col,"name"))} $unit</th>")
+            }
+            html.push("</tr></thead><tbody>")
+            for row in vlist(vfield(result,"runs")) {
+                let cells = vlist(vfield(row,"columns"))
+                if cells.is_empty() { continue }
+                html.push("<tr><td>${shown(vfield(row,"sample"))}</td>")
+                for cell in cells {
+                    let key = if cell.get("value").is_some() { "value" } else { "why" }
+                    html.push("<td>${shown(vfield(cell,key))}</td>")
+                }
+                html.push("</tr>")
+            }
+            html.push("</tbody></table>")
+        }
+        html.push("</section>")
+    }
+    made_by_hand(mut html,hand)
+    html.push("<section id=\"results\"><h2>Results</h2>")
+    result_table(mut html,e,p,result,columns,false)?
+    html.push("</section>")
+    for key in sections {
+        html.push("<section id=\"$key\"><h2>")
+        if key == "peaks" {
+            html.push("All peaks</h2>")
+            result_table(mut html,e,p,result,["retention","area","height","area_percent","plates","resolution"],true)?
+        } else if key == "curves" {
+            html.push("Calibration</h2>")
+            overview(mut html,result,key,["compound","coefficients","r2","pass","problem"])
+        } else if key == "repeats" {
+            html.push("Repeats</h2>")
+            overview(mut html,result,key,["compound","runs","of","mean","rsd_percent","note"])
+        } else if key == "method" {
+            html.push("Method and limits</h2><pre>${markup(pretty(vfield(p,"method")))}</pre>")
+        } else {
+            html.push("Chromatograms</h2>")
+            if vfield(result,"blank").str_at("in_words") is .Some(taken) {
+                html.push("<p>$taken. The traces drawn here are as measured. The peaks and numbers above come from the traces with the blank taken off.</p>")
+            }
+            let runs = vlist(vfield(p,"runs"))
+            for i in 0..runs.len() {
+                let item = runs[i]
+                let plot = iso.json.Object.new()
+                plot.put("run",vfield(item,"id"))
+                plot.put("signal",vfield(item,"signal"))
+                plot.put("title",.Str("Run ${i+1}"))
+                let fig = figure(e,.Object(move plot))?
+                let svg = fig.str_at("svg") ?? ""
+                html.push(svg.replace("id=\"main\"","id=\"main-$i\"").replace("id=\"clip-main\"","id=\"clip-main-$i\"").replace("clip-path=\"url(#clip-main)\"","clip-path=\"url(#clip-main-$i)\""))
+                if html.len() > 33554432 { fail iso.engine.Refused { why: "Select fewer charts for the report" } }
+            }
+        }
+        html.push("</section>")
+    }
+    html.push("</body></html>")
+    move html
+}
+
+/// Print the same measurements as export. Section and column selection never changes process. `hand` is what
+/// `hand_changes` answers for the project the runs come from, or null.
+pub fn print_report(mut e: iso.engine.Engine, p: iso.json.Value, hand: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let columns = choices(p,"columns",REPORT_COLUMNS,["sample","role","compound","retention","area","amount"])?
+    let sections = choices(p,"sections",REPORT_SECTIONS,["curves","method"])?
+    let (method,batch) = export_batch(p) catch { Error { message } => fail iso.engine.Refused { why: message } }
+    let result = e.call("process",batch,"")?
+    let runs = vlist(vfield(result,"runs"))
+    if runs.is_empty() { fail iso.engine.Refused { why: "There is no run to print" } }
+    if runs.len() != vlist(vfield(p,"runs")).len() { fail iso.engine.Refused { why: "The report is missing a run" } }
+    let complete = set_field(p,"method",method.to_json())
+    let html = printable(e,complete,hand,result,columns,sections)?
+    iso.engine.one("html",.Str(move html))
+}

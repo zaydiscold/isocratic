@@ -1,12 +1,12 @@
 {
   "name": "isocratic",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0-or-later",
   "scripts": {
-    "build": "./scripts/build-web.sh",
-    "desktop": "./scripts/build-desktop.sh",
-    "test": "cargo test --release && ./scripts/build-web.sh && cargo build --release -p isocratic && node --test apps/web/test/*.test.mjs"
+    "build": "sh scripts/build-web.sh",
+    "test": "blood test && sh tools/pagegate.sh"
   },
   "devDependencies": {
     "playwright": "1.65.0"

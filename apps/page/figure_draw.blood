@@ -1,0 +1,644 @@
+// The drawing of a figure for a journal: true size, letters in points, and nothing that a drawing
+// program would have to undo. Everything is laid out in points, 72 to the inch. The same strokes go
+// to a canvas for a picture and are written out as SVG here (figure_svg.blood). From drawFigure in
+// figure.js of 1.0.
+// Part: tools
+namespace page
+
+pub const FIGURE_LETTERS: str = "Helvetica, Arial, sans-serif"
+const FIGURE_COLOURS: str = "#D1495B|#0F82B8|#B8397F|#C2841A|#0E9A93|#B9591B|#7A5BB4|#2F9A62"
+
+/// One run of the figure: its place among the runs of the page, where its signal stands among the
+/// engine's, what it is called and its resting level.
+pub struct FigRun { place: u64, run: u64, signal: u64, name: str, floor: f64 }
+
+/// What a figure shows and how. Sizes of the paper are in millimetres, letters and lines in points.
+pub struct Fig {
+    wide: f64, high: f64, font: f64, line: f64, thin: f64, apart: f64, x0: f64, x1: f64,
+    stacked: bool, black: bool, shade: bool, which: str, how: str, runs: Vec<FigRun>, picked: Vec<f64>,
+}
+
+/// A peak that gets a label. `at` is where it stands on the paper, `x` and `y` where its label goes.
+pub struct FigLabel { k: u64, name: J, text: str, time: f64, height: f64, wide: f64, half: f64, at: f64, x: f64, y: f64 }
+
+/// Where everything goes on the paper: the ends of the axes, and the heights that stand at them.
+priv struct FigPlan { f: f64, w: f64, top: f64, room: f64, foot: f64, left: f64, right: f64, x0: f64, x1: f64, v0: f64, v1: f64, tall: f64 }
+
+priv fn fig_x(p: FigPlan, t: f64) -> f64 { p.left + ((t - p.x0) / (p.x1 - p.x0)) * (p.right - p.left) }
+priv fn fig_y(p: FigPlan, v: f64) -> f64 { p.foot - ((v - p.v0) / (p.v1 - p.v0)) * p.tall }
+priv fn fig_value(p: FigPlan, y: f64) -> f64 { p.v0 + ((p.foot - y) / p.tall) * (p.v1 - p.v0) }
+
+/// A number with this many places, as `toFixed` writes it: the exact value is rounded, and a tie goes up.
+@inline(never)
+pub fn fig_push(mut out: str, v: f64, places: u64) {
+    let size = std.f64.abs(v)
+    let by = if places == 2 { 100.0 } else { 1000.0 }
+    let whole = std.f64.floor(size * by)
+    let rest = size * by - whole
+    if !(size < 1e9) || std.f64.abs(rest - 0.5) < 1e-3 {
+        if !std.f64.is_finite(v) { out.push(number_text(v)) } else { out.push(report_exact(v, places)) }
+        return
+    }
+    if v < 0.0 { out.push("-") }
+    let n = (if rest > 0.5 { whole + 1.0 } else { whole }).to_u64()
+    let unit = by.to_u64()
+    out.push("${n / unit}.")
+    let part = n % unit
+    if places == 3 && part < 100 { out.push("0") }
+    if part < 10 { out.push("0") }
+    out.push("$part")
+}
+
+pub fn fig_fixed(v: f64, places: u64) -> str {
+    let out = ""
+    fig_push(mut out, v, places)
+    out
+}
+
+/// The signal between its points.
+priv fn fig_level(s: iso.model.Signal, t: f64) -> f64 {
+    let last = s.values.len().to_f64() - 1.0
+    if last < 1.0 { return std.f64.NAN }
+    let x = larger(0.0, smaller(last, (t - s.start_min) / s.step_min))
+    if std.f64.is_nan(x) { return x }
+    let low = smaller(std.f64.floor(x), last - 1.0)
+    let i = low.to_u64()
+    s.values[i] + (s.values[i + 1] - s.values[i]) * (x - low)
+}
+
+/// The trace between two times, time and height in turn. Two points for every 600th of an inch, so no
+/// spike is lost and the file stays small.
+priv fn fig_points(s: iso.model.Signal, x0: f64, x1: f64, wide: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let count = s.values.len()
+    if count == 0 { return out }
+    let last = count.to_f64() - 1.0
+    let a = larger(x0, s.start_min)
+    let b = smaller(x1, s.start_min + last * s.step_min)
+    if !(b > a) { return out }
+    let from = larger(0.0, std.f64.ceil((a - s.start_min) / s.step_min - 1e-9))
+    let to = smaller(last, std.f64.floor((b - s.start_min) / s.step_min + 1e-9))
+    let per = larger(1.0, std.f64.floor((to - from) / (wide * 8.0))).to_u64()
+    out.push(a)
+    out.push(fig_level(s, a))
+    if to >= from {
+        let i = from.to_u64()
+        let end = to.to_u64() + 1
+        while i < end {
+            let lo = i
+            let hi = i
+            for j in i..(if i + per < end { i + per } else { end }) {
+                if s.values[j] < s.values[lo] { lo = j }
+                if s.values[j] > s.values[hi] { hi = j }
+            }
+            let first = if lo < hi { lo } else { hi }
+            let second = if lo < hi { hi } else { lo }
+            out.push(s.start_min + first.to_f64() * s.step_min)
+            out.push(s.values[first])
+            if first != second {
+                out.push(s.start_min + second.to_f64() * s.step_min)
+                out.push(s.values[second])
+            }
+            i += per
+        }
+    }
+    out.push(b)
+    out.push(fig_level(s, b))
+    out
+}
+
+/// Round steps of 1, 2 or 5, about as many as asked for.
+pub fn fig_ticks(lo: f64, hi: f64, count: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let raw = (hi - lo) / larger(1.0, count)
+    if !(raw > 0.0) || !std.f64.is_finite(raw) { return out }
+    let unit = ten_to(std.f64.floor(std.f64.log10(raw)).to_i64())
+    let step = unit
+    for m in [2.0f64, 5.0, 10.0] { if std.f64.abs(std.f64.ln(m * unit / raw)) < std.f64.abs(std.f64.ln(step / raw)) { step = m * unit } }
+    let k = std.f64.ceil(lo / step - 1e-9)
+    while k * step <= hi + step * 1e-9 && out.len() < 10000 {
+        out.push(if k != 0.0 { twelve(k * step) } else { 0.0 })
+        k += 1.0
+    }
+    out
+}
+
+priv fn fig_font(size: f64, bold: bool) -> str { "${if bold { "700 " } else { "" }}${number_text(size)}px ${FIGURE_LETTERS}" }
+
+/// How wide a text will stand. The font is only asked with here, `fig_write` sets the one that draws.
+priv fn fig_wide(mut pen: Pen, seen: Seen, text: str, size: f64, bold: bool) -> f64 {
+    pen.font = fig_font(size, bold)
+    pen_wide(mut pen, seen, text)
+}
+
+/// Letters always stand on their baseline, which every program agrees on.
+priv fn fig_write(mut pen: Pen, text: str, x: f64, y: f64, size: f64, align: str, bold: bool, turned: bool) {
+    pen_font(mut pen, fig_font(size, bold))
+    pen_align(mut pen, align)
+    pen_baseline(mut pen, "alphabetic")
+    pen_save(mut pen)
+    pen_shift(mut pen, x, y)
+    if turned { pen_turn(mut pen, -1.5707963267948966) }
+    pen_text(mut pen, text, 0.0, 0.0)
+    pen_restore(mut pen)
+}
+
+/// A text one letter shorter, with three points at its end. 1.0 cut an emoji through the middle and
+/// left the sign for a broken letter.
+priv fn fig_shorter(t: str) -> str {
+    let cs = points(t)
+    let n = cs.len()
+    if n > 0 && cs[n - 1] == 0x2026 { n -= 1 }
+    let out: Vec<u32> = []
+    for i in 0..n { if i + 1 < n { out.push(cs[i]) } }
+    out.push(0x2026)
+    spelled(out)
+}
+
+priv fn fig_places(t: str) -> u64 {
+    let n: u64 = 0
+    for c in points(t) { n += if c >= 0x10000 { 2 } else { 1 } }
+    n
+}
+
+/// A name cut until it fits. Once it is known to be too long, all its shorter forms are measured in one go.
+priv fn fig_cut(mut pen: Pen, seen: Seen, text: str, size: f64, room: f64) -> str {
+    let t = text.clone()
+    let long = false
+    while fig_places(t) > 2 {
+        let wants = pen.wants.len()
+        let wide = fig_wide(mut pen, seen, t, size, false)
+        if !(wide > room) && !(long && pen.wants.len() > wants) { break }
+        long = true
+        t = fig_shorter(t)
+    }
+    t
+}
+
+/// Which compound stands on a peak: its place among the amounts, or none.
+priv fn fig_compound(amounts: [J], k: u64) -> Option<u64> {
+    for i in 0..amounts.len() { if amounts[i].get("peak") is .Some(p) { if p.number() == .Some(k.to_f64()) { return .Some(i) } } }
+    .None
+}
+
+priv fn fig_list(move v: J) -> Vec<J> { if v is .List(all) { all.clone() } else { [] } }
+
+/// What a peak is called, and nothing where it has no name.
+pub fn fig_called(amounts: [J], k: u64) -> J { if fig_compound(amounts, k) is .Some(i) { under(amounts[i], "compound") } else { .Null } }
+
+/// The peaks that get a label, with what it says. Numbers run from left to right.
+pub fn fig_labels(seen: Seen, o: Fig) -> Vec<FigLabel> {
+    let out: Vec<FigLabel> = []
+    if o.runs.len() == 0 || o.which == "none" { return out }
+    let peaks = fig_list(run_part(seen, o.runs[0].place, "peaks"))
+    let amounts = fig_list(run_part(seen, o.runs[0].place, "amounts"))
+    let k: u64 = 0
+    for p in peaks {
+        let time = counted(p, "retention_min")
+        let name = fig_called(amounts, k)
+        let on = o.which == "all"
+        if o.which == "named" { on = name.truthy() }
+        if o.which == "picked" { for i in o.picked { if i == k.to_f64() { on = true } } }
+        if on && time >= o.x0 && time <= o.x1 {
+            let text = if o.how == "number" { "${out.len() + 1}" } else if o.how == "time" || name is .Null { fig_fixed(time, 2) } else { name.text() }
+            out.push(FigLabel { k, name, text, time, height: counted(p, "height"), wide: 0.0, half: 0.0, at: 0.0, x: 0.0, y: 0.0 })
+        }
+        k += 1
+    }
+    out
+}
+
+/// The traces of a figure as they are laid out: the points of each less its resting level, how far
+/// it is moved up, and its lowest and highest point.
+priv struct FigTraces { points: Vec<Vec<f64>>, lifts: Vec<f64>, lows: Vec<f64>, highs: Vec<f64>, lo: f64, hi: f64 }
+
+/// The heights in view with `head` kept free above them. Times a little below zero are only the detector starting.
+priv fn fig_place(mut p: FigPlan, t: FigTraces, head: f64) {
+    let low = t.hi
+    let high = t.lo
+    for i in 0..t.lows.len() {
+        if std.f64.is_finite(t.lows[i]) { low = smaller(low, t.lows[i] + t.lifts[i]) }
+        if std.f64.is_finite(t.highs[i]) { high = larger(high, t.highs[i] + t.lifts[i]) }
+    }
+    let pad = (high - low) * 0.02
+    if pad == 0.0 || std.f64.is_nan(pad) { pad = 1.0 }
+    p.v0 = low - pad
+    p.v1 = high + pad
+    p.tall = larger(p.f, p.room - head)
+}
+
+/// Just enough space above for the label that reaches highest, and never more than half of it all.
+priv fn fig_spare(mut p: FigPlan, t: FigTraces, labels: [FigLabel], tops: [f64], turned: bool) -> f64 {
+    fig_place(mut p, t, 0.0)
+    let most = p.f * 0.3
+    for i in 0..labels.len() {
+        let part = (tops[i] - p.v0) / (p.v1 - p.v0)
+        let need = if turned { labels[i].wide } else { p.f }
+        most = larger(most, if part > 0.0 { p.room - (p.room - need - p.f * 0.6) / part } else { 0.0 })
+    }
+    smaller(p.room / 2.0, most)
+}
+
+/// The numbers beside the upright axis, and the space they take at its left.
+priv fn fig_settle(mut p: FigPlan, mut pen: Pen, seen: Seen, t: FigTraces, head: f64, shifted: bool) -> (Vec<f64>, Vec<str>) {
+    fig_place(mut p, t, head)
+    let at: Vec<f64> = []
+    if shifted {
+        p.left = p.f * 2.4
+        return (at, [])
+    }
+    for v in fig_ticks(p.v0, fig_value(p, p.top), larger(2.0, p.room / (p.f * 4.2))) { if fig_y(p, v) >= p.top - 0.01 { at.push(v) } }
+    let texts = axis_text(at)
+    let most = 0.0
+    for x in texts { most = larger(most, fig_wide(mut pen, seen, x, p.f, false)) }
+    p.left = p.f * 1.9 + p.f * 0.45 + p.f * 0.35 + most
+    (at, texts)
+}
+
+/// The highest point of any trace within `half` of a place.
+priv fn fig_over(p: FigPlan, t: FigTraces, x: f64, half: f64) -> f64 {
+    let most = std.f64.NEG_INFINITY
+    let r: u64 = 0
+    for list in t.points {
+        let i: u64 = 0
+        while i + 1 < list.len() {
+            let at = fig_x(p, list[i])
+            if at > x + half { break }
+            if at >= x - half && list[i + 1] + t.lifts[r] > most { most = list[i + 1] + t.lifts[r] }
+            i += 2
+        }
+        r += 1
+    }
+    most
+}
+
+/// Puts the labels side by side and says which are shown. The smallest peaks go without when there is no room for all.
+priv fn fig_lay(p: FigPlan, t: FigTraces, mut labels: Vec<FigLabel>, tops: [f64], turned: bool) -> Vec<u64> {
+    let shown: Vec<u64> = []
+    for i in 0..labels.len() {
+        labels[i].half = (if turned { p.f * 0.95 } else { labels[i].wide + p.f * 0.5 }) / 2.0
+        labels[i].at = fig_x(p, labels[i].time)
+        shown.push(i)
+    }
+    while shown.len() > 0 {
+        let sum = 0.0
+        let least: u64 = 0
+        for n in 0..shown.len() {
+            sum = sum + 2.0 * labels[shown[n]].half
+            if !(labels[shown[least]].height < labels[shown[n]].height) { least = n }
+        }
+        if !(sum > p.right - p.left) { break }
+        let kept: Vec<u64> = []
+        for n in 0..shown.len() { if n != least { kept.push(shown[n]) } }
+        shown = move kept
+    }
+    let edge = p.left + p.f * 0.15
+    for i in shown {
+        labels[i].x = larger(labels[i].at, edge + labels[i].half)
+        edge = labels[i].x + labels[i].half
+    }
+    edge = p.right
+    for n in 0..shown.len() {
+        let i = shown[shown.len() - 1 - n]
+        labels[i].x = smaller(labels[i].x, edge - labels[i].half)
+        edge = labels[i].x - labels[i].half
+    }
+    for i in shown { labels[i].y = fig_y(p, larger(tops[i], fig_over(p, t, labels[i].x, labels[i].half))) - p.f * 0.45 }
+    shown
+}
+
+/// A line through points, moved up by `lift`.
+priv fn fig_path(mut pen: Pen, p: FigPlan, list: [f64], lift: f64) {
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i + 1 < list.len() {
+        out.push(fig_x(p, list[i]))
+        out.push(fig_y(p, list[i + 1] + lift))
+        i += 2
+    }
+    pen_begin(mut pen)
+    pen_path(mut pen, out)
+}
+
+/// A straight line of its own.
+priv fn fig_stroke(mut pen: Pen, x0: f64, y0: f64, x1: f64, y1: f64) {
+    pen_begin(mut pen)
+    pen_move(mut pen, x0, y0)
+    pen_line(mut pen, x1, y1)
+}
+
+priv fn fig_colour(i: u64) -> str { std.text.split(FIGURE_COLOURS, "|")[i % 8].clone() }
+
+/// The colour of a trace. In black and white the second four are grey.
+priv fn fig_ink(o: Fig, i: u64) -> str { if o.black { if i % 8 < 4 { "#000000" } else { "#6B6B6B" } } else if o.runs.len() == 1 { "#000000" } else { fig_colour(i) } }
+
+/// The dashes of a trace in black and white, longer for a thicker line.
+priv fn fig_dash(mut pen: Pen, i: u64, line: f64) {
+    let k = i % 8
+    let list: Vec<f64> = if k == 0 { [] } else if k == 1 { [5.0, 2.0] } else if k == 2 { [1.2, 1.6] } else if k == 3 { [6.0, 1.8, 1.2, 1.8] } else if k == 4 { [9.0, 2.5] } else if k == 5 { [3.0, 1.5] } else if k == 6 { [6.0, 1.6, 1.2, 1.6, 1.2, 1.6] } else { [1.2, 3.2] }
+    for n in 0..list.len() { list[n] = list[n] * larger(0.6, line) }
+    pen_dash(mut pen, list)
+}
+
+/// The two numbers of a point as the engine writes one.
+priv fn fig_pair(v: J, mut into: Vec<f64>) {
+    if v is .List(two) { if two.len() > 1 {
+        into.push(to_number(two[0]))
+        into.push(to_number(two[1]))
+    } }
+}
+
+/// The line under a peak at a time.
+priv fn fig_base(base: [f64], t: f64) -> f64 {
+    let j: u64 = 2
+    while j + 2 < base.len() && base[j] < t { j += 2 }
+    let run = base[j] - base[j - 2]
+    base[j - 1] + ((base[j + 1] - base[j - 1]) * (t - base[j - 2])) / (if run == 0.0 || std.f64.is_nan(run) { 1.0 } else { run })
+}
+
+/// Fills the peaks of one run. `wanted` are those with a label, or none where every named one is filled.
+priv fn fig_shade(mut pen: Pen, seen: Seen, o: Fig, p: FigPlan, i: u64, lift: f64, labels: [FigLabel]) {
+    let r = o.runs[i]
+    let peaks = fig_list(run_part(seen, r.place, "peaks"))
+    let amounts = fig_list(run_part(seen, r.place, "amounts"))
+    for k in 0..peaks.len() {
+        let a = larger(counted(peaks[k], "start_min"), o.x0)
+        let b = smaller(counted(peaks[k], "end_min"), o.x1)
+        let c = fig_compound(amounts, k)
+        if !(b > a) || (i > 0 && c is .None) { continue }
+        if i == 0 && o.which != "none" {
+            let on = false
+            for l in labels { if l.k == k { on = true } }
+            if !on { continue }
+        }
+        let shape: Vec<f64> = []
+        if peaks[k].get("outline") is .Some(.List(all)) {
+            let one: Vec<f64> = []
+            for v in all {
+                one.clear()
+                fig_pair(v, mut one)
+                if one.len() == 2 && one[0] >= a && one[0] <= b {
+                    shape.push(one[0])
+                    shape.push(one[1])
+                }
+            }
+        } else {
+            let base: Vec<f64> = []
+            if peaks[k].get("baseline_curve") is .Some(.List(all)) { for v in all { fig_pair(v, mut base) } } else {
+                let two: Vec<f64> = []
+                fig_pair(under(peaks[k], "baseline"), mut two)
+                if two.len() == 2 {
+                    base.push(counted(peaks[k], "start_min"))
+                    base.push(two[0])
+                    base.push(counted(peaks[k], "end_min"))
+                    base.push(two[1])
+                }
+            }
+            if base.len() < 4 { continue }
+            shape = fig_points(seen.lent[r.run].signals[r.signal], a, b, p.w)
+            shape.push(b)
+            shape.push(fig_base(base, b))
+            let n = base.len()
+            while n >= 2 {
+                n -= 2
+                if base[n] > a && base[n] < b {
+                    shape.push(base[n])
+                    shape.push(fig_base(base, base[n]))
+                }
+            }
+            shape.push(a)
+            shape.push(fig_base(base, a))
+        }
+        if shape.len() < 6 { continue }
+        fig_path(mut pen, p, shape, lift)
+        pen_close(mut pen)
+        let plain_ink = o.black || c is .None
+        pen_ink(mut pen, if plain_ink { "#D9DCDE" } else { fig_colour(c ?? 0) })
+        pen_alpha(mut pen, if plain_ink { 1.0 } else { 0.35 })
+        pen_fill(mut pen)
+        pen_alpha(mut pen, 1.0)
+    }
+}
+
+/// What the axis measures. Only a unit that says so makes it absorbance.
+pub fn fig_axis(units: str) -> str {
+    let word = lower(units)
+    if word == "mau" || word == "au" { "Absorbance ($units)" } else if units != "" { "Signal ($units)" } else { "Signal" }
+}
+
+/// What a run goes along: minutes, or a volume.
+pub fn fig_counts(seen: Seen, r: FigRun) -> str { seen.lent[r.run].signals[r.signal].axis.clone() ?? "min" }
+
+pub fn fig_along(counts: str) -> str { if counts == "min" { "Time (min)" } else { "Volume ($counts)" } }
+
+/// A name in the key above the traces: how far from the left, in which row, what it says and whose it is.
+priv struct FigKey { x: f64, row: u64, text: str }
+
+/// Draws the whole figure, `w` by `h` points, and says how many labels did not fit.
+pub fn fig_draw(mut pen: Pen, seen: Seen, o: Fig, w: f64, h: f64) -> u64 {
+    let f = o.font
+    let one = o.runs.len() == 1
+    let stacked = o.stacked && !one
+    let tick = f * 0.45
+    let black = "#000000"
+    let count = o.runs.len()
+    if count == 0 { return 0 }
+    // The heights in view.
+    let t = FigTraces { points: [], lifts: [], lows: [], highs: [], lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY }
+    let tall = 0.0
+    for r in o.runs {
+        let list = fig_points(seen.lent[r.run].signals[r.signal], o.x0, o.x1, w)
+        let a = std.f64.INFINITY
+        let b = std.f64.NEG_INFINITY
+        let i: u64 = 1
+        while i < list.len() {
+            if !one { list[i] = list[i] - r.floor }
+            if list[i] < a { a = list[i] }
+            if list[i] > b { b = list[i] }
+            i += 2
+        }
+        if b > a { tall = larger(tall, b - larger(a, smaller(0.0, b))) }
+        if a < t.lo { t.lo = a }
+        if b > t.hi { t.hi = b }
+        t.lows.push(a)
+        t.highs.push(b)
+        t.points.push(move list)
+    }
+    if !(t.hi > t.lo) {
+        t.lo = if std.f64.is_finite(t.lo) { t.lo } else { 0.0 }
+        t.hi = t.lo + 1.0
+    }
+    if tall == 0.0 || std.f64.is_nan(tall) { tall = t.hi - t.lo }
+    let step = if one { 0.0 } else { tall * (o.apart / 100.0) }
+    for i in 0..count { t.lifts.push(step * (count - 1 - i).to_f64()) }
+    // A trace moved up has no true height any more, so a bar stands in for the axis.
+    let shifted = step > 0.0
+    let up = t.lifts[0]
+    let units = seen.lent[o.runs[0].run].signals[o.runs[0].signal].units.clone()
+    let labels = fig_labels(seen, o)
+    let bold = o.how == "number"
+    let tops: Vec<f64> = []
+    for i in 0..labels.len() {
+        labels[i].wide = fig_wide(mut pen, seen, labels[i].text, f, bold)
+        tops.push(fig_level(seen.lent[o.runs[0].run].signals[o.runs[0].signal], labels[i].time) - (if one { 0.0 } else { o.runs[0].floor }) + up)
+    }
+    // Space above for the key, then for the labels.
+    let legend = !stacked && !one
+    let keys: Vec<FigKey> = []
+    let rows: u64 = 0
+    if legend {
+        let x: f64 = 0.0
+        for r in o.runs {
+            let text = fig_cut(mut pen, seen, r.name, f, w * 0.6)
+            let wide = fig_wide(mut pen, seen, text, f, false) + f * 3.6
+            if x != 0.0 && x + wide > w - f * 2.0 {
+                x = 0.0
+                rows += 1
+            }
+            keys.push(FigKey { x, row: rows, text })
+            x = x + wide
+        }
+        rows += 1
+    }
+    let top = f * 0.6 + rows.to_f64() * f * 1.35
+    let y0 = h - f * 3.3
+    let p = FigPlan { f, w, top, room: y0 - top, foot: y0, left: 0.0, right: w - larger(f * 0.7, 2.0), x0: o.x0, x1: o.x1, v0: 0.0, v1: 1.0, tall: 1.0 }
+    let (yt, ytexts) = fig_settle(mut p, mut pen, seen, t, fig_spare(mut p, t, labels, tops, false), shifted)
+    // Labels lie flat where all of them fit, and stand upright where they do not.
+    let turned = false
+    let shown = fig_lay(p, t, mut labels, tops, false)
+    let tight = shown.len() < labels.len()
+    for i in shown { if std.f64.abs(labels[i].x - labels[i].at) > f * 0.8 || fig_y(p, tops[i]) - labels[i].y > f * 1.6 { tight = true } }
+    if tight {
+        turned = !bold
+        if turned {
+            let again = fig_settle(mut p, mut pen, seen, t, fig_spare(mut p, t, labels, tops, true), shifted)
+            yt = again.0
+            ytexts = again.1
+        }
+        shown = fig_lay(p, t, mut labels, tops, turned)
+    }
+    let xt = fig_ticks(o.x0, o.x1, larger(2.0, (p.right - p.left) / (f * 5.0)))
+    let xtexts = axis_text(xt)
+    // While widths are missing nothing is drawn yet. What else will be measured is asked for along with them.
+    if pen.wants.len() > 0 {
+        for x in xtexts { fig_wide(mut pen, seen, x, f, false) }
+        if stacked { for r in o.runs { fig_wide(mut pen, seen, r.name, f, false) } }
+        return 0
+    }
+    pen_join(mut pen, "round")
+    if o.shade { for i in 0..count { if i == 0 || !legend { fig_shade(mut pen, seen, o, p, i, t.lifts[i] - (if one { 0.0 } else { o.runs[i].floor }), labels) } } }
+    // The last run first, so the one with the labels lies on top.
+    for n in 0..count {
+        let i = count - 1 - n
+        if t.points[i].len() == 0 { continue }
+        fig_path(mut pen, p, t.points[i], t.lifts[i])
+        pen_line_ink(mut pen, fig_ink(o, i))
+        pen_width(mut pen, o.line)
+        fig_dash(mut pen, if o.black && legend { i } else { 0 }, o.line)
+        pen_stroke(mut pen)
+    }
+    fig_dash(mut pen, 0, 1.0)
+    // Axes: two plain lines with ticks outside, as journals print them.
+    pen_line_ink(mut pen, black)
+    pen_ink(mut pen, black)
+    pen_width(mut pen, o.thin)
+    pen_begin(mut pen)
+    if shifted { pen_move(mut pen, p.left, y0) } else {
+        pen_move(mut pen, p.left, top)
+        pen_line(mut pen, p.left, y0)
+    }
+    pen_line(mut pen, p.right, y0)
+    for v in xt {
+        pen_move(mut pen, fig_x(p, v), y0)
+        pen_line(mut pen, fig_x(p, v), y0 + tick)
+    }
+    for v in yt {
+        pen_move(mut pen, p.left - tick, fig_y(p, v))
+        pen_line(mut pen, p.left, fig_y(p, v))
+    }
+    pen_stroke(mut pen)
+    for i in 0..xt.len() {
+        let wide = fig_wide(mut pen, seen, xtexts[i], f, false)
+        fig_write(mut pen, xtexts[i], smaller(fig_x(p, xt[i]), w - wide / 2.0 - 0.5), y0 + tick + f * 1.05, f, "center", false, false)
+    }
+    for i in 0..yt.len() { fig_write(mut pen, ytexts[i], p.left - tick - f * 0.35, fig_y(p, yt[i]) + f * 0.36, f, "right", false, false) }
+    fig_write(mut pen, fig_along(fig_counts(seen, o.runs[0])), (p.left + p.right) / 2.0, h - f * 0.55, f, "center", false, false)
+    let mid = (top + y0) / 2.0
+    if !shifted { fig_write(mut pen, fig_axis(units), f * 1.05, mid, f, "center", false, true) } else {
+        // A bar of a round height, about a quarter of the tallest peak.
+        let goal = tall * 0.4
+        let unit = ten_to(std.f64.floor(std.f64.log10(goal)).to_i64())
+        let bar = if 5.0 * unit <= goal { 5.0 * unit } else if 2.0 * unit <= goal { 2.0 * unit } else { unit }
+        let x = p.left - f * 0.7
+        let half = (fig_y(p, 0.0) - fig_y(p, bar)) / 2.0
+        pen_width(mut pen, larger(o.thin, 0.75) * 1.3)
+        fig_stroke(mut pen, x, mid - half, x, mid + half)
+        pen_stroke(mut pen)
+        fig_write(mut pen, "${plain(.Num(bar))}${if units != "" { " $units" } else { "" }}", x - f * 0.45, mid, f, "center", false, true)
+    }
+    for i in shown {
+        let l = labels[i]
+        pen_ink(mut pen, black)
+        // A thin line leads back where the label had to move.
+        if std.f64.abs(l.x - l.at) > f * 0.55 {
+            pen_line_ink(mut pen, black)
+            pen_width(mut pen, smaller(o.thin, 0.35))
+            fig_stroke(mut pen, l.at, fig_y(p, tops[i]) - f * 0.12, l.x, l.y + f * 0.12)
+            pen_stroke(mut pen)
+        }
+        if turned { fig_write(mut pen, l.text, l.x + f * 0.34, l.y - f * 0.1, f, "left", false, true) } else { fig_write(mut pen, l.text, l.x, l.y - f * 0.05, f, "center", bold, false) }
+    }
+    if stacked { fig_names(mut pen, seen, o, p, t, labels, shown, turned) }
+    let n: u64 = 0
+    for k in keys {
+        let x = p.left + k.x
+        let y = f * 0.6 + k.row.to_f64() * f * 1.35 + f * 0.75
+        fig_stroke(mut pen, x, y - f * 0.32, x + f * 2.4, y - f * 0.32)
+        pen_line_ink(mut pen, fig_ink(o, n))
+        pen_width(mut pen, larger(o.line, 0.75))
+        fig_dash(mut pen, if o.black { n } else { 0 }, o.line)
+        pen_stroke(mut pen)
+        fig_dash(mut pen, 0, 1.0)
+        pen_ink(mut pen, black)
+        fig_write(mut pen, k.text, x + f * 2.8, y, f, "left", false, false)
+        n += 1
+    }
+    labels.len() - shown.len()
+}
+
+/// Names stand on their own trace, on the side where it leaves more room.
+priv fn fig_names(mut pen: Pen, seen: Seen, o: Fig, p: FigPlan, t: FigTraces, labels: [FigLabel], shown: [u64], turned: bool) {
+    let f = p.f
+    let names: Vec<str> = []
+    let sides: Vec<Vec<f64>> = [[], []]
+    let most = [std.f64.NEG_INFINITY, std.f64.NEG_INFINITY]
+    for i in 0..o.runs.len() {
+        let name = fig_cut(mut pen, seen, o.runs[i].name, f, (p.right - p.left) * 0.42)
+        let wide = fig_wide(mut pen, seen, name, f, false)
+        for side in 0..2 {
+            let a = if side == 1 { p.right - wide } else { p.left + f * 0.4 }
+            let high = std.f64.NEG_INFINITY
+            let k: u64 = 0
+            while k + 1 < t.points[i].len() {
+                let x = fig_x(p, t.points[i][k])
+                if x >= a && x <= a + wide { high = larger(high, t.points[i][k + 1]) }
+                k += 2
+            }
+            if i == 0 { for n in shown {
+                let l = labels[n]
+                if l.x + l.half > a && l.x - l.half < a + wide { high = larger(high, fig_value(p, l.y - (if turned { l.wide } else { f }) - f * 0.2) - t.lifts[0]) }
+            } }
+            sides[side].push(high)
+            most[side] = larger(most[side], high)
+        }
+        names.push(move name)
+    }
+    let right = most[1] <= most[0]
+    for i in 0..names.len() {
+        if t.points[i].len() == 0 { continue }
+        let high = sides[if right { 1 } else { 0 }][i]
+        pen_ink(mut pen, fig_ink(o, i))
+        fig_write(mut pen, names[i], if right { p.right } else { p.left + f * 0.4 }, fig_y(p, (if std.f64.is_finite(high) { high } else { 0.0 }) + t.lifts[i]) - f * 0.4, f, if right { "right" } else { "left" }, false, false)
+    }
+}

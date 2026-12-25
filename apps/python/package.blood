@@ -1,0 +1,14 @@
+// The C library under the Python package. wheels.py turns it into a wheel.
+Package {
+    name: "pylib"
+    version: "2.0.0"
+    ffi: Ffi { symbols: ["iso_*"] }
+    deps: [
+        Dep { name: "iso.json" },
+        Dep { name: "iso.model" },
+        Dep { name: "iso.engine" },
+        Dep { name: "iso.all" },
+        Dep { name: "iso.split", source: .Path { path: "../../engine/split" } },
+        Dep { name: "iso.matrix", source: .Path { path: "../../engine/matrix" } },
+    ]
+}

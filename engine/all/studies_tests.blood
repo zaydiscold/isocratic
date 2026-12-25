@@ -1,0 +1,37 @@
+namespace iso.all
+
+priv fn paired_trace(h: f64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),A (mAU),B (mAU)\n")
+    for i in 0..601 {
+        let t = i.to_f64() / 200.0
+        let up = if t > 1.0 && t < 2.0 { 1.0 - (t - 1.5).abs() * 2.0 } else { 0.0 }
+        for v in [t, 2.0 * t + 30.0 * up, t + h * up] {
+            out.push_str(iso.numbers.support.shortest(v))
+            out.push_byte(',')
+        }
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+test "qualify: only a peak meeting both tests is found" {
+    let e = engine()
+    for h in [15.0f64, 12.0, 18.0, 0.0] {
+        let run = asked(mut e, "open", "{\"name\":\"pair.csv\",\"time_unit\":\"min\"}", paired_trace(h))
+        if run.get("id").is_none() { std.test.fail_msg(iso.json.write(run)) }
+    }
+    let p = "{\"run\":1,\"compound\":\"X\",\"main\":\"A\",\"retention_min\":1.5,\"window_min\":0.1,\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"standards\":[2,3],\"qualifiers\":[{\"signal\":\"B\",\"relative_percent\":5}]}"
+    let got = asked(mut e, "qualify", p, "")
+    if part(got, "found").as_bool() != .Some(true) { std.test.fail_msg(iso.json.write(got)) }
+    let c = item(part(got, "checks"), 0)
+    assert ((part(c, "ratio").as_f64() ?? 0.0) - 0.5).abs() < 1e-8
+    assert ((part(c, "expected").as_f64() ?? 0.0) - 0.5).abs() < 1e-8
+    let direct = p.replace("\"standards\":[2,3],", "").replace("\"relative_percent\":5", "\"ratio\":0.5,\"absolute\":0.01")
+    assert part(asked(mut e, "qualify", direct, ""), "found").as_bool() == .Some(true)
+    for request in [p.replace("[2,3]", "[2]"), p.replace("[2,3]", "[2,2]"), p.replace("1.5", "1.8"), p.replace("\"B\"", "\"A\""), p.replace("\"run\":1", "\"run\":4"), p.replace("\"run\":1", "\"run\":4294967297"), direct.replace("0.5", "0.6")] {
+        let no = asked(mut e, "qualify", request, "")
+        assert part(no, "found").as_bool() == .Some(false) && (no.str_at("why") ?? "") != ""
+    }
+    assert iso.json.write(asked(mut e, "qualify", p, "")) == iso.json.write(got)
+}

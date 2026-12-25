@@ -1,0 +1,285 @@
+// Merged peaks, each given its own fitted curve. Ported from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// The trace near one time, steadied by averaging over a tenth of a peak width.
+priv fn around(sig: iso.model.Signal, at: f64, width: f64) -> f64 {
+    let (i, k) = (index(sig, at), most_of_two((width / sig.step_min / 20.0).to_u64(), 1))
+    let part = sig.values[less(i, k)..least_of_two(i + k, sig.values.len() - 1) + 1]
+    total(part) / part.len().to_f64()
+}
+
+/// Replaces the cut between touching peaks with a fitted curve for each of them, and brings out
+/// peaks that show only as a shoulder.
+fn unmerge(sig: iso.model.Signal, set: iso.model.Settings, mut found: iso.model.Found) {
+    let noise = noise(sig.values)
+    let always = set.overlap == iso.model.Overlap.Fit
+    let out: Vec<iso.model.Peak> = Vec.new()
+    let rest = found.peaks.clone()
+    let at: u64 = 0
+    while at < rest.len() {
+        // Peaks that share more than the last of their tails belong together.
+        let group: Vec<iso.model.Peak> = Vec.new()
+        group.push(rest[at].clone())
+        at += 1
+        while at < rest.len() {
+            let p = group[group.len() - 1]
+            let q = rest[at]
+            if !(p.end_min == q.start_min && around(sig, p.end_min, found.peak_width_min) - drawn(p, p.end_min) > 0.02 * iso.maths.min(p.height, q.height)) { break }
+            group.push(q.clone())
+            at += 1
+        }
+        let hidden: Vec<(u64, f64)> = Vec.new()
+        let shallow = false
+        for k in 0..group.len() {
+            for t in group[k].shoulders { hidden.push((k, t)) }
+            if group[k].peak_to_valley is .Some(r) {
+                if r < 1.0 / FIT_VALLEY { shallow = true }
+            }
+        }
+        if hidden.len() > 0 || group.len() > 1 && (shallow || always) { group = apart(sig, move group, hidden, noise, found.sway) }
+        for p in group { out.push(p.clone()) }
+    }
+    found.peaks = out
+}
+
+/// Warns where the cut at the valley stays although it is not to be trusted.
+priv fn misfit(mut group: Vec<iso.model.Peak>, why: str) {
+    // A deep valley is no comfort where what lies beyond it may be this peak's own slow front.
+    let areas: Vec<f64> = Vec.with_capacity<f64>(group.len())
+    for p in group { areas.push(p.area) }
+    for k in 0..group.len() {
+        let .Some(r) = group[k].peak_to_valley else { continue }
+        let much = k > 0 && areas[k - 1] > 0.05 * areas[k] || k + 1 < areas.len() && areas[k + 1] > 0.05 * areas[k]
+        if r < 1.0 / DEEP_VALLEY || much { group[k].warnings.push("$why. They were cut at the valley instead") }
+    }
+}
+
+/// The drawn baseline of a group at one time: that of the first peak that has not ended yet.
+priv fn base_of(lines: [iso.model.Peak], x: f64) -> f64 {
+    for p in lines {
+        if x <= p.end_min { return drawn(p, x) }
+    }
+    drawn(lines[lines.len() - 1], x)
+}
+
+/// The width at half height of a fitted curve.
+priv fn wide_of(c: Curve) -> f64 {
+    let (l, r) = c.sides(0.5)
+    l + r
+}
+
+/// The lowest top among fitted curves.
+priv fn least_top(f: Fit) -> f64 {
+    let out = MOST
+    for c in f.curves { out = iso.maths.min(out, c.top().1) }
+    out
+}
+
+/// A curve more that was tried, or one of the peaks as it was seen.
+priv struct Tried {
+    at: f64,
+    curve: Curve,
+    peak: u64,
+    extra: bool,
+}
+
+/// One group of merged peaks, each on its own fitted curve. The group comes back as it was, with a
+/// warning, when no set of curves describes it.
+priv fn apart(sig: iso.model.Signal, move group: Vec<iso.model.Peak>, hidden: [(u64, f64)], noise: f64, sway: f64) -> Vec<iso.model.Peak> {
+    if group.len() + hidden.len() > 10 {
+        misfit(mut group, "Too many merged peaks in a row to fit curves to")
+        return group
+    }
+    let (from, to) = (index(sig, group[0].start_min), index(sig, group[group.len() - 1].end_min))
+    let lines = group.clone()
+    // Neighbouring points are averaged down to about 25 across the narrowest peak. That keeps
+    // the information, evens out the noise and makes the fit quick.
+    let narrowest = MOST
+    for p in group {
+        if p.width_half_min is .Some(w) { narrowest = iso.maths.min(narrowest, w) }
+    }
+    let narrow = narrowest / sig.step_min
+    let asked = (narrow / 25.0).to_u64()
+    let every = if asked < 1 { 1 } else if asked > 1000 { 1000 } else { asked }
+    let count = (to + 1 - from) / every
+    let t: Vec<f64> = Vec.with_capacity<f64>(count)
+    let y: Vec<f64> = Vec.with_capacity<f64>(count)
+    for k in 0..count {
+        let x = sig.time(from + k * every) + (every - 1).to_f64() / 2.0 * sig.step_min
+        t.push(x)
+        y.push(total(sig.values[from + k * every..from + (k + 1) * every]) / every.to_f64() - base_of(lines, x))
+    }
+    let grain = noise / every.to_f64().sqrt()
+    let seen: Vec<Curve> = Vec.with_capacity<Curve>(group.len())
+    let smallest = MOST
+    for p in group {
+        let sigma = match p.width_half_min {
+            .Some(w) => w / 2.6,
+            .None => (p.end_min - p.start_min) / 5.0,
+        }
+        seen.push(Curve { area: iso.maths.max(p.area, 1e-9) / sig.area_factor(), centre: p.retention_min - 0.2 * sigma, sigma, tau: 0.4 * sigma })
+        smallest = iso.maths.min(smallest, p.height)
+    }
+    let plain: Option<Fit> = .None
+    if separate(t, y, seen, grain, sway) is .Some(f) {
+        if good(f, smallest, grain) { plain = .Some(f) }
+    }
+    // Where curves without the shoulders explain the trace down to its noise, there are none.
+    let explained = if plain is .Some(f) { f.left_over <= 1.3 * grain } else { false }
+    if explained || hidden.len() == 0 {
+        for k in 0..group.len() { group[k].shoulders.clear() }
+        return without_them(sig, move group, plain, lines, smallest, grain)
+    }
+    // A curve more for every shoulder.
+    let all: Vec<Tried> = Vec.with_capacity<Tried>(seen.len() + hidden.len())
+    for k in 0..seen.len() { all.push(Tried { at: group[k].retention_min, curve: seen[k], peak: k, extra: false }) }
+    for h in hidden {
+        let (k, at) = (h.0, h.1)
+        let c = seen[k]
+        let area = 0.6 * iso.maths.max(around(sig, at, 2.6 * c.sigma) - base_of(lines, at), 0.0) * c.sigma * 2.6
+        all[k].curve.area = iso.maths.max(all[k].curve.area - area, 0.3 * all[k].curve.area)
+        all.push(Tried { at, curve: Curve { area: iso.maths.max(area, 1e-9), centre: at, sigma: c.sigma, tau: c.tau }, peak: k, extra: true })
+    }
+    // In the order of their times, and those of one time in the order they came.
+    for i in 1..all.len() {
+        let j = i
+        while j > 0 && below(all[j].at, all[j - 1].at) {
+            all.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    let guess: Vec<Curve> = Vec.with_capacity<Curve>(all.len())
+    for g in all { guess.push(g.curve) }
+    let .Some(f) = separate(t, y, guess, grain, sway) else { return without_them(sig, move group, plain, lines, smallest, grain) }
+    let least = least_top(f)
+    let better = if plain is .Some(p) { f.left_over < 0.5 * p.left_over } else { true }
+    if !(good(f, iso.maths.min(smallest, least), grain) && least > 5.0 * noise && stays(f, all) && alike(f, all, plain, grain) && better) {
+        return without_them(sig, move group, plain, lines, smallest, grain)
+    }
+    let whole: Vec<iso.model.Peak> = Vec.with_capacity<iso.model.Peak>(all.len())
+    for i in 0..least_of_two(f.curves.len(), all.len()) {
+        let p = fitted(group[all[i].peak], f.curves[i], sig.area_factor(), lines)
+        p.shoulders.clear()
+        if doubt(f, iso.maths.min(smallest, least), grain) is .Some(said) { p.warnings.push(said) }
+        if all[i].extra { p.warnings.push("Shows only as a shoulder on its neighbour. Its size comes from the fitted curves") }
+        whole.push(move p)
+    }
+    // Each keeps the stretch between the points halfway to its neighbours.
+    for k in 1..whole.len() {
+        if whole[k - 1].end_min != whole[k].start_min {
+            let (a, b) = (whole[k - 1].start_min, whole[k].end_min)
+            let between = sig.time(index(sig, iso.maths.clamp((whole[k - 1].retention_min + whole[k].retention_min) / 2.0, a + 0.1 * (b - a), b - 0.1 * (b - a))))
+            whole[k - 1].baseline[1] = base_of(lines, between)
+            whole[k - 1].baseline_curve = .None
+            whole[k].baseline[0] = base_of(lines, between)
+            whole[k].baseline_curve = .None
+            whole[k - 1].end_min = between
+            whole[k].start_min = between
+        }
+    }
+    whole
+}
+
+/// Curves that leave little over and look like neighbours in one run.
+fn good(f: Fit, smallest: f64, grain: f64) -> bool {
+    f.left_over <= iso.maths.max(1.3 * grain, 0.03 * smallest) && sound(f)
+}
+
+/// Real peaks are not always of the shape these curves have. What is left over shows that, and then
+/// the total is right but its division between the peaks is not.
+priv fn doubt(f: Fit, smallest: f64, grain: f64) -> Option<str> {
+    if !(f.left_over > iso.maths.max(1.3 * grain, 0.01 * smallest)) { return .None }
+    let part = percent(f.left_over / smallest)
+    .Some("These peaks have another shape than the fitted curves, which miss the trace by $part of the smallest peak's height. How the area is divided between them may be well off")
+}
+
+/// The group on the curves that leave the shoulders out, or as it was with a warning.
+priv fn without_them(sig: iso.model.Signal, move group: Vec<iso.model.Peak>, plain: Option<Fit>, lines: [iso.model.Peak], smallest: f64, grain: f64) -> Vec<iso.model.Peak> {
+    let .Some(f) = plain else {
+        misfit(mut group, "Fitted curves did not match these merged peaks and their areas may be well off")
+        return group
+    }
+    // One curve on one peak says nothing the trace does not.
+    if group.len() == 1 { return group }
+    let out: Vec<iso.model.Peak> = Vec.with_capacity<iso.model.Peak>(group.len())
+    for k in 0..least_of_two(group.len(), f.curves.len()) {
+        let p = fitted(group[k], f.curves[k], sig.area_factor(), lines)
+        if doubt(f, smallest, grain) is .Some(said) { p.warnings.push(said) }
+        out.push(move p)
+    }
+    out
+}
+
+/// Its curve has to stand where the shoulder is. One that slides under the main peak only
+/// mends that peak's shape.
+priv fn stays(f: Fit, all: [Tried]) -> bool {
+    for i in 0..least_of_two(f.curves.len(), all.len()) {
+        if !all[i].extra { continue }
+        let c = f.curves[i]
+        let (l, r) = c.sides(0.5)
+        if !((c.top().0 - all[i].at).abs() < 0.6 * (l + r)) { return false }
+        for o in f.curves {
+            if !(o.centre == c.centre || (o.top().0 - c.top().0).abs() > 0.4 * (l + r)) { return false }
+        }
+    }
+    true
+}
+
+/// Two peaks side by side went through the same column and are about as wide. A second curve that
+/// is much wider describes a slow tail, not a second peak. A tail never makes a narrower one, so
+/// that may ride on a peak that tails badly, where the curves then explain all there is.
+priv fn alike(f: Fit, all: [Tried], plain: Option<Fit>, grain: f64) -> bool {
+    let n = least_of_two(f.curves.len(), all.len())
+    let rides = f.left_over <= 1.3 * grain && (if plain is .Some(p) { p.left_over > 10.0 * grain } else { true })
+    for i in 0..n {
+        if !all[i].extra { continue }
+        let own = 0.0f64
+        for j in 0..n {
+            if all[j].peak == all[i].peak && !all[j].extra {
+                own = wide_of(f.curves[j])
+                break
+            }
+        }
+        let wide = wide_of(f.curves[i])
+        if !(wide < 1.4 * own && (own < 1.4 * wide || rides)) { return false }
+    }
+    true
+}
+
+/// Peaks beside each other in one run have much the same shape. Curves that do not are a sign that
+/// the numbers fit the trace for the wrong reason.
+priv fn sound(f: Fit) -> bool {
+    let (least, most) = (MOST, 0.0f64)
+    for c in f.curves {
+        let w = wide_of(c)
+        least = iso.maths.min(least, w)
+        most = iso.maths.max(most, w)
+    }
+    if !(most < 3.0 * least) { return false }
+    for i in 1..f.curves.len() {
+        if !(f.curves[i - 1].top().0 < f.curves[i].top().0) { return false }
+    }
+    true
+}
+
+/// The peak with the measures of its fitted curve.
+fn fitted(p: iso.model.Peak, c: Curve, factor: f64, lines: [iso.model.Peak]) -> iso.model.Peak {
+    let (top, height) = c.top()
+    let ((l, r), (l5, r5), (l10, r10), (l0, r0)) = (c.sides(0.5), c.sides(0.05), c.sides(0.1), c.sides(0.002))
+    let out = p.clone()
+    out.retention_min = top
+    out.height = height
+    out.area = c.area * factor
+    out.width_half_min = .Some(l + r)
+    out.plates = plates(top, l + r)
+    out.tailing = .Some((l5 + r5) / (2.0 * l5))
+    out.asymmetry = .Some(r10 / l10)
+    out.kind = "Fit"
+    let outline: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(81)
+    for k in 0..81u64 {
+        let x = top - l0 + (l0 + r0) * k.to_f64() / 80.0
+        outline.push([x, base_of(lines, x) + c.at(x)])
+    }
+    out.outline = .Some(outline)
+    out
+}

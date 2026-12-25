@@ -1,0 +1,134 @@
+namespace iso.io
+
+priv fn mz_base64(s: str) -> Option<Vec<u8>> {
+    let out = Vec.with_capacity<u8>(s.len()/4*3)
+    let held: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 61 || c == 32 || between(c,9,13) { continue }
+        let v: u8 = if between(c,65,90) { c-65 } else if between(c,97,122) { c-71 }
+            else if between(c,48,57) { c+4 } else if c == 43 { 62 } else if c == 47 { 63 } else { return .None }
+        held = ((held & 255) << 6) | v.to_u32()
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((held >> bits) & 255).to_u8())
+        }
+    }
+    .Some(move out)
+}
+
+priv fn half(b: [u8], mut at: u64) -> Option<u32> {
+    if at/2 >= b.len() { return .None }
+    let c = b[at/2].to_u32()
+    at += 1
+    .Some(if at%2 == 1 { c >> 4 } else { c & 15 })
+}
+
+priv fn packed_int(b: [u8], mut at: u64) -> Option<u32> {
+    let head = half(b,mut at)?
+    let skip = if head <= 8 { head } else { head-8 }
+    let v: u32 = if head <= 8 { 0 } else { std.u32.MAX ^ (std.u32.MAX >> (skip*4)) }
+    for i in 0..8-skip { v |= half(b,mut at)? << (4*i) }
+    .Some(v)
+}
+
+// MS-Numpress linear prediction, positive integers and short logged floats.
+priv fn pressed(b: [u8], how: u64, n: u64) -> Option<Vec<f64>> {
+    if n == 0 { if b.is_empty() { return .Some([]) }; return .None }
+    if n > b.len()*2 { return .None }
+    let out: Vec<f64> = []
+    let at: u64 = 0
+    if how == 1 {
+        for _ in 0..n { out.push(packed_int(b,mut at)?.to_f64()) }
+    } else {
+        if b.len() < 8 { return .None }
+        let scale = std.f64.from_bits(std.bytes.load_u64_be(b,0))
+        if !scale.is_finite() || scale <= 0.0 { return .None }
+        if how == 2 {
+            if b.len()-8 != n*2 { return .None }
+            for i in 0..n { out.push(iso.maths.exp(std.bytes.load_u16_le(b,8+i*2).to_f64()/scale)-1.0) }
+            return .Some(move out)
+        }
+        let before = le(b,8,4)?.to_i64()
+        out.push(before.to_f64()/scale)
+        at = 24
+        if n > 1 {
+            let last = le(b,12,4)?.to_i64()
+            at = 32
+            out.push(last.to_f64()/scale)
+            for _ in 2..n {
+                let raw = packed_int(b,mut at)?.to_i64()
+                let delta = if raw >= 2147483648 { raw-4294967296 } else { raw }
+                let y = last.wrapping_mul(2).wrapping_sub(before).wrapping_add(delta)
+                before = last
+                last = y
+                out.push(y.to_f64()/scale)
+            }
+        }
+    }
+    if (at+1)/2 != b.len() { return .None }
+    .Some(move out)
+}
+
+priv fn mz_unzip(b: [u8], limit: u64) -> Vec<u8> fails { ReadError } {
+    let .Ok(bytes) = try std.compress.deflate.inflate_zlib(b,std.compress.deflate.Options { max_out: limit }) else { fail unsupported("does not unpack") }
+    bytes
+}
+
+priv fn mz_binary(e: str) -> Vec<u8> fails { ReadError } {
+    let x = first_xml(e,"binary") ?? ""
+    let .Some(bytes) = mz_base64(inner(x)) else { fail unsupported("holds text that is not numbers") }
+    bytes
+}
+
+priv fn mz_numbers(e: str, say: str, n: u64, mut room: u64) -> Vec<f64> fails { ReadError } {
+    let methods = [("MS:1002312","MS:1002746"),("MS:1002313","MS:1002747"),("MS:1002314","MS:1002748")]
+    for i in 0..3 {
+        let zipped = mz_has(say,methods[i].1)
+        if !zipped && !mz_has(say,methods[i].0) { continue }
+        let raw = mz_binary(e)?
+        if n > room/8 { fail unsupported("is larger than any trace") }
+        if zipped || mz_has(say,"MS:1000574") { raw = mz_unzip(raw,n*8+16)? }
+        let .Some(values) = pressed(raw,i,n) else { fail unsupported("does not hold as many numbers as it says") }
+        room -= n*8
+        return values
+    }
+    let wide: u64 = if mz_has(say,"MS:1000523") || mz_has(say,"MS:1000522") { 8 }
+        else if mz_has(say,"MS:1000521") || mz_has(say,"MS:1000519") { 4 }
+        else { fail unsupported("does not say how its numbers are written") }
+    let whole = mz_has(say,"MS:1000522") || mz_has(say,"MS:1000519")
+    let raw = mz_binary(e)?
+    if !raw.is_empty() && mz_has(say,"MS:1000574") {
+        if n > room/wide { fail unsupported("is larger than any trace") }
+        raw = mz_unzip(raw,n*wide)?
+    } else if !raw.is_empty() && !mz_has(say,"MS:1000576") { fail unsupported("is compressed in a way this version does not read") }
+    if n > room/wide || raw.len() != n*wide { fail unsupported("is cut short") }
+    room -= raw.len()
+    let values = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let p = i*wide
+        if wide == 8 {
+            if whole { values.push(std.bytes.load_i64_le(raw,p).to_f64()) }
+            else { values.push(std.f64.from_bits(std.bytes.load_u64_le(raw,p))) }
+        } else if whole { values.push(std.bytes.load_i32_le(raw,p).to_f64()) }
+        else { values.push(std.f32.from_bits(std.bytes.load_u32_le(raw,p)).to_f64()) }
+    }
+    values
+}
+
+test "Numpress must consume the array apart from a final half byte" {
+    let bytes: [u8;3] = [117,143,224]
+    assert pressed(bytes,1,2).is_none()
+    let .Some(v) = pressed(bytes,1,3) else { assert false; return }
+    assert v[0] == 5.0 && v[1] == 0.0 && v[2] == 4294967294.0
+    assert pressed(bytes,1,std.u64.MAX).is_none()
+}
+
+test "one linear Numpress point ends after its four bytes" {
+    let b: [u8; 13] = [63,240,0,0,0,0,0,0,7,0,0,0,1]
+    let .Some(v) = pressed(b[0..12],0,1) else { assert false; return }
+    assert v.len() == 1 && v[0] == 7.0
+    assert pressed(b,0,1).is_none()
+}

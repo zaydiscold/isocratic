@@ -1,0 +1,10 @@
+namespace iso.output
+
+test "group CSV carries summed area and hand edits without inventing an apex" {
+    let a = iso.json.Object.new()
+    a.put("area",.Float(450.0))
+    a.put("manual",.Bool(true))
+    let line = tidy_one(0,.Null,iso.model.Run.default(),iso.model.Signal.default(),
+        iso.model.Method.default(),.Str("Both"),.Null,.Object(a),false)
+    if !line.contains(",Both,,450.0,") || !line.contains(",yes,") { std.test.fail_msg(line) }
+}

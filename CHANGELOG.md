@@ -1,19 +1,42 @@
 # What changed
 
-## After 1.0.0
+## 2.0.0, December 2026
 
+Isocratic is now written in [Blood](https://github.com/anomalyco/blood), all of it: the engine, the page, the command line and the desktop apps. Opening, measuring and saving work as before, and 15,726 recorded calculations of 1.0.0 come out the same. Around that there is a good deal more.
+
+- **Calculate,** a new page with 50 calculations, each asked as a chemist would ask it and each starting from the runs that are open. Overlapped peaks told apart by their spectra, one compound followed from run to run, retention corrected by references, a method moved to another column, maps of gradient and temperature, which runs to make next, fractions to pool, size exclusion, simulated distillation, validation, two methods compared, control charts. [All of them](docs/inside/calculate.md)
+- **The method holds more:** rules for every run, checks and result columns of your own, an internal standard for each compound, one amount for a group of peaks, a confirming signal or spectrum, cubic, power and point-to-point curves, means of replicates, standards from another sequence. Each is shown, changed and removed on the Method page. [Details](docs/inside/method-fields.md)
+- **Reasons and a review.** A change by hand can carry its reason, on the Audit trail page and beside the peak. Somebody else can note that they looked at it all, and the page says when that no longer holds. It records a typed name and is not an electronic signature. [Details](docs/inside/reasons.md)
+- **Blanks:** the method can take the blank before each run off its trace, and a run can name its own.
+- **Moving in from other software:** compounds, levels and sequences out of a Chromeleon backup, results of another program laid beside ours, compound lists read and written. [Details](docs/inside/moving-in.md)
+- **Faster.** 1,000 files on the command line took 4.7 seconds and take 1.8. New amounts after a peak was changed by hand took 162 ms and take 4, on a trace of 300,000 points. [Every number](BLOOD.md)
+- **Smaller.** The Mac app is 2.4 MB, it was 3.1. The first visit to the web page loads 775 KB, it was 826.
+- **For agents:** three more tools, `calculate`, `export_figure` and `print_report`, 28 in all.
+- **Python:** the engine as a package.
 - **Opens mzML:** the chromatograms in it, from a UV detector, the total ion current, single ions and transitions, numpress included. Not the spectra. [What is read](docs/readers.md)
 - **Runs that were cut in two:** a page header of four lines or more in the middle of a text file ended the run there, and only the longer part was read. The run now goes on after it. A colon in such a header made the times count as minutes, whatever the heading said. It no longer does.
 - **Excel:** a formula whose result was never saved left a hole in the trace, and a straight line stood in for it. The file is now refused, with the name of the cell. A workbook that holds one sheet twice is refused too. Units and headings written in every way XML allows are read, such as `&#181;AU`.
 - **Hand baselines** that measure several peaks as one say so on the peak.
 - **Numbers no detector gives:** one reading near 1e308 hid every peak. It is now named and bridged like any other stray reading.
 - **Times counted from long ago,** such as minutes since 1970, made the program run without end when two peaks overlapped.
-- **For agents and scripts:** `isocratic schema` describes every command, option, exit code and tool as JSON, and `isocratic call` runs any of the 25 tools from a shell. `--summary` gives the short answer for `peaks`, `watch`, `compare`, `process`, `demo`, `explain`, `diff`, `together` and `plan`. `isocratic try` shows what a change would do before anything is saved, `isocratic report` writes a page to print, and `isocratic help skill` prints one page of instructions to hand to an agent. `trace`, `help` and `version` take `--json`, and a project or a plan can come through a pipe. [Command line and agents](docs/agents.md)
+- **For scripts:** `isocratic schema` describes every command, option, exit code and tool as JSON, and `isocratic call` runs any tool from a shell. `--summary` gives the short answer for `peaks`, `watch`, `compare`, `process`, `demo`, `explain`, `diff`, `together` and `plan`. `isocratic try` shows what a change would do before anything is saved, `isocratic report` writes a page to print, and `isocratic help skill` prints one page of instructions to hand to an agent. `trace`, `help` and `version` take `--json`, and a project or a plan can come through a pipe. [Command line and agents](docs/agents.md)
 - **One rule for files in every tool:** a file you name is opened wherever it lies. A file that a project names is opened only inside the folder of that project, links followed first, unless the call says `allow_outside: true`. A link inside a run folder could lead out of it before, and `verify_project` did not ask. Both are closed.
 - **Units and next steps:** short answers name the unit of every area, time and amount. `compare_two_runs` called the unit of the signal the unit of the area. An unknown command, a wrong argument and a standard without an amount in its name now say what to do next.
 - **The website speaks to programs:** [robots.txt](https://isocratic.zayd.wtf/robots.txt), [llms.txt](https://isocratic.zayd.wtf/llms.txt) and every page of the documentation as plain text.
+- **The page appears before the engine has arrived,** and the browser keeps the engine between visits. The single file for offline use has an address of its own, isocratic.zayd.wtf/isocratic.html.
 - **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
-- **The web version opens faster.** The page appears before the engine has arrived, and the browser keeps the engine between visits. The single file for offline use has an address of its own, isocratic.zayd.wtf/isocratic.html.
+
+**Put right, so some numbers and words can differ from 1.0.0:**
+
+- A later blank no longer clears an earlier failure, and each check is held to the samples it governs.
+- Every request with a number means the same run. An explanation says whether the result may be used.
+- Missing readings stay marked through every export.
+- Two specimens with one name are not repeats.
+- Height and area are named rightly in impurity results.
+- Splitting a short peak on a curved baseline no longer gives an empty area.
+- Renaming a compound to its own name no longer drops its amounts. A word typed for a number no longer empties the cell.
+- A damaged project no longer replaces the one that is open.
+- In a folder of 1,000 test files, 58 part from 1.0.0 in the last digits, by at most 8 parts in a million million.
 
 ## 1.0.0, December 2026
 

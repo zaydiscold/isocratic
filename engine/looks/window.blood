@@ -1,0 +1,114 @@
+namespace iso.looks
+
+struct Window {
+    times: Vec<f64> = []
+    nm: Vec<f64> = []
+    data: Vec<f64> = []
+    wings: u64 = 4
+    limit: f64 = 1e30
+}
+
+fn list(p: iso.json.Value, key: str) -> [iso.json.Value] from { p } fails { iso.engine.Refused } {
+    let .Some(a) = field(p, key)?.as_array() else { fail iso.engine.Refused { why: "Supply an array for $key" } }
+    a[..]
+}
+
+fn vector(p: iso.json.Value, key: str, cap: u64) -> Vec<f64> fails { iso.engine.Refused } {
+    let xs = list(p, key)?
+    if xs.len() > cap { fail iso.engine.Refused { why: "$key is too long" } }
+    let out: Vec<f64> = Vec.new()
+    for x in xs {
+        let .Some(y) = x.as_f64() else { fail iso.engine.Refused { why: "A reading in $key is not a number" } }
+        if !(y.abs() < 1e30) { fail iso.engine.Refused { why: "A reading in $key is out of range" } }
+        out.push(y)
+    }
+    out
+}
+
+fn increasing(xs: [f64]) -> bool {
+    for i in 0..xs.len() {
+        if !(xs[i].abs() < 1e30) || i > 0 && xs[i] <= xs[i - 1] { return false }
+    }
+    true
+}
+
+fn aligned(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if (a[i] - b[i]).abs() > 1e-7 { return false } }
+    true
+}
+
+priv fn read_cut(s: iso.model.Spectra, p: iso.json.Value) -> Window fails { iso.engine.Refused } {
+    let (start, end) = (number(p, "start_min")?, number(p, "end_min")?)
+    if s.times < 3 || s.wavelengths < 3 || !(start < end && start >= s.time(0) - 1e-8 && end <= s.time(s.times - 1) + 1e-8) {
+        fail iso.engine.Refused { why: "Choose a time window within a recording with at least three bands" }
+    }
+    let low = if p.null_at("from_nm") { s.nm(0) } else { number(p, "from_nm")? }
+    let high = if p.null_at("to_nm") { s.nm(s.wavelengths - 1) } else { number(p, "to_nm")? }
+    if !(low < high && low >= s.nm(0) && high <= s.nm(s.wavelengths - 1)) {
+        fail iso.engine.Refused { why: "Choose increasing wavelengths inside the recorded range" }
+    }
+    let (a, b) = (s.row_at(start), s.row_at(end))
+    let (l, r) = (s.column_at(low), s.column_at(high))
+    if b < a || r < l || b - a >= 8192 || r - l >= 1024 || (b - a + 1) * (r - l + 1) > 2000000 {
+        fail iso.engine.Refused { why: "Choose a smaller window within the recorded wavelength range" }
+    }
+    let w = Window {}
+    for j in l..r + 1 { w.nm.push(s.nm(j)) }
+    for i in a..b + 1 {
+        w.times.push(s.time(i))
+        for j in l..r + 1 { w.data.push(s.row(i)[j].to_f64()) }
+    }
+    w
+}
+
+priv fn check_raw(w: Window, limit: f64) fails { iso.engine.Refused } {
+    for v in w.data {
+        if !(v.abs() < limit && v.abs() < 1e30) { fail iso.engine.Refused { why: "An invalid or saturated reading is outside the detector range" } }
+    }
+    if iso.split.clipping_level(w.data, w.nm.len(), 0.0).is_finite() {
+        fail iso.engine.Refused { why: "Cannot tell. A repeated maximum may be clipped" }
+    }
+}
+
+priv fn open_run(e: iso.engine.Engine, p: iso.json.Value, key: str) -> u64 fails { iso.engine.Refused } {
+    let id = p.u64_at(key) ?? 0
+    if id == 0 || id > 4294967295 { fail iso.engine.Refused { why: "Give a positive 32-bit run number for $key" } }
+    e.run_of(p, key)?
+}
+
+fn window(e: iso.engine.Engine, p: iso.json.Value) -> Window fails { iso.engine.Refused } {
+    let w = Window {}
+    let limit = if p.null_at("limit") { 1e30f64 } else { number(p, "limit")? }
+    if !(limit > 0.0) { fail iso.engine.Refused { why: "Supply a positive detector limit" } }
+    if p.null_at("run") {
+        if !p.null_at("blank") { fail iso.engine.Refused { why: "Blank by run needs an open sample run" } }
+        w.times = vector(p, "times", 8192)?
+        w.nm = vector(p, "nm", 1024)?
+        w.data = vector(p, "data", 2000000)?
+        check_raw(w, limit)?
+    } else {
+        if !p.null_at("data") { fail iso.engine.Refused { why: "Supply an open run or readings, not both" } }
+        let at = open_run(e, p, "run")?
+        let .Some(s) = e.runs[at].spectra else { fail iso.engine.Refused { why: "This run has no diode array" } }
+        w = read_cut(s, p)?
+        check_raw(w, limit)?
+        if !p.null_at("blank") {
+            let other = open_run(e, p, "blank")?
+            if other == at { fail iso.engine.Refused { why: "A run cannot be its own blank" } }
+            let .Some(bs) = e.runs[other].spectra else { fail iso.engine.Refused { why: "The blank has no diode array" } }
+            let blank = read_cut(bs, p)?
+            check_raw(blank, limit)?
+            if !aligned(w.times, blank.times) || !aligned(w.nm, blank.nm) || s.units != bs.units {
+                fail iso.engine.Refused { why: "Use a blank on the same time and wavelength grid in the same units" }
+            }
+            for i in 0..w.data.len() { w.data[i] -= blank.data[i] }
+        }
+    }
+    w.limit = limit
+    w.wings = if p.null_at("wings") { 4 } else { p.u64_at("wings") ?? 0 }
+    if w.nm.len() < 3 || !increasing(w.nm) || !increasing(w.times) || w.wings < 4 || w.wings > w.times.len() / 3 || w.data.len() != w.nm.len() * w.times.len() {
+        fail iso.engine.Refused { why: "Use increasing axes, at least three bands, four quiet scans per end and a complete scan-major matrix" }
+    }
+    w
+}

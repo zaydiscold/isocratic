@@ -1,0 +1,198 @@
+// A compound is named in more places of a method than its own row: as the internal standard of another, as the
+// owner of a borrowed curve, in a group, in checks and formulas, in a table of standards. Renaming or removing
+// one follows every mention, so that no name is left that means nothing.
+// Part: tools
+namespace page
+
+/// Whether a letter may stand in a name that a formula writes without quotes.
+priv fn method_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// A name as a formula reads it behind `peak`.
+priv fn method_in_formula(name: str) -> str {
+    let bare_name = name != "" && !(name.byte(0) >= '0' && name.byte(0) <= '9')
+    for i in 0..name.len() { if !method_letter(name.byte(i)) { bare_name = false } }
+    if bare_name { ".$name" } else { "[\"$name\"]" }
+}
+
+/// Where the formula names the compound: from and to, behind the word `peak`.
+priv fn method_formula_spots(formula: str, name: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i + 4 < formula.len() {
+        if formula[i..].starts_with("peak") && (i == 0 || !method_letter(formula.byte(i - 1))) {
+            let at = spaces_end(formula, i + 4)
+            for way in [".$name", "[\"$name\"]"] {
+                if formula[at..].starts_with(way) {
+                    let to = at + way.len()
+                    if way.byte(0) == '[' || to >= formula.len() || !method_letter(formula.byte(to)) { out.push((at, to)) }
+                }
+            }
+            i += 4
+        } else {
+            // One letter on, whatever its length.
+            i += 1
+            while i < formula.len() && formula.byte(i) >= 128 && formula.byte(i) < 192 { i += 1 }
+        }
+    }
+    out
+}
+
+priv fn method_formula_named(formula: str, from: str, to: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for spot in method_formula_spots(formula, from) {
+        out.push(formula[at..spot.0])
+        out.push(method_in_formula(to))
+        at = spot.1
+    }
+    out.push(formula[at..])
+    out
+}
+
+/// Whether anything beside the settings that 1.0 knew names this compound.
+priv fn method_mentions(seen: Seen, name: str) -> bool {
+    for c in listed(seen.method, "compounds") {
+        if method_said(c, "name") == name { if !(under(c, "reference_spectrum") is .Null) { return true } }
+        if method_said(c, "internal") == name || method_said(c, "curve") == name { return true }
+        for m in listed(under(c, "group"), "members") { if m.text() == name { return true } }
+    }
+    for t in listed(seen.method, "tests") { if method_said(t, "peak") == name || method_said(t, "other") == name { return true } }
+    for c in listed(seen.method, "columns") { if method_formula_spots(method_said(c, "formula"), name).len() > 0 { return true } }
+    for s in listed(under(under(seen.method, "calibration"), "source"), "standards") { if method_said(s, "compound") == name { return true } }
+    false
+}
+
+/// A list of the method under a key, or the key taken away where nothing is left: no list may be empty.
+priv fn method_with_list(o: J, key: str, move list: Vec<J>) -> J { if list.len() == 0 { calc_less(o, key) } else { calc_with(o, key, .List(list)) } }
+
+/// The same with another name where the old one stood under a key.
+priv fn method_swapped(o: J, key: str, from: str, to: str) -> J { if method_said(o, key) == from { calc_with(o, key, .Str(to.clone())) } else { o.clone() } }
+
+/// What a run holds under the name of a compound, under its new name.
+priv fn method_moved(o: J, from: str, to: str) -> J {
+    let pairs: Vec<Pair> = []
+    if o is .Map(all) { for p in all { pairs.push(Pair { key: if p.key == from { to.clone() } else { p.key.clone() }, value: p.value.clone() }) } }
+    .Map(pairs)
+}
+
+/// The changes in the runs that go with a new name, or with none.
+priv fn method_in_runs(seen: Seen, from: str, to: str, mut patches: Vec<J>) {
+    let runs = listed(seen.shown, "runs")
+    for ri in 0..runs.len() {
+        let left: Vec<J> = []
+        let named = false
+        for n in listed(runs[ri], "skip") { if n.text() != from { left.push(n.clone()) } else { named = true; if to != "" { left.push(.Str(to.clone())) } } }
+        if named { put_at(mut patches, app_way(ri, "skip"), .List(left)) }
+        let amounts = under(runs[ri], "amounts")
+        if !(under(amounts, from) is .Null) { put_at(mut patches, app_way(ri, "amounts"), if to == "" { calc_less(amounts, from) } else { method_moved(amounts, from, to) }) }
+        let prep = under(runs[ri], "prep")
+        let claims = under(prep, "label_claims")
+        if !(under(claims, from) is .Null) { put_at(mut patches, app_way(ri, "prep"), calc_with(prep, "label_claims", if to == "" { calc_less(claims, from) } else { method_moved(claims, from, to) })) }
+    }
+}
+
+/// A compound under another name, wherever it is named.
+priv fn method_renamed(seen: Seen, i: u64, to: str) -> J fails { Refused } {
+    let compounds = listed(seen.method, "compounds")
+    let from = method_said(compounds[i], "name")
+    if !method_points_to(to) { fail Refused { why: "With checks, columns or links between compounds in the method, a name takes at most 128 letters" } }
+    for c in listed(seen.method, "columns") {
+        if to.contains("\"") && method_formula_spots(method_said(c, "formula"), from).len() > 0 { fail Refused { why: "A formula reads this name, so it takes no quotation mark" } }
+    }
+    let patches: Vec<J> = []
+    let m = seen.method.clone()
+    for k in 0..compounds.len() {
+        let c = compounds[k].clone()
+        if k == i {
+            c = calc_with(c, "name", .Str(to.clone()))
+            let s = under(c, "reference_spectrum")
+            if !(s is .Null) { c = calc_with(c, "reference_spectrum", calc_with(s, "name", .Str(to.clone()))) }
+        }
+        c = method_swapped(method_swapped(c, "internal", from, to), "curve", from, to)
+        let group = under(c, "group")
+        if listed(group, "members").len() > 0 {
+            let members: Vec<J> = []
+            for x in listed(group, "members") { members.push(if x.text() == from { J.Str(to.clone()) } else { x.clone() }) }
+            c = calc_with(c, "group", calc_with(group, "members", .List(members)))
+        }
+        compounds[k] = c
+    }
+    m = calc_with(m, "compounds", .List(compounds))
+    let cal = method_swapped(under(m, "calibration"), "internal", from, to)
+    let source = under(cal, "source")
+    if source.truthy() {
+        let rows: Vec<J> = []
+        for s in listed(source, "standards") { rows.push(method_swapped(s, "compound", from, to)) }
+        cal = calc_with(cal, "source", calc_with(source, "standards", .List(rows)))
+    }
+    m = calc_with(m, "calibration", cal)
+    if under(m, "related").truthy() { m = calc_with(m, "related", method_swapped(under(m, "related"), "main", from, to)) }
+    if under(m, "uniformity").truthy() { m = calc_with(m, "uniformity", method_swapped(under(m, "uniformity"), "compound", from, to)) }
+    let tests: Vec<J> = []
+    for t in listed(m, "tests") { tests.push(method_swapped(method_swapped(t, "peak", from, to), "other", from, to)) }
+    m = method_with_list(m, "tests", move tests)
+    let columns: Vec<J> = []
+    for c in listed(m, "columns") { columns.push(calc_with(c, "formula", .Str(method_formula_named(method_said(c, "formula"), from, to)))) }
+    m = method_with_list(m, "columns", move columns)
+    put_at(mut patches, [J.Str("method")], m)
+    method_in_runs(seen, from, to, mut patches)
+    changed("Rename compound", "$from to $to", move patches)
+}
+
+/// A compound taken away with all that cannot be without it, and the trail says what went along.
+priv fn method_removed(seen: Seen, i: u64) -> J fails { Refused } {
+    let compounds = listed(seen.method, "compounds")
+    let name = method_said(compounds[i], "name")
+    let patches: Vec<J> = []
+    let went: Vec<str> = []
+    let left: Vec<J> = []
+    for k in 0..compounds.len() {
+        if k == i { continue }
+        let c = compounds[k].clone()
+        let who = method_said(c, "name")
+        if method_said(c, "internal") == name {
+            c = calc_less(c, "internal")
+            went.push("the internal standard of $who")
+        }
+        if method_said(c, "curve") == name {
+            c = calc_less(calc_less(c, "curve"), "factor")
+            went.push("the borrowed curve of $who")
+        }
+        let group = under(c, "group")
+        let members: Vec<J> = []
+        for x in listed(group, "members") { if x.text() != name { members.push(x.clone()) } }
+        if members.len() < listed(group, "members").len() {
+            if members.len() == 0 && listed(group, "windows").len() == 0 { fail Refused { why: "$who counts only $name. Remove $who first" } }
+            c = calc_with(c, "group", method_with_list(group, "members", move members))
+        }
+        left.push(c)
+    }
+    let m = calc_with(seen.method, "compounds", .List(left))
+    let cal = under(m, "calibration")
+    if method_said(cal, "internal") == name { cal = calc_with(cal, "internal", .Null) }
+    let source = under(cal, "source")
+    if source.truthy() {
+        let rows: Vec<J> = []
+        for s in listed(source, "standards") { if method_said(s, "compound") != name { rows.push(s.clone()) } }
+        if rows.len() == 0 { went.push("the standards from another sequence") }
+        cal = if rows.len() == 0 { calc_less(cal, "source") } else { calc_with(cal, "source", calc_with(source, "standards", .List(rows))) }
+    }
+    m = calc_with(m, "calibration", cal)
+    if method_said(under(m, "related"), "main") == name { m = calc_less(m, "related") }
+    if method_said(under(m, "uniformity"), "compound") == name { m = calc_less(m, "uniformity") }
+    let tests: Vec<J> = []
+    for t in listed(m, "tests") { if method_said(t, "peak") == name || method_said(t, "other") == name { went.push("the check ${method_said(t, "name")}") } else { tests.push(t.clone()) } }
+    m = method_with_list(m, "tests", move tests)
+    let columns: Vec<J> = []
+    for c in listed(m, "columns") { if method_formula_spots(method_said(c, "formula"), name).len() > 0 { went.push("the column ${method_said(c, "name")}") } else { columns.push(c.clone()) } }
+    m = method_with_list(m, "columns", move columns)
+    put_at(mut patches, [J.Str("method")], m)
+    method_in_runs(seen, name, "", mut patches)
+    changed("Remove compound", if went.len() == 0 { name } else { "$name, and with it ${joined_texts(went, ", ")}" }, move patches)
+}
+
+test "a formula follows a compound to its new name" {
+    assert method_formula_named("peak.A.area / peak.AB.area + peak[\"A\"].height", "A", "a b") == "peak[\"a b\"].area / peak.AB.area + peak[\"a b\"].height"
+    assert method_formula_named("peak[\"Käse 1\"].area*2", "Käse 1", "B") == "peak.B.area*2"
+    assert method_formula_spots("speak.A.area", "A").len() == 0 && method_formula_spots("peak", "A").len() == 0
+}

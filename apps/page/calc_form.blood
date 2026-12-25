@@ -1,0 +1,725 @@
+// From what stands in the boxes of a Calculate form to the request of the engine, and back again. The
+// way back fills the boxes from an example or from the open sequence. Both ways read the same entry,
+// and a test holds every example to coming back as it was.
+// Part: tools
+namespace page
+
+/// Something in a box that cannot be used, and where. `row` counts from 0; 4294967295 is the box itself.
+pub struct CalcFault { path: str, row: u64, col: u64, text: str, soft: bool }
+
+/// A request as far as the boxes give one.
+pub struct CalcAsk { params: J, faults: Vec<CalcFault>, missing: Vec<str>, file: str }
+
+priv fn told_example(ctx: J) -> bool { under(ctx, "example").truthy() }
+
+pub const CALC_BOX: u64 = 4294967295
+
+priv enum CalcGot { Nothing, Value(J), Bad(str) }
+
+/// What a person typed, short enough to say back.
+priv fn calc_quote(text: str) -> str {
+    let c = points(text)
+    if c.len() <= 24 { return "“$text”" }
+    "“${spelled(c[..24])}…”"
+}
+
+priv fn calc_number(text: str) -> CalcGot {
+    let .Some(x) = read_number(text) else { return .Bad("${calc_quote(text)} is not a number") }
+    if !std.f64.is_finite(x) { return .Bad("${calc_quote(text)} is larger than a number here can be") }
+    .Value(.Num(x))
+}
+
+/// Numbers with spaces or semicolons between, as `9 10 11`.
+priv fn calc_numbers(text: str) -> CalcGot {
+    let out: Vec<J> = []
+    for w in std.text.split_whitespace(std.text.replace(text, ";", " ")) {
+        match calc_number(w) {
+            .Value(v) => out.push(v.clone()),
+            .Bad(why) => return .Bad(why.clone()),
+            .Nothing => {}
+        }
+    }
+    .Value(.List(out))
+}
+
+priv fn calc_read(kind: str, opts: str, given: str, ctx: J) -> CalcGot {
+    let text = trim(given)
+    if text == "" { return .Nothing }
+    if kind == "number" { return calc_number(text) }
+    if kind == "whole" {
+        let got = calc_number(text)
+        if got is .Value(v) {
+            let x = v.number() ?? 0.0
+            if std.f64.floor(x) != x { return .Bad("${calc_quote(text)} is not a whole number") }
+        }
+        return got
+    }
+    if kind == "amount" && text.starts_with("<") {
+        // Not found, and the least that would have been.
+        return match calc_number(trim(text[1..])) {
+            .Value(v) => .Value(calc_with(calc_map(), "below", v.clone())),
+            .Bad(why) => .Bad(why.clone()),
+            .Nothing => .Bad("Type the number after the <"),
+        }
+    }
+    if kind == "amount" { return calc_number(text) }
+    if kind == "numbers" { return calc_numbers(text) }
+    if kind == "lists" {
+        let out: Vec<J> = []
+        for part in std.text.split(text, "/") {
+            match calc_numbers(part) {
+                .Value(v) => out.push(v.clone()),
+                .Bad(why) => return .Bad(why.clone()),
+                .Nothing => {}
+            }
+        }
+        return .Value(.List(out))
+    }
+    if kind == "texts" {
+        let out: Vec<J> = []
+        for part in calc_cut(text, ",") { if part != "" { out.push(.Str(part.clone())) } }
+        return .Value(.List(out))
+    }
+    if kind == "choice" {
+        for c in calc_choices(opts) { if c.value == text || std.text.lower(c.text) == std.text.lower(text) { return .Value(.Str(c.value.clone())) } }
+        return .Bad("${calc_quote(text)} is not one of the choices")
+    }
+    if kind == "yes" {
+        let t = std.text.lower(text)
+        if t == "yes" || t == "true" || t == "1" || t == "x" { return .Value(.Bool(true)) }
+        if t == "no" || t == "false" || t == "0" { return .Value(.Bool(false)) }
+        return .Bad("${calc_quote(text)} is neither yes nor no")
+    }
+    if kind == "run" {
+        // An example speaks of its own runs, by number.
+        if told_example(ctx) { if read_number(text) is .Some(x) { return .Value(calc_marker("id", .Num(x))) } }
+        for r in listed(ctx, "runs") { if under(r, "id").said() == text || calc_told(r, "name") == text { return .Value(calc_marker("id", under(r, "id"))) } }
+        return .Bad("No open run is ${calc_quote(text)}")
+    }
+    if kind == "row" {
+        // A run by its place, which the engine counts from nothing.
+        if told_example(ctx) { if read_number(text) is .Some(x) { return .Value(.Num(x - 1.0)) } }
+        let all = listed(ctx, "runs")
+        for i in 0..all.len() { if under(all[i], "id").said() == text { return .Value(.Num(i.to_f64())) } }
+        return .Bad("No open run is ${calc_quote(text)}")
+    }
+    .Value(.Str(text))
+}
+
+/// A value of a request as a person would type it.
+pub fn calc_typed(v: J, kind: str) -> str {
+    if kind == "row" { if v is .Num(x) { return number_text(x + 1.0) } }
+    match v {
+        .Null => "",
+        .Bool(b) => if b { "yes" } else { "no" },
+        .List(all) => {
+            let out = ""
+            for i in 0..all.len() {
+                if i > 0 { out.push(if kind == "lists" { " / " } else if kind == "texts" { ", " } else { " " }) }
+                out.push(calc_typed(all[i], "numbers"))
+            }
+            out
+        }
+        .Map(_) => if under(v, "below") is .Null { "" } else { "<${under(v, "below").text()}" },
+        _ => v.text(),
+    }
+}
+
+// The state of the form --------------------------------------------------------
+
+pub fn calc_value(state: J, path: str) -> J { under(under(state, "v"), path) }
+
+/// Whether a field stands in the form as it is filled now. Several conditions have `&` between, `!` turns one round.
+pub fn calc_stands(e: CalcEntry, state: J, when: str) -> bool {
+    if when == "" { return true }
+    for one in calc_cut(when, "&") {
+        let no = one.starts_with("!")
+        let (path, want) = calc_halves(if no { one[1..].clone() } else { one }, "=")
+        let has = if path == "@open" { if calc_told(state, "how") == "open" { "yes" } else { "" } } else { calc_text(e, state, path) }
+        if has == "" { for f in e.fields { if f.path == path && f.kind == "choice" { has = f.usual.clone() } } }
+        let yes = if one.contains("=") { has == want } else { has != "" }
+        if yes == no { return false }
+    }
+    true
+}
+
+/// The text in a box.
+pub fn calc_text(e: CalcEntry, state: J, path: str) -> str {
+    let v = calc_value(state, path)
+    if v is .Null && path.starts_with("~") { for f in e.fields { if f.path == path && f.kind != "compound" && f.kind != "run" { return f.usual.clone() } } }
+    if v is .List(all) { return if all.len() > 0 { "some" } else { "" } }
+    if v is .Map(_) { return if calc_filled(v) { "some" } else { "" } }
+    v.said()
+}
+
+/// Whether a table holds anything at all.
+pub fn calc_filled(table: J) -> bool {
+    for r in listed(table, "r") { for c in calc_all(r) { if trim(c.said()) != "" { return true } } }
+    !(under(table, "$") is .Null) || !(under(table, "raw") is .Null)
+}
+
+pub fn calc_marker(what: str, run: J) -> J {
+    let out = calc_with(calc_map(), "$", .Str(what.clone()))
+    if run is .Null { out } else { calc_with(out, "run", run.clone()) }
+}
+
+// To the engine ------------------------------------------------------------------
+
+priv struct CalcRow { at: u64, vals: Vec<J>, extra: Vec<J> }
+
+/// The rows of a table that hold something, each cell read as its column says.
+priv fn calc_rows(f: CalcField, cols: [CalcCol], table: J, ctx: J, mut faults: Vec<CalcFault>) -> Vec<CalcRow> {
+    let out: Vec<CalcRow> = []
+    let heads = listed(table, "h")
+    let rows = listed(table, "r")
+    let last: Vec<J> = []
+    let grouped = f.mode.starts_with("group") || f.mode == "studies"
+    for ri in 0..rows.len() {
+        let cells = calc_all(rows[ri])
+        let some = false
+        for c in cells { if trim(c.said()) != "" { some = true } }
+        if !some { continue }
+        let row = CalcRow { at: ri, vals: [], extra: [] }
+        let bad = false
+        for ci in 0..cols.len() + heads.len() {
+            let given = given(cells, ci).said()
+            let got = if ci < cols.len() { calc_read(cols[ci].kind, cols[ci].opts, given, ctx) } else { calc_number_or_none(given) }
+            let v = match got {
+                .Nothing => J.Null,
+                .Value(x) => x.clone(),
+                .Bad(why) => {
+                    faults.push(CalcFault { path: f.path.clone(), row: ri, col: ci, text: "Row ${ri + 1}, ${calc_head(cols, heads, ci)}: $why", soft: false })
+                    bad = true
+                    J.Null
+                }
+            }
+            if ci < cols.len() { row.vals.push(v) } else { row.extra.push(v) }
+        }
+        // In a table with rows that belong together, an empty first cell means the one above.
+        if grouped && row.vals[0] is .Null && out.len() > 0 { row.vals[0] = out[out.len() - 1].vals[0].clone() }
+        // What belongs to all of them needs saying only once.
+        if grouped && out.len() > 0 { if out[out.len() - 1].vals[0].said() == row.vals[0].said() { for ci in 1..cols.len() { if cols[ci].parent && row.vals[ci] is .Null { row.vals[ci] = out[out.len() - 1].vals[ci].clone() } } } }
+        if !bad {
+            for ci in 0..cols.len() {
+                if cols[ci].need && row.vals[ci] is .Null && !bad {
+                    faults.push(CalcFault { path: f.path.clone(), row: ri, col: ci, text: "Row ${ri + 1} is left out until it has a value under ${cols[ci].label}", soft: true })
+                    bad = true
+                }
+            }
+        }
+        if !bad { out.push(row) }
+    }
+    out
+}
+
+priv fn calc_number_or_none(given: str) -> CalcGot { if trim(given) == "" { .Nothing } else { calc_number(trim(given)) } }
+
+priv fn calc_head(cols: [CalcCol], heads: [J], ci: u64) -> str {
+    if ci < cols.len() { return cols[ci].label.clone() }
+    let h = given(heads, ci - cols.len()).said()
+    if h == "" { "column ${ci + 1}" } else { h }
+}
+
+priv fn calc_object(cols: [CalcCol], row: CalcRow, parent: bool) -> J {
+    let o = calc_map()
+    for ci in 0..cols.len() { if cols[ci].key != "" && cols[ci].parent == parent && !(row.vals[ci] is .Null) { o = calc_with(o, cols[ci].key, row.vals[ci].clone()) } }
+    o
+}
+
+/// The name of an added column, and whether it holds widths in place of times.
+priv fn calc_wide(head: str) -> (str, bool) {
+    let t = trim(head)
+    if t.ends_with(" (width)") { return (t[..t.len() - 8].clone(), true) }
+    (t, false)
+}
+
+/// Runs and compounds of a study: one row for each run, and one added column for each compound.
+priv fn calc_study(cols: [CalcCol], heads: [J], rows: [CalcRow], move study: J) -> J {
+    let runs: Vec<J> = []
+    for r in rows { runs.push(calc_object(cols, r, false)) }
+    let compounds: Vec<J> = []
+    for hi in 0..heads.len() {
+        let (name, wide) = calc_wide(heads[hi].said())
+        if name == "" { continue }
+        let times: Vec<J> = []
+        for r in rows { times.push(r.extra[hi].clone()) }
+        let put_at: u64 = compounds.len()
+        for i in 0..compounds.len() { if calc_told(compounds[i], "name") == name { put_at = i } }
+        if put_at == compounds.len() { compounds.push(calc_with(calc_map(), "name", .Str(name))) }
+        compounds[put_at] = calc_with(compounds[put_at], if wide { "width_half_min" } else { "at_min" }, .List(times))
+    }
+    study = calc_with(study, "runs", .List(runs))
+    if compounds.len() > 0 { calc_with(study, "compounds", .List(compounds)) } else { study }
+}
+
+/// Puts what a table says into the request.
+priv fn calc_table(f: CalcField, table: J, ctx: J, move params: J, state: J, mut faults: Vec<CalcFault>) -> J {
+    let cols = calc_cols(f.opts)
+    let heads = listed(table, "h")
+    let rows = calc_rows(f, cols, table, ctx, mut faults)
+    let (mode, rest) = calc_halves(f.mode, " ")
+    let out: Vec<J> = []
+    if mode == "study" { return calc_with(params, f.path, calc_study(cols, heads, rows, calc_at(params, f.path))) }
+    if mode == "columns" {
+        for ci in 0..cols.len() {
+            let list: Vec<J> = []
+            let some = cols[ci].need
+            for r in rows { list.push(r.vals[ci].clone()); if !(r.vals[ci] is .Null) { some = true } }
+            // A column nobody filled is not in the request.
+            if some { params = calc_with(params, cols[ci].key, .List(list)) }
+        }
+        return params
+    }
+    if mode == "map" {
+        let o = calc_map()
+        for r in rows { o = calc_with(o, r.vals[0].text(), r.vals[1].clone()) }
+        return calc_with(params, f.path, o)
+    }
+    if mode == "runs" {
+        // Readings of several runs side by side, whose peaks are not known.
+        for hi in 0..heads.len() {
+            let (name, _) = calc_wide(heads[hi].said())
+            if name == "" { continue }
+            let times: Vec<J> = []
+            let values: Vec<J> = []
+            for r in rows { if !(r.extra[hi] is .Null) { times.push(r.vals[0].clone()); values.push(r.extra[hi].clone()) } }
+            out.push(calc_with(calc_with(calc_with(calc_with(calc_map(), "name", .Str(name)), "times", .List(times)), "values", .List(values)), "peaks", .List([])))
+        }
+        return calc_with(params, f.path, .List(out))
+    }
+    if mode == "traces" {
+        for hi in 0..heads.len() {
+            let (name, _) = calc_wide(heads[hi].said())
+            if name == "" { continue }
+            let trace: Vec<J> = []
+            for r in rows { if !(r.extra[hi] is .Null) { trace.push(.List([r.vals[0].clone(), r.extra[hi].clone()])) } }
+            out.push(calc_with(calc_with(calc_map(), "name", .Str(name)), "trace", .List(trace)))
+        }
+        return calc_with(params, f.path, .List(out))
+    }
+    if mode == "join" {
+        // Rows that name a row of another table go into it.
+        let (into, child) = calc_halves(rest, " ")
+        let hosts = calc_all(calc_at(params, into))
+        let names: Vec<str> = []
+        for i in 0..hosts.len() {
+            names.push(calc_told(hosts[i], "name"))
+            let kids: Vec<J> = []
+            for r in rows { if r.vals[0].said() == names[i] { kids.push(calc_object(cols[1..], CalcRow { at: 0, vals: calc_tail(r.vals), extra: [] }, false)) } }
+            if kids.len() > 0 { hosts[i] = calc_with(hosts[i], child, .List(kids)) }
+        }
+        for r in rows { if !names.contains(r.vals[0].said()) { faults.push(CalcFault { path: f.path.clone(), row: r.at, col: 0, text: "Row ${r.at + 1}: nothing above is called ${calc_quote(r.vals[0].said())}", soft: false }) } }
+        return calc_with(params, into, .List(hosts))
+    }
+    if mode == "group" {
+        let ids: Vec<str> = []
+        for r in rows {
+            let id = r.vals[0].said()
+            let at: u64 = ids.len()
+            for i in 0..ids.len() { if ids[i] == id { at = i } }
+            let parent = calc_object(cols, r, true)
+            if at == ids.len() {
+                ids.push(id)
+                out.push(calc_with(parent, rest, .List([])))
+            } else if parent is .Map(pairs) {
+                for p in pairs { if under(out[at], p.key) is .Null { out[at] = calc_with(out[at], p.key, p.value.clone()) } }
+            }
+            let kid = calc_object(cols, r, false)
+            if kid is .Map(pairs) && pairs.len() > 0 {
+                let kids = listed(out[at], rest)
+                kids.push(kid.clone())
+                out[at] = calc_with(out[at], rest, .List(kids))
+            }
+        }
+        return calc_with(params, f.path, .List(out))
+    }
+    if mode == "studies" {
+        let ids: Vec<str> = []
+        for r in rows { if !ids.contains(r.vals[0].said()) { ids.push(r.vals[0].said()) } }
+        for id in ids {
+            let mine: Vec<CalcRow> = []
+            for r in rows { if r.vals[0].said() == id { mine.push(CalcRow { at: r.at, vals: calc_tail(r.vals), extra: r.extra.clone() }) } }
+            let study = calc_map()
+            for key in ["dead_min", "dwell_min"] { if read_number(calc_value(state, "~$key").said()) is .Some(x) { study = calc_with(study, key, .Num(x)) } }
+            out.push(calc_with(calc_with(calc_map(), "name", .Str(id.clone())), "study", calc_study(cols[1..], heads, mine, study)))
+        }
+        return calc_with(params, f.path, .List(out))
+    }
+    if mode == "beside" {
+        // Each row is two things that go into two lists in one order, and nothing where its second half names nothing.
+        let others: Vec<J> = []
+        for r in rows {
+            out.push(calc_object(cols, r, false))
+            let other = calc_object(cols, r, true)
+            others.push(if under(other, "run") is .Null { .Null } else { other })
+        }
+        return calc_with(calc_with(params, f.path, .List(out)), rest, .List(others))
+    }
+    for r in rows {
+        if mode == "list" {
+            out.push(r.vals[0].clone())
+        } else if mode == "pairs" {
+            out.push(.List(r.vals.clone()))
+        } else {
+            let o = calc_object(cols, r, false)
+            if mode == "wide" {
+                for hi in 0..heads.len() {
+                    let (name, _) = calc_wide(heads[hi].said())
+                    // A name may hold a point, so it is put in as one key.
+                    if name != "" && !(r.extra[hi] is .Null) { o = calc_keyed(o, rest, name, r.extra[hi]) }
+                }
+            }
+            out.push(o)
+        }
+    }
+    calc_with(params, f.path, .List(out))
+}
+
+priv fn calc_tail(v: [J]) -> Vec<J> {
+    let out: Vec<J> = []
+    for i in 1..v.len() { out.push(v[i].clone()) }
+    out
+}
+
+priv fn calc_keyed(o: J, at: str, key: str, v: J) -> J {
+    let pairs: Vec<Pair> = []
+    if calc_at(o, at) is .Map(all) { for p in all { if p.key != key { pairs.push(p.clone()) } } }
+    pairs.push(Pair { key: key.clone(), value: v.clone() })
+    calc_with(o, at, .Map(pairs))
+}
+
+/// The signal on screen of the run a form is about, where the form asks for one and nobody chose another.
+pub fn calc_signal_of(e: CalcEntry, f: CalcField, state: J, ctx: J) -> str {
+    if f.from != "signal" || calc_told(state, "how") != "open" { return "" }
+    let id = calc_text(e, state, calc_field_of(e, "run"))
+    for r in listed(ctx, "runs") { if under(r, "id").said() == id { return given(listed(r, "signals"), 0).said() } }
+    ""
+}
+
+/// The request that the boxes give, with everything in them that is missing or cannot be read.
+pub fn calc_build(e: CalcEntry, state: J, open: J) -> CalcAsk {
+    let ctx = if calc_told(state, "how") == "example" { calc_with(open, "example", .Bool(true)) } else { open.clone() }
+    let ask = CalcAsk { params: calc_map(), faults: [], missing: [], file: "" }
+    for f in e.fields {
+        if !calc_stands(e, state, f.when) { continue }
+        let v = calc_value(state, f.path)
+        if f.kind == "part" { continue }
+        let has = calc_text(e, state, f.path)
+        if has == "" { has = calc_signal_of(e, f, state, ctx) }
+        // A choice shows its usual word as chosen, so that is what it says.
+        if has == "" && f.need && f.kind == "choice" { has = f.usual.clone() }
+        let before = ask.faults.len()
+        if has == "" && !(f.kind == "data" && f.usual != "") {
+            if f.need { ask.missing.push(f.label.clone()) }
+            continue
+        }
+        if f.kind == "table" {
+            ask.params = calc_table(f, v, ctx, ask.params, state, mut ask.faults)
+            if f.need && ask.faults.len() > before {
+                let left = calc_at(ask.params, f.path)
+                if left is .List(all) && all.len() == 0 { ask.missing.push(f.label.clone()) }
+            }
+            continue
+        }
+        if f.kind == "file" {
+            // Its bytes stay with the page: here is only the name they go by.
+            ask.file = has
+            continue
+        }
+        if f.path.starts_with("~") && f.kind != "trace" {
+            if f.kind == "number" { if calc_number(has) is .Bad(why) { ask.faults.push(CalcFault { path: f.path.clone(), row: CALC_BOX, col: 0, text: why.clone(), soft: false }) } }
+            continue
+        }
+        if f.kind == "data" {
+            // Something large that stands outside the form: the page puts it in just before asking.
+            if v is .Null {
+                ask.params = calc_with(ask.params, f.path, read(f.usual) catch { BadWire { .. } => .Null })
+                continue
+            }
+            let raw = under(v, "raw")
+            let all = if raw is .Null { v.clone() } else { raw }
+            ask.params = if f.path == "" { calc_merged(ask.params, all) } else { calc_with(ask.params, f.path, all) }
+            continue
+        }
+        if f.kind == "trace" {
+            // Readings of an open run, under the names this operation has for them.
+            let .Value(at) = calc_read("run", "", has, ctx) else { ask.missing.push(f.label.clone()); continue }
+            let run = under(at, "run")
+            for one in calc_cut(f.opts, ",") {
+                let (key, what) = calc_halves(one, "=")
+                ask.params = calc_with(ask.params, key, calc_marker(if what == "" { key } else { what }, run))
+            }
+            continue
+        }
+        if f.kind == "runs" {
+            let list: Vec<J> = []
+            for id in calc_all(v) {
+                let known = told_example(ctx)
+                for r in listed(ctx, "runs") { if under(r, "id").said() == id.said() { known = true } }
+                // Some operations take the run itself, others only what it is called.
+                if known { list.push(if f.opts == "whole" && told_example(ctx) { calc_with(calc_map(), "id", calc_marker("id", id)) } else { calc_marker(if f.opts == "" { "id" } else { f.opts }, id) }) }
+            }
+            if list.len() == 0 { if f.need { ask.missing.push(f.label.clone()) } } else { ask.params = calc_with(ask.params, f.path, .List(list)) }
+            continue
+        }
+        match calc_read(if calc_among(f.kind, "compound signal name pick") { "text" } else { f.kind }, f.opts, has, ctx) {
+            .Nothing => {}
+            .Value(x) => ask.params = calc_with(ask.params, f.path, x.clone()),
+            .Bad(why) => ask.faults.push(CalcFault { path: f.path.clone(), row: CALC_BOX, col: 0, text: why.clone(), soft: false }),
+        }
+    }
+    ask
+}
+
+pub fn calc_merged(a: J, b: J) -> J {
+    let out = a.clone()
+    if b is .Map(all) { for p in all { out = calc_with(out, p.key, p.value.clone()) } }
+    out
+}
+
+// From a request to the boxes -----------------------------------------------------
+
+priv fn calc_line_of(cols: [CalcCol], o: J) -> Vec<J> {
+    let row: Vec<J> = []
+    for c in cols { row.push(.Str(if c.key == "" { "" } else { calc_typed(calc_at(o, c.key), c.kind) })) }
+    row
+}
+
+priv fn calc_added(mut heads: Vec<J>, mut row: Vec<J>, first: u64, name: str, v: J) {
+    let at: u64 = heads.len()
+    for i in 0..heads.len() { if heads[i].said() == name { at = i } }
+    if at == heads.len() { heads.push(.Str(name.clone())) }
+    while row.len() <= first + at { row.push(.Str("")) }
+    row[first + at] = .Str(calc_typed(v, ""))
+}
+
+priv fn calc_study_rows(cols: [CalcCol], study: J, mut heads: Vec<J>) -> Vec<J> {
+    let out: Vec<J> = []
+    let runs = listed(study, "runs")
+    for ri in 0..runs.len() {
+        let row = calc_line_of(cols, runs[ri])
+        for c in listed(study, "compounds") {
+            calc_added(mut heads, mut row, cols.len(), calc_told(c, "name"), given(listed(c, "at_min"), ri))
+            if !(under(c, "width_half_min") is .Null) { calc_added(mut heads, mut row, cols.len(), "${calc_told(c, "name")} (width)", given(listed(c, "width_half_min"), ri)) }
+        }
+        out.push(.List(row))
+    }
+    out
+}
+
+/// The table that says `v`, or none where the request has nothing there.
+priv fn calc_untable(f: CalcField, params: J) -> J {
+    let cols = calc_cols(f.opts)
+    let (mode, rest) = calc_halves(f.mode, " ")
+    let heads: Vec<J> = []
+    let rows: Vec<J> = []
+    let v = if mode == "join" { calc_at(params, calc_halves(rest, " ").0) } else { calc_at(params, f.path) }
+    if mode == "columns" {
+        for i in 0..calc_all(calc_at(params, cols[0].key)).len() {
+            let row: Vec<J> = []
+            for c in cols { row.push(.Str(calc_typed(given(calc_all(calc_at(params, c.key)), i), c.kind))) }
+            rows.push(.List(row))
+        }
+    } else if mode == "study" {
+        rows = calc_study_rows(cols, v, mut heads)
+    } else if mode == "map" {
+        if v is .Map(all) { for p in all { rows.push(.List([J.Str(p.key.clone()), .Str(calc_typed(p.value, ""))])) } }
+    } else if mode == "runs" {
+        for one in calc_all(v) {
+            let times = listed(one, "times")
+            for i in 0..times.len() {
+                while rows.len() <= i { rows.push(.List([J.Str(times[rows.len()].text())])) }
+                let row = calc_all(rows[i])
+                calc_added(mut heads, mut row, 1, calc_told(one, "name"), given(listed(one, "values"), i))
+                rows[i] = .List(row)
+            }
+        }
+    } else if mode == "traces" {
+        for one in calc_all(v) {
+            for p in listed(one, "trace") {
+                let t = given(calc_all(p), 0).text()
+                let at: u64 = rows.len()
+                for i in 0..rows.len() { if given(calc_all(rows[i]), 0).said() == t { at = i } }
+                if at == rows.len() { rows.push(.List([J.Str(t)])) }
+                let row = calc_all(rows[at])
+                calc_added(mut heads, mut row, 1, calc_told(one, "name"), given(calc_all(p), 1))
+                rows[at] = .List(row)
+            }
+        }
+    } else {
+        let all = calc_all(v)
+        for i in 0..all.len() {
+            let o = all[i]
+            if mode == "list" {
+                rows.push(.List([J.Str(calc_typed(o, cols[0].kind))]))
+            } else if mode == "pairs" {
+                let row: Vec<J> = []
+                let cells = calc_all(o)
+                for ci in 0..cols.len() { row.push(.Str(calc_typed(given(cells, ci), cols[ci].kind))) }
+                rows.push(.List(row))
+            } else if mode == "join" {
+                for kid in listed(o, calc_halves(rest, " ").1) {
+                    let row = calc_line_of(cols, kid)
+                    row[0] = .Str(calc_told(o, "name"))
+                    rows.push(.List(row))
+                }
+            } else if mode == "studies" {
+                for r in calc_study_rows(cols[1..], under(o, "study"), mut heads) {
+                    let row: Vec<J> = [J.Str(calc_told(o, "name"))]
+                    for c in calc_all(r) { row.push(c.clone()) }
+                    rows.push(.List(row))
+                }
+            } else if mode == "group" {
+                let kids = listed(o, rest)
+                if kids.len() == 0 { kids.push(calc_map()) }
+                for ki in 0..kids.len() {
+                    let row: Vec<J> = []
+                    for ci in 0..cols.len() {
+                        let c = cols[ci]
+                        let from = if c.parent { o.clone() } else { kids[ki].clone() }
+                        row.push(.Str(if c.key == "" { if ci == 0 { "${i + 1}" } else { "" } } else if c.parent && ki > 0 && ci > 0 { "" } else { calc_typed(calc_at(from, c.key), c.kind) }))
+                    }
+                    rows.push(.List(row))
+                }
+            } else {
+                let row = calc_line_of(cols, o)
+                if mode == "beside" {
+                    let other = given(calc_all(calc_at(params, rest)), i)
+                    for ci in 0..cols.len() { if cols[ci].parent { row[ci] = .Str(calc_typed(calc_at(other, cols[ci].key), cols[ci].kind)) } }
+                }
+                if mode == "wide" { if calc_at(o, rest) is .Map(extra) { for p in extra { calc_added(mut heads, mut row, cols.len(), p.key, p.value) } } }
+                rows.push(.List(row))
+            }
+        }
+    }
+    if rows.len() == 0 { return .Null }
+    calc_with(calc_with(calc_map(), "h", .List(heads)), "r", .List(rows))
+}
+
+/// What the box of a field holds for a request.
+pub fn calc_unbuilt(f: CalcField, params: J) -> J {
+    if f.kind == "table" { return calc_untable(f, params) }
+    if f.kind == "data" {
+        if f.path == "" {
+            // Several parts of the request at once, and only those this field stands for.
+            let parts = calc_map()
+            let some = false
+            for key in calc_cut(f.opts, ",") { if !(under(params, key) is .Null) { some = true; parts = calc_with(parts, key, under(params, key)) } }
+            return if some { calc_with(calc_map(), "raw", parts) } else { .Null }
+        }
+        let v = calc_at(params, f.path)
+        return if v is .Null { .Null } else { calc_with(calc_map(), "raw", v) }
+    }
+    // A box beside the request may still say where in an example its value stands.
+    if f.path.starts_with("~") && f.mode == "" { return .Null }
+    let v = calc_at(params, if f.path.starts_with("~") { f.mode } else { f.path })
+    if v is .Null { return .Null }
+    if f.kind == "runs" {
+        let ids: Vec<J> = []
+        for r in calc_all(v) { ids.push(if r is .Map(_) { under(r, "id") } else { r.clone() }) }
+        return .List(ids)
+    }
+    .Str(calc_typed(v, f.kind))
+}
+
+/// Whether a box stands for a request, as far as its condition is about parts of it.
+priv fn calc_stands_in(e: CalcEntry, params: J, when: str) -> bool {
+    for one in calc_cut(when, "&") {
+        let no = one.starts_with("!")
+        let (path, want) = calc_halves(if no { one[1..].clone() } else { one }, "=")
+        if path.starts_with("~") || path.starts_with("@") || want == "" { continue }
+        let has = calc_typed(calc_at(params, path), "")
+        if has == "" { for f in e.fields { if f.path == path { has = f.usual.clone() } } }
+        if (has == want) == no { return false }
+    }
+    true
+}
+
+/// A form filled with a request. `from` says where the numbers come from, for the marks beside them.
+pub fn calc_filled_with(e: CalcEntry, params: J, from: str) -> J {
+    let v: Vec<Pair> = []
+    let marks: Vec<Pair> = []
+    for f in e.fields {
+        if f.kind == "part" { continue }
+        // What only stands with open runs has no place in an example, nor has a box that another word in it hides.
+        if f.when.starts_with("@open") || !calc_stands_in(e, params, f.when) { continue }
+        let got = calc_unbuilt(f, params)
+        if got is .Null { continue }
+        let twice = false
+        for p in v { if p.key == f.path { twice = true } }
+        if twice { continue }
+        v.push(Pair { key: f.path.clone(), value: got })
+        marks.push(Pair { key: f.path.clone(), value: .Str(from.clone()) })
+        // What only stands with a choice says how that choice was made.
+        for one in calc_cut(f.when, "&") { if one.starts_with("~") && one.contains("=") {
+            let (way, word) = calc_halves(one, "=")
+            let set = false
+            for p in v { if p.key == way { set = true } }
+            if !set { v.push(Pair { key: way, value: .Str(word) }) }
+        } }
+    }
+    let out = calc_with(calc_map(), "op", .Str(e.op.clone()))
+    out = calc_with(out, "v", .Map(v))
+    out = calc_with(out, "from", .Map(marks))
+    if e.file != "" { for f in e.fields { if f.kind == "file" { out = calc_set(out, f.path, .Str(e.file.clone()), from) } } }
+    calc_with(out, "how", .Str(from.clone()))
+}
+
+/// An example of an entry as a value.
+pub fn calc_example(e: CalcEntry) -> J { read(e.example) catch { BadWire { .. } => .Null } }
+
+/// Whether two requests say the same: the order of names is no difference, and null is as good as nothing.
+pub fn calc_alike(a: J, b: J) -> bool {
+    if calc_told(b, "$") == "id" { return write(a) == write(under(b, "run")) }
+    if a is .Map(x) && b is .Map(y) {
+        for p in x { if !calc_alike(p.value, under(b, p.key)) { return false } }
+        for p in y { if !calc_alike(under(a, p.key), p.value) { return false } }
+        return true
+    }
+    if a is .List(x) && b is .List(y) {
+        if x.len() != y.len() { return false }
+        for i in 0..x.len() { if !calc_alike(x[i], y[i]) { return false } }
+        return true
+    }
+    write(a) == write(b)
+}
+
+/// What is wrong with the entries, in words: a kind nobody knows, or an example that does not come
+/// through the boxes as it went in. The test below holds it to nothing.
+pub fn calc_wrong() -> str {
+    let out = ""
+    let jobs = ""
+    for j in calc_jobs() { jobs.push("${j[0]} ") }
+    for e in calc_entries("*") {
+        let bad = ""
+        if !calc_among(e.group, jobs) || e.title == "" || e.line == "" || e.needs == "" || calc_example(e) is .Null { bad.push(" its heading;") }
+        for f in e.fields {
+            if !calc_among(f.kind, "number whole text name pick amount choice yes run runs peak compound signal numbers lists texts table data trace file row part") { bad.push(" kind ${f.kind} of ${f.label};") }
+            if f.kind == "table" && !calc_among(calc_halves(f.mode, " ").0, "objects pairs list columns wide beside group map traces runs study studies join") { bad.push(" mode ${f.mode} of ${f.label};") }
+            if f.kind == "table" { for c in calc_cols(f.opts) { if c.label == "" || !calc_among(c.kind, "number whole text name amount choice yes run signal numbers lists texts") { bad.push(" column ${c.key} of ${f.label};") } } }
+            for one in calc_cut(f.when, "&") {
+                let (path, _) = calc_halves(if one.starts_with("!") { one[1..].clone() } else { one }, "=")
+                let known = path == "@open"
+                for g in e.fields { if g.path == path { known = true } }
+                if !known { bad.push(" when ${f.when} of ${f.label};") }
+            }
+        }
+        let says = false
+        for l in e.lines {
+            if !calc_among(l.kind, "say also warn fig table chart text sweep hide use how") { bad.push(" a line ${l.kind};") }
+            if l.kind == "say" { says = true }
+            if l.kind == "use" && !calc_among(calc_part(l.parts, 2), CALC_USES) { bad.push(" a use ${calc_part(l.parts, 2)};") }
+            if calc_among(l.kind, "say also") && l.parts[1] == "" { bad.push(" a sentence without its condition: ${l.parts[0]};") }
+        }
+        if !says { bad.push(" no sentence that answers;") }
+        let want = calc_example(e)
+        let ask = calc_build(e, calc_filled_with(e, want, "example"), calc_map())
+        for f in ask.faults { bad.push(" ${f.text};") }
+        for m in ask.missing { bad.push(" $m is missing from the example;") }
+        if !calc_alike(want, ask.params) { bad.push(" the example comes back as ${write(ask.params)} and was ${write(want)};") }
+        if bad != "" { out.push("${e.op}:$bad\n") }
+    }
+    out
+}
+
+test "calculate: every entry is written as docs/inside/calculate.md says, and its example comes through the boxes" { assert calc_wrong() == "" }

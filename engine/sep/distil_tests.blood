@@ -1,0 +1,99 @@
+// The simulated distillation pass marks of docs/inside/separations.md.
+namespace iso.sep
+
+/// Alkanes whose boiling points are 30 t + 30 at minute t.
+priv const LADDER: str = "[{\"carbon\":5,\"at_min\":1,\"bp_c\":60},{\"carbon\":10,\"at_min\":5,\"bp_c\":180},{\"carbon\":15,\"at_min\":9,\"bp_c\":300},{\"carbon\":20,\"at_min\":13,\"bp_c\":420}]"
+
+/// A Gaussian at 7 minutes with a standard deviation of 1, sampled 50 times to each.
+priv fn hump(noise: f64, bleed: f64, seed: u64) -> (str, str) {
+    let t: Vec<f64> = []
+    let y: Vec<f64> = []
+    let blank: Vec<f64> = []
+    let state = seed
+    for i in 0..601 {
+        let at = 1.0 + i.to_f64() * 0.02
+        t.push(at)
+        let base = bleed * (at - 1.0) / 12.0
+        let jitter = if noise > 0.0 { noise * normal(mut state) } else { 0.0 }
+        y.push(bell(at, 7.0, 1.0) + base + jitter)
+        blank.push(base)
+    }
+    (rows(t, y), rows(t, blank))
+}
+
+priv fn hump_errors(out: iso.json.Value) -> [f64; 5] {
+    let z: [f64; 5] = [-2.5758293035, -1.2815515655, 0.0, 1.2815515655, 2.5758293035]
+    let at: [str; 5] = ["ibp_c", "points.1.boiling_c", "points.2.boiling_c", "points.3.boiling_c", "fbp_c"]
+    let off: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0..5 { off[k] = (number(out, at[k]) - (30.0 * (7.0 + z[k]) + 30.0)).abs() }
+    off
+}
+
+priv const ASKED: str = "\"percents\":[0.5,10,50,90,99.5]"
+
+test "D1 a Gaussian gives its own quantiles" {
+    let (trace, _) = hump(0.0, 0.0, 1)
+    let out = answer("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,$ASKED}")?
+    let off = hump_errors(out)
+    for k in 0..5 { assert off[k] < 0.1 }
+}
+
+test "D2 the same with a rising blank in both runs" {
+    let (trace, blank) = hump(0.0, 0.3, 1)
+    let out = answer("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,\"blank\":$blank,$ASKED}")?
+    let off = hump_errors(out)
+    for k in 0..5 { assert off[k] < 0.1 }
+    // Left in, the bleed pushes the end point far out.
+    let raw = answer("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,$ASKED}")?
+    assert number(raw, "fbp_c") > number(out, "fbp_c") + 30.0
+    assert shown(raw, "warnings").contains("not come back")
+}
+
+test "D3 a flat topped signal" {
+    // From 3 to 9 minutes, with edges a millionth of a minute wide.
+    let t: [f64; 6] = [1.0, 2.999999, 3.0, 9.0, 9.000001, 13.0]
+    let y: [f64; 6] = [0.0, 0.0, 5.0, 5.0, 0.0, 0.0]
+    let trace = rows(t, y)
+    let out = answer("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,\"percents\":[1,25,50,75,99]}")?
+    let asked_: [f64; 5] = [1.0, 25.0, 50.0, 75.0, 99.0]
+    for k in 0..5 {
+        let row = number(out, "points.$k.boiling_c")
+        assert close(row, 30.0 * (3.0 + 6.0 * asked_[k] / 100.0) + 30.0, 0.1)
+    }
+}
+
+test "D4 noise of a fifth of a percent" {
+    let worst_ends = 0.0
+    let worst_middle = 0.0
+    for seed in 1..6 {
+        let (trace, _) = hump(0.002, 0.0, seed * 104729)
+        let off = hump_errors(answer("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,$ASKED}")?)
+        worst_ends = iso.maths.max(worst_ends, iso.maths.max(off[0], off[4]))
+        for k in 1..4 { worst_middle = iso.maths.max(worst_middle, off[k]) }
+    }
+    assert worst_ends < 1.5
+    assert worst_middle < 0.3
+}
+
+test "D5 the built in boiling points" {
+    assert close(alkane_boiling_c(5) ?? 0.0, 36.0, 0.05)
+    assert close(alkane_boiling_c(16) ?? 0.0, 286.8, 0.05)
+    assert close(alkane_boiling_c(40) ?? 0.0, 515.9, 0.05)
+    assert alkane_boiling_c(44) == .None
+    for c in 2..44 { assert (alkane_boiling_c(c) ?? 0.0) > (alkane_boiling_c(c - 1) ?? 999.0) }
+}
+
+test "outside the alkane run is marked, and bad runs are refused" {
+    let (trace, _) = hump(0.0, 0.0, 1)
+    let out = answer("sep_distillation", "{\"alkanes\":[{\"carbon\":10,\"at_min\":6},{\"carbon\":12,\"at_min\":8}],\"trace\":$trace}")?
+    assert shown(out, "points.0.outside_alkanes") == "true"
+    assert shown(out, "points.7.outside_alkanes") == "false"
+    assert shown(out, "warnings").contains("outside the alkane run")
+    assert refused("sep_distillation", "{\"alkanes\":[{\"carbon\":10,\"at_min\":6}],\"trace\":$trace}")?.contains("at least 2")
+    assert refused("sep_distillation", "{\"alkanes\":[{\"carbon\":10,\"at_min\":8},{\"carbon\":12,\"at_min\":6}],\"trace\":$trace}")?.contains("boiling order")
+    assert refused("sep_distillation", "{\"alkanes\":[{\"carbon\":44,\"at_min\":6},{\"carbon\":50,\"at_min\":8}],\"trace\":$trace}")?.contains("Give bp_c")
+    assert refused("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,\"blank\":[[5,0],[6,0]]}")?.contains("does not cover")
+    assert refused("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":[[1,-1],[2,-1]]}")?.contains("not above zero")
+    assert refused("sep_distillation", "{\"alkanes\":$LADDER,\"trace\":$trace,\"percents\":[0]}")?.contains("above 0 and below 100")
+    assert refused("sep_distillation", "{\"alkanes\":$LADDER}")?.contains("needs trace")
+}

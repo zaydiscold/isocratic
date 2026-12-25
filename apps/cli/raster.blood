@@ -1,0 +1,1714 @@
+// A small picture drawer: it reads the drawing that look.blood writes with letters as outlines, and
+// nothing more of SVG, and makes a PNG of it. Edges, joins and blending follow the integer rules of
+// tiny-skia 0.12.0, which 1.0 draws with (see raster-LICENSE.md), so the dots come out the same.
+namespace iso.cli
+
+@derive(Copy)
+priv struct InkPoint { x: f32, y: f32 }
+
+/// One step of an outline. Kind 0 starts a new one, 1 is a line, 2 a curve bent by `by`, 3 closes it
+/// and 4 is a curve with a second handle, `on`.
+@derive(Copy)
+priv struct InkStep { kind: u8, by: InkPoint, on: InkPoint, to: InkPoint }
+
+/// One straight edge on the four times finer grid: its rows, and its place and slope in 1/65536.
+@derive(Copy)
+priv struct InkEdge { from: i64, end: i64, x: i64, dx: i64, way: i64, next: u64, stop: u64, plain: bool }
+
+/// The edges of an outline: the lines and the first piece of every curve, and apart from them the
+/// further pieces, which follow one another from `next` up to `stop`.
+priv struct InkEdges { heads: Vec<InkEdge>, rest: Vec<InkEdge> }
+
+/// A colour with its opacity already multiplied in.
+@derive(Copy)
+priv struct InkPaint { dot: u32, a: u32 }
+
+/// Dots as red, green, blue and opacity in one number each, red lowest.
+priv struct InkSheet { w: u64, h: u64, dots: Vec<u32> }
+
+/// One thing to draw: its outline, how it is moved, and what fills it. `edge` is the outline of its
+/// line, or the line itself when it is thin.
+priv struct InkItem {
+    shape: Vec<InkStep>,
+    k: f32,
+    x: f32,
+    y: f32,
+    fill: Option<InkPaint>,
+    line: Option<InkPaint>,
+    edge: Vec<InkStep>,
+    thin: bool,
+    /// The line lies under the filling.
+    first: bool,
+}
+
+/// The least and greatest places of an outline.
+@derive(Copy)
+priv struct InkRoom { left: f32, top: f32, right: f32, bottom: f32 }
+
+/// What one tag of the drawing says.
+priv struct InkTag { name: str, said: Vec<(str, str)>, ends: bool, alone: bool }
+
+/// Skia takes less than this for nothing.
+priv const INK_NEARLY: f32 = 0.000244140625
+
+priv fn ink_at(x: f32, y: f32) -> InkPoint { InkPoint { x, y } }
+priv fn ink_minus(p: InkPoint) -> InkPoint { InkPoint { x: 0.0 - p.x, y: 0.0 - p.y } }
+priv fn ink_to(kind: u8, p: InkPoint) -> InkStep { InkStep { kind, by: p, on: p, to: p } }
+priv fn ink_sheet(w: u64, h: u64) -> InkSheet { InkSheet { w, h, dots: Vec.filled(w * h, 0) } }
+
+// Dots -------------------------------------------------------------------
+
+/// Two parts of a dot at once, each times `k` of 256.
+priv fn ink_scaled(dot: u32, k: u32) -> u32 {
+    let even = ((dot & 0x00ff00ff) * k + 0x00ff00ff) >> 8
+    let odd = ((dot >> 8) & 0x00ff00ff) * k + 0x00ff00ff
+    (even & 0x00ff00ff) | (odd & 0xff00ff00)
+}
+
+/// A dot as mix of two, `k` of 255 of the first.
+priv fn ink_mixed(a: u32, b: u32, k: u32) -> u32 {
+    let l = 255 - k
+    let even = ((a & 0x00ff00ff) * k + (b & 0x00ff00ff) * l + 0x00ff00ff) >> 8
+    let odd = ((a >> 8) & 0x00ff00ff) * k + ((b >> 8) & 0x00ff00ff) * l + 0x00ff00ff
+    (even & 0x00ff00ff) | (odd & 0xff00ff00)
+}
+
+/// Lays paint on one dot, as far as the shape covers it: 0 to 255.
+priv fn ink_dot(mut s: InkSheet, i: u64, p: InkPaint, cover: u32) {
+    if p.a == 255 {
+        s.dots[i] = if cover == 255 { p.dot } else { ink_mixed(p.dot, s.dots[i], cover) }
+    } else {
+        let over = if cover == 255 { p.dot } else { ink_scaled(p.dot, cover) }
+        s.dots[i] = over + ink_scaled(s.dots[i], 255 - (over >> 24))
+    }
+}
+
+/// The same for a place that may lie outside.
+priv fn ink_spot(mut s: InkSheet, x: i64, y: i64, p: InkPaint, cover: i64) {
+    if cover <= 0 || x < 0 || y < 0 || x >= s.w.to_i64() || y >= s.h.to_i64() { return }
+    ink_dot(mut s, y.to_u64() * s.w + x.to_u64(), p, cover.to_u32())
+}
+
+// Filling ----------------------------------------------------------------
+
+/// The edge between two points of the fine grid, given in 1/64, unless it meets no row.
+priv fn ink_edge(ax: i64, ay: i64, bx: i64, by: i64, way: i64) -> Option<InkEdge> {
+    if ay > by { return ink_edge(bx, by, ax, ay, 0 - way) }
+    let top = (ay + 32) >> 6
+    let bottom = (by + 32) >> 6
+    if top == bottom { return .None }
+    let dx = ((bx - ax) * 65536) / (by - ay)
+    let x = (ax + ((dx * (top * 64 + 32 - ay)) >> 16)) * 1024
+    .Some(InkEdge { from: top, end: bottom, x, dx, way, next: 0, stop: 0, plain: false })
+}
+
+/// Adds a piece of the curve whose first piece is head number `head`.
+priv fn ink_piece(mut edges: InkEdges, head: u64, piece: Option<InkEdge>) {
+    let .Some(e) = piece else { return }
+    if edges.heads.len() == head {
+        let here = edges.rest.len()
+        e.next = here
+        e.stop = here
+        edges.heads.push(e)
+    } else {
+        edges.rest.push(e)
+        edges.heads[head].stop = edges.rest.len()
+    }
+}
+
+/// Joins an upright line with the one before it on the same place. True when nothing is left to add.
+priv fn ink_joined(mut edges: InkEdges, e: InkEdge) -> bool {
+    if e.dx != 0 || edges.heads.len() == 0 { return false }
+    let at = edges.heads.len() - 1
+    let last = edges.heads[at]
+    if !last.plain || last.dx != 0 || last.x != e.x { return false }
+    if e.way == last.way {
+        if e.end == last.from { last.from = e.from } else if e.from == last.end { last.end = e.end } else { return false }
+    } else if e.from == last.from {
+        if e.end == last.end {
+            edges.heads.truncate(at)
+            return true
+        }
+        if e.end < last.end { last.from = e.end } else {
+            last.from = last.end
+            last.end = e.end
+            last.way = e.way
+        }
+    } else if e.end == last.end {
+        if e.from > last.from { last.end = e.from } else {
+            last.end = last.from
+            last.from = e.from
+            last.way = e.way
+        }
+    } else { return false }
+    edges.heads[at] = last
+    true
+}
+
+priv fn ink_fine(v: f32) -> i64 { (v * 256.0).to_i64() }
+
+/// A line.
+priv fn ink_line(mut edges: InkEdges, a: InkPoint, b: InkPoint) {
+    let .Some(e) = ink_edge(ink_fine(a.x), ink_fine(a.y), ink_fine(b.x), ink_fine(b.y), 1) else { return }
+    e.plain = true
+    if !ink_joined(mut edges, e) { edges.heads.push(e) }
+}
+
+priv fn ink_pinned(v: f64, a: f32, b: f32) -> f32 {
+    let low = (if a < b { a } else { b }).to_f64()
+    let high = (if a < b { b } else { a }).to_f64()
+    (if v < low { low } else if v > high { high } else { v }).to_f32()
+}
+/// Where the line from `a` to `b` has this height, and where it has this `x`.
+priv fn ink_x_at(a: InkPoint, b: InkPoint, y: f32) -> InkPoint {
+    if std.f32.abs(b.y - a.y) <= INK_NEARLY { return ink_at((a.x + b.x) * 0.5, y) }
+    let x0 = a.x.to_f64()
+    let y0 = a.y.to_f64()
+    ink_at(ink_pinned(x0 + (y.to_f64() - y0) * (b.x.to_f64() - x0) / (b.y.to_f64() - y0), a.x, b.x), y)
+}
+priv fn ink_y_at(a: InkPoint, b: InkPoint, x: f32) -> InkPoint {
+    if std.f32.abs(b.x - a.x) <= INK_NEARLY { return ink_at(x, (a.y + b.y) * 0.5) }
+    let x0 = a.x.to_f64()
+    let y0 = a.y.to_f64()
+    ink_at(x, ink_pinned(y0 + (x.to_f64() - x0) * (b.y.to_f64() - y0) / (b.x.to_f64() - x0), a.y, b.y))
+}
+
+/// A line without what lies above or below the picture. What lies beside it moves to its border.
+priv fn ink_line_in(mut edges: InkEdges, a: InkPoint, b: InkPoint, w: f32, h: f32) {
+    if (a.y <= 0.0 && b.y <= 0.0) || (a.y >= h && b.y >= h) { return }
+    let p = if a.y < 0.0 { ink_x_at(a, b, 0.0) } else if a.y > h { ink_x_at(a, b, h) } else { a }
+    let q = if b.y < 0.0 { ink_x_at(a, b, 0.0) } else if b.y > h { ink_x_at(a, b, h) } else { b }
+    if p.x <= 0.0 && q.x <= 0.0 {
+        ink_line(mut edges, ink_at(0.0, p.y), ink_at(0.0, q.y))
+        return
+    }
+    if p.x >= w && q.x >= w {
+        ink_line(mut edges, ink_at(w, p.y), ink_at(w, q.y))
+        return
+    }
+    let from = p
+    let to = q
+    if p.x < 0.0 || p.x > w {
+        let x: f32 = if p.x < 0.0 { 0.0 } else { w }
+        from = ink_y_at(p, q, x)
+        ink_line(mut edges, ink_at(x, p.y), from)
+    }
+    if q.x < 0.0 || q.x > w {
+        let x: f32 = if q.x < 0.0 { 0.0 } else { w }
+        to = ink_y_at(p, q, x)
+        ink_line(mut edges, from, to)
+        ink_line(mut edges, to, ink_at(x, q.y))
+        return
+    }
+    ink_line(mut edges, from, to)
+}
+
+/// How often a curve is halved that bends this far from a line.
+priv fn ink_halvings(x: i64, y: i64) -> i64 {
+    let a = if x < 0 { 0 - x } else { x }
+    let b = if y < 0 { 0 - y } else { y }
+    let far = ((if a > b { a + (b >> 1) } else { b + (a >> 1) }) + 16) >> 5
+    let bits: i64 = 0
+    while far > 0 {
+        bits += 1
+        far = far >> 1
+    }
+    bits >> 1
+}
+
+/// A curve that only goes up or only down, in steps that are fine enough for its bend.
+priv fn ink_bow(mut edges: InkEdges, a: InkPoint, b: InkPoint, c: InkPoint) {
+    let x0 = ink_fine(a.x)
+    let y0 = ink_fine(a.y)
+    let x1 = ink_fine(b.x)
+    let y1 = ink_fine(b.y)
+    let x2 = ink_fine(c.x)
+    let y2 = ink_fine(c.y)
+    let way: i64 = 1
+    if y0 > y2 {
+        x0 = ink_fine(c.x)
+        y0 = ink_fine(c.y)
+        x2 = ink_fine(a.x)
+        y2 = ink_fine(a.y)
+        way = -1
+    }
+    if (y0 + 32) >> 6 == (y2 + 32) >> 6 { return }
+    let bx = (x1 * 2 - x0 - x2) >> 2
+    let by = (y1 * 2 - y0 - y2) >> 2
+    let shift = ink_halvings(bx, by)
+    if shift < 1 { shift = 1 }
+    if shift > 6 { shift = 6 }
+    let ax = (x0 - x1 - x1 + x2) * 512
+    let ay = (y0 - y1 - y1 + y2) * 512
+    let dx = (x1 - x0) * 1024 + (ax >> shift)
+    let dy = (y1 - y0) * 1024 + (ay >> shift)
+    let ddx = ax >> (shift - 1)
+    let ddy = ay >> (shift - 1)
+    let x = x0 * 1024
+    let y = y0 * 1024
+    let head = edges.heads.len()
+    let left: u64 = 1 << shift.to_u64()
+    while left > 0 {
+        left -= 1
+        let nx = x2 * 1024
+        let ny = y2 * 1024
+        if left > 0 {
+            nx = x + (dx >> (shift - 1))
+            ny = y + (dy >> (shift - 1))
+            dx += ddx
+            dy += ddy
+        }
+        ink_piece(mut edges, head, ink_edge(x >> 10, y >> 10, nx >> 10, ny >> 10, way))
+        x = nx
+        y = ny
+    }
+}
+
+/// A point between two, without rounding beyond that of the parts.
+priv fn ink_between(a: InkPoint, b: InkPoint, t: f32) -> InkPoint { ink_at(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }
+
+/// Where a curve turns along one axis, or 0 when it does not.
+priv fn ink_turn(a: f32, b: f32, c: f32) -> f32 {
+    let ab = a - b
+    let bc = b - c
+    if ab == 0.0 || (if ab < 0.0 { bc <= 0.0 } else { bc >= 0.0 }) { return 0.0 }
+    let t = ab / (a - b - b + c)
+    if t > 0.0 && t < 1.0 { t } else { 0.0 }
+}
+
+/// Any curve: cut at its highest or lowest point first.
+priv fn ink_curve(mut edges: InkEdges, a: InkPoint, b: InkPoint, c: InkPoint) {
+    let t = ink_turn(a.y, b.y, c.y)
+    if t == 0.0 {
+        ink_bow(mut edges, a, b, c)
+        return
+    }
+    let p = ink_between(a, b, t)
+    let q = ink_between(b, c, t)
+    let m = ink_between(p, q, t)
+    ink_bow(mut edges, a, ink_at(p.x, m.y), m)
+    ink_bow(mut edges, m, ink_at(q.x, m.y), c)
+}
+
+/// Any curve near the border: cut where it turns in both directions, then held inside.
+priv fn ink_curve_in(mut edges: InkEdges, a: InkPoint, b: InkPoint, c: InkPoint, w: f32, h: f32) {
+    let low = if a.y < b.y { a.y } else { b.y }
+    let high = if a.y > b.y { a.y } else { b.y }
+    if (low >= h && c.y >= h) || (high <= 0.0 && c.y <= 0.0) { return }
+    let t = ink_turn(a.y, b.y, c.y)
+    if t == 0.0 {
+        ink_across_in(mut edges, a, b, c, w, h)
+        return
+    }
+    let p = ink_between(a, b, t)
+    let q = ink_between(b, c, t)
+    let m = ink_between(p, q, t)
+    ink_across_in(mut edges, a, ink_at(p.x, m.y), m, w, h)
+    ink_across_in(mut edges, m, ink_at(q.x, m.y), c, w, h)
+}
+priv fn ink_across_in(mut edges: InkEdges, a: InkPoint, b: InkPoint, c: InkPoint, w: f32, h: f32) {
+    let t = ink_turn(a.x, b.x, c.x)
+    if t == 0.0 {
+        ink_bow_in(mut edges, a, b, c, w, h)
+        return
+    }
+    let p = ink_between(a, b, t)
+    let q = ink_between(b, c, t)
+    let m = ink_between(p, q, t)
+    ink_bow_in(mut edges, a, ink_at(m.x, p.y), m, w, h)
+    ink_bow_in(mut edges, m, ink_at(m.x, q.y), c, w, h)
+}
+
+/// Where a curve without turns reaches `to` along one axis.
+priv fn ink_reach(a: f32, b: f32, c: f32, to: f32) -> Option<f32> {
+    let roots = ink_roots(a - b - b + c, 2.0 * (b - a), a - to)
+    if roots.len() == 0 { .None } else { .Some(roots[0]) }
+}
+priv fn ink_most(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn ink_least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// A curve without turns, cut at the border. What lies beside the picture moves to its border.
+priv fn ink_bow_in(mut edges: InkEdges, from: InkPoint, by: InkPoint, to: InkPoint, w: f32, h: f32) {
+    let back = from.y > to.y
+    let a = if back { to } else { from }
+    let b = by
+    let c = if back { from } else { to }
+    if c.y <= 0.0 || a.y >= h { return }
+    if a.y < 0.0 {
+        if ink_reach(a.y, b.y, c.y, 0.0) is .Some(t) {
+            let p = ink_between(b, c, t)
+            a = ink_at(ink_between(ink_between(a, b, t), p, t).x, 0.0)
+            b = ink_at(p.x, ink_most(p.y, 0.0))
+        } else {
+            a.y = 0.0
+            b.y = ink_most(b.y, 0.0)
+            c.y = ink_most(c.y, 0.0)
+        }
+    }
+    if c.y > h {
+        if ink_reach(a.y, b.y, c.y, h) is .Some(t) {
+            let p = ink_between(a, b, t)
+            c = ink_at(ink_between(p, ink_between(b, c, t), t).x, h)
+            b = ink_at(p.x, ink_least(p.y, h))
+        } else {
+            a.y = ink_least(a.y, h)
+            b.y = ink_least(b.y, h)
+            c.y = h
+        }
+    }
+    if a.x > c.x {
+        let kept = a
+        a = c
+        c = kept
+        back = !back
+    }
+    if c.x <= 0.0 {
+        ink_wall(mut edges, 0.0, a.y, c.y, back)
+        return
+    }
+    if a.x >= w {
+        ink_wall(mut edges, w, a.y, c.y, back)
+        return
+    }
+    if a.x < 0.0 {
+        let .Some(t) = ink_reach(a.x, b.x, c.x, 0.0) else {
+            ink_wall(mut edges, 0.0, a.y, c.y, back)
+            return
+        }
+        let p = ink_between(b, c, t)
+        let m = ink_between(ink_between(a, b, t), p, t)
+        ink_wall(mut edges, 0.0, a.y, m.y, back)
+        a = ink_at(0.0, m.y)
+        b = ink_at(ink_most(p.x, 0.0), p.y)
+    }
+    let far = c
+    if c.x > w {
+        if ink_reach(a.x, b.x, c.x, w) is .Some(t) {
+            let p = ink_between(a, b, t)
+            let m = ink_between(p, ink_between(b, c, t), t)
+            b = ink_at(ink_least(p.x, w), p.y)
+            c = ink_at(w, m.y)
+        } else {
+            b.x = ink_least(b.x, w)
+            c.x = w
+        }
+    }
+    if back { ink_bow(mut edges, c, b, a) } else { ink_bow(mut edges, a, b, c) }
+    if far.y != c.y { ink_wall(mut edges, w, c.y, far.y, back) }
+}
+priv fn ink_wall(mut edges: InkEdges, x: f32, y0: f32, y1: f32, back: bool) {
+    if back { ink_line(mut edges, ink_at(x, y1), ink_at(x, y0)) } else { ink_line(mut edges, ink_at(x, y0), ink_at(x, y1)) }
+}
+
+priv fn ink_off_line(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let p = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9
+    let q = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9
+    let x = if p < 0 { 0 - p } else { p }
+    let y = if q < 0 { 0 - q } else { q }
+    if x > y { x } else { y }
+}
+
+/// A curve with two handles that only goes up or only down.
+priv fn ink_arch(mut edges: InkEdges, a: InkPoint, b: InkPoint, c: InkPoint, d: InkPoint, way: i64) {
+    if a.y > d.y {
+        ink_arch(mut edges, d, c, b, a, 0 - way)
+        return
+    }
+    let x0 = ink_fine(a.x)
+    let y0 = ink_fine(a.y)
+    let x1 = ink_fine(b.x)
+    let y1 = ink_fine(b.y)
+    let x2 = ink_fine(c.x)
+    let y2 = ink_fine(c.y)
+    let x3 = ink_fine(d.x)
+    let y3 = ink_fine(d.y)
+    if (y0 + 32) >> 6 == (y3 + 32) >> 6 { return }
+    let shift = ink_halvings(ink_off_line(x0, x1, x2, x3), ink_off_line(y0, y1, y2, y3)) + 1
+    if shift > 6 { shift = 6 }
+    let up: i64 = 6
+    let down = shift - 4
+    if down < 0 {
+        down = 0
+        up = 10 - shift
+    }
+    let kx = (3 * (x1 - x0)) << up
+    let lx = (3 * (x0 - x1 - x1 + x2)) << up
+    let mx = (x3 + 3 * (x1 - x2) - x0) << up
+    let ky = (3 * (y1 - y0)) << up
+    let ly = (3 * (y0 - y1 - y1 + y2)) << up
+    let my = (y3 + 3 * (y1 - y2) - y0) << up
+    let dx = kx + (lx >> shift) + (mx >> (2 * shift))
+    let dy = ky + (ly >> shift) + (my >> (2 * shift))
+    let dddx = (3 * mx) >> (shift - 1)
+    let dddy = (3 * my) >> (shift - 1)
+    let ddx = 2 * lx + dddx
+    let ddy = 2 * ly + dddy
+    let x = x0 * 1024
+    let y = y0 * 1024
+    let head = edges.heads.len()
+    let left: u64 = 1 << shift.to_u64()
+    while left > 0 {
+        left -= 1
+        let nx = x3 * 1024
+        let ny = y3 * 1024
+        if left > 0 {
+            nx = x + (dx >> down)
+            ny = y + (dy >> down)
+            dx += ddx >> shift
+            dy += ddy >> shift
+            ddx += dddx
+            ddy += dddy
+        }
+        if ny < y { ny = y }
+        ink_piece(mut edges, head, ink_edge(x >> 10, y >> 10, nx >> 10, ny >> 10, way))
+        x = nx
+        y = ny
+    }
+}
+
+/// The least and greatest places of an outline, or none when it holds nothing or endless numbers.
+priv fn ink_bounds(steps: [InkStep]) -> Option<InkRoom> {
+    if steps.len() < 2 { return .None }
+    let r = InkRoom { left: steps[0].to.x, top: steps[0].to.y, right: steps[0].to.x, bottom: steps[0].to.y }
+    for t in steps {
+        if t.kind == 3 { continue }
+        for p in [t.by, t.on, t.to] {
+            if !(p.x - p.x == 0.0 && p.y - p.y == 0.0) { return .None }
+            if p.x < r.left { r.left = p.x }
+            if p.y < r.top { r.top = p.y }
+            if p.x > r.right { r.right = p.x }
+            if p.y > r.bottom { r.bottom = p.y }
+        }
+    }
+    .Some(r)
+}
+
+priv fn ink_bit(v: f32, low: bool) -> f64 { if low { std.f64.floor(v.to_f64()) } else { std.f64.ceil(v.to_f64()) } }
+priv fn ink_room(v: f64, most: u64) -> i64 { if v <= 0.0 { 0 } else if v >= most.to_f64() { most.to_i64() } else { v.to_i64() } }
+
+/// Fills an outline. Parts it goes around twice count once.
+priv fn ink_fill(mut s: InkSheet, steps: [InkStep], paint: InkPaint) {
+    let .Some(r) = ink_bounds(steps) else { return }
+    if r.right - r.left <= INK_NEARLY || r.bottom - r.top <= INK_NEARLY { return }
+    let x0 = ink_room(ink_bit(r.left, true), s.w)
+    let x1 = ink_room(ink_bit(r.right, false), s.w)
+    let y0 = ink_room(ink_bit(r.top, true), s.h)
+    let y1 = ink_room(ink_bit(r.bottom, false), s.h)
+    if x0 >= x1 || y0 >= y1 { return }
+
+    let edges = InkEdges { heads: Vec.with_capacity(steps.len() + 1), rest: [] }
+    let w = s.w.to_f32()
+    let h = s.h.to_f32()
+    let inside = r.left >= 0.0 && r.top >= 0.0 && r.right <= w && r.bottom <= h
+    let first = steps[0].to
+    let at = first
+    let open = false
+    for t in steps {
+        if t.kind == 0 || t.kind == 3 {
+            if open { if inside { ink_line(mut edges, at, first) } else { ink_line_in(mut edges, at, first, w, h) } }
+            open = false
+            if t.kind == 0 { first = t.to }
+            at = first
+            continue
+        }
+        if t.kind == 4 { ink_arch(mut edges, at, t.by, t.on, t.to, 1) } else if t.kind == 1 {
+            if inside { ink_line(mut edges, at, t.to) } else { ink_line_in(mut edges, at, t.to, w, h) }
+        } else if inside { ink_curve(mut edges, at, t.by, t.to) } else { ink_curve_in(mut edges, at, t.by, t.to, w, h) }
+        open = true
+        at = t.to
+    }
+    if open { if inside { ink_line(mut edges, at, first) } else { ink_line_in(mut edges, at, first, w, h) } }
+    if edges.heads.len() < 2 { return }
+    edges.heads.sort_by { a, b => if a.from != b.from { a.from.cmp(b.from) } else { a.x.cmp(b.x) } }
+    ink_rows(mut s, edges, x0, x1, y0, y1, paint)
+}
+
+/// Walks down the rows of the fine grid and gathers how much of each dot is covered.
+priv fn ink_rows(mut s: InkSheet, edges: InkEdges, x0: i64, x1: i64, y0: i64, y1: i64, paint: InkPaint) {
+    let wide = (x1 - x0).to_u64()
+    let cover: Vec<u32> = Vec.filled(wide + 1, 0)
+    let live: Vec<InkEdge> = []
+    let next: u64 = 0
+    let left = x0 * 4
+    let right = x1 * 4
+    for y in y0..y1 {
+        let lo = wide
+        let hi: u64 = 0
+        for part in 0..4 {
+            let sub: i64 = part.to_i64()
+            let row = y * 4 + sub
+            ink_enter(mut live, edges.heads, mut next, row)
+            let whole: u32 = if sub == 3 { 63 } else { 64 }
+            let around: i64 = 0
+            let start: i64 = 0
+            let kept: u64 = 0
+            for i in 0..live.len() {
+                let e = live[i]
+                let x = (e.x + 32768) >> 16
+                if around == 0 { start = x }
+                around += e.way
+                if around == 0 {
+                    let a = if start < left { left } else { start }
+                    let b = if x > right { right } else { x }
+                    if b > a {
+                        let from = (a - left).to_u64()
+                        let to = (b - left).to_u64()
+                        ink_span(mut cover, from, to, whole)
+                        if from >> 2 < lo { lo = from >> 2 }
+                        if (to + 3) >> 2 > hi { hi = (to + 3) >> 2 }
+                    }
+                }
+                if e.end > row + 1 { e.x += e.dx } else if e.next < e.stop {
+                    let after = e.next + 1
+                    let stop = e.stop
+                    e = edges.rest[after - 1]
+                    e.next = after
+                    e.stop = stop
+                } else { continue }
+                // Moves before those that now lie further right. Edges on one place keep their order.
+                let k = kept
+                while k > 0 && live[k - 1].x > e.x {
+                    live[k] = live[k - 1]
+                    k -= 1
+                }
+                live[k] = e
+                kept += 1
+            }
+            live.truncate(kept)
+        }
+        if hi <= lo { continue }
+        let base = y.to_u64() * s.w + x0.to_u64()
+        for i in lo..hi {
+            let c = cover[i]
+            if c != 0 {
+                ink_dot(mut s, base + i, paint, if c > 255 { 255 } else { c })
+                cover[i] = 0
+            }
+        }
+    }
+}
+
+/// Takes in the edges that begin on this row. On one place the order decides whether a stretch is
+/// counted whole or in two parts, which can differ by one step of 255: the first new edge goes behind
+/// those on its place, the others before them.
+priv fn ink_enter(mut live: Vec<InkEdge>, heads: [InkEdge], mut next: u64, row: i64) {
+    if next >= heads.len() || heads[next].from > row { return }
+    let at = live.len()
+    while at > 0 && live[at - 1].x > heads[next].x { at -= 1 }
+    while next < heads.len() && heads[next].from <= row {
+        let e = heads[next]
+        next += 1
+        while at < live.len() && live[at].x < e.x { at += 1 }
+        live.push(e)
+        let k = live.len() - 1
+        while k > at {
+            live[k] = live[k - 1]
+            k -= 1
+        }
+        live[at] = e
+        at += 1
+    }
+}
+
+/// Counts one stretch of a fine row. A dot that is covered whole ends at 255.
+priv fn ink_span(mut cover: Vec<u32>, from: u64, to: u64, whole: u32) {
+    let i = from >> 2
+    let last = to >> 2
+    let fb = (from & 3).to_u32()
+    let fe = (to & 3).to_u32()
+    if i == last {
+        let t = cover[i] + (fe - fb) * 16
+        cover[i] = t - (t >> 8)
+        return
+    }
+    if fb != 0 {
+        let t = cover[i] + (4 - fb) * 16
+        cover[i] = t - (t >> 8)
+        i += 1
+    }
+    while i < last {
+        let t = cover[i] + whole
+        cover[i] = t - (t >> 8)
+        i += 1
+    }
+    if fe != 0 { cover[last] += fe * 16 }
+}
+
+// Lines ------------------------------------------------------------------
+
+/// The vector with this length, or none when there is no direction.
+priv fn ink_long(x: f32, y: f32, long: f32) -> Option<InkPoint> {
+    let a = x.to_f64()
+    let b = y.to_f64()
+    let k = (long.to_f64() / std.f64.sqrt(a * a + b * b)).to_f32()
+    let p = ink_at(x * k, y * k)
+    if !(p.x - p.x == 0.0 && p.y - p.y == 0.0) || (p.x == 0.0 && p.y == 0.0) { return .None }
+    .Some(p)
+}
+
+/// The inner side of a corner goes through the corner itself.
+priv fn ink_inside(mut inner: Vec<InkStep>, at: InkPoint, after: InkPoint) {
+    inner.push(ink_to(1, at))
+    inner.push(ink_to(1, ink_at(at.x - after.x, at.y - after.y)))
+}
+
+/// Joins two pieces at `at`. `before` and `after` stand square on them, one long. `lines` says for
+/// each piece whether it is straight there.
+priv fn ink_join(mut outer: Vec<InkStep>, mut inner: Vec<InkStep>, round: bool, lines: (bool, bool), before: InkPoint, at: InkPoint, after: InkPoint, r: f32) {
+    let dot = before.x * after.x + before.y * after.y
+    if dot >= 0.0 && 1.0 - dot <= INK_NEARLY { return }
+    let back = !round && dot < 0.0 && 1.0 + dot <= INK_NEARLY
+    if back || before.x * after.y > before.y * after.x {
+        ink_corner(mut outer, mut inner, round, true, lines, dot, before, at, after, r)
+    } else {
+        ink_corner(mut inner, mut outer, round, false, lines, dot, ink_minus(before), at, ink_minus(after), r)
+    }
+}
+
+priv fn ink_corner(mut outer: Vec<InkStep>, mut inner: Vec<InkStep>, round: bool, clock: bool, lines: (bool, bool), dot: f32, before: InkPoint, at: InkPoint, after: InkPoint, r: f32) {
+    let far = ink_at(after.x * r, after.y * r)
+    if round {
+        if ink_arc(mut outer, before, after, clock, at, r) { ink_inside(mut inner, at, far) }
+        return
+    }
+    // A sharp corner, unless it would stand out more than four times the thickness.
+    let half = std.f32.sqrt((1.0 + dot) * 0.5)
+    if (dot < 0.0 && 1.0 + dot <= INK_NEARLY) || half < 0.25 {
+        outer.push(ink_to(1, ink_at(at.x + far.x, at.y + far.y)))
+        ink_inside(mut inner, at, far)
+        return
+    }
+    let mid = if dot == 0.0 {
+        ink_at((before.x + after.x) * r, (before.y + after.y) * r)
+    } else {
+        let m = if dot > 0.0 { ink_at(before.x + after.x, before.y + after.y) } else if clock { ink_at(after.y - before.y, before.x - after.x) } else { ink_at(before.y - after.y, after.x - before.x) }
+        ink_long(m.x, m.y, r / half) ?? ink_at(0.0, 0.0)
+    }
+    let tip = ink_to(1, ink_at(at.x + mid.x, at.y + mid.y))
+    if lines.0 { outer[outer.len() - 1] = tip } else { outer.push(tip) }
+    if !lines.1 { outer.push(ink_to(1, ink_at(at.x + far.x, at.y + far.y))) }
+    ink_inside(mut inner, at, far)
+}
+
+/// The round of a corner, a quarter circle at a time. False when there is nothing to round.
+priv fn ink_arc(mut out: Vec<InkStep>, from: InkPoint, to: InkPoint, clock: bool, at: InkPoint, r: f32) -> bool {
+    let x = from.x * to.x + from.y * to.y
+    let y = from.x * to.y - from.y * to.x
+    if std.f32.abs(y) <= INK_NEARLY && x > 0.0 && (if clock { y >= 0.0 } else { y <= 0.0 }) { return false }
+    if !clock { y = 0.0 - y }
+    let quarters: u64 = 0
+    if y == 0.0 { quarters = 2 } else if x == 0.0 { quarters = if y > 0.0 { 1 } else { 3 } } else {
+        if y < 0.0 { quarters = 2 }
+        if (x < 0.0) != (y < 0.0) { quarters += 1 }
+    }
+    let ring: [InkPoint; 8] = [ink_at(1.0, 0.0), ink_at(1.0, 1.0), ink_at(0.0, 1.0), ink_at(-1.0, 1.0), ink_at(-1.0, 0.0), ink_at(-1.0, -1.0), ink_at(0.0, -1.0), ink_at(1.0, -1.0)]
+    let turn: f32 = if clock { 1.0 } else { -1.0 }
+    // Turned so that it starts at `from`, made larger and moved.
+    let put = [from.x * r, (0.0 - from.y * turn) * r, from.y * r, from.x * turn * r]
+    let quarter: f32 = 0.70710677
+    for i in 0..quarters {
+        ink_round(mut out, ink_put(put, at, ring[i * 2 + 1]), ink_put(put, at, ring[(i * 2 + 2) % 8]), quarter)
+    }
+    let last = ring[(quarters * 2) % 8]
+    let near = last.x * x + last.y * y
+    if near < 1.0 {
+        let w = std.f32.sqrt((1.0 + near) / 2.0)
+        let off = ink_long(last.x + x, last.y + y, 1.0 / w) ?? last
+        if std.f32.abs(off.x - last.x) > INK_NEARLY || std.f32.abs(off.y - last.y) > INK_NEARLY {
+            ink_round(mut out, ink_put(put, at, off), ink_put(put, at, ink_at(x, y)), w)
+        }
+    }
+    true
+}
+
+priv fn ink_put(m: [f32; 4], at: InkPoint, p: InkPoint) -> InkPoint { ink_at(m[0] * p.x + m[1] * p.y + at.x, m[2] * p.x + m[3] * p.y + at.y) }
+
+/// A piece of a circle from the last place on, as two or more simple curves.
+priv fn ink_round(mut out: Vec<InkStep>, b: InkPoint, c: InkPoint, w: f32) {
+    let a = out[out.len() - 1].to
+    let k = (w - 1.0) / (4.0 * (2.0 + (w - 1.0)))
+    let x = k * (a.x - 2.0 * b.x + c.x)
+    let y = k * (a.y - 2.0 * b.y + c.y)
+    let off = std.f32.sqrt(x * x + y * y)
+    let deep: u64 = 0
+    while deep < 4 && off > 0.25 {
+        off = off * 0.25
+        deep += 1
+    }
+    ink_halves(mut out, a, b, c, w, if deep == 0 { 1 } else { deep })
+}
+
+priv fn ink_halves(mut out: Vec<InkStep>, a: InkPoint, b: InkPoint, c: InkPoint, w: f32, deep: u64) {
+    if deep == 0 {
+        out.push(InkStep { kind: 2, by: b, on: b, to: c })
+        return
+    }
+    let k = 1.0 / (1.0 + w)
+    let wb = ink_at(w * b.x, w * b.y)
+    let m = ink_at((a.x + (wb.x + wb.x) + c.x) * k * 0.5, (a.y + (wb.y + wb.y) + c.y) * k * 0.5)
+    let p = ink_at((a.x + wb.x) * k, (a.y + wb.y) * k)
+    let q = ink_at((wb.x + c.x) * k, (wb.y + c.y) * k)
+    // Rounding must not make a piece go down that goes up as a whole, nor the other way round.
+    if ink_amid(a.y, b.y, c.y) {
+        if !ink_amid(a.y, m.y, c.y) { m.y = if std.f32.abs(m.y - a.y) < std.f32.abs(m.y - c.y) { a.y } else { c.y } }
+        if !ink_amid(a.y, p.y, m.y) { p.y = a.y }
+        if !ink_amid(m.y, q.y, c.y) { q.y = c.y }
+    }
+    let v = std.f32.sqrt(0.5 + w * 0.5)
+    ink_halves(mut out, a, p, m, v, deep - 1)
+    ink_halves(mut out, m, q, c, v, deep - 1)
+}
+priv fn ink_amid(a: f32, b: f32, c: f32) -> bool { (a - b) * (c - b) <= 0.0 }
+
+/// A curve as short lines.
+priv fn ink_flat(mut line: Vec<InkPoint>, a: InkPoint, b: InkPoint, c: InkPoint) {
+    for i in 1..9 {
+        let t = i.to_f32() / 8.0
+        line.push(if i == 8 { c } else { ink_between(ink_between(a, b, t), ink_between(b, c, t), t) })
+    }
+}
+
+/// The outlines as separate lines of points, and whether each is closed.
+priv fn ink_strands(steps: [InkStep]) -> Vec<(Vec<InkPoint>, bool)> {
+    let all: Vec<(Vec<InkPoint>, bool)> = []
+    let line: Vec<InkPoint> = []
+    for t in steps {
+        if t.kind == 3 {
+            if line.len() > 0 {
+                let first = line[0]
+                all.push((line.clone(), true))
+                line = [first]
+            }
+        } else if t.kind == 0 {
+            if line.len() > 1 { all.push((line.clone(), false)) }
+            line = [t.to]
+        } else if line.len() > 0 {
+            if t.kind == 2 { ink_flat(mut line, line[line.len() - 1], t.by, t.to) } else { line.push(t.to) }
+        }
+    }
+    if line.len() > 1 { all.push((line.clone(), false)) }
+    all
+}
+
+/// What draws the outline of a thick line: both sides of the strand so far, the last place, and what
+/// stood square on the line at its start and at that place.
+priv struct InkNib {
+    r: f32,
+    scale: f32,
+    round: bool,
+    outer: Vec<InkStep>,
+    inner: Vec<InkStep>,
+    first: InkPoint,
+    at: InkPoint,
+    start: InkPoint,
+    was: InkPoint,
+    straight: bool,
+}
+
+/// A stretch of a curve and the curve that runs beside it, with a place further along at both ends.
+@derive(Copy)
+priv struct InkBeside { a: InkPoint, b: InkPoint, c: InkPoint, on_a: InkPoint, on_c: InkPoint, from: f32, to: f32, has_a: bool, has_c: bool }
+
+/// The outline of a thick line. `scale` is how much larger it will be drawn.
+priv fn ink_thick(steps: [InkStep], thick: f32, round: bool, scale: f32) -> Vec<InkStep> {
+    let out: Vec<InkStep> = []
+    let nowhere = ink_at(0.0, 0.0)
+    let nib = InkNib { r: thick * 0.5, scale, round, outer: [], inner: [], first: nowhere, at: nowhere, start: nowhere, was: nowhere, straight: true }
+    for t in steps {
+        if t.kind == 0 {
+            nib.finish(mut out, false)
+            nib.first = t.to
+            nib.at = t.to
+        } else if t.kind == 1 { nib.line(t.to) } else if t.kind == 2 { nib.curve(t.by, t.to) } else if t.kind == 4 {
+            let a = nib.at
+            for i in 1..17 { nib.line(ink_bent(a, t.by, t.on, t.to, i)) }
+        } else {
+            if nib.at.x != nib.first.x || nib.at.y != nib.first.y { nib.line(nib.first) }
+            nib.finish(mut out, true)
+            nib.at = nib.first
+        }
+    }
+    nib.finish(mut out, false)
+    out
+}
+
+/// Ends a strand: the two sides become one outline, or two when it is closed.
+priv fn InkNib.finish(mut n: InkNib, mut out: Vec<InkStep>, closed: bool) {
+    if n.outer.len() > 0 {
+        if closed {
+            // The first piece starts with this line when it is a line.
+            ink_join(mut n.outer, mut n.inner, n.round, (n.straight, n.straight), n.was, n.at, n.start, n.r)
+        }
+        for t in n.outer { out.push(t) }
+        if closed { out.push(ink_to(3, n.first)) }
+        // Back along the other side.
+        let k = n.inner.len() - 1
+        out.push(ink_to(if closed { 0 } else { 1 }, n.inner[k].to))
+        while k > 0 {
+            out.push(InkStep { kind: n.inner[k].kind, by: n.inner[k].by, on: n.inner[k].by, to: n.inner[k - 1].to })
+            k -= 1
+        }
+        out.push(ink_to(3, n.first))
+    }
+    n.outer = []
+    n.inner = []
+}
+
+/// Turns to the direction of `p`. False when there is none.
+priv fn InkNib.turn(mut n: InkNib, p: InkPoint, straight: bool) -> bool {
+    let .Some(u) = ink_square(n.at, p, n.scale) else { return false }
+    if n.outer.len() == 0 {
+        n.start = u
+        n.outer.push(ink_to(0, ink_at(n.at.x + u.x * n.r, n.at.y + u.y * n.r)))
+        n.inner.push(ink_to(0, ink_at(n.at.x - u.x * n.r, n.at.y - u.y * n.r)))
+    } else {
+        ink_join(mut n.outer, mut n.inner, n.round, (n.straight, straight), n.was, n.at, u, n.r)
+    }
+    n.was = u
+    n.straight = straight
+    true
+}
+
+/// One long and square on the way from `a` to `b`.
+priv fn ink_square(a: InkPoint, b: InkPoint, scale: f32) -> Option<InkPoint> {
+    let .Some(u) = ink_long((b.x - a.x) * scale, (b.y - a.y) * scale, 1.0) else { return .None }
+    .Some(ink_at(u.y, 0.0 - u.x))
+}
+
+priv fn InkNib.line(mut n: InkNib, p: InkPoint) {
+    let teeny = INK_NEARLY * (1.0 / (n.scale * 4.0))
+    if std.f32.abs(n.at.x - p.x) <= teeny && std.f32.abs(n.at.y - p.y) <= teeny { return }
+    if !n.turn(p, true) { return }
+    n.outer.push(ink_to(1, ink_at(p.x + n.was.x * n.r, p.y + n.was.y * n.r)))
+    n.inner.push(ink_to(1, ink_at(p.x - n.was.x * n.r, p.y - n.was.y * n.r)))
+    n.at = p
+}
+
+priv fn InkNib.curve(mut n: InkNib, by: InkPoint, to: InkPoint) {
+    let a = n.at
+    if (by.x == a.x && by.y == a.y) || (by.x == to.x && by.y == to.y) {
+        n.line(to)
+        return
+    }
+    if ink_level(a, by, to) {
+        // A curve that is a line, there and back again when it turns.
+        let t = ink_sharpest(a, by, to)
+        if t > 0.0 && t < 1.0 {
+            let round = n.round
+            n.line(ink_on(a, by, to, t))
+            n.round = true
+            n.line(to)
+            n.round = round
+        } else { n.line(to) }
+        return
+    }
+    if !n.turn(by, false) {
+        n.line(to)
+        return
+    }
+    let nowhere = ink_at(0.0, 0.0)
+    let whole = InkBeside { a: nowhere, b: nowhere, c: nowhere, on_a: nowhere, on_c: nowhere, from: 0.0, to: 1.0, has_a: false, has_c: false }
+    ink_beside(mut n.outer, a, by, to, n.r, 1.0, n.scale, whole, 0)
+    ink_beside(mut n.inner, a, by, to, n.r, -1.0, n.scale, whole, 0)
+    if ink_square(by, to, n.scale) is .Some(u) { n.was = u }
+    n.at = to
+}
+
+/// Places on a curve, and which way it runs there.
+priv fn ink_on(a: InkPoint, b: InkPoint, c: InkPoint, t: f32) -> InkPoint {
+    let px = b.x - a.x
+    let py = b.y - a.y
+    ink_at(((c.x - (b.x + b.x) + a.x) * t + (px + px)) * t + a.x, ((c.y - (b.y + b.y) + a.y) * t + (py + py)) * t + a.y)
+}
+priv fn ink_way(a: InkPoint, b: InkPoint, c: InkPoint, t: f32) -> InkPoint {
+    let px = b.x - a.x
+    let py = b.y - a.y
+    let x = (c.x - b.x - px) * t + px
+    let y = (c.y - b.y - py) * t + py
+    if x == 0.0 && y == 0.0 { ink_at(c.x - a.x, c.y - a.y) } else { ink_at(x + x, y + y) }
+}
+
+priv fn ink_apart(a: InkPoint, b: InkPoint) -> f32 {
+    let x = a.x - b.x
+    let y = a.y - b.y
+    x * x + y * y
+}
+priv fn ink_dot_of(a: InkPoint, b: InkPoint) -> f32 { a.x * b.x + a.y * b.y }
+priv fn ink_cross(a: InkPoint, b: InkPoint) -> f32 { a.x * b.y - a.y * b.x }
+priv fn ink_less(a: InkPoint, b: InkPoint) -> InkPoint { ink_at(a.x - b.x, a.y - b.y) }
+
+/// How far a point is from a line, squared.
+priv fn ink_from_line(p: InkPoint, a: InkPoint, b: InkPoint) -> f32 {
+    let d = ink_less(b, a)
+    let t = ink_dot_of(d, ink_less(p, a)) / ink_dot_of(d, d)
+    if t >= 0.0 && t <= 1.0 { ink_apart(ink_at(a.x * (1.0 - t) + b.x * t, a.y * (1.0 - t) + b.y * t), p) } else { ink_apart(p, a) }
+}
+
+/// Whether the three places of a curve lie on one line.
+priv fn ink_level(a: InkPoint, b: InkPoint, c: InkPoint) -> bool {
+    let p = [a, b, c]
+    let most: f32 = -1.0
+    let i: u64 = 0
+    let j: u64 = 0
+    for pair in [(0u64, 1u64), (0u64, 2u64), (1u64, 2u64)] {
+        let d = ink_less(p[pair.1], p[pair.0])
+        let x = std.f32.abs(d.x)
+        let y = std.f32.abs(d.y)
+        let far = if x > y { x } else { y }
+        if most < far {
+            most = far
+            i = pair.0
+            j = pair.1
+        }
+    }
+    ink_from_line(p[3 - i - j], p[i], p[j]) <= most * most * 0.000005
+}
+
+/// Where a curve bends most.
+priv fn ink_sharpest(a: InkPoint, b: InkPoint, c: InkPoint) -> f32 {
+    let p = ink_less(b, a)
+    let q = ink_at(a.x - b.x - b.x + c.x, a.y - b.y - b.y + c.y)
+    let up = 0.0 - ink_dot_of(p, q)
+    let down = ink_dot_of(q, q)
+    if up <= 0.0 { 0.0 } else if up >= down { 1.0 } else { up / down }
+}
+
+/// The curve beside a curve, `r` away on one side, in as many pieces as it takes to be near enough.
+priv fn ink_beside(mut out: Vec<InkStep>, a: InkPoint, b: InkPoint, c: InkPoint, r: f32, side: f32, scale: f32, asked: InkBeside, deep: u64) {
+    let s = asked
+    if !s.has_a {
+        let (p, on) = ink_offset(a, b, c, s.from, r, side)
+        s.a = p
+        s.on_a = on
+    }
+    if !s.has_c {
+        let (p, on) = ink_offset(a, b, c, s.to, r, side)
+        s.c = p
+        s.on_c = on
+    }
+    let near = 1.0 / (scale * 4.0)
+    let mid = (s.from + s.to) * 0.5
+    let split = true
+    let p = ink_less(s.on_a, s.a)
+    let q = ink_less(s.on_c, s.c)
+    let under = ink_cross(p, q)
+    if under == 0.0 || under - under != 0.0 {
+        out.push(ink_to(1, s.c))
+        return
+    }
+    let ac = ink_less(s.a, s.c)
+    let u = ink_cross(q, ac)
+    if (u >= 0.0) == (ink_cross(p, ac) >= 0.0) {
+        let d1 = ink_from_line(s.a, s.c, s.on_c)
+        let d2 = ink_from_line(s.c, s.a, s.on_a)
+        if (if d1 > d2 { d1 } else { d2 }) <= near * near {
+            out.push(ink_to(1, s.c))
+            return
+        }
+    } else {
+        u = u / under
+        if !(u > u - 1.0) {
+            out.push(ink_to(1, s.c))
+            return
+        }
+        s.b = ink_at(s.a.x * (1.0 - u) + s.on_a.x * u, s.a.y * (1.0 - u) + s.on_a.y * u)
+        let (there, _) = ink_offset(a, b, c, mid, r, side)
+        split = !ink_near(s, there, ink_on(a, b, c, mid), near)
+    }
+    if !split {
+        out.push(InkStep { kind: 2, by: s.b, on: s.b, to: s.c })
+        return
+    }
+    if deep >= 33 { return }
+    ink_beside(mut out, a, b, c, r, side, scale, InkBeside { to: mid, has_a: true, has_c: false, ..s }, deep + 1)
+    ink_beside(mut out, a, b, c, r, side, scale, InkBeside { from: mid, has_a: false, has_c: true, ..s }, deep + 1)
+}
+
+/// The place `r` beside a curve, and one further along from there.
+priv fn ink_offset(a: InkPoint, b: InkPoint, c: InkPoint, t: f32, r: f32, side: f32) -> (InkPoint, InkPoint) {
+    let p = ink_on(a, b, c, t)
+    let w = ink_way(a, b, c, t)
+    let d = ink_long(w.x, w.y, r) ?? ink_at(r, 0.0)
+    let at = ink_at(p.x + side * d.y, p.y - side * d.x)
+    (at, ink_at(at.x + d.x, at.y + d.y))
+}
+
+/// Whether the curve in `s` passes near enough to the place `there`, which lies beside `mid`.
+priv fn ink_near(s: InkBeside, there: InkPoint, mid: InkPoint, near: f32) -> bool {
+    if ink_apart(there, ink_on(s.a, s.b, s.c, 0.5)) <= near * near { return !ink_pointed(s) }
+    for flip in [false, true] {
+        let low: f32 = if flip { s.a.y } else { s.a.x }
+        let high = low
+        for p in [s.b, s.c] {
+            let v = if flip { p.y } else { p.x }
+            if v < low { low = v }
+            if v > high { high = v }
+        }
+        let v = if flip { there.y } else { there.x }
+        if v + near < low || v - near > high { return false }
+    }
+    // Where the way from the curve to that place crosses the one beside it.
+    let d = ink_less(mid, there)
+    let z = (s.a.y - there.y) * d.x - (s.a.x - there.x) * d.y
+    let y = (s.b.y - there.y) * d.x - (s.b.x - there.x) * d.y
+    let x = (s.c.y - there.y) * d.x - (s.c.x - there.x) * d.y
+    let roots = ink_roots(x + (z - 2.0 * y), 2.0 * (y - z), z)
+    if roots.len() != 1 { return false }
+    let far = near * (1.0 - std.f32.abs(roots[0] - 0.5) * 2.0)
+    ink_apart(there, ink_on(s.a, s.b, s.c, roots[0])) <= far * far && !ink_pointed(s)
+}
+
+/// Whether the curve turns back on itself.
+priv fn ink_pointed(s: InkBeside) -> bool {
+    let small = ink_less(s.b, s.a)
+    let large = ink_less(s.b, s.c)
+    let most = ink_dot_of(large, large)
+    if ink_dot_of(small, small) > most {
+        most = ink_dot_of(small, small)
+        small = ink_less(s.b, s.c)
+        large = ink_less(s.b, s.a)
+    }
+    match ink_long(small.x, small.y, most) { .Some(p) => ink_dot_of(p, large) > 0.0, .None => false }
+}
+
+/// The places between 0 and 1 where `a` t² + `b` t + `c` is nothing.
+priv fn ink_roots(a: f32, b: f32, c: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if a == 0.0 {
+        ink_part(mut out, 0.0 - c, b)
+        return out
+    }
+    let under = b.to_f64() * b.to_f64() - 4.0 * a.to_f64() * c.to_f64()
+    if under < 0.0 { return out }
+    let r = std.f64.sqrt(under).to_f32()
+    let q = (0.0 - (if b < 0.0 { b - r } else { b + r })) / 2.0
+    ink_part(mut out, q, a)
+    ink_part(mut out, c, q)
+    if out.len() == 2 {
+        if out[0] > out[1] { out = [out[1], out[0]] } else if out[0] == out[1] { out.truncate(1) }
+    }
+    out
+}
+priv fn ink_part(mut out: Vec<f32>, up: f32, down: f32) {
+    let a = if up < 0.0 { 0.0 - up } else { up }
+    let b = if up < 0.0 { 0.0 - down } else { down }
+    if b == 0.0 || a == 0.0 || a >= b { return }
+    let r = a / b
+    if r > 0.0 && r < 1.0 { out.push(r) }
+}
+
+/// A line of one dot or less is not filled but drawn from dot to dot.
+priv fn ink_hair(mut s: InkSheet, steps: [InkStep], paint: InkPaint) {
+    for strand in ink_strands(steps) {
+        let line = strand.0.clone()
+        if strand.1 { line.push(line[0]) }
+        for i in 1..line.len() {
+            let a = ink_boxed(line[i - 1], line[i], s)
+            let b = ink_boxed(line[i], line[i - 1], s)
+            if a is .Some(p) && b is .Some(q) { ink_thread(mut s, (p.x * 64.0).to_i64(), (p.y * 64.0).to_i64(), (q.x * 64.0).to_i64(), (q.y * 64.0).to_i64(), paint) }
+        }
+    }
+}
+
+/// The end `a` of a line, moved along it to one dot outside the picture where it lies beyond.
+priv fn ink_boxed(a: InkPoint, b: InkPoint, s: InkSheet) -> Option<InkPoint> {
+    let x = a.x.to_f64()
+    let y = a.y.to_f64()
+    let dx = b.x.to_f64() - x
+    let dy = b.y.to_f64() - y
+    let w = s.w.to_f64() + 1.0
+    let h = s.h.to_f64() + 1.0
+    let end = b.y.to_f64()
+    if (y < -1.0 && end < -1.0) || (y > h && end > h) { return .None }
+    if y < -1.0 || y > h {
+        let to = if y < 0.0 { -1.0 } else { h }
+        x += dx * ((to - y) / dy)
+        y = to
+    }
+    let over = b.x.to_f64()
+    if (x < -1.0 && over < -1.0) || (x > w && over > w) { return .None }
+    if x < -1.0 || x > w {
+        let to = if x < 0.0 { -1.0 } else { w }
+        y += dy * ((to - x) / dx)
+        x = to
+    }
+    .Some(ink_at(x.to_f32(), y.to_f32()))
+}
+
+/// One thin line between two places in 1/64 of a dot.
+priv fn ink_thread(mut s: InkSheet, x0: i64, y0: i64, x1: i64, y1: i64, paint: InkPaint) {
+    let dx = if x1 > x0 { x1 - x0 } else { x0 - x1 }
+    let dy = if y1 > y0 { y1 - y0 } else { y0 - y1 }
+    if dx > 511 * 64 || dy > 511 * 64 {
+        let hx = (x0 >> 1) + (x1 >> 1)
+        let hy = (y0 >> 1) + (y1 >> 1)
+        ink_thread(mut s, x0, y0, hx, hy, paint)
+        ink_thread(mut s, hx, hy, x1, y1, paint)
+        return
+    }
+    let flat = dx > dy
+    // `u` runs along the line and `v` across.
+    let u0 = if flat { x0 } else { y0 }
+    let u1 = if flat { x1 } else { y1 }
+    let v0 = if flat { y0 } else { x0 }
+    let v1 = if flat { y1 } else { x1 }
+    if u0 == u1 { return }
+    if u0 > u1 {
+        ink_thread(mut s, x1, y1, x0, y0, paint)
+        return
+    }
+    let from = u0 >> 6
+    let end = (u1 + 63) >> 6
+    let slope = ((v1 - v0) * 65536) / (u1 - u0)
+    let v = v0 * 1024
+    if slope != 0 || v0 != v1 { v += (slope * (32 - (u0 & 63)) + 32) >> 6 }
+    let one = end - from == 1
+    for u in from..end {
+        let part: i64 = 64
+        if one { part = u1 - u0 } else if u == from { part = 64 - (u0 & 63) } else if u == end - 1 && (u1 & 63) != 0 { part = u1 & 63 }
+        let at = v + 32768
+        if at < 0 { at = 0 }
+        let lower = at >> 16
+        let a = (at >> 8) & 255
+        // At the border the two rows are the same one, except for a level line.
+        let upper = if lower == 0 && !(flat && v0 == v1) { 0 } else { lower - 1 }
+        if lower == 0 && upper == 0 && v0 != v1 {
+            lower = 1
+        }
+        let b = 255 - a
+        if part < 64 {
+            a = (a * part) >> 6
+            b = (b * part) >> 6
+        }
+        if flat {
+            ink_spot(mut s, u, upper, paint, b)
+            ink_spot(mut s, u, lower, paint, a)
+        } else {
+            ink_spot(mut s, upper, u, paint, b)
+            ink_spot(mut s, lower, u, paint, a)
+        }
+        v = at - 32768 + slope
+    }
+}
+
+// Reading ----------------------------------------------------------------
+
+priv fn ink_no(why: str) -> Stop { no("the picture could not be drawn: $why") }
+
+priv fn ink_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// A number at `at`, which moves behind it. Spaces and one comma before it are skipped.
+priv fn ink_number(t: str, mut at: u64) -> f64 fails { Stop } {
+    while at < t.len() && (t.byte(at) == ' ' || t.byte(at) == ',' || t.byte(at) == '\n') { at += 1 }
+    let start = at
+    let below = false
+    if at < t.len() && (t.byte(at) == '-' || t.byte(at) == '+') {
+        below = t.byte(at) == '-'
+        at += 1
+    }
+    let whole: u64 = 0
+    let under: f64 = 1.0
+    let seen: u64 = 0
+    let point = false
+    while at < t.len() {
+        let b = t.byte(at)
+        if b == '.' && !point { point = true } else if ink_digit(b) {
+            seen += 1
+            if whole < 100_000_000_000_000 {
+                whole = whole * 10 + (b - '0').to_u64()
+                if point { under = under * 10.0 }
+            } else if !point { fail ink_no("a number is too long") }
+        } else { break }
+        at += 1
+    }
+    if seen == 0 { fail ink_no("a number is missing at $start") }
+    let v = whole.to_f64() / under
+    if at < t.len() && (t.byte(at) == 'e' || t.byte(at) == 'E') { fail ink_no("a number has an exponent") }
+    if below { 0.0 - v } else { v }
+}
+
+/// A text that is one number.
+priv fn ink_value(t: str) -> f32 fails { Stop } {
+    let at: u64 = 0
+    let v = ink_number(t, mut at)?
+    if at != t.len() { fail ink_no("$t is no number") }
+    v.to_f32()
+}
+
+priv fn ink_place(t: str, mut at: u64) -> InkPoint fails { Stop } {
+    let x = ink_number(t, mut at)?.to_f32()
+    ink_at(x, ink_number(t, mut at)?.to_f32())
+}
+
+/// The outline a `d` describes. Places count from the corner of the picture.
+priv fn ink_outline(d: str) -> Vec<InkStep> fails { Stop } {
+    let out: Vec<InkStep> = []
+    let i: u64 = 0
+    let letter: u8 = 0
+    let here = ink_at(0.0, 0.0)
+    let first = here
+    while i < d.len() {
+        let b = d.byte(i)
+        if b == ' ' || b == ',' || b == '\n' {
+            i += 1
+            continue
+        }
+        if b >= 'A' {
+            letter = b
+            i += 1
+            if b == 'Z' {
+                out.push(ink_to(3, first))
+                here = first
+                continue
+            }
+        } else if letter == 0 || letter == 'Z' { fail ink_no("an outline has numbers without a letter") }
+        if out.len() == 0 && letter != 'M' { fail ink_no("an outline does not start with M") }
+        if letter == 'M' {
+            here = ink_place(d, mut i)?
+            first = here
+            out.push(ink_to(0, here))
+            // More places after a start are lines.
+            letter = 'L'
+            continue
+        }
+        // After a close the next outline starts where the last one did.
+        if out[out.len() - 1].kind == 3 { out.push(ink_to(0, here)) }
+        if letter == 'L' { here = ink_place(d, mut i)?
+            out.push(ink_to(1, here))
+        } else if letter == 'H' { here = ink_at(ink_number(d, mut i)?.to_f32(), here.y)
+            out.push(ink_to(1, here))
+        } else if letter == 'V' { here = ink_at(here.x, ink_number(d, mut i)?.to_f32())
+            out.push(ink_to(1, here))
+        } else if letter == 'Q' {
+            let by = ink_place(d, mut i)?
+            here = ink_place(d, mut i)?
+            out.push(InkStep { kind: 2, by, on: by, to: here })
+        } else if letter == 'C' {
+            let b1 = ink_place(d, mut i)?
+            let b2 = ink_place(d, mut i)?
+            let to = ink_place(d, mut i)?
+            for k in 1..17 { out.push(ink_to(1, ink_bent(here, b1, b2, to, k))) }
+            here = to
+        } else { fail ink_no("an outline has a letter that is not known here") }
+    }
+    out
+}
+
+/// The place `i` sixteenths along a curve with two handles.
+priv fn ink_bent(a: InkPoint, b: InkPoint, c: InkPoint, d: InkPoint, i: u64) -> InkPoint {
+    if i == 16 { return d }
+    let t = i.to_f32() / 16.0
+    let m = ink_between(b, c, t)
+    ink_between(ink_between(ink_between(a, b, t), m, t), ink_between(m, ink_between(c, d, t), t), t)
+}
+
+/// A circle of four quarters, as resvg makes it.
+priv fn ink_circle(x: f32, y: f32, r: f32) -> Vec<InkStep> {
+    if r <= 0.0 { return [] }
+    let out = [ink_to(0, ink_at(x + r, y))]
+    for to in [ink_at(x, y + r), ink_at(x - r, y), ink_at(x, y - r), ink_at(x + r, y)] { ink_quarter(mut out, to, r.to_f64()) }
+    out.push(ink_to(3, ink_at(x + r, y)))
+    out
+}
+
+/// The direction of a place that lies next to one of the axes.
+priv fn ink_angle(x: f64, y: f64) -> f64 {
+    let pi = 3.141592653589793
+    let flat = std.f64.abs(x) > std.f64.abs(y)
+    let t = if flat { y / x } else { x / y }
+    let a = t - t * t * t / 3.0
+    if !flat { return (if y > 0.0 { pi / 2.0 } else { 0.0 - pi / 2.0 }) - a }
+    if x > 0.0 { a } else if y >= 0.0 { a + pi } else { a - pi }
+}
+
+/// A quarter circle from the last place to `to`. The places are rounded, so it can be a hair more
+/// than a quarter, and then resvg draws it as two curves. That can be seen in the dots.
+priv fn ink_quarter(mut out: Vec<InkStep>, to: InkPoint, radius: f64) {
+    let r = radius
+    let from = out[out.len() - 1].to
+    let px = (from.x.to_f64() - to.x.to_f64()) * 0.5
+    let py = (from.y.to_f64() - to.y.to_f64()) * 0.5
+    let rf = px * px / (r * r) + py * py / (r * r)
+    if rf > 1.0 { r = r * std.f64.sqrt(rf) }
+    let sum = (r * py) * (r * py) + (r * px) * (r * px)
+    if sum == 0.0 { return }
+    let k = std.f64.sqrt(std.f64.abs(((r * r) * (r * r) - sum) / sum))
+    let cx = k * (r * py) / r
+    let cy = 0.0 - k * (r * px) / r
+    let mx = cx + (from.x.to_f64() + to.x.to_f64()) * 0.5
+    let my = cy + (from.y.to_f64() + to.y.to_f64()) * 0.5
+    let angle = ink_angle((px - cx) / r, (py - cy) / r)
+    let turn = ink_angle((0.0 - px - cx) / r, (0.0 - py - cy) / r) - angle
+    if turn < 0.0 { turn += 2.0 * 3.141592653589793 }
+    let n = std.f64.ceil(3.999999 * turn * (1.0 / (2.0 * 3.141592653589793)))
+    let step = turn / n
+    let arm = (4.0 / 3.0) * (iso.maths.sin(0.25 * step) / iso.maths.cos(0.25 * step))
+    let half = 1.5707963267948966
+    for _ in 0..n.to_u64() {
+        let next = angle + step
+        let ax = r * iso.maths.cos(angle) + arm * (r * iso.maths.cos(angle + half))
+        let ay = r * iso.maths.sin(angle) + arm * (r * iso.maths.sin(angle + half))
+        let ex = r * iso.maths.cos(next)
+        let ey = r * iso.maths.sin(next)
+        let bx = ex - arm * (r * iso.maths.cos(next + half))
+        let by = ey - arm * (r * iso.maths.sin(next + half))
+        out.push(InkStep { kind: 4, by: ink_at((mx + ax).to_f32(), (my + ay).to_f32()), on: ink_at((mx + bx).to_f32(), (my + by).to_f32()), to: ink_at((mx + ex).to_f32(), (my + ey).to_f32()) })
+        angle = next
+    }
+}
+
+priv fn ink_box(x: f32, y: f32, w: f32, h: f32) -> Vec<InkStep> {
+    if w <= 0.0 || h <= 0.0 { return [] }
+    [ink_to(0, ink_at(x, y)), ink_to(1, ink_at(x + w, y)), ink_to(1, ink_at(x + w, y + h)), ink_to(1, ink_at(x, y + h)), ink_to(3, ink_at(x, y))]
+}
+
+/// `translate(x y) scale(k)`, both or one of them.
+priv fn ink_moved(t: str) -> (f32, f32, f32) fails { Stop } {
+    let k: f32 = 1.0
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let rest = t.trim()
+    if rest.starts_with("translate(") {
+        let i: u64 = 10
+        let p = ink_place(rest, mut i)?
+        x = p.x
+        y = p.y
+        if i >= rest.len() || rest.byte(i) != ')' { fail ink_no("$t is not known here") }
+        rest = rest[i + 1..].trim()
+    }
+    if rest.starts_with("scale(") {
+        let i: u64 = 6
+        k = ink_number(rest, mut i)?.to_f32()
+        if i + 1 != rest.len() || rest.byte(i) != ')' { fail ink_no("$t is not known here") }
+        rest = ""
+    }
+    if rest.len() > 0 { fail ink_no("$t is not known here") }
+    (k, x, y)
+}
+
+priv fn ink_hex(b: u8) -> u32 fails { Stop } {
+    if ink_digit(b) { return (b - '0').to_u32() }
+    let l = b | 32
+    if l >= 'a' && l <= 'f' { return (l - 'a').to_u32() + 10 }
+    fail ink_no("a colour is not written in hex")
+}
+
+/// A colour such as `#fff` or `#1d2a30`, black when nothing is said, or none.
+priv fn ink_paint(said: Option<str>, opacity: f32) -> Option<InkPaint> fails { Stop } {
+    let parts: [u32; 3] = [0, 0, 0]
+    if said is .Some(c) {
+        if c == "none" { return .None }
+        if (c.len() != 4 && c.len() != 7) || c.byte(0) != '#' { fail ink_no("the colour $c is not known here") }
+        for i in 0..3 {
+            parts[i] = if c.len() == 4 { ink_hex(c.byte(1 + i))? * 17 } else { ink_hex(c.byte(1 + i * 2))? * 16 + ink_hex(c.byte(2 + i * 2))? }
+        }
+    }
+    let a = (opacity * 255.0 + 0.5).to_u32()
+    if a == 0 { return .None }
+    if a >= 255 { return .Some(InkPaint { dot: parts[0] | (parts[1] << 8) | (parts[2] << 16) | 0xff000000, a: 255 }) }
+    let share = a.to_f32() / 255.0
+    let dot = a << 24
+    for i in 0..3 { dot = dot | ((parts[i].to_f32() / 255.0 * share * 255.0 + 0.5).to_u32() << (i * 8).to_u32()) }
+    .Some(InkPaint { dot, a })
+}
+
+/// The tag that starts at `at`, which moves behind it.
+priv fn ink_tag(t: str, mut at: u64) -> InkTag fails { Stop } {
+    let tag = InkTag { name: "", said: [], ends: false, alone: false }
+    at += 1
+    if at < t.len() && t.byte(at) == '/' {
+        tag.ends = true
+        at += 1
+    }
+    let start = at
+    while at < t.len() && t.byte(at) != ' ' && t.byte(at) != '>' && t.byte(at) != '/' { at += 1 }
+    tag.name = t[start..at].clone()
+    while at < t.len() {
+        let b = t.byte(at)
+        if b == '>' {
+            at += 1
+            return tag
+        }
+        if b == '/' || b == ' ' || b == '\n' {
+            if b == '/' { tag.alone = true }
+            at += 1
+            continue
+        }
+        let from = at
+        while at < t.len() && t.byte(at) != '=' { at += 1 }
+        let name = t[from..at].clone()
+        at += 1
+        if at >= t.len() || t.byte(at) != '"' { break }
+        at += 1
+        let inside = at
+        while at < t.len() && t.byte(at) != '"' { at += 1 }
+        if at >= t.len() { break }
+        tag.said.push((name, t[inside..at].clone()))
+        at += 1
+    }
+    fail ink_no("a tag does not end")
+}
+
+priv fn InkTag.get(t: InkTag, name: str) -> Option<str> {
+    for p in t.said { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+priv fn InkTag.size(t: InkTag, name: str, other: f32) -> f32 fails { Stop } {
+    match t.get(name) { .Some(v) => ink_value(v)?, .None => other }
+}
+
+/// The outline of a tag that draws something, on a picture of this size.
+priv fn ink_shape(t: InkTag, w: u64, h: u64) -> Vec<InkStep> fails { Stop } {
+    if t.name == "path" { return ink_outline(t.get("d") ?? "")? }
+    if t.name == "circle" { return ink_circle(t.size("cx", 0.0)?, t.size("cy", 0.0)?, t.size("r", 0.0)?) }
+    if (t.get("width") ?? "") == "100%" && (t.get("height") ?? "") == "100%" { return ink_box(0.0, 0.0, w.to_f32(), h.to_f32()) }
+    ink_box(t.size("x", 0.0)?, t.size("y", 0.0)?, t.size("width", 0.0)?, t.size("height", 0.0)?)
+}
+
+/// What a tag asks to be drawn.
+priv fn ink_item(t: InkTag, w: u64, h: u64) -> InkItem fails { Stop } {
+    let shape = ink_shape(t, w, h)?
+    let (k, x, y) = ink_moved(t.get("transform") ?? "")?
+    let item = InkItem { shape, k, x, y, fill: ink_paint(t.get("fill"), t.size("fill-opacity", 1.0)?)?, line: .None, edge: [], thin: false, first: (t.get("paint-order") ?? "") == "stroke" }
+    if t.get("stroke") is .Some(c) {
+        let thick = t.size("stroke-width", 1.0)?
+        let join = t.get("stroke-linejoin") ?? "miter"
+        if join != "round" && join != "miter" { fail ink_no("the corner $join is not known here") }
+        if thick > 0.0 {
+            let share: f32 = 1.0
+            item.thin = thick * k <= 1.0
+            if thick * k < 1.0 { share = ((255 * (thick * k * 256.0).to_u32()) >> 8).to_f32() / 255.0 }
+            item.line = ink_paint(.Some(c), share)?
+            item.edge = if item.thin { item.shape.clone() } else { ink_thick(item.shape, thick, join == "round", k) }
+        }
+    }
+    item
+}
+
+/// Draws one thing on a sheet whose corner lies at `x`, `y` of the picture.
+priv fn ink_draw(mut s: InkSheet, t: InkItem, x: f32, y: f32) {
+    if t.first { ink_edge_of(mut s, t, x, y) }
+    if t.fill is .Some(p) { ink_fill(mut s, ink_shifted(t.shape, t.k, t.x - x, t.y - y), p) }
+    if !t.first { ink_edge_of(mut s, t, x, y) }
+}
+priv fn ink_edge_of(mut s: InkSheet, t: InkItem, x: f32, y: f32) {
+    if t.line is .Some(p) {
+        let moved = ink_shifted(t.edge, t.k, t.x - x, t.y - y)
+        if t.thin { ink_hair(mut s, moved, p) } else { ink_fill(mut s, moved, p) }
+    }
+}
+
+priv fn ink_shifted(steps: Vec<InkStep>, k: f32, x: f32, y: f32) -> Vec<InkStep> {
+    let out: Vec<InkStep> = Vec.with_capacity(steps.len())
+    for t in steps { out.push(InkStep { kind: t.kind, by: ink_at(t.by.x * k + x, t.by.y * k + y), on: ink_at(t.on.x * k + x, t.on.y * k + y), to: ink_at(t.to.x * k + x, t.to.y * k + y) }) }
+    out
+}
+
+/// A group is drawn on a sheet of its own, as large as what can be seen of it and two dots more on
+/// each side, and then laid over the picture as far as its window lets it through.
+priv fn ink_group(mut s: InkSheet, items: Vec<InkItem>, window: Vec<InkStep>) {
+    let .Some(room) = ink_bounds(window) else { return }
+    let any = false
+    let all = room
+    for t in items {
+        for part in 0..2 {
+            if part == 0 && !(t.fill is .Some(_)) { continue }
+            if part == 1 && !(t.line is .Some(_)) { continue }
+            let .Some(r) = ink_bounds(ink_shifted(if part == 0 { t.shape } else { t.edge }, t.k, t.x, t.y)) else { continue }
+            if !any { all = r }
+            any = true
+            if r.left < all.left { all.left = r.left }
+            if r.top < all.top { all.top = r.top }
+            if r.right > all.right { all.right = r.right }
+            if r.bottom > all.bottom { all.bottom = r.bottom }
+        }
+    }
+    if !any { return }
+    if room.left > all.left { all.left = room.left }
+    if room.top > all.top { all.top = room.top }
+    if room.right < all.right { all.right = room.right }
+    if room.bottom < all.bottom { all.bottom = room.bottom }
+    if all.right <= all.left || all.bottom <= all.top { return }
+    let x = ink_bit(all.left, true) - 2.0
+    let y = ink_bit(all.top, true) - 2.0
+    let x0 = ink_room(x, s.w).to_u64()
+    let y0 = ink_room(y, s.h).to_u64()
+    let x1 = ink_room(x + ink_bit(all.right - all.left, false) + 4.0, s.w).to_u64()
+    let y1 = ink_room(y + ink_bit(all.bottom - all.top, false) + 4.0, s.h).to_u64()
+    if x1 <= x0 || y1 <= y0 { return }
+    let layer = ink_sheet(x1 - x0, y1 - y0)
+    for t in items { ink_draw(mut layer, t, x0.to_f32(), y0.to_f32()) }
+    let seen = ink_sheet(x1 - x0, y1 - y0)
+    ink_fill(mut seen, ink_shifted(window, 1.0, 0.0 - x0.to_f32(), 0.0 - y0.to_f32()), InkPaint { dot: 0xff000000, a: 255 })
+    for i in 0..layer.dots.len() { ink_lay(mut s, (y0 + i / layer.w) * s.w + x0 + i % layer.w, layer.dots[i], seen.dots[i] >> 24) }
+}
+
+/// Lays one dot of a layer over the picture, as far as the window shows it.
+priv fn ink_lay(mut s: InkSheet, i: u64, drawn: u32, seen: u32) {
+    if drawn == 0 || seen == 0 { return }
+    let dot = if seen < 255 { ink_scaled(drawn, 255 - ((255 * (255 - seen) + 255) >> 8)) } else { drawn }
+    let a = dot >> 24
+    if a == 255 {
+        s.dots[i] = dot
+        return
+    }
+    let under = s.dots[i]
+    let sum: u32 = 0
+    for bits in [0u32, 8, 16, 24] { sum = sum | (((dot >> bits & 255) + ((under >> bits & 255) * (255 - a) + 127) / 255) << bits) }
+    s.dots[i] = sum
+}
+
+/// The picture on a sheet of `w` by `h` dots.
+priv fn ink_picture(svg: str, w: u64, h: u64) -> InkSheet fails { Stop } {
+    let sheet = ink_sheet(w, h)
+    // Windows by name, and the group that is open.
+    let windows: Vec<(str, Vec<InkStep>)> = []
+    let naming = ""
+    let window: Vec<InkStep> = []
+    let items: Vec<InkItem> = []
+    let inside = false
+    let known = false
+    let i: u64 = 0
+    while i < svg.len() {
+        if svg.byte(i) != '<' {
+            i += 1
+            continue
+        }
+        let t = ink_tag(svg, mut i)?
+        let name = t.name.clone()
+        if !known {
+            if name != "svg" { fail ink_no("it is no drawing") }
+            known = true
+        } else if t.ends {
+            if name == "g" && inside {
+                ink_group(mut sheet, items, window)
+                items = []
+                inside = false
+            }
+            if name == "clipPath" { naming = "" }
+            if name == "svg" { return sheet }
+        } else if name == "title" { () } else if name == "clipPath" { naming = t.get("id") ?? "" } else if name == "g" {
+            let wanted = t.get("clip-path") ?? ""
+            if inside { fail ink_no("a group stands in a group") }
+            let found = false
+            for p in windows {
+                if wanted == "url(#${p.0})" {
+                    window = p.1.clone()
+                    found = true
+                }
+            }
+            if !found { fail ink_no("a group has no window") }
+            inside = !t.alone
+        } else if name == "rect" || name == "path" || name == "circle" {
+            if naming != "" { windows.push((naming.clone(), ink_shape(t, w, h)?)) } else if inside { items.push(ink_item(t, w, h)?) } else { ink_draw(mut sheet, ink_item(t, w, h)?, 0.0, 0.0) }
+        } else { fail ink_no("$name is not known here") }
+    }
+    fail ink_no("it does not end")
+}
+
+// The file ---------------------------------------------------------------
+
+priv fn ink_chunk(mut out: std.bytes.Bytes, name: str, body: [u8]) {
+    let all = std.bytes.Bytes.new()
+    all.push_str(name)
+    all.push_bytes(body)
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(all.view_of())
+    out.push_u32_be(std.hash.crc32(all.view_of()))
+}
+
+/// The byte that Paeth's rule expects from its left, upper and upper left neighbours.
+priv fn ink_expected(a: i32, b: i32, c: i32) -> i32 {
+    let p = b - c
+    let q = a - c
+    let r = p + q
+    if p < 0 { p = 0 - p }
+    if q < 0 { q = 0 - q }
+    if r < 0 { r = 0 - r }
+    if p <= q && p <= r { a } else if q <= r { b } else { c }
+}
+
+/// Writes a row as its difference from its neighbours, in one of the four ways a PNG knows, and
+/// answers how large the differences are together.
+priv fn ink_row(way: u8, row: Vec<u8>, above: Vec<u8>, mut out: Vec<u8>) -> u64 {
+    let sum: u64 = 0
+    for i in 0..row.len() {
+        let b = above[i].to_i32()
+        let a: i32 = if i < 4 { 0 } else { row[i - 4].to_i32() }
+        let from = if way == 2 { b } else if way == 1 { a } else if way == 3 { (a + b) >> 1 } else { ink_expected(a, b, if i < 4 { 0 } else { above[i - 4].to_i32() }) }
+        let d = (row[i].to_i32() - from) & 255
+        out[i] = d.to_u8()
+        sum += (if d < 128 { d } else { 256 - d }).to_u64()
+    }
+    sum
+}
+
+/// A PNG file with four bytes per dot. Rows are written and packed as the png crate 0.18 does by
+/// default, so the file is the same as that of 1.0, not only the picture.
+priv fn ink_png(s: InkSheet) -> Vec<u8> {
+    let body: Vec<u8> = Vec.with_capacity((s.w * 4 + 1) * s.h)
+    let above: Vec<u8> = Vec.filled(s.w * 4, 0)
+    let row: Vec<u8> = Vec.filled(s.w * 4, 0)
+    let tried: Vec<u8> = Vec.filled(s.w * 4, 0)
+    let best: Vec<u8> = Vec.filled(s.w * 4, 0)
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let d = ink_bare(s.dots[y * s.w + x])
+            row[x * 4] = (d & 255).to_u8()
+            row[x * 4 + 1] = (d >> 8 & 255).to_u8()
+            row[x * 4 + 2] = (d >> 16 & 255).to_u8()
+            row[x * 4 + 3] = (d >> 24).to_u8()
+        }
+        let least: u64 = 0xffffffffffff
+        let chosen: u8 = 0
+        // The last of the best ways counts, and nothing beats a row without differences.
+        for way in [2u8, 1, 3, 4] {
+            let sum = ink_row(way, row, above, mut tried)
+            if sum <= least {
+                least = sum
+                chosen = way
+                let kept = best
+                best = tried
+                tried = kept
+                if sum == 0 { break }
+            }
+        }
+        body.push(chosen)
+        for b in best { body.push(b) }
+        let kept = above
+        above = row
+        row = kept
+    }
+    let packed = std.bytes.Bytes.new()
+    packed.push_bytes([0x78, 0x9c])
+    packed.push_bytes(iso.output.compress_to_vec(body.view_of()).view_of())
+    packed.push_u32_be(std.compress.deflate.adler32(body.view_of()))
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(s.w.to_u32())
+    head.push_u32_be(s.h.to_u32())
+    head.push_bytes([8, 6, 0, 0, 0])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    ink_chunk(mut out, "IHDR", head.view_of())
+    ink_chunk(mut out, "IDAT", packed.view_of())
+    ink_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A dot with its opacity taken out of the colour again, as files want it.
+priv fn ink_bare(d: u32) -> u32 {
+    let a = d >> 24
+    if a == 255 || a == 0 { return d }
+    let out = a << 24
+    for bits in [0u32, 8, 16] {
+        let v = (((d >> bits & 255).to_f64() / (a.to_f64() / 255.0)) + 0.5).to_u32()
+        out = out | ((if v > 255 { 255 } else { v }) << bits)
+    }
+    out
+}
+
+/// The PNG of a drawing, `w` by `h` dots.
+pub fn picture_png(svg: str, w: u32, h: u32) -> Vec<u8> fails { Stop } {
+    if w == 0 || h == 0 { fail no("the picture has no size") }
+    ink_png(ink_picture(svg, w.to_u64(), h.to_u64())?)
+}

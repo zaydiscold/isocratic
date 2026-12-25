@@ -1,0 +1,71 @@
+// The engine asked from outside, for the proofs in tools/.
+//
+//   ask <requests> <replies>
+//
+// Each line of the requests is {"op", "params", "file"}, the file being a path whose bytes the
+// operation gets. Each line of the replies is {"ok": ...} or {"error": ...}. One engine answers
+// them all, so a run opened on one line can be processed on a later one. `fit` is not an operation of
+// the engine: it fits `points` with `curve` and `weight` and reads the amounts of `responses` back.
+namespace ask
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("ask <requests> <replies>")
+        return 2
+    }
+    let data = std.sys.Fs.read(args[0])?
+    let out = std.bytes.Bytes.new()
+    let e = iso.all.engine()
+    let at: u64 = 0
+    while at < data.len() {
+        let from = at
+        let end = std.bytes.next_line(data, mut at)
+        if end == from { continue }
+        let request = iso.json.read(data[from..end]) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+        let params: iso.json.Value = match request.get("params") {
+            .Some(p) => p.to_owned(),
+            .None => .Null,
+        }
+        let file: Vec<u8> = match request.str_at("file") {
+            .Some(path) => std.sys.Fs.read(path)?,
+            .None => Vec.new(),
+        }
+        let op = request.str_at("op") ?? ""
+        let reply = if op == "fit" { fitted(params) } else {
+            match try iso.all.call(mut e, op, params, file) {
+                .Ok(v) => iso.engine.one("ok", move v),
+                .Err(r) => iso.engine.one("error", .Str(r.why)),
+            }
+        }
+        iso.json.push(mut out, reply)
+        out.push_byte('\n')
+    }
+    std.sys.Fs.write(args[1], out.into_vec())?
+    0
+}
+
+priv fn fitted(p: iso.json.Value) -> iso.json.Value {
+    let given = part(p, "points")
+    let points = match try { iso.numbers.interval.points_of(given)? } {
+        .Ok(v) => v,
+        .Err(f) => return iso.engine.one("error", .Str(f.text)),
+    }
+    let curve = iso.model.Curve.from_json(part(p, "curve")) catch { iso.json.Bad { .. } => iso.model.Curve.Linear }
+    let weight = iso.model.Weight.from_json(part(p, "weight")) catch { iso.json.Bad { .. } => iso.model.Weight.None }
+    match try { iso.numbers.calibrate.fit(points, curve, weight)? } {
+        .Ok(f) => {
+            let amounts: Vec<iso.json.Value> = Vec.new()
+            for y in iso.numbers.support.jvals(part(p, "responses")) {
+                amounts.push(iso.numbers.support.jopt_f(iso.numbers.calibrate.amount(f, iso.numbers.support.jnum(y) ?? 0.0)))
+            }
+            let o = iso.json.Object.new()
+            o.put("fit", iso.model.Fit.to_json(f))
+            o.put("amounts", .Array(amounts))
+            iso.engine.one("ok", .Object(o))
+        }
+        .Err(f) => iso.engine.one("error", .Str(f.text)),
+    }
+}
+
+priv fn part(p: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(p, key) }

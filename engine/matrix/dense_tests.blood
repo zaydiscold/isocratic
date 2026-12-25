@@ -1,0 +1,108 @@
+namespace iso.matrix
+
+priv fn check_close(a: [f64], b: [f64], tol: f64) {
+    assert a.len() == b.len()
+    for i in 0..a.len() { assert (a[i] - b[i]).abs() <= tol }
+}
+
+priv fn check_unit(a: Matrix) {
+    let id = dense(a.cols, a.cols)
+    for j in 0..a.cols { id.data[j * a.cols + j] = 1.0 }
+    check_close(multiply(transpose(a), a).data, id.data, 1.0e-10)
+}
+
+priv fn check_factors(a: Matrix, expected: [f64]) {
+    let .Some(f) = qr(a) else { assert false
+        return
+    }
+    check_unit(f.q)
+    check_close(multiply(f.q, f.r).data, a.data, 1.0e-10 * scale_of(a.data))
+    let .Some(g) = svd(a) else { assert false
+        return
+    }
+    check_unit(g.u)
+    check_unit(transpose(g.vt))
+    let d = dense(g.s.len(), g.s.len())
+    for i in 0..g.s.len() { d.data[i * d.cols + i] = g.s[i] }
+    check_close(multiply(multiply(g.u, d), g.vt).data, a.data, 1.0e-10 * scale_of(a.data))
+    check_close(g.s, expected, 1.0e-12 * scale_of(a.data))
+}
+
+test "tall, wide and zero" {
+    let a = Matrix { rows: 3, cols: 2, data: [3.0, 0.0, 4.0, 0.0, 0.0, 2.0] }
+    check_factors(a, [5.0, 2.0])
+    check_factors(transpose(a), [5.0, 2.0])
+    check_factors(dense(4, 3), [0.0, 0.0, 0.0])
+}
+
+test "dependent columns and active bound" {
+    let a = Matrix { rows: 3, cols: 2, data: [1.0, 1.0, 2.0, 2.0, 0.0, 0.0] }
+    check_factors(a, [10.0f64.sqrt(), 0.0])
+    assert least_squares(a, [1.0, 1.0, 1.0]).is_none()
+    let x = nnls(a, [2.0, 4.0, 1.0]) ?? []
+    assert x.len() == 2 && x[0] >= 0.0 && x[1] >= 0.0 && (x[0] + x[1] - 2.0).abs() < 1.0e-12
+    let b = Matrix { rows: 2, cols: 2, data: [1.0, 1.0, 0.0, 1.0] }
+    check_close(nnls(b, [1.0, 3.0]) ?? [], [0.0, 2.0], 1.0e-12)
+}
+
+test "bad input and damped solve" {
+    let a = Matrix { rows: 2, cols: 2, data: [2.0, 1.0, 1.0, 2.0] }
+    check_close(damped_step(a, [4.0, 5.0], 0.5) ?? [], [0.875, 1.375], 1.0e-12)
+    a.data[0] = std.f64.INFINITY
+    assert svd(a).is_none() && qr(a).is_none() && nnls(a, [1.0, 2.0]).is_none()
+    assert cholesky(dense(2, 2)).is_none()
+    assert svd(dense(0, 2)).is_none()
+}
+
+priv fn banana(x: [f64]) -> Evaluation {
+    Evaluation {
+        residual: [10.0 * (x[1] - x[0] * x[0]), 1.0 - x[0]]
+        jacobian: Matrix { rows: 2, cols: 2, data: [-20.0 * x[0], 10.0, -1.0, 0.0] }
+    }
+}
+
+test "Rosenbrock valley and early stop" {
+    let fit = levenberg_marquardt([-1.2, 1.0], 150) { x => banana(x) }
+    let .Some(s) = fit else { assert false
+        return
+    }
+    assert s.converged
+    check_close(s.parameters, [1.0, 1.0], 1.0e-9)
+    let trial = levenberg_marquardt([-1.2, 1.0], 1) { x => banana(x) }
+    assert trial is .Some(first) && !first.converged
+}
+
+test "row projections and column scales survive extreme dynamic range" {
+    let tiny = std.f64.from_bits(1)
+    for low in [5.0e-24f64, tiny] {
+        let a = Matrix { rows: 3, cols: 2, data: [1.0e300, 0.0, 0.0, low, 0.0, low] }
+        let .Some(f) = qr(a) else { assert false
+            return
+        }
+        check_unit(f.q)
+        check_close(least_squares(a, [1.0e300, low, low]) ?? [], [1.0, 1.0], 1.0e-12)
+    }
+    let a = Matrix { rows: 2, cols: 1, data: [tiny, tiny] }
+    check_close(least_squares(a, [tiny, tiny]) ?? [], [1.0], 1.0e-12)
+    let b = Matrix { rows: 4, cols: 1, data: [1.0, 1.0, 1.0, 1.0] }
+    let v = nnls(b, [tiny, tiny, tiny, tiny]) ?? []
+    assert v.len() == 1 && v[0] == tiny
+    let c = Matrix { rows: 2, cols: 2, data: [1.0e16, 0.0, 0.0, 1.0] }
+    check_close(nnls(c, [1.0e16, 1.0]) ?? [], [1.0, 1.0], 1.0e-12)
+    let d = Matrix { rows: 2, cols: 2, data: [1.0, 0.0, 0.0, 1.0e-20] }
+    check_close(damped_step(d, [1.0, 1.0e-20], 1.0) ?? [], [0.5, 0.5], 1.0e-12)
+}
+
+test "a tiny nonzero residual is not a root" {
+    let fit = levenberg_marquardt([0.0], 20) { x =>
+        Evaluation {
+            residual: [1.0e-200 * (x[0] - 1.0)]
+            jacobian: Matrix { rows: 1, cols: 1, data: [1.0e-200] }
+        }
+    }
+    let .Some(s) = fit else { assert false
+        return
+    }
+    assert s.converged && s.iterations > 0
+    check_close(s.parameters, [1.0], 1.0e-12)
+}

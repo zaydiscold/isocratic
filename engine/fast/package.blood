@@ -1,0 +1,5 @@
+Package {
+    name: "iso.fast"
+    version: "0.1.0"
+    entry: "iso.fast.main"
+}

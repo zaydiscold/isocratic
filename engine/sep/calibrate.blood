@@ -1,0 +1,196 @@
+// Size exclusion calibration ("sep_calibration"): log10 of the molar mass against retention time,
+// from standards of known mass, as a straight line or a cubic. Outside the standards the curve goes
+// on straight, at the slope it had at the last standard.
+namespace iso.sep
+
+priv const STANDARD_KEYS: [str; 3] = ["name", "m", "at_min"]
+priv const MOST_STANDARDS: u64 = 200
+
+priv struct Standard {
+    name: str,
+    m: f64,
+    at: f64,
+}
+
+priv struct Curve {
+    cubic: bool,
+    centre: f64,
+    scale: f64,
+    c: [f64; 4],
+    lo: f64,
+    hi: f64,
+}
+
+/// The standards, in the order they come out.
+priv fn standards_of(o: iso.json.Object) -> Vec<Standard> fails { Refused } {
+    let given = list_of(o, "standards", "the question", MOST_STANDARDS)?
+    let out: Vec<Standard> = []
+    for i in 0..given.len() {
+        let what = "standard ${i + 1}"
+        let s = object_of(given[i], what, STANDARD_KEYS)?
+        let m = number_of(s, "m", what)?
+        if !(m >= 0.001 && m <= 1.0e12) { fail no("$what: m is a molar mass, above 0.001 and at most 1000000000000") }
+        let at = number_of(s, "at_min", what)?
+        let name = maybe_text(s, "name", what)? ?? ""
+        out.push(Standard { name, m, at })
+    }
+    iso.maths.stable(mut out) { a, b => iso.maths.total_cmp(a.at, b.at) }
+    out
+}
+
+priv fn standards_apart(all: [Standard], cubic: bool) fails { Refused } {
+    let masses = 0u64
+    let times = 0u64
+    for i in 0..all.len() {
+        let new_mass = true
+        let new_time = true
+        for j in 0..i {
+            let same_mass = (all[j].m - all[i].m).abs() <= 1.0e-9 * all[i].m
+            let same_time = (all[j].at - all[i].at).abs() <= 1.0e-9
+            if same_mass { new_mass = false }
+            if same_time { new_time = false }
+            if same_time && !same_mass {
+                let t = in_words(all[i].at)
+                fail no("Two standards of different mass come out at the same minute, $t. One minute cannot mean two masses")
+            }
+        }
+        if new_mass { masses += 1 }
+        if new_time { times += 1 }
+    }
+    let least = if cubic { 4u64 } else { 2u64 }
+    let shape = if cubic { "A cubic" } else { "A line" }
+    if masses < least || times < least {
+        fail no("$shape needs standards of at least $least different masses at $least different times. These have $masses")
+    }
+}
+
+priv fn bare_log(c: Curve, t: f64) -> f64 {
+    let u = (t - c.centre) / c.scale
+    c.c[0] + u * (c.c[1] + u * (c.c[2] + u * c.c[3]))
+}
+
+/// The change of log10 M for each minute.
+priv fn bare_slope(c: Curve, t: f64) -> f64 {
+    let u = (t - c.centre) / c.scale
+    (c.c[1] + u * (2.0 * c.c[2] + u * 3.0 * c.c[3])) / c.scale
+}
+
+priv fn curve_log(c: Curve, t: f64) -> f64 {
+    if t < c.lo { return bare_log(c, c.lo) + bare_slope(c, c.lo) * (t - c.lo) }
+    if t > c.hi { return bare_log(c, c.hi) + bare_slope(c, c.hi) * (t - c.hi) }
+    bare_log(c, t)
+}
+
+/// Where between the first and last standard the curve comes closest to rising, and how steeply.
+priv fn flattest(c: Curve) -> (f64, f64) {
+    let at = c.lo
+    let most = bare_slope(c, c.lo)
+    if bare_slope(c, c.hi) > most {
+        at = c.hi
+        most = bare_slope(c, c.hi)
+    }
+    if c.c[3] != 0.0 {
+        let u = -c.c[2] / (3.0 * c.c[3])
+        let t = c.centre + u * c.scale
+        if t > c.lo && t < c.hi && bare_slope(c, t) > most {
+            at = t
+            most = bare_slope(c, t)
+        }
+    }
+    (at, most)
+}
+
+priv fn fit(all: [Standard], cubic: bool) -> Curve fails { Refused } {
+    standards_apart(all, cubic)?
+    let n = all.len()
+    let lo = all[0].at
+    let hi = all[n - 1].at
+    let centre = (lo + hi) / 2.0
+    let scale = (hi - lo) / 2.0
+    let terms = if cubic { 4u64 } else { 2u64 }
+    let a = iso.matrix.dense(n, terms)
+    let b: Vec<f64> = []
+    for i in 0..n {
+        let u = (all[i].at - centre) / scale
+        let power = 1.0f64
+        for k in 0..terms {
+            a.data[i * terms + k] = power
+            power = power * u
+        }
+        b.push(iso.maths.log10(all[i].m))
+    }
+    let found = match iso.matrix.least_squares(a, b) {
+        .Some(x) => x,
+        .None => { fail no("These standards do not fix a curve: too many of them sit at nearly the same time") },
+    }
+    let c: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..terms { c[k] = found[k] }
+    let curve = Curve { cubic, centre, scale, c, lo, hi }
+    let (at, most) = flattest(curve)
+    if !(most < 0.0) {
+        let t = in_words(at)
+        if cubic {
+            fail no("The cubic turns round between the standards, near $t minutes, so one minute would mean two masses. Use the line, or check the standards and add more where they are thin")
+        }
+        fail no("The mass does not fall with time in these standards. In size exclusion the largest come out first: check that no mass and time are swapped")
+    }
+    curve
+}
+
+priv fn shape_name(c: Curve) -> str { if c.cubic { "cubic" } else { "line" } }
+
+priv fn curve_report(c: Curve, all: [Standard]) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    out.put("curve", .Str(shape_name(c)))
+    out.put("centre_min", num(c.centre))
+    out.put("scale_min", num(c.scale))
+    let terms = if c.cubic { 4u64 } else { 2u64 }
+    let coefficients: Vec<iso.json.Value> = []
+    for k in 0..terms { coefficients.push(num(c.c[k])) }
+    out.put("log10_m", .Array(move coefficients))
+    out.put("from_min", num(c.lo))
+    out.put("to_min", num(c.hi))
+    out.put("largest_m", num(iso.maths.exp10(bare_log(c, c.lo))))
+    out.put("smallest_m", num(iso.maths.exp10(bare_log(c, c.hi))))
+    let rows: Vec<iso.json.Value> = []
+    let worst = 0.0f64
+    for s in all {
+        let fitted = iso.maths.exp10(bare_log(c, s.at))
+        let error = (fitted / s.m - 1.0) * 100.0
+        worst = iso.maths.max(worst, error.abs())
+        let r = iso.json.Object.new()
+        if s.name.len() > 0 { r.put("name", .Str(s.name.clone())) }
+        r.put("at_min", num(s.at))
+        r.put("m", num(s.m))
+        r.put("fitted_m", num(fitted))
+        r.put("error_percent", num(error))
+        rows.push(.Object(r))
+    }
+    out.put("residuals", .Array(move rows))
+    out.put("worst_error_percent", num(worst))
+    let warnings: Vec<str> = []
+    if all.len() == terms {
+        warnings.push("The curve passes through every standard, so the residuals say nothing about how good it is")
+    }
+    out.put("warnings", words(warnings))
+    .Object(out)
+}
+
+priv const CALIBRATION_KEYS: [str; 1] = ["standards"]
+
+/// Both curves side by side, so the residuals can be compared.
+priv fn calibration_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", CALIBRATION_KEYS)?
+    let all = standards_of(o)?
+    let line = fit(all, false)?
+    let out = iso.json.Object.new()
+    out.put("line", curve_report(line, all))
+    try {
+        out.put("cubic", curve_report(fit(all, true)?, all))
+    } catch { r => {
+        let why = iso.json.Object.new()
+        why.put("refused", .Str(r.why.clone()))
+        out.put("cubic", .Object(why))
+    } }
+    .Object(out)
+}

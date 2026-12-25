@@ -1,0 +1,14 @@
+// The chart of the page and what the pointer does on it (chart.js), where no first screen needs it.
+// Nothing of it is here yet: these three are where the page comes in, and each says "not mine" until
+// its part is written.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn chart_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn chart_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn chart_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }

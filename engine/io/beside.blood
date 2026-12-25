@@ -1,0 +1,322 @@
+namespace iso.io
+
+// Instrument traces keep the recorded grid, including unequal sample intervals.
+pub struct Instrument { pub name: str, pub unit: str, pub times: Vec<f64>, pub values: Vec<f64> }
+
+priv fn instrument(name: str, unit: str, move t: Vec<f64>, move y: Vec<f64>) -> Instrument fails { ReadError } {
+    if t.is_empty() || t.len() != y.len() || t.len() > 8388608 { fail damaged("$name has an invalid point count") }
+    for i in 0..t.len() {
+        if !t[i].is_finite() || !y[i].is_finite() || i > 0 && t[i] < t[i-1] { fail damaged("$name has invalid times or values") }
+    }
+    Instrument { name: name.clone(), unit: unit.clone(), times: move t, values: move y }
+}
+
+priv fn machine_label(name: str, unit: str) -> bool {
+    if one_of(unit.lower(),["psi","bar","mbar","kpa","mpa","%","ul/min","µl/min","ml/min","°c","degc"]) { return true }
+    let s = name.lower()
+    for label in ["pressure","temperature","_temp"," temp","flow","pump","conc ","%","composition","solvent"] {
+        if s.contains(label) { return true }
+    }
+    false
+}
+
+priv fn uniform(s: iso.model.Signal) -> Instrument fails { ReadError } {
+    let t = Vec.from_fn(s.values.len(),{ i => s.start_min+s.step_min*i.to_f64() })
+    instrument(s.name,s.units,move t,s.values.clone())?
+}
+
+// Version 179 shares the header with .ch. The trace type distinguishes
+// interleaved time/value pairs (6) from a sequence of detector values (5).
+priv fn is_it(b: [u8]) -> bool { magic(b,0,[3u8,49,55,57]) && fits(b,4137,1) && b[4137] == 6 }
+
+priv fn instrument_it(b: [u8]) -> Instrument fails { ReadError } {
+    if !is_it(b) || b.len() <= 6144 || (b.len()-6144)%16 != 0 || be32(b,0x108)? != 13 { fail damaged("the instrument trace has an incomplete header or point") }
+    let name = agilent_text(b,true,0x1075,0)?
+    let unit = agilent_text(b,true,0x104c,0)?
+    let scale = be_double(b,0x127c)?
+    let shift = be_double(b,0x1274)?
+    if !scale.is_finite() || scale == 0.0 || shift != 0.0 { fail unsupported("the instrument trace has an unknown scale") }
+    let n = (b.len()-6144)/16
+    let t = Vec.with_capacity<f64>(n)
+    let y = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let at = 6144+i*16
+        let .Some(x) = finite_double(b,at) else { fail damaged("invalid instrument time") }
+        let .Some(v) = finite_double(b,at+8) else { fail damaged("invalid instrument reading") }
+        t.push(x/60000.0)
+        y.push(v*scale)
+    }
+    instrument(name,unit,move t,move y)?
+}
+
+priv fn shim_machine(b: [u8]) -> Vec<Instrument> fails { ReadError } {
+    let o = ole(b)?
+    let items = document(o.stream(b,[RAW.clone(),"2D Data Item"]) ?? [])
+    let status = o.stream(b,[RAW.clone(),"StatusLog Status"]) ?? []
+    let out: Vec<Instrument> = []
+    let at: u64 = 0
+    let left: u64 = 16777216
+    while element(items,"DII",mut at) is .Some(item) {
+        if (xml_text(item,"DK") ?? "") != "2" { continue }
+        let ch = std.num.parse_u64(xml_text(item,"CN") ?? "") ?? 0
+        if ch == 0 || ch > 64 { fail damaged("invalid status channel") }
+        let key = [RAW.clone(),"StatusLog Ch$ch"]
+        if o.size(key) == 0 { continue }
+        if o.size(key) > left { fail unsupported("the status log is too large") }
+        let raw = o.stream(b,key)?
+        left -= raw.len()
+        let (step,y) = shim_counts(raw)?
+        let s = shim_scaled(step,move y,ch,item,status)?
+        s.name = shim_name(item,ch)
+        out.push(uniform(s)?)
+    }
+    move out
+}
+
+priv fn waters_machine(b: [u8], all: [Part], home: str, mut room: u64) -> Vec<Instrument> fails { ReadError } {
+    let parts: Vec<Part> = []
+    for p in all {
+        if !p.name.starts_with(home) { continue }
+        let name = p.name[home.len()..p.name.len()].upper()
+        if name.contains("/") || name.contains("\\") { continue }
+        let part = p.clone()
+        part.name = move name
+        parts.push(move part)
+    }
+    let list = channels(waters_get(b,parts,"_CHROMS.INF",mut room)?)
+    let out: Vec<Instrument> = []
+    for i in 0..list.len() {
+        let c = list[i]
+        if !c.inside { continue }
+        let num = pad(i+1,3)
+        let a = waters_get(b,parts,"_CHRO$num.DAT",mut room)?
+        let start = le(a,0,2) ?? 0
+        if start < 8 || start > a.len() || (a.len()-start)%8 != 0 || le(a,4,2) != .Some(8) || le(a,6,2) != .Some(2) { fail damaged("invalid MassLynx instrument data") }
+        if c.scale != 1.0 { fail unsupported("the scale of this MassLynx instrument channel is unknown") }
+        let n = (a.len()-start)/8
+        let t = Vec.from_fn(n,{ j => single_le(a,start+j*8) })
+        let y = Vec.from_fn(n,{ j => single_le(a,start+j*8+4) })
+        out.push(instrument(c.name,c.unit,move t,move y)?)
+    }
+    move out
+}
+
+priv fn unicorn_machine(b: [u8], all: [Part], mut room: u64) -> Vec<Instrument> fails { ReadError } {
+    let out: Vec<Instrument> = []
+    for p in all {
+        if !chromatogram(p.name) { continue }
+        let x = xml_decode(unpack(b,p,mut room)?)
+        let at: u64 = 0
+        while element(x,"Curve",mut at) is .Some(c) {
+            let own = own_curve(c.to_owned())
+            let name = xml_text(own,"Name") ?? ""
+            let unit = xml_text(own,"AmplitudeUnit") ?? ""
+            if !machine_label(name,unit) || (xml_text(own,"IsoChroneType") ?? "").lower() != "time" { continue }
+            let .Some(file) = xml_text(own,"BinaryCurvePointsFileName") else { continue }
+            let step = xml_number(own,"DistanceBetweenPoints") ?? 0.0
+            let .Some(start) = xml_number(own,"DistanceToStartPoint") else { continue }
+            if step <= 0.0 { continue }
+            let wanted = curve_file(file)
+            for part in all {
+                if curve_file(part.name) != wanted { continue }
+                let raw = unpack(b,part,mut room)?
+                let entries = archive(raw,true)?
+                let .Some(y) = curve_points(raw,entries,".Amplitudes",mut room)? else { continue }
+                if y.is_empty() { break }
+                let t = Vec.from_fn(y.len(),{ i => start+i.to_f64()*step })
+                out.push(instrument(name,unit,move t,move y)?)
+                break
+            }
+        }
+    }
+    move out
+}
+
+priv fn mz_machine(b: [u8], mut room: u64) -> Vec<Instrument> fails { ReadError } {
+    let x = xml_decode(b)
+    if !x.contains("</mzML>") { fail damaged("this mzML file is cut short") }
+    let at: u64 = 0
+    let groups: Vec<(str,str)> = []
+    while element(x,"referenceableParamGroup",mut at) is .Some(g) {
+        if attribute(g,"id") is .Some(id) { groups.push((move id,inner(g).to_owned())) }
+    }
+    let out: Vec<Instrument> = []
+    let run = first_xml(x,"run") ?? ""
+    let list = first_xml(run,"chromatogramList") ?? ""
+    at = 0
+    while element(list,"chromatogram",mut at) is .Some(e) {
+        let name = attribute(e,"id") ?? "Instrument"
+        let meta = mz_about(e,"<binaryDataArrayList",groups)?
+        let machine = mz_has(meta,"MS:1003019") || mz_has(meta,"MS:1003020") || mz_has(meta,"MS:1002715") || machine_label(name,"")
+        let time: Vec<f64> = []
+        let values: Vec<f64> = []
+        let unit: str = ""
+        let i: u64 = 0
+        let found = false
+        while element(e,"binaryDataArray",mut i) is .Some(a) {
+            let say = mz_about(a,"<binary>",groups)?
+            let n = mz_count(a,"arrayLength",mz_count(e,"defaultArrayLength",0))
+            if term(say,"MS:1000595") is .Some(p) {
+                let .Some(per) = mz_per(p) else { continue }
+                time = mz_numbers(a,say,n,mut room)?
+                for t in mut time { t /= per }
+            } else {
+                for code in ["MS:1000820","MS:1000821","MS:1000822","MS:1000515","MS:1000786"] {
+                    if !machine && (code == "MS:1000515" || code == "MS:1000786") { continue }
+                    let .Some(p) = term(say,code) else { continue }
+                    unit = attribute(p,"unitName") ?? (attribute(p,"unitAccession") ?? "")
+                    values = mz_numbers(a,say,n,mut room)?
+                    found = true
+                    break
+                }
+            }
+        }
+        if found { out.push(instrument(name,unit,move time,move values)?) }
+    }
+    move out
+}
+
+priv fn agilent_machine(b: [u8], parts: [Part], prefix: str, mut room: u64) -> Vec<Instrument> fails { ReadError } {
+    let out: Vec<Instrument> = []
+    for p in parts {
+        if !p.name.starts_with(prefix) { continue }
+        if ends(p.name,".it") { out.push(instrument_it(unpack(b,p,mut room)?)?) }
+        else if ends(p.name,".ch") {
+            let a = unpack(b,p,mut room)?
+            if is_it(a) { out.push(instrument_it(a)?) }
+            else if ch_version(a) != 0 {
+                let r = read_ch(a)?
+                for s in r.signals { if machine_label(s.name,s.units) { out.push(uniform(s)?) } }
+            }
+        }
+    }
+    move out
+}
+
+// Return original readings in minutes from run start. No interpolation.
+pub fn beside(b: [u8], choice: Choice) -> Vec<Instrument> fails { ReadError } {
+    if b.len() > 536870912 { fail unsupported("the file is too large for instrument traces") }
+    let room: u64 = 134217728
+    if finnigan(b) { return raw_channels(b,true)? }
+    if is_it(b) { return [instrument_it(b)?] }
+    if is_ole(b) { return shim_machine(b)? }
+    let out: Vec<Instrument> = []
+    if magic(b,0,[80u8,75,3,4]) {
+        let parts = archive(b,false)?
+        if is_unicorn(parts) { return unicorn_machine(b,parts,mut room)? }
+        let k: u64 = 0
+        if sequence(b,parts)? is .Some(list) { k = select_run(list,choice)? }
+        if is_chromeleon(parts) {
+            let all = injections(b,parts)?
+            if k >= all.len() { fail unsupported("unknown injection") }
+            let meta: Vec<u8> = []
+            for p in parts {
+                if ends(p.name,".cmd") { meta = unpack(b,p,mut room)?; break }
+            }
+            if all[k].signals.len() > 1024 || meta.len()*all[k].signals.len() > 536870912 { fail unsupported("too many instrument channels") }
+            for item in all[k].signals {
+                if !machine_label(item.0,"") { continue }
+                let (t,y) = cmd_points(b,parts,item.1,mut room)?
+                if !t.is_empty() { out.push(instrument(item.0,channel_unit(meta,item.0),move t,move y)?) }
+            }
+            return move out
+        }
+        let homes = waters_runs(parts)
+        if k < homes.len() { return waters_machine(b,parts,homes[k],mut room)? }
+        let ids = nested(parts)
+        if k < ids.len() {
+            let raw = unpack(b,parts[ids[k]],mut room)?
+            return agilent_machine(raw,archive(raw,false)?,"",mut room)?
+        }
+        let dirs = dx_folders(parts)
+        let prefix = if dirs.len() > 1 && k < dirs.len() { dirs[k].clone() } else { "" }
+        return agilent_machine(b,parts,prefix,mut room)?
+    }
+    if is_clarity(b) { return clarity_machine(b,mut room)? }
+    if ch_version(b) != 0 {
+        let r = read_ch(b)?
+        for s in r.signals { if machine_label(s.name,s.units) { out.push(uniform(s)?) } }
+    } else if words(b[0..std.num.min(2000u64,b.len())]).contains("<mzML") { return mz_machine(b,mut room)? }
+    move out
+}
+
+test "instrument traces require one finite value per recorded time" {
+    assert (try instrument("pressure","bar",[0.0,1.0],[1.0])).is_err()
+    assert (try instrument("pressure","bar",[0.0,1.0],[1.0,std.f64.NAN])).is_err()
+    assert (try beside([3u8,49,55,57],Choice {})).is_err()
+    assert (try beside("<mzML>",Choice {})).is_err()
+}
+
+priv fn clarity_machine(b: [u8], mut room: u64) -> Vec<Instrument> fails { ReadError } {
+    let tree = clarity_tree(b)?
+    let base = "ChromInfo/ChromInfo/Signals"
+    let n = tree_count(tree,"$base.Count") ?? 0
+    if n > 256 { fail unsupported("too many instrument traces") }
+    let out: Vec<Instrument> = []
+    for i in 0..n {
+        let key = "$base/$i"
+        let name = tree_word(tree,"$key.AxisName")
+        let valid = tree_count(tree,"$key.BaseUnitValid") ?? 0
+        let scale = tree_number(tree,"$key.CoefToBase") ?? 0.0
+        if valid != 1 || !scale.is_finite() || scale <= 0.0 { fail unsupported("$name has no usable unit") }
+        let unit = tree_word(tree,"$key.BaseUnit")
+        let count = tree_count(tree,"$key/Time.Size") ?? 0
+        let .Some(time) = blob(b,tree,"$key/Time.Array") else { fail damaged("missing times for $name") }
+        let .Some(data) = blob(b,tree,"$key/Signal.Array") else { fail damaged("missing readings for $name") }
+        if count > room/16 || count*8 != time.len() || data.len() != time.len() || tree_count(tree,"$key/Signal.Size") != .Some(count) { fail damaged("invalid array size for $name") }
+        room -= count*16
+        let t = Vec.from_fn(count,{ j => finite_double(time,j*8) ?? std.f64.NAN })
+        let y = Vec.from_fn(count,{ j => (finite_double(data,j*8) ?? std.f64.NAN)*scale })
+        out.push(instrument(name,unit,move t,move y)?)
+    }
+    move out
+}
+
+// Length-delimited fields in the Chromeleon .cmd sequence metadata.
+priv fn proto_uint(b: [u8], mut i: u64) -> Option<u64> {
+    let v: u64 = 0
+    for j in 0u64..10 {
+        if i >= b.len() || j == 9 && b[i] > 1 { return .None }
+        let c = b[i]
+        i += 1
+        v |= (c & 127).to_u64() << (j*7)
+        if c < 128 { return .Some(v) }
+    }
+    .None
+}
+
+priv fn field(b: [u8], tag: u64, mut i: u64) -> Option<[u8]> from { b } {
+    while i < b.len() {
+        let key = proto_uint(b,mut i)?
+        let kind = key & 7
+        if kind == 0 { let _ = proto_uint(b,mut i)?; continue }
+        let n = if kind == 2 { proto_uint(b,mut i)? } else if kind == 1 { 8u64 } else if kind == 5 { 4u64 } else { return .None }
+        if !fits(b,i,n) { return .None }
+        i += n
+        if kind == 2 && key >> 3 == tag { return .Some(b[i-n..i]) }
+    }
+    .None
+}
+
+priv fn first_field(b: [u8], tag: u64) -> Option<[u8]> from { b } {
+    let at: u64 = 0
+    field(b,tag,mut at)
+}
+
+priv fn channel_unit(data: [u8], name: str) -> str {
+    let at: u64 = 0
+    let unit: str = ""
+    while field(data,19,mut at) is .Some(record) {
+        let .Some(id) = first_field(record,28) else { continue }
+        if id != std.bytes.of_str(name) { continue }
+        let .Some(signal) = first_field(record,5) else { continue }
+        let .Some(axes) = first_field(signal,3) else { continue }
+        let .Some(y) = first_field(axes,6) else { continue }
+        let .Some(bytes) = first_field(y,3) else { continue }
+        if bytes.len() > 128 { return "" }
+        let .Ok(value) = try std.text.from_utf8_slice(bytes) else { return "" }
+        if !unit.is_empty() && value != unit { return "" }
+        unit = value
+    }
+    move unit
+}

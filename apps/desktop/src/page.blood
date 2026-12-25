@@ -1,0 +1,54 @@
+// Which of the app's own files the page may load, and with which rules. Pure, so it is tested on
+// every system.
+namespace desktop
+
+/// Where the page lives. The name stays what it was before 2.0, because the system files the page's
+/// memory (its theme, its drafts) under it.
+pub const HOME: str = "tauri://localhost"
+
+/// Rules for the page on top of its own: nothing but its own files, and the assistants the person
+/// may ask. A page put in its place later cannot loosen them.
+pub const RULES: str = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/// The file the page means by a path, or nothing. Files lie in one flat folder and have plain names,
+/// so no path can lead out of it.
+pub fn asset(path: str) -> Option<str> {
+    let name = if path == "" || path == "/" { "index.html" } else if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    if name.len() == 0 || name.len() > 100 || name.byte(0) == '.' { return .None }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+        if !plain { return .None }
+    }
+    .Some(name)
+}
+
+/// The same for a whole address, which has to be one of ours.
+pub fn file_of(address: str, home: str) -> Option<str> {
+    if !address.starts_with(home) { return .None }
+    let to = home.len()
+    while to < address.len() && address.byte(to) != '?' && address.byte(to) != '#' { to += 1 }
+    asset(address[home.len()..to].clone())
+}
+
+/// What kind of file it is, by its ending. The engine starts only when its kind is right.
+pub fn kind(name: str) -> str {
+    if name.ends_with(".html") { "text/html; charset=utf-8" }
+    else if name.ends_with(".wasm") { "application/wasm" }
+    else if name.ends_with(".js") { "text/javascript; charset=utf-8" }
+    else if name.ends_with(".css") { "text/css; charset=utf-8" }
+    else if name.ends_with(".json") { "application/json" }
+    else if name.ends_with(".svg") { "image/svg+xml" }
+    else if name.ends_with(".png") { "image/png" }
+    else if name.ends_with(".woff2") { "font/woff2" }
+    else { "application/octet-stream" }
+}
+
+test "only plain names in the page's folder are served" {
+    assert asset("") == .Some("index.html") && asset("/") == .Some("index.html")
+    assert asset("/engine-1f.wasm") == .Some("engine-1f.wasm")
+    for no in ["/../secret", "/..", "/.hidden", "/a/b", "//etc/passwd", "/a%2fb", "/a b", "/é", "/a\\b", "/C:x"] { assert asset(no) == .None }
+    assert file_of("tauri://localhost/#demo", HOME) == .Some("index.html") && file_of("tauri://localhost/a.js?x=/../y", HOME) == .Some("a.js")
+    assert file_of("tauri://localhost.evil/a.js", HOME) == .None && file_of("https://localhost/a.js", HOME) == .None
+    assert kind("engine.wasm") == "application/wasm" && kind("x") == "application/octet-stream"
+}

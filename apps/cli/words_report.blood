@@ -1,0 +1,86 @@
+// The pieces of an offline, printable report. Ported from report.rs of 1.0.
+namespace iso.cli
+
+pub fn report_head() -> str { std.text.join(list([
+    "<!doctype html>",
+    "<html lang=\"en\"><meta charset=\"utf-8\">",
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">",
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    "<title>Isocratic | Sequence report</title>",
+    "<style>",
+    "body{margin:3em auto;max-width:74rem;padding:0 4%;color:#192d36;font:15px/1.45 system-ui,sans-serif}",
+    "header{border-top:5px solid #126857;padding:1em 0}small{color:#50626a}",
+    "h1,h2,h3{line-height:1.2;break-after:avoid}h2{margin-top:1.8em;border-bottom:1px solid #90a7ab;padding-bottom:.35em}",
+    "table{width:100%;border-collapse:collapse;font-size:.88em;font-variant-numeric:tabular-nums}",
+    "th,td{text-align:left;padding:.5em .4em;border-bottom:1px solid #d9e1e2;vertical-align:top}",
+    "th{color:#12594c;background:#edf5f4}tr,img{break-inside:avoid}img{display:block;width:100%;height:auto}",
+    "body,td,th{overflow-wrap:anywhere}pre{white-space:pre-wrap;font-size:.88em}",
+    ".alert{color:#9a3219;font-weight:600}section{margin:1em 0}",
+    "@media print{body{margin:0;padding:0;font-size:10pt}section{break-before:page}table{font-size:8pt}img{max-height:45vh}}",
+    "</style><body>",
+]), "\n") }
+
+/// A text with nothing in it that a page would take for its own marks.
+priv fn page_text(text: str) -> str {
+    let out = ""
+    for c in points(tidy(text)) {
+        if c == '&' {
+            out.push("&amp;")
+        } else if c == '<' {
+            out.push("&lt;")
+        } else if c == '>' {
+            out.push("&gt;")
+        } else if c == '"' {
+            out.push("&quot;")
+        } else {
+            std.text.push_scalar(mut out, if c == 0xfffe || c == 0xffff { 0xfffd } else { c })
+        }
+    }
+    out
+}
+
+/// A value on the page: nothing for null, six digits for a number, JSON for a list or an object.
+pub fn report_text(v: iso.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Str(s) => page_text(s),
+        .Bool(_) => shown_json(v),
+        .Array(_) => page_text(shown_json(v)),
+        .Object(_) => page_text(shown_json(v)),
+        _ => shown_json(sig(v)),
+    }
+}
+
+/// Some columns of a table, picked by name. A run in millilitres and a run in minutes can have
+/// different columns in the same table.
+pub fn report_grid(mut out: str, title: str, rows: [Vec<iso.json.Value>], fields: [str]) {
+    if rows.len() < 2 { return }
+    let columns: Vec<u64> = Vec.new()
+    for name in fields {
+        for i in 0..rows[0].len() {
+            if str_of(rows[0][i]) == name && (rows[0][i] is .Str(_)) {
+                columns.push(i)
+                break
+            }
+        }
+    }
+    out.push("<h2>$title</h2><table><thead><tr>")
+    for i in columns { out.push("<th>${report_text(rows[0][i])}</th>") }
+    out.push("</tr></thead><tbody>")
+    for k in 1..rows.len() {
+        let n = rows[k].len()
+        out.push(if n > 0 && str_of(rows[k][n - 1]) == "failed" { "<tr class=alert>" } else { "<tr>" })
+        for i in columns { out.push("<td>${report_text(rows[k][i])}</td>") }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table>")
+}
+
+/// A value as readable text under a heading. Nothing for null and for an empty list.
+pub fn report_details(mut out: str, name: str, v: iso.json.Value) {
+    if v is .Null { return }
+    if v is .Array(a) { if a.len() == 0 { return } }
+    out.push("<h3>$name</h3><pre>")
+    for l in rust_lines(plain(v)) { out.push("${page_text(l)}\n") }
+    out.push("</pre>")
+}

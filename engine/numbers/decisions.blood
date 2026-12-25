@@ -1,0 +1,131 @@
+namespace iso.numbers.sums
+
+priv fn held_reason(row: Row, c: u64) -> str {
+    let reasons: Vec<str> = []
+    for d in row.decisions {
+        if d.compound == c && d.why != "" { reasons.push(d.why.clone()) }
+    }
+    std.text.join(reasons," ")
+}
+
+priv fn has_decisions(m: iso.model.Method) -> bool {
+    if !m.tests.is_empty() || !m.columns.is_empty() || m.calibration.options() { return true }
+    for q in m.compounds { if q.reference_spectrum.is_some() || q.group.is_some() || !q.qualifiers.is_empty() || q.internal.is_some() || q.curve.is_some() { return true } }
+    false
+}
+
+priv fn limits_in_words(t: iso.json.Value) -> str {
+    let words = ""
+    if t.get("min") is .Some(v) { words.push(" at least ${iso.json.write(v)}") }
+    if t.get("max") is .Some(v) { words.push(" at most ${iso.json.write(v)}") }
+    if t.str_at("unit") is .Some(unit) { words.push(" $unit") }
+    words
+}
+
+priv fn report_decisions(mut out: iso.json.Object, m: iso.model.Method, rows: [Row], runs: [iso.json.Object]) {
+    let lines: Vec<iso.json.Value> = []
+    let words: Vec<str> = []
+    for t in m.tests {
+        let metric = t.str_at("metric") ?? ""
+        let stat = t.str_at("statistic") ?? ""
+        let choice = if t.get("runs") is .Some(v) { "in ${iso.json.write(v)}" } else { "in each nonblank row" }
+        let pair = if t.str_at("other") is .Some(s) { " and $s" } else { "" }
+        words.push("Check ${t.str_at("name") ?? ""} ($stat of $metric) for ${t.str_at("peak") ?? ""}$pair $choice${limits_in_words(t)}.")
+    }
+    for t in m.columns { words.push("Calculate ${t.str_at("name") ?? ""} as ${t.str_at("formula") ?? ""}${limits_in_words(t)}.") }
+    if m.calibration.options() {
+        let a = m.calibration
+        words.push("Fit ${a.replicates ?? "injections"} on ${a.basis ?? "area"} from ${origin(a)} with weight ${a.spread ?? "none"}.")
+    }
+    for q in m.compounds {
+        if q.reference_spectrum is .Some(s) {
+            let nm = iso.numbers.support.jvals(iso.numbers.support.jget(s,"nm"))
+            words.push("Compare ${q.name} from ${iso.json.write(nm[0])} to ${iso.json.write(nm[nm.len()-1])} nm with reference noise ${iso.json.write(iso.numbers.support.jget(s,"noise"))} where scans are available.")
+        }
+        if q.group is .Some(spec) && (try iso.calibration.group_of(spec)) is .Ok(g) {
+            let parts = g.members.clone()
+            for w in g.windows { parts.push("${w[0]} to ${w[1]} min") }
+            words.push("Count each peak once in ${q.name} (${std.text.join(parts,", ")}).")
+        }
+        if q.internal is .Some(i) { words.push("Measure ${q.name} against internal standard $i.") }
+        if q.curve is .Some(owner) { words.push("Read ${q.name} on $owner after dividing the response by ${q.factor ?? 1.0}.") }
+        for channel in q.qualifiers {
+            let source = if channel.get("ratio") is .Some(v) { "ratio ${iso.json.write(v)}" } else { "the mean ratio of the standards" }
+            let tolerance = if channel.get("absolute") is .Some(v) { "${iso.json.write(v)} ratio units" }
+                else { "${iso.json.write(iso.numbers.support.jget(channel,"relative_percent"))}%" }
+            words.push("Confirm ${q.name} on ${channel.str_at("signal") ?? ""} against $source within $tolerance, window plus or minus ${q.window_min} min.")
+        }
+    }
+    for n in 0..rows.len() {
+        for key in ["checks","columns"] {
+            for check in iso.numbers.support.jvals(iso.numbers.support.oget(runs[n],key)) {
+                if key == "checks" && (check.get("custom").is_none() || check.get("formula").is_some()) { continue }
+                let item = iso.json.Object.new()
+                item.put("row",.Uint(n+1))
+                item.put("run",.Uint(rows[n].item.id.to_u64()))
+                item.put("compound",iso.numbers.support.jget(check,"compound"))
+                item.put("check",iso.numbers.support.jget(check,"check"))
+                item.put("detail",check.clone())
+                item.put("why",iso.numbers.support.jget(check,"why"))
+                lines.push(.Object(item))
+            }
+        }
+        let amounts = iso.numbers.support.oget(runs[n],"amounts")
+        for a in iso.numbers.support.jvals(amounts) {
+            if a.get("response").is_none() { continue }
+            let item = iso.json.Object.new()
+            item.put("row",.Uint(n+1))
+            item.put("run",.Uint(rows[n].item.id.to_u64()))
+            item.put("compound",iso.numbers.support.jget(a,"compound"))
+            item.put("check",.Str("Calibration"))
+            item.put("detail",a.clone())
+            item.put("why",iso.numbers.support.jget(a,"note"))
+            lines.push(.Object(item))
+        }
+        for d in rows[n].decisions {
+            let item = iso.json.Object.new()
+            item.put("row",.Uint(n+1))
+            item.put("run",.Uint(rows[n].item.id.to_u64()))
+            item.put("compound",.Str(m.compounds[d.compound].name.clone()))
+            item.put("check",.Str(d.kind.clone()))
+            item.put("detail",d.detail.clone())
+            item.put("why",.Str(d.why.clone()))
+            lines.push(.Object(item))
+        }
+    }
+    let record = iso.json.Object.new()
+    record.put("in_words",.Str(std.text.join(words," ")))
+    record.put("method",m.to_json())
+    record.put("runs",.Array(lines))
+    out.put("method_record",.Object(record))
+}
+
+@derive(Copy)
+priv struct Link { marker: Option<u64>, owner: u64, is_marker: bool, lends: bool = false, stated: bool }
+
+priv fn links_of(m: iso.model.Method, internal: Option<u64>, anyone: bool) -> Vec<Link> {
+    let links: Vec<Link> = []
+    for c in 0..m.compounds.len() {
+        let q = m.compounds[c]
+        let marker = if q.internal is .Some(name) { place_of(name,m) } else { internal }
+        let owner = if q.curve is .Some(name) { place_of(name,m) ?? c } else { c }
+        links.push(Link { marker, owner, is_marker: same_internal(internal,c), stated: anyone || q.internal.is_some() })
+    }
+    for c in 0..links.len() {
+        let owner = links[c].owner
+        if owner != c { links[owner].lends = true }
+        let marker = links[c].marker
+        if marker is .Some(i) { links[i].is_marker = true }
+    }
+    links
+}
+
+priv fn label_response(mut o: iso.json.Object, m: iso.model.Method, c: u64, response: Option<f64>) {
+    let q = m.compounds[c]
+    if m.calibration.options() { o.put("sequence",.Str(origin(m.calibration))) }
+    else if q.internal.is_none() && q.curve.is_none() && q.group.is_none() { return }
+    if q.internal is .Some(marker) { o.put("internal",.Str(marker.clone())) }
+    o.put("curve",.Str(match q.curve { .Some(name) => name.clone(), .None => q.name.clone() }))
+    o.put("factor",.Float(q.factor ?? 1.0))
+    o.put("response",iso.numbers.support.jopt_f(response))
+}

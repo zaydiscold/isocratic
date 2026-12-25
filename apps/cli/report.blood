@@ -1,0 +1,84 @@
+// An offline, printable report. All tables and figures come from one reading, so a file that
+// changes halfway through cannot move peaks between pages. Ported from report.rs of 1.0.
+namespace iso.cli
+
+pub fn report_html(mut s: Session, a: iso.json.Value) -> (str, iso.json.Value) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (p, v, ids) = changed(mut s, a)?
+    let unit = word_at(v, "amount_unit")
+    let short = brief_sequence(v, unit)
+    let said = verdict(v)
+    let out = report_head()
+    out.push("<header><small>Isocratic ${iso.engine.VERSION} / Sequence report</small><h1>${escaped(p.str_at("name") ?? "Chromatography results")}</h1><strong>${escaped(said)}</strong> · ${ids.len()} runs</header>")
+    if list_is(a, "changes") { out.push("<p class=alert>Preview with proposed changes. The project has not changed.</p>") }
+    if !(s.guessed is .Null) { out.push("<p class=alert>Roles and amounts were inferred from file names. Check them before use.</p>") }
+    for entry in list_at(p, "trail") {
+        if is_at(at(entry, "entry"), "action", "Opened with a problem") { out.push("<p class=alert>Earlier problem. ${report_text(at2(entry, "entry", "detail"))}</p>") }
+    }
+    for f in list_at(v, "failed_checks") { out.push("<p class=alert>${escaped(failure_words(f))}</p>") }
+    for n in list_at(short, "not_tested") { out.push("<p>Not tested. ${report_text(n)}</p>") }
+    out.push("<p>Amount unit · ${if unit == "" { "unspecified" } else { escaped(unit) }}. Empty cells indicate missing or inapplicable values. Values are rounded for display.</p>")
+    report_grid(mut out, "Amounts", table_rows(p, v, "amounts"), ["Run", "Sample", "Type", "Compound", "Amount", "Unit", "Note", "Verdict"])
+    for note in grouped(v) { out.push("<p>${escaped(note.text)} (${escaped(std.text.join(note.places, ", "))})</p>") }
+    let calibration = table_rows(p, v, "calibration")
+    report_grid(mut out, "Calibration", calibration, ["Compound", "Run", "Stated amount", "Response", "Amount found", "Error %", "Used"])
+    report_grid(mut out, "Curve by standard", calibration, ["Compound", "Run", "c0", "c1", "c2", "R2", "Detection limit", "Quantitation limit", "Problem"])
+    for curve in list_at(v, "curves") {
+        let notes = list_at(curve, "notes")
+        notes.push(at(curve, "detection_note"))
+        for n in notes {
+            if n is .Str(_) { out.push("<p>${report_text(at(curve, "compound"))} · ${report_text(n)}</p>") }
+        }
+    }
+    report_grid(mut out, "System suitability and checks", table_rows(p, v, "checks"), ["Run", "Sample", "Compound", "Check", "Value", "Limit is", "Limit", "Result"])
+    report_details(mut out, "Repeated injections", at(v, "repeats"))
+    report_details(mut out, "Content uniformity", at(v, "uniformity"))
+    report_details(mut out, "Hand edits", at(v, "edits"))
+    report_details(mut out, "Method settings supplied", at(p, "method"))
+    let runs = list_at(v, "runs")
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let n = i + 1
+        out.push("<section><h2>Run $n · ${report_text(at(r, "sample"))}</h2><p>${report_text(at(r, "file"))} · ${report_text(at(r, "signal"))} · ${report_text(at(r, "role"))}</p><small>Retention in ${escaped(along(r))}, height in ${report_text(at(r, "units"))}, area in ${report_text(at(r, "area_unit"))}</small>")
+        report_details(mut out, "Sample verdict", at(r, "verdict"))
+        if !(at(a, "charts") is .Bool(false)) {
+            let svg = chart(s, p, v, ids, n)?
+            out.push("<img alt=\"Chromatogram for run $n\" src=\"data:image/svg+xml;base64,$svg\">")
+        }
+        let peaks: Vec<Vec<iso.json.Value>> = Vec.new()
+        let head: Vec<iso.json.Value> = Vec.new()
+        for name in ["Peak", "Retention", "Area", "Height", "Resolution", "Tailing", "Plates", "Baseline"] { head.push(st(name)) }
+        peaks.push(head)
+        let found = list_at(r, "peaks")
+        for k in 0..found.len() {
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(count(k + 1))
+            for key in ["retention_min", "area", "height", "resolution", "tailing", "plates", "kind"] { row.push(at(found[k], key)) }
+            peaks.push(row)
+        }
+        report_grid(mut out, "Peaks", peaks, ["Peak", "Retention", "Area", "Height", "Resolution", "Tailing", "Plates", "Baseline"])
+        if object_is(r, "related") {
+            let related = at(r, "related")
+            if list_is(related, "peaks") {
+                let inside = list_at(related, "peaks")
+                for k in 0..inside.len() {
+                    if at(inside[k], "peak").as_u64() is .Some(place) { set(mut inside[k], "peak", count(place + 1)) }
+                }
+                set(mut related, "peaks", .Array(inside))
+            }
+            report_details(mut out, "Impurities", related)
+        }
+        for item in list_at(r, "amounts") { report_details(mut out, "Preparation", at(item, "prepared")) }
+        out.push("</section>")
+    }
+    out.push("</body></html>\n")
+    (out, j().s("verdict", said).n("runs", ids.len()).k("failed", at(v, "failed")).k("passed", at(v, "passed")).done())
+}
+
+pub fn report_save(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let to = word_at(a, "save_as")
+    may_write(to, ["html"])?
+    let (html, result) = report_html(mut s, a)?
+    write_new(to, ["html"], html)?
+    set(mut result, "saved", st(to))
+    result
+}

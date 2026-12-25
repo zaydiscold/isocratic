@@ -1,0 +1,6 @@
+namespace iso.moving
+
+test "review: an unresolved width cannot become a CSV tolerance" {
+    let data = r#"{"compounds":[{"name":"A","time":1,"window":0.2,"window_type":"AbsoluteTime","unit":"ppm","levels":[]}]}"#
+    assert (try write_csv(iso.json.read(data)?)).is_err()
+}

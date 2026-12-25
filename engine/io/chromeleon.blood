@@ -1,0 +1,241 @@
+namespace iso.io
+
+pub struct Injection { pub name: str, pub kind: str, pub signals: Vec<(str,str)> = [] }
+
+pub fn is_chromeleon(parts: [Part]) -> bool { has(parts,"header.xml") && has(parts,".cmd") }
+
+pub fn injections(b: [u8], parts: [Part]) -> Vec<Injection> fails { ReadError } {
+    let room: u64 = 67108864
+    let j: u64 = 0
+    while j < parts.len() && base_name(parts[j].name).ascii_lower_str() != "header.xml" { j += 1 }
+    if j == parts.len() { fail damaged("the list of injections is missing") }
+    let x = xml_decode(unpack(b,parts[j],mut room)?)
+    let out: Vec<Injection> = []
+    let stack: Vec<u64> = []
+    let at: u64 = 0
+    let any = false
+    while at < x.len() {
+        let .Ok(i) = try x.find_from("<",at) else { break }
+        let .Some(end) = xml_end(x,i) else { break }
+        at = end+1
+        let tag = x[i..at]
+        if tag.starts_with("</ChromeleonElement") { if !stack.is_empty() { let _ = stack.pop() ?? std.u64.MAX } }
+        else if tag.starts_with("<ChromeleonElement ") {
+            let kind = attribute(tag,"ItemType") ?? ""
+            let index = if stack.is_empty() { std.u64.MAX } else { stack[stack.len()-1] }
+            if kind.ends_with(".Injection") {
+                index = out.len()
+                out.push(Injection { name: attribute(tag,"Name") ?? "", kind: attribute(tag,"InjectionType") ?? "" })
+            } else if index < out.len() && kind.ends_with(".Signal") {
+                out[index].signals.push((attribute(tag,"Name") ?? "",attribute(tag,"RawDataFilename") ?? ""))
+                any = true
+            }
+            if !tag.ends_with("/>") { stack.push(index) }
+        }
+    }
+    if !any { fail unsupported("this Chromeleon archive holds no injection with a signal. When you send it to a file, include the raw data") }
+    out
+}
+
+// The delta streams accumulate in signed 128-bit integers. Keep their two
+// halves intact until the final conversion, including the low rounding bits.
+@derive(Copy)
+priv struct Long { hi: u64 = 0, lo: u64 = 0 }
+
+priv fn negate(v: Long) -> Long {
+    let lo = 0u64.wrapping_sub(v.lo)
+    Long { hi: (std.u64.MAX-v.hi).wrapping_add(if lo == 0 { 1 } else { 0 }), lo }
+}
+
+priv fn add_long(a: Long, b: Long) -> Option<Long> {
+    let lo = a.lo.wrapping_add(b.lo)
+    let hi = a.hi.wrapping_add(b.hi).wrapping_add(if lo < a.lo { 1 } else { 0 })
+    if (((hi ^ a.hi) & (hi ^ b.hi)) >> 63) != 0 { return .None }
+    .Some(Long { hi,lo })
+}
+
+priv fn as_double(x: Long) -> f64 {
+    let neg = (x.hi >> 63) != 0
+    let v = if neg { negate(x) } else { x }
+    let scale: f64 = 1.0
+    let sticky = false
+    let round = false
+    while v.hi != 0 || v.lo >= 9007199254740992 {
+        sticky = sticky || round
+        round = (v.lo & 1) == 1
+        v.lo = (v.lo >> 1) | (v.hi << 63)
+        v.hi = v.hi >> 1
+        scale *= 2.0
+    }
+    if round && (sticky || (v.lo & 1) != 0) { v.lo += 1 }
+    if neg { -v.lo.to_f64()*scale } else { v.lo.to_f64()*scale }
+}
+
+priv fn long_int(mut r: std.bytes.Reader) -> Option<Long> {
+    let first = r.u8()?
+    let x = Long { lo: (first & 63).to_u64() }
+    let bits: u64 = 6
+    let c = first
+    while (c & 128) != 0 {
+        c = r.u8()?
+        if bits > 110 { return .None }
+        let n = (c & 127).to_u64()
+        if bits < 64 {
+            x.lo = x.lo | (n << bits)
+            x.hi = x.hi | (n >> (64-bits))
+        } else { x.hi = x.hi | (n << (bits-64)) }
+        bits += 7
+    }
+    if (first & 64) != 0 { return .Some(negate(x)) }
+    .Some(x)
+}
+
+priv fn double_le(mut r: std.bytes.Reader) -> Option<f64> {
+    let x = std.f64.from_bits(r.u64_le()?)
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+priv fn cmd_delta(b: [u8], pairs: bool, mut t: Vec<f64>, mut y: Vec<f64>) -> Option<()> {
+    let r = std.bytes.Reader.new(b)
+    let first = double_le(mut r)?
+    if pairs {
+        let unit = double_le(mut r)?
+        if first <= 0.0 || unit == 0.0 { return .None }
+        let level = [Long {},Long {}]
+        let slope = [Long {},Long {}]
+        let begin = true
+        loop {
+            let a = long_int(mut r)?
+            if r.is_empty() {
+                if a.lo != 0 || a.hi != 0 { return .None }
+                break
+            }
+            let p = [a,long_int(mut r)?]
+            for k in 0u64..2 {
+                if begin { level[k] = p[k] }
+                else {
+                    slope[k] = add_long(slope[k],p[k])?
+                    level[k] = add_long(level[k],slope[k])?
+                }
+            }
+            begin = false
+            t.push(as_double(level[0])/first)
+            y.push(as_double(level[1])/unit)
+        }
+    } else {
+        let a = as_double(long_int(mut r)?)
+        let per = as_double(long_int(mut r)?)
+        let c = as_double(long_int(mut r)?)
+        let d = as_double(long_int(mut r)?)
+        if !(a/per > 0.0) || d == 0.0 { return .None }
+        let sum = Long {}
+        let i: u64 = 0
+        loop {
+            let v = long_int(mut r)?
+            if r.is_empty() {
+                if v.lo != 0 || v.hi != 0 { return .None }
+                break
+            }
+            sum = add_long(sum,v)?
+            t.push(first+i.to_f64()*a/per)
+            y.push(as_double(sum)*c/d)
+            i += 1
+        }
+    }
+    .Some(())
+}
+
+priv fn cmd_packed(b: [u8], mut t: Vec<f64>, mut y: Vec<f64>, mut room: u64) -> Option<()> {
+    let cur = std.bytes.Reader.new(b)
+    let one = long_int(mut cur)?
+    let zero = long_int(mut cur)?
+    let size = long_int(mut cur)?
+    let packed = long_int(mut cur)?
+    if one.hi != 0 || one.lo != 1 || zero.hi != 0 || zero.lo != 0 || size.hi != 0 || packed.hi != 0 { return .None }
+    let start = cur.pos()+1
+    if start > b.len() || (b.len()-start != packed.lo && b.len()-start+1 != packed.lo) || size.lo%16 != 0 || size.lo > room { return .None }
+    room -= size.lo
+    let raw = lzma2(b[start..b.len()],size.lo)?
+    let r = std.bytes.Reader.new(raw)
+    while !r.is_empty() {
+        t.push(double_le(mut r)?)
+        y.push(double_le(mut r)?)
+    }
+    .Some(())
+}
+
+priv fn cmd_points(b: [u8], parts: [Part], file: str, mut room: u64) -> (Vec<f64>,Vec<f64>) fails { ReadError } {
+    let k: u64 = 0
+    while k < parts.len() && base_name(parts[k].name) != file { k += 1 }
+    if k == parts.len() { fail unsupported("it is not in the file") }
+    let .Ok(raw) = try unpack(b,parts[k],mut room) else { fail unsupported("it is damaged") }
+    let t: Vec<f64> = []
+    let y: Vec<f64> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let n = le(raw,i+8,8) ?? 0
+        if n < 16 || !fits(raw,i,n) { fail unsupported("it is cut short") }
+        let tag = std.text.from_utf8_lossy(raw[i..std.bytes.find_byte(raw,i,i+8,0)])
+        let part = raw[i+16..i+n]
+        i += n
+        if tag == "SignHdr" { continue }
+        let done = if tag == "PtsLDiff" || tag == "PtsLL2Df" { cmd_delta(part,tag == "PtsLL2Df",mut t,mut y) }
+        else if tag == "PtsDDCmp" { cmd_packed(part,mut t,mut y,mut room) }
+        else { fail unsupported("it is stored in a way this version does not know") }
+        if done.is_none() { fail unsupported("its points do not add up") }
+    }
+    (move t,move y)
+}
+
+priv fn cmd_signal(b: [u8], parts: [Part], file: str, mut room: u64) -> Option<iso.model.Signal> fails { ReadError } {
+    let (t,y) = cmd_points(b,parts,file,mut room)?
+    if t.len() < 30 { return .None }
+    let .Ok(s) = try drawn(t,y,1.0) else { fail unsupported("its times do not keep increasing") }
+    .Some(move s)
+}
+
+priv fn auxiliary(s: str) -> bool {
+    let lower = s.lower()
+    for w in ["press","temp","flow","_total","current","%"] { if lower.contains(w) { return true } }
+    false
+}
+
+pub fn read_injection(b: [u8], parts: [Part], injection: Injection) -> Read fails { ReadError } {
+    let out = Read { format: "Chromeleon archive", sample: injection.name.clone() }
+    out.hints.role = role(injection.kind)
+    let bad: Vec<str> = []
+    let short: Vec<str> = []
+    let other: Vec<iso.model.Signal> = []
+    let room: u64 = 268435456
+    for item in injection.signals {
+        let name = item.0.clone()
+        let result = try cmd_signal(b,parts,item.1,mut room)
+        if result is .Err(e) {
+            let why = e.message.clone()
+            bad.push("$name ($why)")
+        } else if result is .Ok(.Some(signal)) {
+            let s = signal.clone()
+            s.name = name.clone()
+            if auxiliary(name) { other.push(move s) } else { out.signals.push(move s) }
+        } else { short.push(move name) }
+    }
+    out.signals.append_move(move other)
+    if out.signals.is_empty() {
+        let n = injection.name.clone()
+        if bad.is_empty() { fail unsupported("\"$n\" holds no signal that can be shown. In Chromeleon, export it as text or as AIA and open that") }
+        fail none_read("no signal of \"$n\" can be read",bad,"In Chromeleon, export it as text or as AIA and open that")
+    }
+    if !bad.is_empty() { let names = listed(bad); out.notes.push("Left out: $names.") }
+    if !short.is_empty() { let names = listed(short); out.notes.push("Too short to be a trace and left out: $names.") }
+    out.notes.push("The units of the signals are not read from a Chromeleon archive, so heights and areas are given in plain units.")
+    out
+}
+
+test "Chromeleon signed deltas retain carries and ties" {
+    let a = Long { lo: std.u64.MAX }
+    let .Some(b) = add_long(a,Long { lo: 1 }) else { assert false; return }
+    assert b.hi == 1 && b.lo == 0 && as_double(b) == 18446744073709551616.0
+    assert as_double(negate(b)) == -18446744073709551616.0
+    assert as_double(Long { lo: 9007199254740993 }) == 9007199254740992.0
+    assert add_long(Long { hi: 0x7fffffffffffffff, lo: std.u64.MAX },Long { lo: 1 }).is_none()
+}

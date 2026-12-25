@@ -1,0 +1,258 @@
+// An example sequence for trying the app: methylxanthines in coffee and tea.
+// Every number is generated here. None of it was measured.
+namespace iso.numbers.demo
+
+pub struct DemoRun {
+    pub file: str
+    pub role: str
+    pub amount: Option<f64>
+    pub amounts: [f64; 4]
+    pub seed: u64
+}
+
+pub const COMPOUNDS: [(str, f64); 4] = [("Theobromine", 3.92), ("Theophylline", 5.36), ("Catechin", 6.02), ("Caffeine", 8.47)]
+/// Area per mg/L, in mAU s.
+priv const GAIN: [f64; 4] = [21.4, 24.8, 8.9, 27.6]
+priv const WIDTH: [f64; 4] = [0.052, 0.066, 0.074, 0.093]
+priv const TAIL: [f64; 4] = [0.020, 0.024, 0.045, 0.034]
+
+priv fn std_run(file: str, a: f64, seed: u64) -> DemoRun {
+    DemoRun { file: file.clone(), role: "standard", amount: .Some(a), amounts: [a, a, a, a], seed }
+}
+
+priv fn plain_run(file: str, role: str, amounts: [f64; 4], seed: u64) -> DemoRun {
+    DemoRun { file: file.clone(), role: role.clone(), amount: .None, amounts, seed }
+}
+
+pub fn runs() -> Vec<DemoRun> {
+    let out: Vec<DemoRun> = Vec.new()
+    out.push(plain_run("01 Blank", "blank", [0.0; 4], 11))
+    out.push(std_run("02 Standard 1 mg per L", 1.0, 12))
+    out.push(std_run("03 Standard 2.5 mg per L", 2.5, 13))
+    out.push(std_run("04 Standard 5 mg per L", 5.0, 14))
+    out.push(std_run("05 Standard 10 mg per L", 10.0, 15))
+    out.push(std_run("06 Standard 25 mg per L", 25.0, 16))
+    out.push(std_run("07 Standard 50 mg per L", 50.0, 17))
+    out.push(DemoRun { file: "08 Check 10 mg per L", role: "check", amount: .Some(10.0), amounts: [10.0; 4], seed: 18 })
+    out.push(plain_run("09 Filter coffee", "unknown", [1.4, 0.0, 6.2, 41.8], 19))
+    out.push(plain_run("10 Decaf coffee", "unknown", [0.9, 0.0, 5.1, 1.6], 20))
+    out.push(plain_run("11 Black tea", "unknown", [2.3, 0.35, 18.7, 21.9], 21))
+    out.push(plain_run("12 Green tea", "unknown", [1.2, 0.2, 38.4, 16.3], 22))
+    out.push(plain_run("13 Cocoa", "unknown", [44.6, 0.0, 22.5, 4.1], 23))
+    // Theophylline reads low here on purpose, to show a failed check. The first amount anybody sees is caffeine, which is fine.
+    out.push(DemoRun { file: "14 Check 10 mg per L", role: "check", amount: .Some(10.0), amounts: [10.0, 8.2, 10.0, 10.0], seed: 24 })
+    out
+}
+
+@derive(Copy)
+pub struct Bands {
+    pub n: u64
+    pub b: [[f64; 3]; 4]
+}
+
+priv fn bands2(a: (f64, f64, f64), b: (f64, f64, f64)) -> Bands {
+    Bands { n: 2, b: [[a.0, a.1, a.2], [b.0, b.1, b.2], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]] }
+}
+
+priv fn bands3(a: (f64, f64, f64), b: (f64, f64, f64), c: (f64, f64, f64)) -> Bands {
+    Bands { n: 3, b: [[a.0, a.1, a.2], [b.0, b.1, b.2], [c.0, c.1, c.2], [0.0, 0.0, 0.0]] }
+}
+
+priv fn bands4(a: (f64, f64, f64), b: (f64, f64, f64), c: (f64, f64, f64), d: (f64, f64, f64)) -> Bands {
+    Bands { n: 4, b: [[a.0, a.1, a.2], [b.0, b.1, b.2], [c.0, c.1, c.2], [d.0, d.1, d.2]] }
+}
+
+priv fn colour(c: u64) -> Bands {
+    if c == 0 {
+        bands3((204.0, 11.0, 1.7), (229.0, 9.0, 0.35), (272.0, 13.0, 1.0))
+    } else if c == 1 {
+        bands2((203.0, 11.0, 1.9), (271.0, 13.5, 1.0))
+    } else if c == 2 {
+        bands3((203.0, 12.0, 4.5), (228.0, 10.0, 1.6), (279.0, 9.5, 1.0))
+    } else {
+        bands3((205.0, 12.0, 2.3), (228.0, 9.0, 0.45), (273.0, 14.0, 1.0))
+    }
+}
+
+priv fn other(c: u64) -> Bands {
+    if c == 0 {
+        bands2((208.0, 14.0, 2.2), (262.0, 18.0, 1.0))
+    } else if c == 1 {
+        bands2((210.0, 12.0, 1.5), (284.0, 15.0, 1.0))
+    } else if c == 2 {
+        bands2((216.0, 11.0, 1.2), (259.0, 14.0, 1.0))
+    } else if c == 3 {
+        bands4((217.0, 12.0, 0.9), (242.0, 9.0, 0.6), (296.0, 14.0, 0.8), (325.0, 15.0, 1.2))
+    } else if c == 4 {
+        bands4((217.0, 12.0, 0.8), (240.0, 9.0, 0.6), (298.0, 14.0, 0.8), (327.0, 15.0, 1.3))
+    } else {
+        bands3((225.0, 10.0, 1.0), (310.0, 20.0, 1.1), (268.0, 14.0, 0.6))
+    }
+}
+
+priv fn hidden() -> Bands {
+    bands2((222.0, 9.0, 0.7), (352.0, 15.0, 1.0))
+}
+
+priv fn light(bands: Bands, nm: f64) -> f64 {
+    let sum = 0.0f64
+    for i in 0..bands.n {
+        let m = bands.b[i][0]
+        let w = bands.b[i][1]
+        let h = bands.b[i][2]
+        let z = (nm - m) / w
+        sum += h * iso.maths.exp(-0.5 * z * z)
+    }
+    sum
+}
+
+@derive(Copy)
+pub struct Random { pub state: u64 }
+
+pub fn Random.uniform(mut r: Random) -> f64 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 7
+    r.state ^= r.state << 17
+    (r.state >> 11).to_f64() / 9007199254740992.0
+}
+
+pub fn Random.normal(mut r: Random) -> f64 {
+    let sum = 0.0f64
+    for _ in 0..12 { sum += Random.uniform(mut r) }
+    sum - 6.0
+}
+
+pub fn DemoRun.recorded(d: DemoRun) -> (iso.model.Signal, iso.model.Spectra) {
+    let parts: Vec<(Option<Bands>, Vec<f64>)> = Vec.new()
+    let signal = trace(d, mut parts)
+    (signal, spectra(d, parts))
+}
+
+pub fn DemoRun.signal(d: DemoRun) -> iso.model.Signal {
+    let parts: Vec<(Option<Bands>, Vec<f64>)> = Vec.new()
+    trace(d, mut parts)
+}
+
+priv fn add_peak(mut v: Vec<f64>, mut parts: Vec<(Option<Bands>, Vec<f64>)>, t0: f64, area: f64, w: f64, tau: f64, bands: Option<Bands>) {
+    let n: u64 = 3000
+    let step = 0.004
+    let shape: Vec<f64> = Vec.new()
+    for _ in 0..n { shape.push(0.0) }
+    let y = 0.0f64
+    let k = iso.maths.exp(-step / tau)
+    for i in 0..n {
+        let z = (i.to_f64() * step - t0 + tau) / w
+        let g = iso.maths.exp(-0.5 * z * z)
+        y = k * y + (1.0 - k) * g
+        shape[i] = y
+    }
+    let sum = 0.0f64
+    for s in shape { sum += s }
+    sum = sum * step * 60.0
+    for i in 0..n { v[i] = v[i] + shape[i] * area / sum }
+    if area != 0.0 {
+        let line: Vec<f64> = Vec.new()
+        for s in shape { line.push(s * area / sum) }
+        parts.push((bands, line))
+    }
+}
+
+/// `parts` collects what the trace is the sum of: what comes out, and last the ground it stands on.
+priv fn trace(d: DemoRun, mut parts: Vec<(Option<Bands>, Vec<f64>)>) -> iso.model.Signal {
+    let r = Random { state: std.u64.wrapping_mul(d.seed, 0x9E37_79B9_7F4A_7C15) | 1 }
+    for _ in 0..20 { Random.uniform(mut r) }
+    let step = 0.004
+    let n: u64 = 3000
+    let v: Vec<f64> = Vec.new()
+    for _ in 0..n { v.push(0.0) }
+    let load = 1.0 + 0.006 * Random.normal(mut r)
+    let shift = 0.008 * Random.normal(mut r)
+    for c in 0..4u64 {
+        let own_load = load * (1.0 + 0.008 * Random.normal(mut r))
+        let t0 = COMPOUNDS[c].1 + shift
+        let area = d.amounts[c] * GAIN[c] * own_load
+        add_peak(mut v, mut parts, t0, area, WIDTH[c], TAIL[c], .Some(colour(c)))
+    }
+    if d.role == "unknown" {
+        let times: [f64; 6] = [1.92, 2.31, 2.86, 4.61, 7.18, 9.63]
+        let heights: [f64; 6] = [210.0, 96.0, 28.0, 13.0, 19.0, 11.0]
+        let widths: [f64; 6] = [0.09, 0.08, 0.07, 0.07, 0.09, 0.11]
+        for i in 0..6 {
+            let a = heights[i] * (0.6 + 0.8 * Random.uniform(mut r))
+            add_peak(mut v, mut parts, times[i] + shift, a, widths[i], 0.03, .Some(other(i)))
+        }
+    }
+    add_peak(mut v, mut parts, 1.28, 9.0, 0.03, 0.02, .None)
+    add_peak(mut v, mut parts, 1.38, -14.0, 0.03, 0.03, .None)
+    let drift = 0.0f64
+    let slope = 0.05 + 0.02 * Random.uniform(mut r)
+    for i in 0..n {
+        drift = 0.995 * drift + 0.0009 * Random.normal(mut r)
+        v[i] = v[i] + (1.8 + slope * i.to_f64() * step + drift + 0.012 * Random.normal(mut r))
+    }
+    let base: Vec<f64> = Vec.new()
+    for i in 0..n { base.push(1.8 + slope * i.to_f64() * step) }
+    parts.push((.None, base))
+    iso.model.Signal { name: "DAD 273 nm", units: "mAU", start_min: 0.0, step_min: step, values: v, gaps: Vec.new(), vendor: Vec.new(), axis: .None, band: .None, measured: .None, source_times: Vec.new() }
+}
+
+/// Every second point of the trace, from 210 to 450 nm.
+priv fn spectra(d: DemoRun, parts: Vec<(Option<Bands>, Vec<f64>)>) -> iso.model.Spectra {
+    let times: u64 = 1500
+    let wavelengths: u64 = 121
+    let step = 0.008
+    let sum: Vec<f64> = Vec.new()
+    for _ in 0..times * wavelengths { sum.push(0.0) }
+    for part in parts {
+        let bands = part.0
+        let line = part.1
+        let col: Vec<f64> = Vec.new()
+        for j in 0..wavelengths {
+            let x = 210.0 + 2.0 * j.to_f64()
+            match bands {
+                .Some(b) => col.push(light(b, x) / light(b, 273.0)),
+                .None => col.push(0.5 + 0.5 * iso.maths.exp((273.0 - x) / 40.0)),
+            }
+        }
+        for i in 0..times {
+            let much = line[2 * i]
+            if much.abs() > 1e-9 {
+                let row = i * wavelengths
+                for j in 0..wavelengths {
+                    sum[row + j] = sum[row + j] + much * col[j]
+                }
+            }
+        }
+    }
+    if d.file.ends_with("Green tea") {
+        let t = 6.10
+        let w = 0.07
+        let area = 95.0
+        let b = hidden()
+        // A plain bell: area in mAU s over its width in seconds gives the height.
+        let high = area / (w * 60.0 * 2.506_628_274_631)
+        let col: Vec<f64> = Vec.new()
+        for j in 0..wavelengths {
+            let x = 210.0 + 2.0 * j.to_f64()
+            col.push(light(b, x))
+        }
+        for i in 0..times {
+            let z = (i.to_f64() * step - t) / w
+            let much = high * iso.maths.exp(-0.5 * z * z)
+            if much.abs() > 1e-9 {
+                let row = i * wavelengths
+                for j in 0..wavelengths {
+                    sum[row + j] = sum[row + j] + much * col[j]
+                }
+            }
+        }
+    }
+    let r = Random { state: std.u64.wrapping_mul(d.seed, 0xD6E8_FEB8_6659_FD93) | 1 }
+    for _ in 0..20 { Random.uniform(mut r) }
+    let values: Vec<f32> = Vec.new()
+    for v in sum {
+        let noise = Random.uniform(mut r) + Random.uniform(mut r) + Random.uniform(mut r) + Random.uniform(mut r) - 2.0
+        values.push((v + 0.05 * noise * 1.732).to_f32())
+    }
+    iso.model.Spectra { units: "mAU", start_min: 0.0, step_min: step, times, start_nm: 210.0, step_nm: 2.0, wavelengths, values, at: Vec.new(), nms: Vec.new() }
+}

@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from scipy.special import erfcx
 
-TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "target/release/isocratic"
+TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "bin/isocratic"
 NOISE = 0.02
 FIRST = 1_000_000 if "--fresh" in sys.argv else 0
 AREA = 60 * np.sqrt(2 * np.pi)

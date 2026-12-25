@@ -1,0 +1,141 @@
+// The last steps before an answer leaves the program. Ported from session.rs of 1.0.
+namespace iso.cli
+
+/// A run that is not measured in minutes must not show numbers under a name that says so. Every
+/// field and column that ends in "_min" gets the ending of the unit it is in, such as "_ml".
+/// Inside the program the names stay the same. This is done once, on the way out. `measured_in`
+/// says what holds from there on down.
+pub fn in_its_unit(mut v: iso.json.Value) {
+    let taken: iso.json.Value = .Null
+    std.mem.swap(mut v, mut taken)
+    v = in_unit(move taken, "")
+}
+
+priv fn renamed(k: str, ending: str) -> str {
+    if ending != "" && k.ends_with("_min") { "${k[..k.len() - 4]}$ending" } else { k.clone() }
+}
+
+priv fn in_unit(move v: iso.json.Value, ending: str) -> iso.json.Value {
+    match move v {
+        .Object(o) => {
+            let here = match o.get("measured_in") {
+                .Some(m) => match m {
+                    .Str(s) => if s == "min" { "" } else if s == "ml" { "_ml" } else if s == "CV" { "_cv" } else { "_ul" },
+                    _ => ending.clone(),
+                },
+                .None => ending.clone(),
+            }
+            let out = iso.json.Object.new()
+            for m in o.members {
+                let x = m.value.clone()
+                if m.key == "columns" {
+                    if x is .Array(columns) {
+                        let named: Vec<iso.json.Value> = Vec.new()
+                        for c in columns {
+                            match c {
+                                .Str(s) => named.push(.Str(renamed(s, here))),
+                                other => named.push(other.clone()),
+                            }
+                        }
+                        x = .Array(named)
+                    }
+                }
+                out.put(renamed(m.key, here), in_unit(move x, here))
+            }
+            .Object(out)
+        }
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in a { out.push(in_unit(x.clone(), ending)) }
+            .Array(out)
+        }
+        other => other,
+    }
+}
+
+priv fn one_more(mut v: iso.json.Value, key: str) {
+    if v.u64_at(key) is .Some(k) { set(mut v, key, .Uint(k + 1)) }
+}
+
+/// The last step before an answer leaves the program in full. Inside, peaks are numbered by their
+/// place in the list, from 0. Outside everything counts from 1, and every run says its units.
+pub fn outward(mut v: iso.json.Value) {
+    let any = false
+    if v.get("runs") is .Some(found) {
+        if found is .Array(_) {
+            let runs = list_at(v, "runs")
+            for i in 0..runs.len() {
+                if !(runs[i].get("peaks") is .Some(.Array(_))) { continue }
+                any = true
+                let r = runs[i].clone()
+                if r.get("related") is .Some(related) {
+                    if related.get("peaks") is .Some(.Array(_)) {
+                        let t = at(r, "related")
+                        let ps = list_at(t, "peaks")
+                        for k in 0..ps.len() {
+                            let p = ps[k].clone()
+                            one_more(mut p, "peak")
+                            ps[k] = p
+                        }
+                        set(mut t, "peaks", .Array(ps))
+                        set(mut r, "related", t)
+                    }
+                }
+                let ps = list_at(r, "peaks")
+                for k in 0..ps.len() {
+                    let p = ps[k].clone()
+                    set(mut p, "peak", .Uint(k + 1))
+                    ps[k] = p
+                }
+                set(mut r, "peaks", .Array(ps))
+                if r.get("amounts") is .Some(.Array(_)) {
+                    let amounts = list_at(r, "amounts")
+                    for k in 0..amounts.len() {
+                        let a = amounts[k].clone()
+                        one_more(mut a, "peak")
+                        amounts[k] = a
+                    }
+                    set(mut r, "amounts", .Array(amounts))
+                }
+                if r.null_at("measured_in") { set(mut r, "measured_in", st("min")) }
+                runs[i] = r
+            }
+            set(mut v, "runs", .Array(runs))
+        }
+    }
+    if any && v.null_at("measured_in") { set(mut v, "measured_in", st("min")) }
+    in_its_unit(mut v)
+}
+
+/// The same tidying for every text inside an answer, the names of its fields included.
+pub fn tidy_all(mut v: iso.json.Value) {
+    let taken: iso.json.Value = .Null
+    std.mem.swap(mut v, mut taken)
+    v = tidied(move taken)
+}
+
+priv fn tidied(move v: iso.json.Value) -> iso.json.Value {
+    match move v {
+        .Str(s) => .Str(tidy(s)),
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in a { out.push(tidied(x.clone())) }
+            .Array(out)
+        }
+        .Object(o) => {
+            let out = iso.json.Object.new()
+            for m in o.members { out.put(tidy(m.key), tidied(m.value.clone())) }
+            .Object(out)
+        }
+        other => other,
+    }
+}
+
+test "names and numbers are turned outward" {
+    let v = js("{\"runs\":[{\"peaks\":[{\"retention_min\":1.5},{\"retention_min\":2.5,\"peak\":7}],\"amounts\":[{\"peak\":0}],\"related\":{\"peaks\":[{\"peak\":1}]}},{\"measured_in\":\"ml\",\"peaks\":[{\"start_min\":1}],\"columns\":[\"a\",\"end_min\"]},{\"name\":\"x\"}]}")
+    outward(mut v)
+    assert iso.json.write(v) == "{\"measured_in\":\"min\",\"runs\":[{\"amounts\":[{\"peak\":1}],\"measured_in\":\"min\",\"peaks\":[{\"peak\":1,\"retention_min\":1.5},{\"peak\":2,\"retention_min\":2.5}],\"related\":{\"peaks\":[{\"peak\":2}]}},{\"columns\":[\"a\",\"end_ml\"],\"measured_in\":\"ml\",\"peaks\":[{\"peak\":1,\"start_ml\":1}]},{\"name\":\"x\"}]}"
+    let t = js("{\"a\\tb\":[\"x\\ny\"]}")
+    tidy_all(mut t)
+    assert iso.json.write(t) == "{\"a b\":[\"x y\"]}"
+}

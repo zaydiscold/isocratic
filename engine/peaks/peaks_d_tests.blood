@@ -1,0 +1,184 @@
+// The tests of tests/peaks.rs of Isocratic 1.0, with the same expected values: the last eleven.
+// What they share is in peaks_a_tests.blood and peaks_c_tests.blood.
+namespace iso.peaks
+
+/// A shifted log-normal, the tail of real columns: it dies away ever more slowly. The Rust test
+/// takes `exp_m1` where this takes the exponential less one, which is the same to the last digit
+/// or the one before for this `k`.
+fn tailed(t: f64, area: f64, c: f64, s: f64, k: f64) -> f64 {
+    let u = 1.0 + k * (t - c) / s + (iso.maths.exp(k * k / 2.0) - 1.0)
+    if u <= 0.0 { return 0.0 }
+    let z = iso.maths.log(u) / k
+    area / s / (2.0 * PI).sqrt() / u * iso.maths.exp(-0.5 * (z * z))
+}
+
+/// The notes of a search between two times.
+fn notes_between(sig: iso.model.Signal, from: Option<f64>, to: Option<f64>) -> Vec<str> {
+    let set = iso.model.Settings.default()
+    set.from_min = from
+    set.to_min = to
+    find(sig, set).notes.clone()
+}
+
+test "a stray reading is named in full and only inside the chosen window" {
+    let sig = made(8.0, 0.2) { t => bell(t, 4.0, 1000.0, 0.05) }
+    sig.values[600] = -1598976.0
+    let word = "One reading at 2.000 min is -1598976,"
+    assert first_word(notes_between(sig, .None, .None), word) && first_word(notes_between(sig, .Some(1.0), .Some(6.0)), word)
+    assert notes_between(sig, .Some(3.0), .Some(6.0)).len() == 0
+}
+
+// Peaks D2 and D3 of Enmark and others, J. Pharm. Biomed. Anal. 2026, 10.1016/j.jpba.2026.117740. A
+// cut at the valley makes the small one 3.5 times too large.
+test "a small peak on a tail is measured from the tail" {
+    let sig = made(6.0, 0.13) { t => 1000.0 * tailed(t, 1.2, 2.0, 0.15, 0.6) + bell(t, 3.0, 15.96, 0.05) }
+    let f = auto(sig)
+    assert f.peaks.len() == 2
+    let small = at_time(f, 3.0)
+    assert near(small, bell_area(15.96, 0.05), 0.03)
+    assert near(f.peaks[0], 1000.0 * 1.2 * 60.0, 0.005)
+    assert small.kind == "TT"
+    assert noted(f, "rides on the tail of a larger one")
+    // What the small one has and what the large one has is all there is, and nothing twice.
+    assert f.peaks[0].riders == small.area
+    let all = iso.maths.sum(sig.values) * sig.step_min * 60.0
+    assert ((f.peaks[0].area + small.area) / all - 1.0).abs() < 0.005
+    // Whoever wants the cut can have it.
+    let drop = iso.model.Settings.default()
+    drop.overlap = .Drop
+    let cut = with_set(sig, drop)
+    assert at_time(cut, 3.0).area > 2.5 * bell_area(15.96, 0.05)
+}
+
+// Chromatogram F of the same paper: five needles in a row on one tail, down to a fiftieth of a
+// percent of the large peak. Two programs that labs pay for are off by up to 700% there.
+test "a row of needles on one tail" {
+    let needles: [(f64, f64, f64); 5] = [(2.3, 40.0, 0.01), (2.4, 20.0, 0.01), (2.5, 4.0, 0.006), (2.6, 30.0, 0.01), (2.7, 4.0, 0.006)]
+    // Twenty points a second, as in the paper.
+    let noise = made(24.0, 0.81) { _ => 0.0 }
+    let fine = made(1.0, 0.0) { _ => 0.0 }
+    fine.step_min = 1.0 / 1200.0
+    let values: Vec<f64> = Vec.with_capacity(7200)
+    for i in 0..7200u64 {
+        let t = i.to_f64() / 1200.0
+        let sum = NEG_ZERO
+        for n in needles { sum += bell(t, n.0, n.1 / n.2 / (2.0 * PI).sqrt(), n.2) }
+        values.push(noise.values[i] + 1000.0 * tailed(t, 1.91, 2.0, 0.15, 0.6) + sum)
+    }
+    fine.values = values
+    let f = auto(fine)
+    assert f.peaks.len() == 6
+    for n in needles {
+        let seen = false
+        for p in f.peaks {
+            if !seen && (p.retention_min - n.0).abs() < 0.01 {
+                seen = true
+                assert near(p, n.1 * 60.0, 0.06)
+            }
+        }
+        assert seen
+    }
+    assert near(f.peaks[0], 1910.0 * 60.0, 0.01)
+}
+
+// Refractive index and indirect UV give dips. They are named, and counted when the method says so.
+// Next to one, no ghost comes up out of it, and the real peak starts on the ground.
+test "a dip is named or counted and leaves no ghost" {
+    let sig = made(12.0, 0.02) { t => 100.0 + bell(t, 3.0, 50.0, 0.06) - bell(t, 6.0, 30.0, 0.06) + bell(t, 6.4, 40.0, 0.06) - bell(t, 9.0, 8.0, 0.06) }
+    let f = auto(sig)
+    assert f.peaks.len() == 2
+    assert near(at_time(f, 3.0), bell_area(50.0, 0.06), 0.01)
+    assert near(at_time(f, 6.4), bell_area(40.0, 0.06), 0.02)
+    assert noted(f, "Dips below the baseline at 6.00 and 9.00 min")
+    let set = iso.model.Settings.default()
+    set.dips = true
+    let f = with_set(sig, set)
+    assert f.peaks.len() == 4 && !f.peaks[0].dip && f.peaks[1].dip && !f.peaks[2].dip && f.peaks[3].dip
+    let tops: [(f64, f64); 4] = [(3.0, 50.0), (6.0, 30.0), (6.4, 40.0), (9.0, 8.0)]
+    for top in tops { assert near(at_time(f, top.0), bell_area(top.1, 0.06), 0.02) }
+}
+
+// A valley between two tall peaks is no dip, and what the setting does not concern stays as it was.
+test "counting dips changes no peak that goes up" {
+    let sig = made(20.0, 0.02) { t => 5.0 + 0.1 * t + bell(t, 8.0, 80.0, 0.2) + bell(t, 9.4, 117.0, 0.2) + bell(t, 14.0, 5.0, 0.12) }
+    let plain = auto(sig)
+    let set = iso.model.Settings.default()
+    set.dips = true
+    let f = with_set(sig, set)
+    assert plain.peaks.len() == 3
+    assert f.peaks.len() == 3
+    for i in 0..3u64 { assert !f.peaks[i].dip && (f.peaks[i].area / plain.peaks[i].area - 1.0).abs() < 1e-6 }
+}
+
+// Two forms that turn into each other on the column leave a level bridge between their peaks.
+test "a plateau between two peaks is shared and named" {
+    let f = auto(made(12.0, 0.02) { t => bell(t, 5.0, 100.0, 0.06) + bell(t, 6.0, 80.0, 0.06) + 8.0 / (1.0 + iso.maths.exp((5.0 - t) / 0.03)) / (1.0 + iso.maths.exp((t - 6.0) / 0.03)) })
+    assert f.peaks.len() == 2
+    let all = bell_area(100.0, 0.06) + bell_area(80.0, 0.06) + 8.0 * 60.0
+    assert ((f.peaks[0].area + f.peaks[1].area) / all - 1.0).abs() < 0.02
+    for p in f.peaks { assert says(p, "Two forms that turn into each other") }
+}
+
+// A room that warms and cools sways the baseline by more than a small peak is high.
+test "a slow wave is no row of peaks" {
+    let f = auto(made(40.0, 0.02) { t => 10.0 + 4.0 * iso.maths.sin(t * (2.0 * PI) / 6.0) + bell(t, 11.0, 30.0, 0.08) + bell(t, 21.0, 6.0, 0.08) + bell(t, 31.0, 90.0, 0.08) })
+    assert f.peaks.len() == 3
+    let tops: [(f64, f64); 3] = [(11.0, 30.0), (21.0, 6.0), (31.0, 90.0)]
+    for top in tops { assert near(at_time(f, top.0), bell_area(top.1, 0.08), 0.05) }
+    assert noted(f, "a room") || noted(f, "A room")
+}
+
+// The outline of a peak that carries others follows its tail below them, and comes back along the
+// baseline, so that what is coloured in is what is counted.
+test "what is drawn of a carrying peak is what is counted" {
+    let sig = made(6.0, 0.13) { t => 1000.0 * tailed(t, 1.2, 2.0, 0.15, 0.6) + bell(t, 3.0, 15.96, 0.05) }
+    let f = auto(sig)
+    let .Some(line) = f.peaks[0].outline else {
+        assert false
+        return
+    }
+    let twice = NEG_ZERO
+    for i in 0..line.len() {
+        let a = line[i]
+        let b = line[(i + 1) % line.len()]
+        twice += (b[0] - a[0]) * (a[1] + b[1])
+    }
+    assert near(f.peaks[0], twice / 2.0 * 60.0, 0.002)
+}
+
+// A detector whose limit lies low writes that limit many times in a row, however much noise there is.
+test "a low limit under noise is a flat top" {
+    let sig = made(8.0, 0.08) { t => 10.0 + bell(t, 4.0, 40.0, 0.12) }
+    for i in 0..sig.values.len() { sig.values[i] = iso.maths.min(sig.values[i], 12.0) }
+    let f = auto(sig)
+    assert f.peaks.len() == 1
+    assert says(f.peaks[0], "Flat top")
+    // Noise on a peak that was not cut off is no limit.
+    let f = auto(made(8.0, 0.08) { t => 10.0 + bell(t, 4.0, 2.0, 0.12) })
+    assert !says(f.peaks[0], "Flat top")
+}
+
+/// A front that rises slower than drift does.
+fn slow_front(t: f64) -> f64 { if t < 20.0 { 60.0 * iso.maths.exp((t - 20.0) / 1.2) } else { 0.0 } }
+
+fn keeps_falling(f: iso.model.Found) -> bool {
+    for p in f.peaks {
+        if says(p, "The trace keeps falling") { return true }
+    }
+    false
+}
+
+// A front that rises slower than drift does is left out of the area. Then that is said, with how
+// much lies there. Drift itself, and a hump that falls away on both sides, get no such word.
+test "a front too slow to see is named" {
+    assert keeps_falling(auto(made(30.0, 8.0) { t => 10.0 + bell(t, 20.0, 1000.0, 0.05) + slow_front(t) }))
+    assert !keeps_falling(auto(made(30.0, 8.0) { t => 10.0 + 3.0 * t + bell(t, 20.0, 1000.0, 0.05) }))
+    assert !keeps_falling(auto(made(30.0, 8.0) { t => 10.0 + bell(t, 20.0, 1000.0, 0.05) + bell(t, 20.0, 60.0, 3.0) }))
+    assert !keeps_falling(auto(made(30.0, 8.0) { t => 10.0 + bell(t, 20.0, 1000.0, 0.05) }))
+}
+
+// A trace of nothing but zeros has nothing to say about where it ends.
+test "a trace of zeros is not high at its end" {
+    let f = auto(made(8.0, 0.0) { _ => 0.0 })
+    assert f.peaks.len() == 0 && !noted(f, "still high")
+}

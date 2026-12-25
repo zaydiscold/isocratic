@@ -1,0 +1,156 @@
+// The audit trail and the seal of a project (engine.rs: record, contents, verify).
+namespace iso.engine
+
+/// What serde_json calls a value when it stops because a key was asked of something that has none.
+priv fn kind(v: iso.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool(_) => "boolean",
+        .Uint(_) => "number",
+        .Int(_) => "number",
+        .Float(_) => "number",
+        .Str(_) => "string",
+        .Array(_) => "array",
+        .Object(_) => "object",
+    }
+}
+
+/// 1.0 stops dead when a key is taken out of something that is neither an object nor null. Here
+/// the call is refused, in the words 1.0 stops with.
+priv fn no_key(key: str, v: iso.json.Value) -> Refused { Refused { why: "cannot access key \"$key\" in JSON ${kind(v)}" } }
+
+/// The value under `key`, or null.
+priv fn under(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v.get(key) {
+        .Some(x) => x.to_owned(),
+        .None => .Null,
+    }
+}
+
+/// Adds an entry to the audit trail. Each hash covers the entry and the hash before it.
+pub fn record(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let before = p.str_at("previous") ?? ""
+    let .Some(entry) = p.get("entry") else { fail Refused { why: "nothing to record" } }
+    let text = std.bytes.Bytes.new()
+    text.push_str(before)
+    text.push_byte('\n')
+    iso.json.push(mut text, entry)
+    let o = iso.json.Object.new()
+    o.put("previous", .Str(before))
+    o.put("entry", entry.to_owned())
+    o.put("hash", .Str(hex(text.view_range(0, text.len()))))
+    .Object(move o)
+}
+
+/// A copy of an object without its `data`.
+priv fn without_data(o: iso.json.Object, also: bool) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    for m in o.members {
+        if m.key == "data" {
+        } else if also && m.key == "also" {
+            match m.value {
+                .Array(parts) => {
+                    let list: Vec<iso.json.Value> = Vec.with_capacity(parts.len())
+                    for part in parts {
+                        match part {
+                            .Object(x) => list.push(without_data(x, false)),
+                            _ => list.push(part.clone()),
+                        }
+                    }
+                    out.put(m.key.clone(), .Array(move list))
+                }
+                _ => out.put(m.key.clone(), m.value.clone()),
+            }
+        } else {
+            out.put(m.key.clone(), m.value.clone())
+        }
+    }
+    .Object(move out)
+}
+
+/// One hash over everything in a project that can change a result: the method, and each run's role,
+/// amount, hand edits and file fingerprint. The files themselves are covered by their fingerprints.
+pub fn contents(p: iso.json.Value) -> str fails { Refused } {
+    if !(p is .Null) && !(p is .Object(_)) { fail no_key("runs", p) }
+    let runs: iso.json.Value = match p.get("runs") {
+        .Some(v) => match v {
+            .Array(list) => {
+                let out: Vec<iso.json.Value> = Vec.with_capacity(list.len())
+                for r in list {
+                    match r {
+                        .Object(o) => out.push(without_data(o, true)),
+                        _ => out.push(r.clone()),
+                    }
+                }
+                .Array(move out)
+            }
+            _ => v.to_owned(),
+        },
+        .None => .Null,
+    }
+    let o = iso.json.Object.new()
+    o.put("method", under(p, "method"))
+    o.put("runs", move runs)
+    hex(iso.json.write(.Object(move o)))
+}
+
+priv fn bad(problem: str, at: Option<u64>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("intact", .Bool(false))
+    o.put("problem", .Str(problem.clone()))
+    o.put("first_problem", match at {
+        .Some(i) => iso.json.Value.Uint(i),
+        .None => .Null,
+    })
+    .Object(move o)
+}
+
+/// Checks a trail, and the project around it when that is given too. A chain cannot show that its
+/// own end is missing, so a project must end with the save that sealed what is in it.
+pub fn verify(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    if !(p is .Null) && !(p is .Object(_)) { fail no_key("trail", p) }
+    let before = ""
+    let count: u64 = 0
+    if p.get("trail") is .Some(t) {
+        if t is .Array(trail) {
+            count = trail.len()
+            for i in 0..trail.len() {
+                let hash = trail[i].str_at("hash") ?? ""
+                let follows = match trail[i].str_at("previous") {
+                    .Some(x) => x == before,
+                    .None => false,
+                }
+                let text = std.bytes.Bytes.new()
+                text.push_str(before)
+                text.push_byte('\n')
+                match trail[i].get("entry") {
+                    .Some(entry) => iso.json.push(mut text, entry),
+                    .None => text.push_str("null"),
+                }
+                if !follows || hash != hex(text.view_range(0, text.len())) {
+                    return bad("the audit trail was altered at entry ${i + 1}", .Some(i))
+                }
+                before = hash
+            }
+        }
+    }
+    if p.get("runs") is .Some(_) {
+        if count == 0 { return bad("it has no audit trail, so nothing shows whether it was changed", .None) }
+        let sealed: Option<str> = .None
+        if p.get("trail") is .Some(t) {
+            if t is .Array(trail) {
+                if trail[count - 1].get("entry") is .Some(entry) { sealed = entry.str_at("contents") }
+            }
+        }
+        let .Some(sum) = sealed else {
+            return bad("the audit trail does not end with a save, so entries may be missing", .None)
+        }
+        if sum != contents(p)? {
+            return bad("the method, amounts, hand edits or fingerprints were changed outside Isocratic, or the end of the audit trail is missing", .None)
+        }
+    }
+    let o = iso.json.Object.new()
+    o.put("intact", .Bool(true))
+    o.put("last", .Str(before))
+    .Object(move o)
+}

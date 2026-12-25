@@ -1,0 +1,140 @@
+// Many runs beside each other, for the terminal and for agents (the asking half of together.rs).
+namespace iso.cli
+
+/// The whole study. Files in a folder that cannot be read are named, not passed over in silence.
+priv fn together_study(mut s: Session, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    if at(o, "project_file") is .Str(_) {
+        if has(o, "files") || yes_at(o, "demo") || has(o, "reference") {
+            fail no("use the project's own reference flags. Omit files, demo and reference")
+        }
+        let batch = comparison(mut s, o)?
+        if !list_is(batch, "runs") { fail no("project needs runs") }
+        let runs = list_at(batch, "runs")
+        let chosen: Vec<iso.json.Value> = Vec.new()
+        for r in runs { if yes_at(r, "reference") { chosen.push(at(r, "id")) } }
+        let ask = j().k("method", object()).k("runs", .Array(runs.clone())).k("stretch", at(o, "stretch")).done()
+        if chosen.len() > 0 { set(mut ask, "reference", .Array(chosen)) }
+        if object_is(at(batch, "method"), "integration") { set2(mut ask, "method", "integration", at2(batch, "method", "integration")) }
+        let v = s.together(ask)?
+        name_files(mut v, runs)
+        set(mut v, "not_read", .Array(Vec.new()))
+        return v
+    }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let skipped: Vec<str> = Vec.new()
+    if yes_at(o, "demo") {
+        for f in arr(s.ask("thirty", object(), [])?) {
+            runs.push(s.ask("open", j().k("name", at(f, "name")).done(), word_at(f, "text"))?)
+        }
+    } else {
+        if o.null_at("files") { fail no("give files or project_file") }
+        let all = expand(words_at(o, "files"))?
+        for n in 0..all.len() {
+            let f = all[n].clone()
+            s.step(n, all.len())?
+            // An archive or a result folder holds a sequence, so each injection is a run of its own.
+            let list: Vec<iso.json.Value> = Vec.new()
+            let looked: std.Result<Option<iso.json.Value>, Stop> = try s.inside(f)
+            match looked {
+                .Ok(.Some(v)) => { for i in list_at(v, "injections") { if i.null_at("note") { list.push(at(i, "injection")) } } }
+                _ => list.push(.Null),
+            }
+            for injection in list {
+                s.injection = injection.clone()
+                let run: std.Result<iso.json.Value, Stop> = try s.raw(f)
+                match run {
+                    .Ok(r) => runs.push(r),
+                    .Err(e) => skipped.push(e.why.clone()),
+                }
+            }
+        }
+    }
+    if runs.len() < 2 {
+        let all: Vec<str> = Vec.new()
+        all.push("comparing takes at least two runs that can be read")
+        for t in skipped { all.push(t.clone()) }
+        fail no(std.text.join(all, ". "))
+    }
+    let wanted: Vec<str> = Vec.new()
+    for t in words_at(o, "reference") { wanted.push(std.text.lower(t)) }
+    let asked: Vec<iso.json.Value> = Vec.new()
+    for r in runs {
+        let role = iso.names.part(word_at(r, "sample"), word_at(r, "file"), at(r, "hints").str_at("role")).role
+        asked.push(j().k("id", at(r, "id")).k("signal", at(o, "signal")).s("role", role).done())
+    }
+    let p = j().k("method", j().k("integration", j().k("from_min", at(o, "from")).k("to_min", at(o, "to")).done()).done()).k("runs", .Array(asked)).k("stretch", .Bool(!no_at(o, "stretch"))).done()
+    if wanted.len() > 0 {
+        let ids: Vec<iso.json.Value> = Vec.new()
+        for r in runs { if holds_one(at(r, "file"), wanted) || holds_one(at(r, "sample"), wanted) { ids.push(at(r, "id")) } }
+        if ids.len() == 0 { fail no("no run is called ${std.text.join(wanted, " or ")}") }
+        set(mut p, "reference", .Array(ids))
+    }
+    let v = s.together(p)?
+    name_files(mut v, runs)
+    let not_read: Vec<iso.json.Value> = Vec.new()
+    for t in skipped { not_read.push(.Str(t.clone())) }
+    set(mut v, "not_read", .Array(not_read))
+    v
+}
+
+/// Whether a name holds one of the words, small and large letters alike.
+priv fn holds_one(v: iso.json.Value, wanted: [str]) -> bool {
+    let .Some(t) = v.as_str() else { return false }
+    let low = std.text.lower(t)
+    for w in wanted { if low.contains(w) { return true } }
+    false
+}
+
+/// Every row of the answer gets the file of its run.
+priv fn name_files(mut v: iso.json.Value, runs: [iso.json.Value]) {
+    touch(mut v, "runs")
+    if !list_is(v, "runs") { return }
+    let rows = list_at(v, "runs")
+    for i in 0..lower(rows.len(), runs.len()) { set(mut rows[i], "file", at(runs[i], "file")) }
+    set(mut v, "runs", .Array(rows))
+}
+
+priv fn grid_value(rows: [Vec<iso.json.Value>]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for r in rows { out.push(.Array(r.clone())) }
+    .Array(out)
+}
+
+/// `isocratic together`: what to print.
+pub fn together_command(files: [str], given: iso.json.Value, json_out: bool) -> str needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let o = given.clone()
+    set(mut o, "files", texts(files))
+    set(mut o, "stretch", .Bool(!yes_at(o, "no_stretch")))
+    if files.len() == 1 && is_project(files[0]) {
+        set(mut o, "project_file", .Str(files[0].clone()))
+        set(mut o, "allow_outside", .Bool(true))
+        set(mut o, "files", .Null)
+    }
+    let s = session(at(o, "time_unit"), .Null)
+    let v = together_study(mut s, o)?
+    if yes_at(o, "table") && !json_out { return together_csv(together_grid(v)) }
+    if json_out {
+        if yes_at(o, "summary") { v = together_brief(v) }
+        in_its_unit(mut v)
+        return "${shown_json(v)}\n"
+    }
+    let b = together_brief(v)
+    let out = "${word_at(b, "verdict")}\n"
+    out.push("Reference: ${shown_json(at(b, "reference_runs"))} runs, ${word_at(b, "reference")}\n")
+    if b.str_at("not_judged") is .Some(t) { out.push("Not judged: $t\n") }
+    for r in list_at(b, "differ") {
+        out.push("\n  ${word_at(r, "run")}\n    ${std.text.join(words_at(r, "what"), "\n    ")}\n")
+    }
+    for d in words_at(b, "drift") { out.push("\n$d\n") }
+    out.push("\n${word_at(b, "line_up_check")}\n")
+    for f in words_at(b, "not_read") { out.push("Not read: $f\n") }
+    out
+}
+
+/// What the agent tool `compare_runs` answers.
+pub fn compare_runs(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let v = together_study(mut s, a)?
+    let b = together_brief(v)
+    if yes_at(a, "table") { set(mut b, "table", grid_value(together_grid(v))) }
+    b
+}

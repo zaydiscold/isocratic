@@ -1,0 +1,95 @@
+// The spectra of a run, for the terminal and for agents (the asking half of spectra.rs).
+namespace iso.cli
+
+/// `v[a][b] = x`, as serde_json writes it: what is not there comes to be.
+pub fn set2(mut v: iso.json.Value, a: str, b: str, move x: iso.json.Value) {
+    let inner = at(v, a)
+    set(mut inner, b, x)
+    set(mut v, a, inner)
+}
+
+/// An object with only these fields of another, the missing ones left out.
+priv fn only_set(p: iso.json.Value, keep: [str]) -> iso.json.Value {
+    let o = object()
+    for k in keep { if has(p, k) { set(mut o, k, at(p, k)) } }
+    o
+}
+
+/// Short answers: what the run holds, then only what was asked.
+pub fn spectra_read(mut s: Session, file: str, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if has(o, "blank_injection") && o.null_at("blank") { fail no("blank_injection needs a blank file") }
+    let (run, selected) = s.selected(file, o)?
+    let id = at(run, "id")
+    // The choice belonged to that file. The blank has its own.
+    s.injection = at(o, "blank_injection")
+    // Named in the call itself, so it may lie anywhere, whatever holds for the names in a project.
+    let fence: Option<str> = .None
+    std.mem.swap(mut fence, mut s.fence)
+    let blank: iso.json.Value = .Null
+    if o.str_at("blank") is .Some(b) { blank = at(s.raw(b)?, "id") }
+    std.mem.swap(mut fence, mut s.fence)
+    if !(blank is .Null) && same(blank, id) { fail no("a run cannot be its own blank") }
+    let out = s.ask("highest", j().k("run", id.clone()).k("blank", blank.clone()).done(), [])?
+    set(mut out, "file", at(run, "file"))
+    set(mut out, "sample", at(run, "sample"))
+    if (len_at(run, "notes") ?? 0) > 0 { set(mut out, "file_notes", at(run, "notes")) }
+    let signal = selected
+    if f64_at(o, "nm") is .Some(nm) {
+        let width = f_or(o, "width", 4.0)
+        let band = j().k("nm", iso.json.float(nm)).k("width", iso.json.float(width)).done()
+        signal = at(s.ask("bands", j().k("run", id.clone()).k("bands", .Array(list_one(band))).done(), [])?, "first")
+    } else if has(o, "width") {
+        fail no("a width needs a wavelength to go with it")
+    }
+    // The width given here is one of wavelengths. As a width of peaks it would lose every one of them.
+    let wanted = settings(o)
+    if wanted is .Object(_) { let _w = take(mut wanted, "peak_width_min") }
+    let one_run = j().k("id", id.clone()).k("signal", signal).done()
+    let v = s.ask("process", j().k("method", j().k("integration", wanted).done()).k("runs", .Array(list_one(one_run))).done(), [])?
+    let peaks = arr(at(idx(at(v, "runs"), 0), "peaks"))
+    if f64_at(o, "at") is .Some(time) {
+        // The background is the straight line under the peak, when there is one at this time.
+        let between: iso.json.Value = .Null
+        for p in peaks {
+            let from_ok = match f64_at(p, "start_min") { .Some(a) => a <= time, .None => true }
+            let to_ok = match f64_at(p, "end_min") { .Some(b) => time <= b, .None => false }
+            if from_ok && to_ok {
+                let pair: Vec<iso.json.Value> = Vec.new()
+                pair.push(at(p, "start_min"))
+                pair.push(at(p, "end_min"))
+                between = .Array(pair)
+                break
+            }
+        }
+        let one = s.ask("spectrum", j().k("run", id.clone()).k("blank", blank.clone()).k("at_min", iso.json.float(time)).k("between", between).done(), [])?
+        if one.null_at("taken_away") { set(mut one, "taken_away", .Str("nothing, because no peak was found at this time")) }
+        set(mut out, "spectrum", one)
+    }
+    if has(o, "nm") {
+        let band = s.ask("band", j().k("run", id.clone()).k("nm", at(o, "nm")).k("width", iso.json.float(f_or(o, "width", 4.0))).done(), [])?
+        set(mut out, "measured_at", at(band, "name"))
+        let rows: Vec<iso.json.Value> = Vec.new()
+        for p in peaks { rows.push(only_set(p, ["retention_min", "area", "area_percent", "height", "start_min", "end_min", "signal_to_noise", "warnings"])) }
+        set(mut out, "peaks", .Array(rows))
+    }
+    if o.null_at("at") && o.null_at("nm") {
+        let spans: Vec<iso.json.Value> = Vec.new()
+        for p in peaks { spans.push(j().k("start_min", at(p, "start_min")).k("retention_min", at(p, "retention_min")).k("end_min", at(p, "end_min")).done()) }
+        let e = s.ask("evenness", j().k("run", id.clone()).k("blank", blank.clone()).k("peaks", .Array(spans)).k("short", .Bool(true)).done(), [])?
+        let rows: Vec<iso.json.Value> = Vec.new()
+        for p in list_at(e, "peaks") {
+            let row = object()
+            for k in ["at_min", "word", "mismatch_percent", "noise_percent", "differs_nm"] { set(mut row, k, at(p, k)) }
+            let why = word_at(p, "why")
+            if p.null_at("peak") { why = "$why The trace shows no peak here, only the spectra do." }
+            set(mut row, "why", .Str(why))
+            rows.push(row)
+        }
+        set(mut out, "evenness", .Array(rows))
+        if has(e, "advice") { set(mut out, "advice", at(e, "advice")) }
+        set(mut out, "taken_away", at(e, "taken_away"))
+        set(mut out, "judged_nm", at(e, "judged_nm"))
+        set(mut out, "cannot_see", at(e, "cannot_see"))
+    }
+    out
+}

@@ -1,0 +1,117 @@
+// Peaks on ground that moves, and waves that look like peaks. Ported from integrate.rs of
+// Isocratic 1.0.
+namespace iso.peaks
+
+/// Twice pi.
+priv const TURN: f64 = std.f64.from_bits(0x401921fb54442d18)
+
+/// Its own tail stands above the line to the far foot, and sinks ever more slowly towards it.
+priv fn own_tail(sig: iso.model.Signal, p: iso.model.Peak, near: u64, foot: u64) -> bool {
+    let y = sig.values
+    let (a, b) = (least_of_two(near, foot), most_of_two(near, foot))
+    let (l, r, high) = (y[a] - drawn(p, sig.time(a)), y[b] - drawn(p, sig.time(b)), y[near] - drawn(p, sig.time(near)))
+    let across = most_of_two(b - a, 1).to_f64()
+    let sum = NEG_ZERO
+    for i in a..b + 1 { sum += l + (r - l) * (i - a).to_f64() / across - (y[i] - drawn(p, sig.time(i))) }
+    let under = sum / (b - a + 1).to_f64()
+    high > 0.0 && under > 0.03 * high
+}
+
+/// On ground that moves, a peak's feet can slide far down a slope that is not its own: the side of a
+/// slow wave, or the long tail of the solvent. Where the trace on both sides of the peak lies on one
+/// smooth curve and the feet stand well beyond it, the peak is measured from that curve.
+///
+/// A tail of the peak itself also reaches far, and has to stay. It sinks ever more slowly, and in
+/// front of the peak there is nothing like it.
+fn snug(sig: iso.model.Signal, mut found: iso.model.Found, waves: bool) {
+    let y = sig.values
+    let steps: Option<f64> = .None
+    let tops: Vec<(f64, f64, f64)> = Vec.with_capacity(found.peaks.len())
+    for p in found.peaks { tops.push((p.retention_min, p.width_half_min ?? 0.0, p.height)) }
+    for k in 0..found.peaks.len() {
+        let p = found.peaks[k]
+        let level = false
+        for w in p.warnings {
+            if w.starts_with(PLATEAU) { level = true }
+        }
+        if p.height <= 0.0 || p.kind == "Fit" && !waves || p.kind == RIDER || p.riders > 0.0 || level { continue }
+        // The width as it is above the ground right beside the top: what lies below can be anything.
+        let .Some(wide) = width_above(sig, p) else { continue }
+        if wide < 5.0 * sig.step_min { continue }
+        let (front, back) = ((p.retention_min - p.start_min) / wide, (p.end_min - p.retention_min) / wide)
+        let rides = k > 0 && p.kind.starts_with("V") && tops[k - 1].2 > 5.0 * p.height && p.retention_min - tops[k - 1].0 > 3.0 * iso.maths.max(wide, tops[k - 1].1)
+        let slides = front > 3.0 && !own_tail(sig, p, index(sig, p.retention_min - 2.0 * wide), index(sig, p.start_min)) || back > 3.0 && !own_tail(sig, p, index(sig, p.retention_min + 2.0 * wide), index(sig, p.end_min))
+        if !rides && !slides && !waves { continue }
+        let noise = iso.maths.max(noise_near(sig, p.start_min, p.end_min), grain_once(mut steps, y))
+        let .Some(g) = ground(sig, p, wide, noise, tops, k) else { continue }
+        if g.area <= 0.0 || (g.area / p.area - 1.0).abs() < 0.03 { continue }
+        let line: Vec<f64> = Vec.with_capacity<f64>(g.to + 1 - g.from)
+        for i in g.from..g.to + 1 { line.push(powers_at(g.curve, (sig.time(i) - p.retention_min) / wide)) }
+        let q = measure(sig, y, Span { start: g.from, apex: index(sig, p.retention_min), end: g.to }, line, "BB")
+        q.baseline_curve = .Some(traced(sig, g.from, g.to, line))
+        found.peaks[k] = move q
+    }
+}
+
+/// Pump strokes and mains hum draw a wave through the whole run, and every crest of it looks like a
+/// peak. They are as high and as far apart as each other from the first minute to the last, with no
+/// level ground between them. No mixture does that: nothing comes out before the solvent front.
+fn ripple(sig: iso.model.Signal, mut found: iso.model.Found) {
+    if found.peaks.len() < 12 { return }
+    let heights: Vec<f64> = Vec.with_capacity<f64>(found.peaks.len())
+    for p in found.peaks { heights.push(p.height) }
+    let usual = middle(move heights)
+    let alike: Vec<u64> = Vec.new()
+    for i in 0..found.peaks.len() {
+        if found.peaks[i].height > 0.5 * usual && found.peaks[i].height < 1.8 * usual { alike.push(i) }
+    }
+    let (length, first, last) = (sig.step_min * sig.values.len().to_f64(), sig.start_min, sig.time(sig.values.len() - 1))
+    if alike.len() < 12 || found.peaks[alike[0]].retention_min - first > 0.1 * length || last - found.peaks[alike[alike.len() - 1]].retention_min > 0.1 * length { return }
+    let steps: Vec<f64> = Vec.with_capacity<f64>(alike.len() - 1)
+    for i in 1..alike.len() { steps.push(found.peaks[alike[i]].retention_min - found.peaks[alike[i - 1]].retention_min) }
+    let every = middle(steps.clone())
+    // A wave is as high at its last crest as at its first, and never rests. Where the trace lies still
+    // for half of the way from top to top, those are peaks: a ladder of sizes, or fractions.
+    let from = index(sig, found.peaks[alike[0]].retention_min)
+    let to = index(sig, found.peaks[alike[alike.len() - 1]].retention_min)
+    let still: u64 = 0
+    for i in from..to + 1 {
+        let t = sig.time(i)
+        let rests = true
+        for a in alike {
+            let p = found.peaks[a]
+            if t >= p.start_min && t <= p.end_min {
+                rests = sig.values[i] - drawn(p, t) < 0.1 * p.height
+                break
+            }
+        }
+        if rests { still += 1 }
+    }
+    if 10 * still > 4 * (to - from + 1) { return }
+    // A crest or two can be hidden under a peak.
+    let even: u64 = 0
+    for s in steps {
+        let k = iso.maths.max((s / every).round(), 1.0)
+        if (s / every - k).abs() < 0.2 { even += 1 }
+    }
+    let widths: Vec<f64> = Vec.new()
+    for a in alike {
+        if found.peaks[a].width_half_min is .Some(w) { widths.push(w) }
+    }
+    widths.push(0.0)
+    let wide = middle(move widths)
+    if even * 10 < steps.len() * 8 || wide < 0.3 * every || every * alike.len().to_f64() < 0.5 * length { return }
+    let all = found.peaks.len()
+    found.peaks.retain { p => p.height >= 2.0 * usual }
+    // Half a wave more or less inside its ends, and a baseline that starts on a crest or in a trough.
+    for k in 0..found.peaks.len() {
+        let p = found.peaks[k]
+        let most = (usual * every / TURN + usual / 4.0 * (p.end_min - p.start_min)) * sig.area_factor() / p.area
+        if most > 0.02 {
+            let part = percent(most)
+            found.peaks[k].warnings.push("The ripple of this trace can add up to $part to this area, or take it away")
+        }
+    }
+    let (wave, along, high, units, gone) = (short(every), sig.along(), short(usual), sig.units.clone(), all - found.peaks.len())
+    found.notes.push("A regular ripple runs through the whole trace: a wave every $wave $along, about $high $units high. $gone of its crests were left out. It adds to or takes from every real peak, so do not trust peaks that are not many times higher. Pump strokes or air in the pump do this")
+}

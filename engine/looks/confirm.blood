@@ -1,0 +1,60 @@
+namespace iso.looks
+
+priv fn compare_peak(e: iso.engine.Engine, batch: iso.model.Batch, row: iso.engine.Row,
+                     c: u64, reference: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let .Some(k) = row.matches.peaks[c] else { fail iso.engine.Refused { why: "There is no peak to compare" } }
+    let p = row.peaks[k]
+    let grid = vector(reference,"nm",1024)?
+    let request = iso.json.Object.new()
+    request.put("run",.Uint(batch.runs[row.item].id.to_u64()))
+    if row.taken is .Some(blank) { request.put("blank",.Uint(blank.from.to_u64())) }
+    request.put("start_min",.Float(p.start_min))
+    request.put("end_min",.Float(p.end_min))
+    request.put("apex_min",.Float(p.retention_min))
+    request.put("from_nm",.Float(grid[0]))
+    request.put("to_nm",.Float(grid[grid.len()-1]))
+    let refs: Vec<iso.json.Value> = [reference.clone()]
+    for i in 0..batch.method.compounds.len() {
+        if i == c { continue }
+        let other = batch.method.compounds[i]
+        if (row.matches.at[i]-p.retention_min).abs() > other.window_min { continue }
+        if other.reference_spectrum is .Some(s) && aligned(grid,vector(s,"nm",1024)?) { refs.push(s.clone()) }
+    }
+    request.put("references",.Array(refs))
+    match_peak(e,.Object(request))?
+}
+
+pub fn confirm_spectra(e: iso.engine.Engine, batch: iso.model.Batch, mut rows: Vec<iso.engine.Row>) {
+    for c in 0..batch.method.compounds.len() {
+        let q = batch.method.compounds[c]
+        let .Some(reference) = q.reference_spectrum else { continue }
+        for row in mut rows {
+            if row.role == "blank" { continue }
+            let assigned = row.matches.peaks[c]
+            let reason = ""
+            let detail: iso.json.Value = .Null
+            if e.runs[row.run].spectra.is_none() {
+                let note = "No spectrum was recorded. ${q.name} was not checked by spectrum."
+                row.notes.push(note.clone())
+                detail = iso.engine.one("skipped",.Str(note))
+            } else {
+                match try compare_peak(e,batch,row,c,reference) {
+                    .Err(err) => reason = if err.why.starts_with("Cannot tell") { err.why.clone() } else { "Cannot tell. ${err.why}" },
+                    .Ok(result) => {
+                        let distance = number(result,"distance") ?? 0.0
+                        let allowance = number(result,"noise_allowance") ?? 0.0
+                        if distance-allowance > 0.1 || (result.str_at("name") ?? q.name) != q.name {
+                            reason = "The spectrum does not match ${q.name}."
+                        } else if result.null_at("name") {
+                            reason = result.str_at("reason") ?? "Cannot tell."
+                        }
+                        detail = result
+                    }
+                }
+                if reason != "" { row.matches.peaks[c] = .None }
+            }
+            row.decisions.push(iso.engine.Decision { compound: c, kind: "Spectrum", detail,
+                rejected_peak: if reason == "" { .None } else { assigned }, why: reason })
+        }
+    }
+}

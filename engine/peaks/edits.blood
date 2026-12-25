@@ -1,0 +1,313 @@
+// Changes by hand, and everything that depends on neighbours after them. Ported from
+// integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// How far up a peak the end of a hand baseline may stand before it cuts the peak, as part of its height.
+const HIGH_END: f64 = 0.05
+
+/// A peak whose top lies between two times, whichever of them comes first.
+priv fn inside(p: iso.model.Peak, a: f64, b: f64) -> bool { p.retention_min >= iso.maths.min(a, b) && p.retention_min <= iso.maths.max(a, b) }
+
+priv fn count_of(n: u64) -> str { if n == 1 { "one peak" } else { "$n peaks" } }
+
+priv fn nothing_done(move text: str) -> iso.model.Done {
+    let out = iso.model.Done.default()
+    out.text = text
+    out
+}
+
+/// How high one end of a hand baseline stands on the tallest found peak it touches, as part of
+/// that peak's height. Nothing where that is not worth a warning.
+priv fn stands_on(own: [iso.model.Peak], t: f64, y: f64, from: f64, to: f64) -> Option<f64> {
+    let (best, any) = (0u64, false)
+    for k in 0..own.len() {
+        let q = own[k]
+        if t > q.start_min && t < q.end_min || (t == q.start_min || t == q.end_min) && inside(q, from, to) {
+            if !any || !below(q.height, own[best].height) { best = k }
+            any = true
+        }
+    }
+    if !any { return .None }
+    let q = own[best]
+    let up = (y - drawn(q, t)) / q.height
+    if q.height > 0.0 && up > HIGH_END { .Some(up) } else { .None }
+}
+
+priv fn partial_skim(sig: iso.model.Signal, p: iso.model.Peak, a: f64, b: f64) -> bool {
+    let left = sig.time(index(sig, a))
+    let right = sig.time(index(sig, b))
+    left < p.end_min && right > p.start_min && (left > p.start_min || right < p.end_min)
+}
+
+/// Preview and replay must see the same neighbours, before method rules remove any.
+pub fn replaced(sig: iso.model.Signal, peaks: [iso.model.Peak], a: f64, b: f64) -> f64 fails { iso.engine.Refused } {
+    let area = 0.0f64
+    for p in peaks {
+        if p.start_min < b && p.end_min > a {
+            if p.manual && p.riders > 0.0 && partial_skim(sig, p, a, b) {
+                fail iso.engine.Refused { why: "Replace the whole skim before cutting it again" }
+            }
+            if !inside(p, a, b) {
+                fail iso.engine.Refused { why: "The limits cut through a neighbouring peak. Include the whole group" }
+            }
+        }
+        if inside(p, a, b) { area += p.area }
+    }
+    area
+}
+
+/// Carries out one change by hand and says what came of it. `own` are the peaks as they were found.
+fn apply(sig: iso.model.Signal, w: iso.model.Widths, mut peaks: Vec<iso.model.Peak>, own: [iso.model.Peak], e: iso.model.Edit) -> iso.model.Done {
+    let along = sig.along()
+    // A skimmed parent spans its rider. Measuring the raw signal again would count it twice.
+    for p in peaks {
+        if !p.manual || p.riders <= 0.0 { continue }
+        let partial = match e {
+            .Split { at_min } => at_min > p.start_min && at_min < p.end_min,
+            .Set { start_min, end_min } => {
+                let (a, b) = (iso.maths.min(start_min, end_min), iso.maths.max(start_min, end_min))
+                partial_skim(sig, p, a, b)
+            }
+            .Integrate { .. } => false,
+            .Remove { .. } => false,
+        }
+        if partial { return nothing_done("Replace the whole skim before cutting it again") }
+    }
+    match e {
+        .Integrate { start_min, end_min, valley_min, way } => {
+            let chosen = comparison(sig, start_min, end_min, valley_min, way) catch { iso.engine.Refused { why } => return nothing_done(why) }
+            let before = replaced(sig, peaks, start_min, end_min) catch { iso.engine.Refused { why } => return nothing_done(why) }
+            let after = 0.0f64
+            peaks.retain { p => !inside(p, start_min, end_min) }
+            for p in chosen {
+                after += p.area
+                peaks.push(p.clone())
+            }
+            iso.model.Done { changed: true, text: "Integrated by ${iso.model.WAYS[way]} from $start_min to $end_min $along", area_before: before, area_after: after }
+        }
+        .Remove { start_min, end_min } => {
+            let (a, b) = (fixed(start_min, 3), fixed(end_min, 3))
+            let (gone, area) = (0u64, NEG_ZERO)
+            for p in peaks {
+                if inside(p, start_min, end_min) {
+                    gone += 1
+                    area += p.area
+                }
+            }
+            if gone == 0 { return nothing_done("Remove: no peak has its top between $a and $b $along") }
+            peaks.retain { p => !inside(p, start_min, end_min) }
+            let many = count_of(gone)
+            iso.model.Done { changed: true, text: "Removed $many between $a and $b $along", area_before: area, area_after: 0.0 }
+        }
+        .Set { start_min, end_min } => {
+            let (from, to) = (iso.maths.min(start_min, end_min), iso.maths.max(start_min, end_min))
+            let (a, b) = (index(sig, from), index(sig, to))
+            let (from_text, to_text) = (fixed(from, 3), fixed(to, 3))
+            if b < a + 3 {
+                let (first, last) = (fixed(sig.start_min, 3), fixed(sig.time(less(sig.values.len(), 1)), 3))
+                return nothing_done("Draw baseline: too few points between $from_text and $to_text $along. The run goes from $first to $last $along")
+            }
+            let (gone, area) = (0u64, NEG_ZERO)
+            for p in peaks {
+                if inside(p, from, to) {
+                    gone += 1
+                    area += p.area
+                }
+            }
+            peaks.retain { p => !inside(p, from, to) }
+            let (s, _) = smooth(sig.values, half_window(sig, w.at(from)))
+            let (ya, yb) = (s[a], s[b])
+            let line: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+            for i in a..b + 1 { line.push(ya + (yb - ya) * (i.to_f64() - a.to_f64()) / (b - a).to_f64()) }
+            let p = measure(sig, s, Span { start: a, apex: a, end: b }, line, "MM")
+            p.manual = true
+            // An end that stands on the side of a peak cuts off whatever lies below the line. Of the
+            // two ends the higher one is named, and the later one where they are as high.
+            let (up, at, high) = (0.0f64, 0.0f64, false)
+            if stands_on(own, sig.time(a), ya, from, to) is .Some(v) {
+                up = v
+                at = sig.time(a)
+                high = true
+            }
+            if stands_on(own, sig.time(b), yb, from, to) is .Some(v) {
+                if !high || !below(v, up) {
+                    up = v
+                    at = sig.time(b)
+                }
+                high = true
+            }
+            let before = NEG_ZERO
+            for q in own {
+                if inside(q, from, to) { before += q.area }
+            }
+            if high {
+                let less_text = ""
+                if before > 0.0 && p.area < before {
+                    let left = fixed(100.0 * iso.maths.max(p.area / before, 0.0), 0)
+                    less_text = ", and leaves $left% of the area found without it"
+                }
+                let (at_text, part) = (fixed(at, 3), fixed(100.0 * up, 0))
+                p.warnings.push("This hand baseline cuts through a peak: at $at_text $along it stands at $part% of the height$less_text")
+            }
+            let many = count_of(gone)
+            if gone > 1 { p.warnings.push("This hand baseline measures $many as one") }
+            let place = if gone == 0 { "none" } else { many }
+            let done = iso.model.Done { changed: true, text: "Measured one peak from $from_text to $to_text $along in place of $place", area_before: area, area_after: p.area }
+            peaks.push(move p)
+            done
+        }
+        .Split { at_min } => {
+            let at_text = fixed(at_min, 3)
+            let (k, any) = (0u64, false)
+            for i in 0..peaks.len() {
+                if at_min > peaks[i].start_min && at_min < peaks[i].end_min {
+                    k = i
+                    any = true
+                    break
+                }
+            }
+            if !any { return nothing_done("Split: there is no peak at $at_text $along") }
+            let p = peaks[k].clone()
+            let (a, m, b) = (index(sig, p.start_min), index(sig, at_min), index(sig, p.end_min))
+            if m < a + 2 || b < m + 2 { return nothing_done("Split: $at_text $along is at the very edge of the peak") }
+            let (s, _) = smooth(sig.values, half_window(sig, w.at(at_min)))
+            let line: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+            for i in a..b + 1 { line.push(drawn(p, sig.time(i))) }
+            match try peaks.remove(k) {
+                .Ok(_) => {}
+                .Err(_) => {}
+            }
+            let after = 0.0f64
+            let front = measure(sig, s, Span { start: a, apex: a, end: m }, line[0..m + 1 - a], "MV")
+            if p.baseline_curve is .Some(_) { front.baseline_curve = .Some(traced(sig, a, m, line[0..m + 1 - a])) }
+            front.manual = true
+            after += front.area
+            peaks.push(move front)
+            let back = measure(sig, s, Span { start: m, apex: m, end: b }, line[m - a..b + 1 - a], "VM")
+            if p.baseline_curve is .Some(_) { back.baseline_curve = .Some(traced(sig, m, b, line[m - a..b + 1 - a])) }
+            back.manual = true
+            after += back.area
+            peaks.push(move back)
+            let top = fixed(p.retention_min, 3)
+            iso.model.Done { changed: true, text: "Cut the peak at $top $along in two at $at_text $along", area_before: p.area, area_after: after }
+        }
+    }
+}
+
+/// The quick part: hand edits, then everything that depends on neighbours.
+pub fn complete(sig: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>) -> iso.model.Found {
+    complete_scanned(sig, set, found, edits, void_min, .None)
+}
+
+pub fn complete_scanned(sig: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    let done = complete_ruled(sig, set, found, edits, void_min, [], scan)
+    done.found
+}
+
+/// `complete` with the rules of a method carried out after the hand edits.
+pub fn complete_ruled(sig: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>, cuts: [iso.model.Cut], scan: Option<iso.engine.Scan>) -> iso.model.Ruled {
+    let odd = match scan { .Some(s) => s.odd.clone(), .None => strays(sig) }
+    let w = iso.model.Widths { narrowest: found.peak_width_min, widening: found.widening }
+    let out = found.clone()
+    out.folded = .None
+    let folded = found.folded is .Some(_)
+    // The trace the peaks are measured on: with stray readings bridged, and with dips folded up.
+    let raw = if odd.len() > 0 { with_values(sig, bridged(sig, odd)) } else { with_values(sig, Vec.new()) }
+    let turned = with_values(sig, Vec.new())
+    if found.folded is .Some(values) {
+        turned.values = values.clone()
+        for e in edits {
+            if e is .Set { start_min, end_min } { fold_under(mut turned, half_window(sig, w.at(start_min)), start_min, end_min) }
+        }
+    }
+    let trims: Vec<iso.model.Trim> = Vec.new()
+    let done = if folded { completed(turned, if odd.len() > 0 { raw.values } else { sig.values }, true, set, move out, edits, void_min, odd, w, cuts, mut trims, .None) }
+        else if odd.len() > 0 { completed(raw, raw.values, false, set, move out, edits, void_min, odd, w, cuts, mut trims, .None) }
+        else { completed(sig, sig.values, false, set, move out, edits, void_min, odd, w, cuts, mut trims, scan) }
+    iso.model.Ruled { found: done, trims }
+}
+
+/// `complete` on the trace the peaks are measured on. `raw` are its values before any dip was folded up.
+priv fn completed(sig: iso.model.Signal, raw: [f64], folded: bool, set: iso.model.Settings, move found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>, odd: [u64], w: iso.model.Widths, cuts: [iso.model.Cut], mut trims: Vec<iso.model.Trim>, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    let own: Vec<iso.model.Peak> = if edits.len() == 0 { Vec.new() } else { found.peaks.clone() }
+    for i in 0..edits.len() {
+        let done = if set.dips && edits[i] is .Integrate { .. } {
+            nothing_done("Turn dips off before comparing integration methods")
+        } else { apply(sig, w, mut found.peaks, own, edits[i]) }
+        if !done.changed {
+            let (number, text) = (i + 1, done.text.clone())
+            found.notes.push("Hand edit $number did nothing. $text")
+        }
+        found.done.push(move done)
+    }
+    sort_by_time(mut found.peaks)
+    if cuts.len() > 0 {
+        apply_cuts(sig, w, mut found.peaks, cuts, mut trims)
+        let out: u64 = 0
+        let held: u64 = 0
+        for t in trims {
+            if t.by_hand { continue }
+            if t.after is .Some(_) { held += 1 } else { out += 1 }
+        }
+        if out > 0 { found.notes.push("The rules of the method left out ${count_of(out)}") }
+        if held > 0 { found.notes.push("The rules of the method hold the baseline of ${count_of(held)} flat") }
+    }
+    let unquiet = found.unquiet.clone()
+    found.unquiet.clear()
+    finish_scanned(sig, set, w, mut found.peaks, move unquiet, void_min, scan)
+    // Where more than a spike was bridged, the peak above it is partly a guess.
+    for row in rows(odd) {
+        if row.1 - row.0 < 2 { continue }
+        for k in 0..found.peaks.len() {
+            if sig.time(row.0) < found.peaks[k].end_min && sig.time(row.1) > found.peaks[k].start_min {
+                found.peaks[k].warnings.push("The signal dropped out for a moment under this peak, so its area is partly a guess")
+            }
+        }
+    }
+    if folded {
+        let n: u64 = 0
+        for k in 0..found.peaks.len() {
+            let top = index(sig, found.peaks[k].retention_min)
+            let dip = sig.values[top] > raw[top]
+            found.peaks[k].dip = dip
+            if !dip { continue }
+            n += 1
+            let base = found.peaks[k].clone()
+            if base.outline is .Some(points) {
+                let turned: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(points.len())
+                for q in points { turned.push([q[0], 2.0 * drawn(base, q[0]) - q[1]]) }
+                found.peaks[k].outline = .Some(turned)
+            }
+        }
+        if n > 0 {
+            let (what, are, as_what) = (if n == 1 { "One dip" } else { "$n dips" }, if n == 1 { "is" } else { "are" }, if n == 1 { "a peak" } else { "peaks" })
+            found.notes.push("$what below the baseline $are counted as $as_what, as the method asks. Height and area are given as positive numbers")
+        }
+    }
+    let lower: u64 = 0
+    let clear: Vec<f64> = Vec.new()
+    for p in found.peaks {
+        if p.area < 0.0 { lower += 1 }
+        if p.signal_to_noise is .Some(r) { clear.push(r) }
+    }
+    if lower > 0 {
+        let (what, they) = (if lower == 1 { "One peak" } else { "$lower peaks" }, if lower == 1 { "It is" } else { "They are" })
+        found.notes.push("$what with a negative area. $they left out of every percentage and total")
+    }
+    // A failed injection still shows bumps where the baseline wanders.
+    if found.peaks.len() >= 20 && clear.len() >= 10 {
+        sort_total(mut clear)
+        let half = clear[clear.len() / 2]
+        if half < 10.0 {
+            let (all, times) = (found.peaks.len(), short(half))
+            found.notes.push("$all peaks, and half of those that can be compared with noise stand less than $times times above it. A wandering baseline or a failed injection looks like this. A smallest height under Method leaves the small ones out")
+        }
+    }
+    found
+}
+
+/// Finds peaks, replays edits, then works out the measures that depend on neighbours.
+pub fn analyse(sig: iso.model.Signal, set: iso.model.Settings, edits: [iso.model.Edit], void_min: Option<f64>) -> Vec<iso.model.Peak> {
+    let done = complete(sig, set, find(sig, set), edits, void_min)
+    done.peaks
+}

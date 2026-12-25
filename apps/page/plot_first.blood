@@ -1,0 +1,958 @@
+// The chart of Review: one run with its peaks and their names, many runs over or above each other, and
+// the map with one row for every injection. Strokes are those of plot.js of 1.0, in their order.
+//
+// A signal is read where the engine holds it: the page names it by its run and its place there. One the engine
+// no longer holds, such as that of a run taken away while a card still shows it, comes along whole.
+namespace page
+
+/// The colours of the page, in the order of `colours` in plot.js.
+priv struct PlotInks { ink: str, soft: str, axis: str, grid: str, plain: str, card: str, focus: str, wash: str, bad: str }
+
+priv fn plot_inks(v: J) -> PlotInks {
+    let c: Vec<str> = []
+    if v is .List(all) { for t in all { c.push(t.text()) } }
+    while c.len() < 9 { c.push("") }
+    PlotInks { ink: c[0].clone(), soft: c[1].clone(), axis: c[2].clone(), grid: c[3].clone(), plain: c[4].clone(), card: c[5].clone(), focus: c[6].clone(), wash: c[7].clone(), bad: c[8].clone() }
+}
+
+/// `Math.round`.
+pub fn plot_round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+// Signals ---------------------------------------------------------------------
+
+/// Where a signal is: among the engine's runs, which are lent for this question, or among those the page sent along.
+@derive(Copy)
+pub struct PlotAt { lent: bool, run: u64, which: u64 }
+
+@inline(never)
+pub fn plot_signal(seen: Seen, sent: [iso.model.Signal], at: PlotAt) -> view iso.model.Signal {
+    if at.lent { seen.lent[at.run].signals[at.which] } else { sent[at.which] }
+}
+
+/// The numbers of a list, no number for what is none.
+@inline(never)
+pub fn plot_numbers(v: J) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v is .List(all) { for x in all { out.push(x.number() ?? std.f64.NAN) } }
+    out
+}
+
+/// Finds the signal the page means: `[run, place]`, or `[units, axis, start, step, values, gaps]` of one that the engine does not hold.
+@inline(never)
+pub fn plot_find(seen: Seen, mut sent: Vec<iso.model.Signal>, v: J) -> PlotAt fails { Refused } {
+    if v is .List(p) {
+        if p.len() == 2 {
+            let n = plot_numbers(v)
+            for i in 0..seen.lent.len() {
+                if seen.lent[i].id.to_f64() == n[0] && n[1] >= 0.0 && n[1] < seen.lent[i].signals.len().to_f64() { return PlotAt { lent: true, run: i, which: n[1].to_u64() } }
+            }
+        }
+        if p.len() == 6 {
+            let s = iso.model.Signal.default()
+            s.units = p[0].said()
+            if p[1] is .Str(a) { s.axis = .Some(a.clone()) }
+            s.start_min = p[2].number() ?? std.f64.NAN
+            s.step_min = p[3].number() ?? std.f64.NAN
+            s.values = plot_numbers(p[4])
+            if p[5] is .List(gaps) { for g in gaps {
+                let two = plot_numbers(g)
+                if two.len() == 2 { s.gaps.push([two[0], two[1]]) }
+            } }
+            sent.push(s)
+            return PlotAt { lent: false, run: 0, which: sent.len() - 1 }
+        }
+    }
+    fail Refused { why: "The engine does not hold that signal" }
+}
+
+pub fn plot_time(s: iso.model.Signal, i: f64) -> f64 { s.start_min + i * s.step_min }
+
+/// The height of a trace at a time, on the straight line between its two points.
+pub fn plot_value(s: iso.model.Signal, t: f64) -> f64 {
+    let n = s.values.len()
+    if n < 2 { return std.f64.NAN }
+    let x = larger(0.0, smaller(n.to_f64() - 1.0, (t - s.start_min) / s.step_min))
+    if std.f64.is_nan(x) { return x }
+    let i = smaller(std.f64.floor(x), n.to_f64() - 2.0)
+    let k = i.to_u64()
+    s.values[k] + (s.values[k + 1] - s.values[k]) * (x - i)
+}
+
+/// How the heights of a run stand in the picture. `floor` is the level of its signal that counts as nothing. In a
+/// stack that level lies at `base`, and one unit is `by` pixels high.
+@derive(Copy)
+pub struct PlotRise { stacked: bool, base: f64, floor: f64, by: f64 }
+
+pub fn plot_high(f: Frame, r: PlotRise, v: f64) -> f64 { if r.stacked { r.base - (v - r.floor) * r.by } else { frame_y(f, v - r.floor) } }
+
+/// A trace, the lowest and highest point of each pixel column, so spikes never vanish.
+priv fn plot_trace(mut pen: Pen, f: Frame, s: iso.model.Signal, rise: PlotRise) {
+    let n = s.values.len().to_f64()
+    let i0 = larger(0.0, std.f64.floor((f.x0 - s.start_min) / s.step_min))
+    let i1 = smaller(n - 1.0, std.f64.ceil((f.x1 - s.start_min) / s.step_min))
+    if !(i1 >= i0) { return }
+    let per = larger(1.0, std.f64.floor((i1 - i0) / (f.iw * 1.5))).to_u64()
+    let end = i1.to_u64() + 1
+    let line: Vec<f64> = []
+    let i = i0.to_u64()
+    while i < end {
+        let lo = i
+        let hi = i
+        let to = if i + per < end { i + per } else { end }
+        for j in i..to {
+            if s.values[j] < s.values[lo] { lo = j }
+            if s.values[j] > s.values[hi] { hi = j }
+        }
+        for k in 0..(if lo == hi { 1u64 } else { 2 }) {
+            let q = if (k == 0) == (lo < hi) { lo } else { hi }
+            line.push(frame_x(f, plot_time(s, q.to_f64())))
+            line.push(plot_high(f, rise, s.values[q]))
+        }
+        i += per
+    }
+    pen_path(mut pen, line)
+}
+
+// What every chart has -----------------------------------------------------------
+
+@inline(never)
+priv fn plot_font(mut pen: Pen, bold: bool, px: str) { pen_font(mut pen, "${if bold { "600 " } else { "" }}${px}px ${FONT}") }
+
+/// Which side of the letters a place names, and how high in them.
+@inline(never)
+priv fn plot_hand(mut pen: Pen, side: u8, high: u8) {
+    pen_align(mut pen, if side == 0 { "left" } else if side == 1 { "center" } else { "right" })
+    pen_baseline(mut pen, if high == 0 { "top" } else if high == 1 { "middle" } else { "alphabetic" })
+}
+
+/// One straight line, on its own.
+@inline(never)
+priv fn plot_stroke(mut pen: Pen, x0: f64, y0: f64, x1: f64, y1: f64) {
+    pen_begin(mut pen)
+    pen_move(mut pen, x0, y0)
+    pen_line(mut pen, x1, y1)
+    pen_stroke(mut pen)
+}
+
+@inline(never)
+priv fn plot_line_look(mut pen: Pen, colour: str, wide: f64) {
+    pen_line_ink(mut pen, colour)
+    pen_width(mut pen, wide)
+}
+
+/// Letters with a rim in the colour of the card.
+@inline(never)
+priv fn plot_rimmed(mut pen: Pen, c: PlotInks, round: bool, colour: str, text: str, x: f64, y: f64) {
+    plot_line_look(mut pen, c.card, 3.0)
+    if round { pen_join(mut pen, "round") }
+    pen_text_rim(mut pen, text, x, y)
+    pen_ink(mut pen, colour)
+    pen_text(mut pen, text, x, y)
+}
+
+@inline(never)
+priv fn plot_dash(mut pen: Pen, on: f64, off: f64) {
+    let list: Vec<f64> = []
+    if on > 0.0 {
+        list.push(on)
+        list.push(off)
+    }
+    pen_dash(mut pen, list)
+}
+
+/// Keeps what follows inside the picture.
+priv fn plot_inside(mut pen: Pen, f: Frame, top: f64, high: f64) {
+    pen_save(mut pen)
+    pen_begin(mut pen)
+    pen_rect(mut pen, f.l, top, f.iw, high)
+    pen_clip(mut pen)
+}
+
+/// The two axes. `loose` leaves out the heights: no numbers and no lines across.
+priv fn plot_axes(mut pen: Pen, f: Frame, c: PlotInks, units: str, along: Option<str>, loose: bool) {
+    plot_font(mut pen, false, "11")
+    pen_width(mut pen, 1.0)
+    let yt = if loose { [] } else { ticks(f.y0, f.y1, f.ih / 48.0) }
+    let xt = ticks(f.x0, f.x1, f.iw / 78.0)
+    let base = f.t + f.ih
+    plot_hand(mut pen, 2, 1)
+    let texts = axis_text(yt)
+    for i in 0..yt.len() {
+        let y = plot_round(frame_y(f, yt[i])) + 0.5
+        pen_line_ink(mut pen, c.grid)
+        plot_stroke(mut pen, f.l, y, f.l + f.iw, y)
+        pen_ink(mut pen, c.soft)
+        pen_text(mut pen, texts[i], f.l - 8.0, y)
+    }
+    plot_hand(mut pen, 1, 0)
+    pen_line_ink(mut pen, c.axis)
+    pen_begin(mut pen)
+    pen_move(mut pen, f.l, base + 0.5)
+    pen_line(mut pen, f.l + f.iw, base + 0.5)
+    for v in xt {
+        let x = plot_round(frame_x(f, v)) + 0.5
+        pen_move(mut pen, x, base)
+        pen_line(mut pen, x, base + 4.0)
+    }
+    pen_stroke(mut pen)
+    pen_ink(mut pen, c.soft)
+    let under_it = axis_text(xt)
+    for i in 0..xt.len() { pen_text(mut pen, under_it[i], frame_x(f, xt[i]), base + 8.0) }
+    pen_align(mut pen, "left")
+    if !loose { pen_text(mut pen, units, 10.0, 10.0) }
+    pen_align(mut pen, "right")
+    pen_text(mut pen, along ?? "minutes", f.l + f.iw, base + 20.0)
+}
+
+/// The line under the pointer.
+priv fn plot_cross(mut pen: Pen, f: Frame, c: PlotInks, hover: f64) {
+    if !(hover >= f.x0 && hover <= f.x1) { return }
+    let x = frame_x(f, hover)
+    plot_line_look(mut pen, c.axis, 1.0)
+    plot_dash(mut pen, 3.0, 3.0)
+    plot_stroke(mut pen, x, f.t, x, f.t + f.ih)
+    plot_dash(mut pen, 0.0, 0.0)
+}
+
+/// Fills a stretch of time that is being marked with the pointer.
+priv fn plot_stretch(mut pen: Pen, c: PlotInks, x: f64, y: f64, w: f64, h: f64) {
+    pen_ink(mut pen, c.focus)
+    pen_alpha(mut pen, 0.12)
+    pen_fill_rect(mut pen, x, y, w, h)
+    pen_alpha(mut pen, 1.0)
+}
+
+/// Letters with a rim where they fit before the right side. Says whether they did.
+priv fn plot_event(mut pen: Pen, seen: Seen, f: Frame, c: PlotInks, text: str, at: f64, y: f64) -> bool {
+    if at + pen_wide(mut pen, seen, text) > f.l + f.iw { return false }
+    plot_rimmed(mut pen, c, false, c.soft, text, at, y)
+    pen_width(mut pen, 1.0)
+    true
+}
+
+/// What the instrument did along the way: a line where the sample went in, and a tick for every fraction with its name where there is room.
+priv fn plot_events(mut pen: Pen, seen: Seen, f: Frame, c: PlotInks, marks: J) {
+    let xs: Vec<f64> = []
+    let texts: Vec<str> = []
+    let base = f.t + f.ih
+    plot_font(mut pen, false, "10")
+    plot_hand(mut pen, 0, 2)
+    pen_width(mut pen, 1.0)
+    if marks is .List(all) { for m in all {
+        let at = counted(m, "at")
+        if !(at >= f.x0 && at <= f.x1) { continue }
+        let x = plot_round(frame_x(f, at)) + 0.5
+        if told(m, "kind") != "injection" {
+            xs.push(x)
+            texts.push(told(m, "text"))
+            continue
+        }
+        pen_line_ink(mut pen, c.axis)
+        plot_dash(mut pen, 2.0, 3.0)
+        plot_stroke(mut pen, x, f.t, x, base)
+        plot_dash(mut pen, 0.0, 0.0)
+        let word = "Injection"
+        if !plot_event(mut pen, seen, f, c, word, x + 4.0, f.t + 9.0) {
+            let wide = pen_wide(mut pen, seen, word)
+            let _ = plot_event(mut pen, seen, f, c, word, x - 4.0 - wide, f.t + 9.0)
+        }
+    } }
+    pen_line_ink(mut pen, c.axis)
+    pen_begin(mut pen)
+    for x in xs {
+        pen_move(mut pen, x, base)
+        pen_line(mut pen, x, base - 4.0)
+    }
+    pen_stroke(mut pen)
+    let free = std.f64.NEG_INFINITY
+    for i in 0..xs.len() { if xs[i] >= free && plot_event(mut pen, seen, f, c, texts[i], xs[i], base - 6.0) { free = xs[i] + pen_wide(mut pen, seen, texts[i]) + 8.0 } }
+}
+
+// Peaks ---------------------------------------------------------------------------
+
+/// A peak as the chart needs it, `base` the line under it and `outline` its own curve where one was fitted.
+pub struct PlotPeak { start: f64, end: f64, top: f64, height: f64, v0: f64, v1: f64, cut0: bool, cut1: bool, base: Vec<[f64; 2]>, outline: Option<Vec<[f64; 2]>>, shoulders: Vec<f64> }
+
+@inline(never)
+priv fn plot_real(v: iso.json.Value, key: str) -> f64 { if v.get(key) is .Some(x) { x.as_f64() ?? std.f64.NAN } else { std.f64.NAN } }
+
+/// Pairs of a time and a level, and nothing where there is no list.
+@inline(never)
+priv fn plot_pairs(v: iso.json.Value, key: str) -> Option<Vec<[f64; 2]>> {
+    if v.get(key) is .Some(x) { if x is .Array(all) {
+        let out: Vec<[f64; 2]> = []
+        for p in all { if p is .Array(two) { if two.len() > 1 { out.push([two[0].as_f64() ?? std.f64.NAN, two[1].as_f64() ?? std.f64.NAN]) } } }
+        return .Some(out)
+    } }
+    .None
+}
+
+@inline(never)
+priv fn plot_reals(v: iso.json.Value, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v.get(key) is .Some(x) { if x is .Array(all) { for n in all { out.push(n.as_f64() ?? std.f64.NAN) } } }
+    out
+}
+
+priv fn plot_peak(p: iso.json.Value) -> PlotPeak {
+    let start = plot_real(p, "start_min")
+    let end = plot_real(p, "end_min")
+    let level = plot_reals(p, "baseline")
+    while level.len() < 2 { level.push(std.f64.NAN) }
+    let kind = if p.get("kind") is .Some(k) { if k is .Str(t) { t.clone() } else { "" } } else { "" }
+    PlotPeak {
+        start, end, top: plot_real(p, "retention_min"), height: plot_real(p, "height"), v0: level[0], v1: level[1],
+        cut0: kind.starts_with("V"), cut1: kind.len() > 1 && kind.byte(1) == 'V',
+        base: plot_pairs(p, "baseline_curve") ?? [[start, level[0]], [end, level[1]]],
+        outline: plot_pairs(p, "outline"), shoulders: plot_reals(p, "shoulders"),
+    }
+}
+
+/// The peaks of a run: of the one at a place of the engine's answer, or those the page sent along.
+@inline(never)
+pub fn plot_peaks(seen: Seen, v: J) -> Vec<PlotPeak> {
+    let out: Vec<PlotPeak> = []
+    if v is .List(all) { for p in all { out.push(plot_peak(engine_value(p))) } }
+    if v is .Num(k) {
+        if seen.out.get("runs") is .Some(x) { if x is .Array(runs) { if k >= 0.0 && k < runs.len().to_f64() {
+            if runs[k.to_u64()].get("peaks") is .Some(y) { if y is .Array(all) { for p in all { out.push(plot_peak(p)) } } }
+        } } }
+    }
+    out
+}
+
+/// The level of the line under a peak at a time.
+priv fn plot_level(line: [[f64; 2]], t: f64) -> f64 {
+    if line.len() < 2 { return std.f64.NAN }
+    let k: u64 = 1
+    while k < line.len() - 1 && line[k][0] < t { k += 1 }
+    let a = line[k - 1]
+    let b = line[k]
+    let span = b[0] - a[0]
+    a[1] + ((b[1] - a[1]) * (t - a[0])) / (if span == 0.0 || std.f64.is_nan(span) { 1.0 } else { span })
+}
+
+@inline(never)
+priv fn plot_spot(mut line: Vec<f64>, f: Frame, t: f64, v: f64) {
+    line.push(frame_x(f, t))
+    line.push(frame_y(f, v))
+}
+
+/// Begins a path through times and levels.
+@inline(never)
+priv fn plot_path(mut pen: Pen, f: Frame, points: [[f64; 2]]) {
+    let line: Vec<f64> = []
+    for p in points { plot_spot(mut line, f, p[0], p[1]) }
+    pen_begin(mut pen)
+    pen_path(mut pen, line)
+}
+
+/// A line from the baseline up to the trace, where a peak was cut.
+priv fn plot_cut(mut pen: Pen, f: Frame, s: iso.model.Signal, base: [[f64; 2]], t: f64) {
+    plot_stroke(mut pen, frame_x(f, t), frame_y(f, plot_level(base, t)), frame_x(f, t), frame_y(f, plot_value(s, t)))
+}
+
+/// A stretch that is not measured, or that holds no points.
+priv fn plot_shade(mut pen: Pen, f: Frame, c: PlotInks, a: f64, b: f64, text: str) {
+    if !(smaller(b, f.x1) > larger(a, f.x0)) { return }
+    let x = frame_x(f, larger(a, f.x0))
+    let wide = frame_x(f, smaller(b, f.x1)) - x
+    pen_ink(mut pen, c.wash)
+    pen_alpha(mut pen, 1.0)
+    pen_fill_rect(mut pen, x, f.t, wide, f.ih)
+    if wide > 84.0 {
+        pen_ink(mut pen, c.soft)
+        plot_font(mut pen, false, "11")
+        plot_hand(mut pen, 0, 0)
+        pen_text(mut pen, text, x + 8.0, f.t + 20.0)
+    }
+}
+
+/// What is drawn of one run besides its signal and its peaks. `now` holds the place of the selected peak, where measuring
+/// starts and ends and the time under the pointer, no number where there is none.
+priv struct PlotRun { now: Vec<f64>, paper: bool, colours: Vec<J>, names: Vec<J>, draft: J, theirs: J, trial: J, marks: J }
+
+priv fn plot_one(mut pen: Pen, seen: Seen, f: Frame, c: PlotInks, s: iso.model.Signal, peaks: [PlotPeak], o: PlotRun) {
+    let chosen = o.now[0]
+    let hover = o.now[3]
+    plot_axes(mut pen, f, c, s.units, s.axis, false)
+    plot_inside(mut pen, f, f.t, f.ih)
+    if !std.f64.is_nan(o.now[1]) { plot_shade(mut pen, f, c, f.x0, o.now[1], "Not integrated") }
+    if !std.f64.is_nan(o.now[2]) { plot_shade(mut pen, f, c, o.now[2], f.x1, "Not integrated") }
+    for g in s.gaps { plot_shade(mut pen, f, c, g[0], g[1], "No points here") }
+    for k in 0..peaks.len() {
+        let p = peaks[k]
+        if p.end < f.x0 || p.start > f.x1 { continue }
+        let on = k.to_f64() == chosen
+        let mine = k < o.colours.len() && o.colours[k].truthy()
+        let colour = if mine { o.colours[k].text() } else { c.plain.clone() }
+        // A fitted peak is drawn as its own curve, so overlapping ones show where they share the trace.
+        if p.outline is .Some(shape) { plot_path(mut pen, f, shape) } else {
+            let line: Vec<f64> = []
+            let last = p.base.len()
+            if last > 0 { plot_spot(mut line, f, p.base[0][0], p.base[0][1]) }
+            let i = larger(0.0, plot_round((p.start - s.start_min) / s.step_min))
+            let to = smaller(s.values.len().to_f64() - 1.0, plot_round((p.end - s.start_min) / s.step_min))
+            while i <= to {
+                plot_spot(mut line, f, plot_time(s, i), s.values[i.to_u64()])
+                i += 1.0
+            }
+            for q in 0..last { plot_spot(mut line, f, p.base[last - 1 - q][0], p.base[last - 1 - q][1]) }
+            pen_begin(mut pen)
+            pen_path(mut pen, line)
+        }
+        pen_close(mut pen)
+        pen_ink(mut pen, colour)
+        pen_alpha(mut pen, (if on { 0.5 } else if mine { 0.3 } else { 0.18 }) + (if !o.paper && hover >= p.start && hover <= p.end { 0.16 } else { 0.0 }))
+        pen_fill(mut pen)
+        pen_alpha(mut pen, 1.0)
+        plot_line_look(mut pen, colour, if on { 2.0 } else { 1.2 })
+        if p.outline is .Some(shape) {
+            plot_path(mut pen, f, shape)
+            pen_stroke(mut pen)
+            continue
+        }
+        plot_path(mut pen, f, p.base)
+        pen_stroke(mut pen)
+        // A drop line stands wherever a peak was cut from its neighbour.
+        pen_width(mut pen, 1.0)
+        if p.cut0 { plot_cut(mut pen, f, s, p.base, p.start) }
+        if p.cut1 { plot_cut(mut pen, f, s, p.base, p.end) }
+    }
+    if o.theirs is .List(all) {
+        plot_dash(mut pen, 5.0, 4.0)
+        plot_line_look(mut pen, c.focus, 1.6)
+        for p in all { if plot_pairs(engine_value(p), "baseline") is .Some(line) {
+            plot_path(mut pen, f, line)
+            pen_stroke(mut pen)
+        } }
+        plot_dash(mut pen, 0.0, 0.0)
+    }
+    pen_begin(mut pen)
+    plot_trace(mut pen, f, s, PlotRise { stacked: false, base: 0.0, floor: 0.0, by: 0.0 })
+    plot_line_look(mut pen, c.ink, 1.35)
+    pen_stroke(mut pen)
+    if o.trial is .Map(_) {
+        // Another way to measure the selected peak, in place of the one in use.
+        let way = engine_value(o.trial)
+        plot_line_look(mut pen, c.focus, 2.0)
+        let own = plot_pairs(way, "outline")
+        let base = plot_pairs(way, "baseline") ?? []
+        plot_path(mut pen, f, own ?? base)
+        pen_stroke(mut pen)
+        if own is .None { for t in plot_reals(way, "cuts") { plot_cut(mut pen, f, s, base, t) } }
+    }
+    plot_events(mut pen, seen, f, c, o.marks)
+    if o.draft is .Map(_) {
+        let a = counted(o.draft, "a")
+        let b = counted(o.draft, "b")
+        let v0 = number_under(o.draft, "v0")
+        let v1 = number_under(o.draft, "v1")
+        let tall = !std.f64.is_nan(v0)
+        let x = frame_x(f, smaller(a, b))
+        plot_stretch(mut pen, c, x, if tall { frame_y(f, larger(v0, v1)) } else { f.t }, frame_x(f, larger(a, b)) - x, if tall { std.f64.abs(frame_y(f, v0) - frame_y(f, v1)) } else { f.ih })
+        if under(o.draft, "line").truthy() {
+            plot_path(mut pen, f, [[a, plot_value(s, a)], [b, plot_value(s, b)]])
+            plot_line_look(mut pen, c.focus, 2.0)
+            pen_stroke(mut pen)
+        }
+    }
+    if !o.paper && chosen >= 0.0 && chosen < peaks.len().to_f64() {
+        let p = peaks[chosen.to_u64()]
+        // Where a second peak seems to hide in the side of this one.
+        for t in p.shoulders {
+            let x = frame_x(f, t)
+            let y = frame_y(f, plot_value(s, t))
+            plot_flag(mut pen, x, y - 6.0, y - 14.0, c.bad)
+        }
+        for q in [[p.start, p.v0], [p.end, p.v1]] {
+            pen_begin(mut pen)
+            pen_arc(mut pen, frame_x(f, q[0]), frame_y(f, q[1]), 5.5, 0.0, 6.283185307179586)
+            pen_ink(mut pen, c.card)
+            pen_fill(mut pen)
+            plot_line_look(mut pen, c.focus, 2.0)
+            pen_stroke(mut pen)
+        }
+    }
+    pen_restore(mut pen)
+    plot_names(mut pen, seen, f, c, s, peaks, o)
+    plot_cross(mut pen, f, c, hover)
+}
+
+/// A small triangle whose tip is at `y` and whose flat side is at `flat`.
+priv fn plot_flag(mut pen: Pen, x: f64, y: f64, flat: f64, colour: str) {
+    pen_begin(mut pen)
+    pen_move(mut pen, x, y)
+    pen_line(mut pen, x + 4.5, flat)
+    pen_line(mut pen, x - 4.5, flat)
+    pen_close(mut pen)
+    pen_ink(mut pen, colour)
+    pen_fill(mut pen)
+}
+
+/// A place for a name: its middle, its line, half its width, what speaks against it, and whether another peak is nearer.
+@derive(Copy)
+priv struct PlotPlace { x: f64, y: f64, half: f64, cost: f64, lost: bool }
+
+/// Names sit above their peaks. The selected one, then named ones, then the tallest claim space first.
+priv fn plot_names(mut pen: Pen, seen: Seen, f: Frame, c: PlotInks, s: iso.model.Signal, peaks: [PlotPeak], o: PlotRun) {
+    let chosen = o.now[0]
+    let taken: Vec<PlotPlace> = []
+    plot_hand(mut pen, 1, 2)
+    let order: Vec<u64> = []
+    let class: Vec<u8> = []
+    for k in 0..peaks.len() {
+        order.push(k)
+        class.push((if k.to_f64() == chosen { 2u8 } else { 0 }) + (if k < o.names.len() && o.names[k].truthy() { 1u8 } else { 0 }))
+    }
+    order.sort_by { a, b => if class[a] != class[b] { class[b].cmp(class[a]) } else if peaks[a].height > peaks[b].height { .Less } else if peaks[a].height < peaks[b].height { .Greater } else { a.cmp(b) } }
+    for k in order {
+        let p = peaks[k]
+        let x = frame_x(f, p.top)
+        let named = class[k] % 2 == 1
+        if x < f.l || x > f.l + f.iw { continue }
+        let text = if named { o.names[k].text() } else { std.text.fmt_f64_fixed(p.top, 2) }
+        plot_font_for(mut pen, named)
+        let half = pen_wide(mut pen, seen, text) / 2.0 + 5.0
+        let stands = frame_y(f, plot_value(s, p.top))
+        let top = larger(f.t - 6.0, smaller(stands - 8.0, f.t + f.ih - 8.0))
+        // A name that finds no room straight above its peak goes beside it or higher up, but not to where another
+        // peak is nearer. A time is left out: the table has it.
+        let best: Option<PlotPlace> = .None
+        for up in 0..(if named { 5u64 } else { 1 }) { for turn in 0..(if named { 3u64 } else { 1 }) {
+            let side = if turn == 2 { -1.0 } else { turn.to_f64() }
+            let mid = smaller(larger(x + side * (half - 9.0), f.l + half), f.l + f.iw - half)
+            let y = top - up.to_f64() * 13.0
+            if y < 10.0 || taken.any({ q => std.f64.abs(q.x - mid) < q.half + half && std.f64.abs(q.y - y) < 13.0 }) { continue }
+            let lost = false
+            for j in 0..peaks.len() { if j != k && std.f64.abs(frame_x(f, peaks[j].top) - mid) < std.f64.abs(x - mid) { lost = true } }
+            // How much of the label would lie on a taller neighbour's side, in ninths.
+            let covered: f64 = 0.0
+            for q in 0..9 {
+                let px = mid + ((q.to_f64() - 4.0) / 4.0) * (half - 4.0)
+                let t = f.x0 + ((px - f.l) / f.iw) * (f.x1 - f.x0)
+                if t >= f.x0 && t <= f.x1 && frame_y(f, plot_value(s, t)) < y + 2.0 { covered += 1.0 }
+            }
+            let cost = (covered / 9.0) * 10.0 + up.to_f64() + (if turn > 0 { 0.6 } else { 0.0 }) + (if lost { 8.0 } else { 0.0 })
+            if best is .Some(b) { if !(cost < b.cost) { continue } }
+            best = .Some(PlotPlace { x: mid, y, half, cost, lost })
+        } }
+        let .Some(b) = best else { continue }
+        if !named && class[k] < 2 && b.cost > 4.0 { continue }
+        // With no better place a thin line leads from the name to its own peak.
+        if named && b.lost {
+            plot_line_look(mut pen, c.axis, 1.0)
+            plot_stroke(mut pen, x, stands - 2.0, smaller(larger(x, b.x - half + 5.0), b.x + half - 5.0), b.y + 3.0)
+        }
+        taken.push(b)
+        plot_rimmed(mut pen, c, true, if named { c.ink } else { c.soft }, text, b.x, b.y)
+    }
+}
+
+/// The font of a name on the chart, which says its weight in numbers either way.
+@inline(never)
+priv fn plot_font_for(mut pen: Pen, bold: bool) { pen_font(mut pen, "${if bold { "600" } else { "400" }} 11px ${FONT}") }
+
+/// The view of a chart: its times, then its levels.
+priv fn plot_frame(w: f64, h: f64, v: J, right: f64) -> Frame fails { Refused } {
+    let n = plot_numbers(v)
+    if n.len() != 4 { fail Refused { why: "A chart needs its view" } }
+    frame_in(w, h, n[0], n[1], n[2], n[3], 58.0, right, 30.0, 34.0)
+}
+
+/// Where a chart put things, for the pointer.
+priv fn plot_said(f: Frame) -> J {
+    let out: Vec<J> = []
+    for n in [f.l, f.t, f.iw, f.ih] { out.push(.Num(n)) }
+    .List(out)
+}
+
+priv fn plot_list(v: J) -> Vec<J> { if v is .List(all) { all.clone() } else { [] } }
+
+// Many runs -------------------------------------------------------------------------
+
+/// The runs of a chart of many: where each signal is, the level it stands on, its name and how it stands in the picture.
+priv struct PlotMany { f: Frame, sent: Vec<iso.model.Signal>, at: Vec<PlotAt>, rise: Vec<PlotRise>, names: Vec<str>, stacked: bool, share: f64, by: f64, apart: f64 }
+
+/// Room at the right for run names beside stacked traces. A narrow chart has none to spare, so there they stand on the traces.
+priv fn plot_beside(w: f64) -> f64 { if w < 620.0 { 14.0 } else { 150.0 } }
+
+/// What the traces of a chart are measured in, each unit once.
+priv fn plot_units(seen: Seen, m: PlotMany) -> str {
+    let all: Vec<str> = []
+    for at in m.at {
+        let u = plot_signal(seen, m.sent, at).units
+        if u.len() > 0 && !all.contains(u) { all.push(u.clone()) }
+    }
+    joined_texts(all, ", ")
+}
+
+/// Reads the runs of a chart: its width and height, the view, each run with its signal, its level and its name, and
+/// whether they are stacked.
+priv fn plot_many_of(seen: Seen, args: [J]) -> PlotMany fails { Refused } {
+    if args.len() < 5 { fail Refused { why: "A chart needs its view" } }
+    let stacked = args[4].truthy()
+    let f = plot_frame(number_at(args, 0), number_at(args, 1), args[2], if stacked { plot_beside(number_at(args, 0)) } else { 14.0 })?
+    let list = plot_list(args[3])
+    let n = list.len().to_f64()
+    // In a stack every run stands on its own line and all have one scale. The more runs, the more they overlap.
+    let share = larger(0.34, 1.0 / larger(1.0, n))
+    let by = (f.ih / (f.y1 - f.y0)) * (if stacked { share } else { 1.0 })
+    let apart = if stacked && n > 1.0 { (f.ih * (1.0 - share)) / (n - 1.0) } else { 0.0 }
+    let m = PlotMany { f, sent: [], at: [], rise: [], names: [], stacked, share, by, apart }
+    for r in list {
+        let one = plot_list(r)
+        m.at.push(plot_find(seen, mut m.sent, given(one, 0))?)
+        m.rise.push(PlotRise { stacked, base: m.f.t + m.f.ih - 3.0 - apart * (n - 1.0 - m.rise.len().to_f64()), floor: number_at(one, 1), by })
+        m.names.push(said_at(one, 2))
+    }
+    m
+}
+
+/// A name no longer than so many letters as JavaScript counts them, the last a sign that more follows.
+priv fn plot_short(name: str, most: u64) -> str {
+    let all = points(name)
+    let n: u64 = 0
+    let kept: Vec<u32> = []
+    for c in all {
+        let wide: u64 = if c > 65535 { 2 } else { 1 }
+        if n + wide < most { kept.push(c) }
+        n += wide
+    }
+    if n <= most { return name.clone() }
+    kept.push(8230)
+    spelled(kept)
+}
+
+/// Traces that were moved up have no heights to read off an axis. A bar of a round height says how tall they are.
+priv fn plot_bar(mut pen: Pen, f: Frame, c: PlotInks, by: f64, room: f64, units: str) {
+    if !(by > 0.0) || !std.f64.is_finite(by) { return }
+    let tall = plot_round_height(by, room)
+    let high = tall * by
+    let x = f.l - 10.5
+    let y1 = f.t + f.ih
+    let y0 = y1 - high
+    plot_line_look(mut pen, c.ink, 1.5)
+    pen_begin(mut pen)
+    for q in [[x - 3.0, y0, x + 3.0, y0], [x, y0, x, y1], [x - 3.0, y1, x + 3.0, y1]] {
+        pen_move(mut pen, q[0], q[1])
+        pen_line(mut pen, q[2], q[3])
+    }
+    pen_stroke(mut pen)
+    pen_ink(mut pen, c.ink)
+    plot_font(mut pen, false, "11")
+    plot_hand(mut pen, 2, 1)
+    let text = if tall < 1e-4 || tall >= 1e6 { exponential(tall, 0) } else { plain(.Num(tall)) }
+    let mid = (y0 + y1) / 2.0
+    pen_text(mut pen, text, x - 7.0, if units != "" { mid - 7.0 } else { mid })
+    if units != "" { pen_text(mut pen, units, x - 7.0, mid + 7.0) }
+}
+
+/// The largest round height that fits into so many pixels: 1, 2 or 5 and noughts.
+pub fn plot_round_height(by: f64, room: f64) -> f64 {
+    let most = room / by
+    let unit = ten_to(std.f64.floor(std.f64.log10(most)).to_i64())
+    twelve((if 5.0 * unit <= most * (1.0 + 1e-9) { 5.0 } else if 2.0 * unit <= most * (1.0 + 1e-9) { 2.0 } else { 1.0 }) * unit)
+}
+
+/// `now` and `near` are the places of the run looked at and of the one pointed at, no number where there is none.
+priv fn plot_several(mut pen: Pen, seen: Seen, m: PlotMany, c: PlotInks, now: f64, near: f64, hover: f64, draft: J, units: str, right: f64) {
+    let f = m.f
+    let n = m.at.len()
+    let few = n <= 8
+    let rank: Vec<u8> = []
+    // The run being looked at is in ink and the others stand back in grey. Colours belong to compounds.
+    for i in 0..n { rank.push(if i.to_f64() == now { 2 } else if i.to_f64() == near { 1 } else { 0 }) }
+    let along: Option<str> = if n > 0 { plot_signal(seen, m.sent, m.at[0]).axis.clone() } else { .None }
+    plot_axes(mut pen, f, c, units, along, m.stacked)
+    plot_inside(mut pen, f, 4.0, f.t + f.ih - 4.0)
+    for turn in 0..3u8 { for i in 0..n {
+        if rank[i] != turn { continue }
+        pen_begin(mut pen)
+        plot_trace(mut pen, f, plot_signal(seen, m.sent, m.at[i]), m.rise[i])
+        pen_line_ink(mut pen, plot_tint(c, rank[i], now))
+        pen_alpha(mut pen, if few || turn > 0 || m.stacked { 1.0 } else { 0.7 })
+        pen_width(mut pen, if turn > 0 { 1.8 } else { 1.2 })
+        pen_stroke(mut pen)
+        pen_alpha(mut pen, 1.0)
+    } }
+    if draft is .Map(_) {
+        let a = frame_x(f, counted(draft, "a"))
+        let b = frame_x(f, counted(draft, "b"))
+        plot_stretch(mut pen, c, smaller(a, b), f.t, std.f64.abs(b - a), f.ih)
+    }
+    pen_restore(mut pen)
+    if m.stacked { plot_bar(mut pen, f, c, m.by, smaller(110.0, larger(24.0, f.ih * m.share * 0.9)), units) }
+    plot_font(mut pen, false, "11")
+    pen_baseline(mut pen, "middle")
+    pen_align(mut pen, "left")
+    if m.stacked {
+        // Where a narrow chart has no room beside it, the names stand on the traces.
+        let on_top = right < 100.0
+        let every = larger(1.0, std.f64.ceil(13.0 / (if m.apart == 0.0 { 13.0 } else { m.apart }))).to_u64()
+        for i in 0..n {
+            if i % every != 0 && rank[i] == 0 { continue }
+            let at = if on_top { m.rise[i].base - 7.0 } else { m.rise[i].base }
+            let x = if on_top { f.l + 4.0 } else { f.l + f.iw + 8.0 }
+            plot_font_for(mut pen, rank[i] == 2)
+            let text = plot_short(m.names[i], if few { 19 } else { 21 })
+            let colour = plot_said_in(c, rank[i])
+            if on_top { plot_rimmed(mut pen, c, true, colour, text, x, at) } else {
+                pen_ink(mut pen, colour)
+                pen_text(mut pen, text, x, at)
+            }
+        }
+    } else if few {
+        // The names stand where they hide the least of the traces, on the right if that is as good as elsewhere.
+        plot_font_for(mut pen, true)
+        let wide = 0.0
+        let names: Vec<str> = []
+        for name in m.names {
+            let text = plot_short(name, 34)
+            wide = larger(wide, pen_wide(mut pen, seen, text))
+            names.push(text)
+        }
+        wide += 14.0
+        let floor = f.t + 12.0 + n.to_f64() * 17.0 - 8.0
+        let left = f.l + f.iw - 16.0 - wide
+        let least = plot_hidden(seen, m, left, wide, floor)
+        let px = left - 4.0
+        while least > 0 && px >= f.l + 8.0 {
+            let k = plot_hidden(seen, m, px, wide, floor)
+            if k < least {
+                least = k
+                left = px
+            }
+            px -= 4.0
+        }
+        for i in 0..n {
+            let at = f.t + 12.0 + i.to_f64() * 17.0
+            let x = left + 14.0
+            plot_font_for(mut pen, rank[i] == 2)
+            pen_ink(mut pen, plot_tint(c, rank[i], now))
+            pen_fill_rect(mut pen, x - 14.0, at - 1.5, 10.0, 3.0)
+            plot_rimmed(mut pen, c, true, plot_said_in(c, rank[i]), names[i], x, at)
+        }
+    }
+    plot_cross(mut pen, f, c, hover)
+}
+
+/// The colour of a trace: the one pointed at, the one looked at or every one where none is, and the others.
+priv fn plot_tint(c: PlotInks, rank: u8, now: f64) -> str { if rank == 1 { c.focus.clone() } else if rank == 2 || std.f64.is_nan(now) { c.ink.clone() } else { c.plain.clone() } }
+
+/// The colour of its name.
+priv fn plot_said_in(c: PlotInks, rank: u8) -> str { if rank == 2 { c.ink.clone() } else if rank == 1 { c.focus.clone() } else { c.soft.clone() } }
+
+/// In how many places a list of names this wide would lie on a trace.
+priv fn plot_hidden(seen: Seen, m: PlotMany, x0: f64, wide: f64, floor: f64) -> u64 {
+    let k: u64 = 0
+    let px = x0 - 8.0
+    while px <= x0 + wide + 8.0 {
+        let t = plot_t(m.f, px)
+        for i in 0..m.at.len() {
+            if plot_high(m.f, m.rise[i], plot_value(plot_signal(seen, m.sent, m.at[i]), t)) < floor {
+                k += 1
+                break
+            }
+        }
+        px += 2.0
+    }
+    k
+}
+
+/// The time at a place across the picture.
+pub fn plot_t(f: Frame, px: f64) -> f64 { f.x0 + ((px - f.l) / f.iw) * (f.x1 - f.x0) }
+
+/// The run whose trace passes closest to a point on the screen, by its place.
+priv fn plot_near(seen: Seen, m: PlotMany, px: f64, py: f64) -> J {
+    let best: J = .Null
+    let least = 24.0
+    let t = plot_t(m.f, px)
+    for i in 0..m.at.len() {
+        let d = std.f64.abs(plot_high(m.f, m.rise[i], plot_value(plot_signal(seen, m.sent, m.at[i]), t)) - py)
+        if d < least {
+            least = d
+            best = .Num(i.to_f64())
+        }
+    }
+    best
+}
+
+// The map -----------------------------------------------------------------------------
+
+/// A part of 255 as a picture keeps it: the nearest whole number, the even one of two as near.
+priv fn plot_byte(v: f64) -> u64 {
+    if !(v > 0.0) { return 0 }
+    if v >= 255.0 { return 255 }
+    let low = std.f64.floor(v)
+    let rest = v - low
+    low.to_u64() + (if rest > 0.5 || (rest == 0.5 && low % 2.0 == 1.0) { 1u64 } else { 0 })
+}
+
+/// One row per injection, darker where more came off the column. Answers how high a row is.
+priv fn plot_map(mut pen: Pen, seen: Seen, w: f64, h: f64, rows: [J], view: [f64], now: f64, marks: [J], right: f64, c: PlotInks) -> J fails { Refused } {
+    let x0 = 58.0
+    let top = 14.0
+    let iw = w - x0 - right
+    let n = rows.len()
+    let rh = (h - top) / larger(1.0, n.to_f64())
+    let tall = if rh > 3.0 { rh - 1.0 } else { rh }
+    let cols = larger(1.0, std.f64.floor(iw))
+    let peak = 1e-9
+    for r in rows { peak = larger(peak, number_at(plot_list(r), 3)) }
+    let span = view[1] - view[0]
+    pen_image(mut pen, cols, n.to_f64(), c.ink)
+    let word: u64 = 0
+    let bits: u64 = 0
+    for r in rows {
+        let one = plot_list(r)
+        let other = given(one, 2).truthy()
+        let sent: Vec<iso.model.Signal> = []
+        let at = plot_find(seen, mut sent, given(one, 0))?
+        let s = plot_signal(seen, sent, at)
+        let floor = number_at(one, 1)
+        let count = s.values.len().to_f64()
+        for k in 0..cols.to_u64() {
+            let part: u64 = 0
+            if !other {
+                let a = std.f64.floor((view[0] + (k.to_f64() / cols) * span - s.start_min) / s.step_min)
+                let b = larger(a + 1.0, std.f64.floor((view[0] + ((k.to_f64() + 1.0) / cols) * span - s.start_min) / s.step_min))
+                let i = larger(0.0, a)
+                let to = smaller(b, count)
+                let most = std.f64.NEG_INFINITY
+                if i < to { for q in i.to_u64()..to.to_u64() { if s.values[q] > most { most = s.values[q] } } }
+                part = plot_byte(255.0 * smaller(1.0, std.f64.sqrt(larger(0.0, smaller(1.0, (most - floor) / peak))) * 1.15))
+            }
+            word = word | (part << bits)
+            bits += 8
+            if bits == 64 {
+                pen_eight(mut pen, word)
+                word = 0
+                bits = 0
+            }
+        }
+    }
+    if bits > 0 { pen_eight(mut pen, word) }
+    for j in 0..n {
+        let one = plot_list(rows[j])
+        let on = j.to_f64() == now
+        let y = top + j.to_f64() * rh
+        let mid = top + (j.to_f64() + 0.5) * rh
+        pen_ink(mut pen, if on { c.wash } else { c.card })
+        pen_fill_rect(mut pen, x0, y, iw, tall)
+        pen_image_row(mut pen, j.to_f64(), x0, y, iw, tall)
+        if given(one, 2).truthy() && rh > 9.0 {
+            pen_ink(mut pen, c.soft)
+            plot_font(mut pen, false, "10")
+            plot_hand(mut pen, 0, 1)
+            pen_text(mut pen, "counted in ${said_at(one, 2)}", x0 + 6.0, mid)
+        }
+        if on {
+            pen_ink(mut pen, c.focus)
+            pen_fill_rect(mut pen, x0 - 6.0, y, 3.0, larger(3.0, tall))
+        }
+        if rh > 9.0 {
+            pen_ink(mut pen, if on { c.focus } else { c.soft })
+            pen_font(mut pen, "${if on { "600" } else { "400" }} 10px ${FONT}")
+            plot_hand(mut pen, 2, 1)
+            pen_text(mut pen, number_text(j.to_f64() + 1.0), x0 - 12.0, mid)
+        }
+    }
+    for m in marks {
+        let one = plot_list(m)
+        let x = x0 + ((number_at(one, 0) - view[0]) / span) * iw
+        if x < x0 || x > x0 + iw { continue }
+        plot_flag_down(mut pen, x, said_at(one, 1))
+    }
+    .Num(rh)
+}
+
+/// The mark of a compound over the map.
+priv fn plot_flag_down(mut pen: Pen, x: f64, colour: str) {
+    pen_ink(mut pen, colour)
+    pen_begin(mut pen)
+    pen_move(mut pen, x - 4.5, 3.0)
+    pen_line(mut pen, x + 4.5, 3.0)
+    pen_line(mut pen, x, 11.0)
+    pen_close(mut pen)
+    pen_fill(mut pen)
+}
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn plot_first_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "plotNear" { return .Some(plot_near(seen, plot_many_of(seen, args)?, number_at(args, 5), number_at(args, 6))) }
+    if name == "valueAt" {
+        let sent: Vec<iso.model.Signal> = []
+        let at = plot_find(seen, mut sent, given(args, 0))?
+        return .Some(.Num(plot_value(plot_signal(seen, sent, at), number_at(args, 1))))
+    }
+    if name == "ticks" { return .Some(chart_numbers(ticks(number_at(args, 0), number_at(args, 1), number_at(args, 2)))) }
+    if name == "axisText" {
+        let out: Vec<J> = []
+        for t in axis_text(plot_numbers(given(args, 0))) { out.push(.Str(t.clone())) }
+        return .Some(.List(out))
+    }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn plot_first_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn plot_first_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "run" {
+        if args.len() < 14 { fail Refused { why: "A chart needs its view" } }
+        let f = plot_frame(number_at(args, 0), number_at(args, 1), args[4], 14.0)?
+        let sent: Vec<iso.model.Signal> = []
+        let at = plot_find(seen, mut sent, args[2])?
+        let o = PlotRun { now: plot_numbers(args[5]), paper: args[6].truthy(), colours: plot_list(args[7]), names: plot_list(args[8]), draft: args[9].clone(), theirs: args[10].clone(), trial: args[11].clone(), marks: args[12].clone() }
+        while o.now.len() < 4 { o.now.push(std.f64.NAN) }
+        plot_one(mut pen, seen, f, plot_inks(args[13]), plot_signal(seen, sent, at), plot_peaks(seen, args[3]), o)
+        return .Some(plot_said(f))
+    }
+    if name == "runs" {
+        let m = plot_many_of(seen, args)?
+        plot_several(mut pen, seen, m, plot_inks(given(args, 9)), number_at(args, 5), number_at(args, 6), number_at(args, 7), given(args, 8), plot_units(seen, m), number_at(args, 0) - m.f.l - m.f.iw)
+        return .Some(plot_said(m.f))
+    }
+    if name == "map" {
+        let view = plot_numbers(given(args, 3))
+        if view.len() != 4 { fail Refused { why: "A chart needs its view" } }
+        return .Some(plot_map(mut pen, seen, number_at(args, 0), number_at(args, 1), plot_list(given(args, 2)), view, number_at(args, 4), plot_list(given(args, 5)), if given(args, 6) is .Null { 14.0 } else { plot_beside(number_at(args, 6)) }, plot_inks(given(args, 7)))?)
+    }
+    .None
+}
+
+// A signal of five points, a tenth of a minute apart, as the page sends one that the engine does not hold.
+const PLOT_FIVE: str = "[\"mAU\",null,1,0.1,[0,2,10,4,0],null]"
+
+test "a trace is read between its points and never beyond its ends" {
+    let seen = Seen.none()
+    assert answer(mut seen, "[\"valueAt\",$PLOT_FIVE,1.05]") == "1.0000000000000009" && answer(mut seen, "[\"valueAt\",$PLOT_FIVE,0]") == "0" && answer(mut seen, "[\"valueAt\",$PLOT_FIVE,9]") == "0"
+    assert answer(mut seen, "[\"valueAt\",[1,2],0]").starts_with("!")
+}
+
+test "an axis has round numbers with as many decimals as they need" {
+    let seen = Seen.none()
+    assert answer(mut seen, "[\"ticks\",0,1,4]") == "[0,0.25,0.5,0.75,1]" && answer(mut seen, "[\"ticks\",5,5,4]") == "[5]"
+    assert answer(mut seen, "[\"axisText\",[0,0.25,0.5]]") == "[\"0.00\",\"0.25\",\"0.50\"]"
+}
+
+test "the bar of a stack has a round height that fits" {
+    assert plot_round_height(2.0, 100.0) == 50.0 && plot_round_height(1.0, 49.0) == 20.0 && plot_round_height(1.0, 1.0) == 1.0
+}
+
+test "names stand beside a stack where there is room" {
+    assert plot_beside(619.9) == 14.0 && plot_beside(620.0) == 150.0
+}
+
+test "the run nearest to the pointer is found, and none when all are far" {
+    let seen = Seen.none()
+    let two = "[[$PLOT_FIVE,0,\"a\"],[[\"mAU\",null,1,0.1,[5,5,5,5,5],null],0,\"b\"]]"
+    // 100 pixels for ten units: the first run peaks at 30, the second lies flat at 80.
+    assert answer(mut seen, "[\"plotNear\",172,164,[1,1.4,0,10],$two,false,108,32]") == "0" && answer(mut seen, "[\"plotNear\",172,164,[1,1.4,0,10],$two,false,108,79]") == "1" && answer(mut seen, "[\"plotNear\",172,264,[1,1.4,0,10],$two,false,108,225]") == "null"
+}
+
+test "a long name is cut by letters and says so" {
+    assert plot_short("Caffeine", 8) == "Caffeine" && plot_short("Theobromine", 8) == "Theobro…" && plot_short("Lot 😀😀😀", 8) == "Lot 😀…"
+}

@@ -1,0 +1,198 @@
+// Matrix spike and duplicate recovery together (D2). A relation between the results of several
+// runs of one sample: what was found with a known addition, against what was there before.
+namespace iso.numbers.recovery
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+priv fn number(v: iso.json.Value, key: str) -> Option<f64> { iso.numbers.support.jnum(get(v, key)) }
+
+/// One spiked portion, worked out.
+pub struct Spike {
+    pub recovery: Option<f64>
+    /// The lowest and highest the recovery can be, where the parent lies under its limit.
+    pub between: Option<(f64, f64)>
+    pub why: Option<str>
+    pub found: Option<f64>
+    /// What the addition comes to in the spiked portion, to see whether two spikes match.
+    pub added: Option<f64>
+}
+
+/// Recovery in percent: what the addition raised the result by, over the addition. With the
+/// volumes given, the sample is thinned by the spike and the sum is done on amounts.
+priv fn percent(found: f64, parent: f64, added: f64, volumes: Option<(f64, f64, f64)>) -> f64 {
+    match volumes {
+        .Some((sample, spike, stock)) => 100.0 * (found * (sample + spike) - parent * sample) / (stock * spike),
+        .None => 100.0 * (found - parent) / added,
+    }
+}
+
+priv fn none(why: str, found: Option<f64>, added: Option<f64>) -> Spike {
+    Spike { recovery: .None, between: .None, why: .Some(why.clone()), found, added }
+}
+
+/// One spike against its parent. `volumes` are sample, spike and the strength of the stock.
+pub fn spike(parent: iso.numbers.added.Quantity, found: iso.numbers.added.Quantity, added: Option<f64>, volumes: Option<(f64, f64, f64)>) -> Spike {
+    let got: Option<f64> = match found {
+        .Known(f) => .Some(f),
+        _ => .None,
+    }
+    let put: Option<f64> = match volumes {
+        .Some((sample, spike, stock)) => .Some(stock * spike / (sample + spike)),
+        .None => added,
+    }
+    let .Some(f) = got else { return none("The spiked result is missing or under its limit, so there is no recovery", .None, put) }
+    let .Some(a) = put else { return none("Nothing says how much was added, so there is no recovery", got, .None) }
+    if !(a > 0.0) { return none("Nothing was added, so there is no recovery", got, put) }
+    match parent {
+        .Known(p) => Spike { recovery: .Some(percent(f, p, a, volumes)), between: .None, why: .None, found: got, added: put },
+        .Below(limit) => {
+            let low = percent(f, limit, a, volumes)
+            let high = percent(f, 0.0, a, volumes)
+            Spike { recovery: .None, between: .Some((low, high)), why: .Some("The parent lies under its limit of ${iso.numbers.support.shortest(limit)}, so the recovery is only known to lie between ${iso.numbers.support.fixed(low, 1)} % and ${iso.numbers.support.fixed(high, 1)} %"), found: got, added: put }
+        }
+        .Missing => none("The unspiked parent is missing, so nothing says what was there before the addition", got, put),
+    }
+}
+
+priv fn volumes_of(s: iso.json.Value) -> Option<(f64, f64, f64)> fails { iso.numbers.support.Fault } {
+    let v = get(s, "volumes")
+    if v is .Null { return .None }
+    let .Some(sample) = number(v, "sample") else { fail refuse("Volumes are the sample, the spike and the strength of the stock") }
+    let .Some(spike) = number(v, "spike") else { fail refuse("Volumes are the sample, the spike and the strength of the stock") }
+    let .Some(stock) = number(v, "stock") else { fail refuse("Volumes are the sample, the spike and the strength of the stock") }
+    if !(sample > 0.0 && spike > 0.0 && stock > 0.0) { fail refuse("Volumes and the strength of the stock must be above zero") }
+    .Some((sample, spike, stock))
+}
+
+priv fn tally(mut counts: [u64; 3], verdict: iso.json.Value, asked: bool) {
+    if !asked { return }
+    match verdict {
+        .Bool(ok) => if ok { counts[0] += 1 } else { counts[1] += 1 },
+        _ => counts[2] += 1,
+    }
+}
+
+/// `parent`, `spikes` (each with `found` and `added`, or `volumes`), `duplicate`, `on`
+/// ("recovery" or "found") and `limits` (`low`, `high`, `difference`).
+pub fn recovery(p: iso.json.Value, b: iso.numbers.added.Batch) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let parent = iso.numbers.added.quantity(get(p, "parent"), b, "amount")?
+    let on = iso.numbers.support.jstr(get(p, "on")) ?? "recovery"
+    if on != "recovery" && on != "found" { fail refuse("The difference is taken on the recovery or on what was found") }
+    let limits = get(p, "limits")
+    let low = number(limits, "low")
+    let high = number(limits, "high")
+    let most = number(limits, "difference")
+    let counts: [u64; 3] = [0, 0, 0]
+    let worked: Vec<Spike> = Vec.new()
+    let shown: Vec<iso.json.Value> = Vec.new()
+    for s in iso.numbers.support.jvals(get(p, "spikes")) {
+        let found = iso.numbers.added.quantity(get(s, "found"), b, "amount")?
+        let added = number(s, "added")
+        match added {
+            .Some(a) => if a < 0.0 || !a.is_finite() { fail refuse("An addition cannot be below zero") },
+            .None => {}
+        }
+        let one = spike(parent, found, added, volumes_of(s)?)
+        let o = iso.json.Object.new()
+        o.put("recovery_percent", iso.numbers.added.shown(one.recovery))
+        o.put("between", match one.between {
+            .Some((a, c)) => iso.json.floats([a, c]),
+            .None => .Null,
+        })
+        o.put("why", iso.numbers.support.jopt_str(one.why))
+        let verdict: iso.json.Value = match one.recovery {
+            .Some(r) => if low is .None && high is .None { .Null } else { .Bool(r >= (low ?? -std.f64.MAX) && r <= (high ?? std.f64.MAX)) },
+            .None => .Null,
+        }
+        tally(mut counts, verdict, !(low is .None && high is .None))
+        o.put("within", verdict)
+        shown.push(.Object(o))
+        worked.push(one)
+    }
+    if worked.len() == 0 && !iso.numbers.support.jhas(p, "duplicate") { fail refuse("Which spikes? Each has what was found and what was added") }
+    let out = iso.json.Object.new()
+    out.put("spikes", .Array(shown))
+    // Two spikes of one sample are compared with each other.
+    if worked.len() == 2 {
+        let d = iso.json.Object.new()
+        let value: Option<f64> = .None
+        let why: Option<str> = .None
+        if on == "recovery" {
+            match worked[0].recovery {
+                .Some(a) => match worked[1].recovery {
+                    .Some(c) => {
+                        value = iso.numbers.added.apart(a, c)
+                        if value is .None { why = .Some("A recovery below zero, or two of nought, cannot be compared this way") }
+                    }
+                    .None => why = .Some("One of the two recoveries is not known"),
+                },
+                .None => why = .Some("One of the two recoveries is not known"),
+            }
+        } else {
+            match worked[0].found {
+                .Some(a) => match worked[1].found {
+                    .Some(c) => {
+                        let same = match worked[0].added {
+                            .Some(x) => match worked[1].added {
+                                .Some(y) => x == y,
+                                .None => false,
+                            },
+                            .None => false,
+                        }
+                        if same {
+                            value = iso.numbers.added.apart(a, c)
+                            if value is .None { why = .Some("Two results of nought cannot be compared") }
+                        } else {
+                            why = .Some("The two spikes had different additions, so what was found cannot be compared. Compare the recoveries")
+                        }
+                    }
+                    .None => why = .Some("One of the two spiked results is not known"),
+                },
+                .None => why = .Some("One of the two spiked results is not known"),
+            }
+        }
+        d.put("percent", iso.numbers.added.shown(value))
+        d.put("on", .Str(on.clone()))
+        d.put("why", iso.numbers.support.jopt_str(why))
+        let verdict = iso.numbers.added.within(value, most)
+        tally(mut counts, verdict, !(most is .None))
+        d.put("within", verdict)
+        out.put("difference", .Object(d))
+    } else {
+        out.put("difference", .Null)
+    }
+    // A second portion of the unspiked sample is compared with the parent, on the amounts.
+    let second = get(p, "duplicate")
+    if iso.numbers.support.jhas(p, "duplicate") {
+        let dup = iso.numbers.added.quantity(second, b, "amount")?
+        let d = iso.json.Object.new()
+        let value: Option<f64> = .None
+        let why: Option<str> = .None
+        match parent {
+            .Known(a) => match dup {
+                .Known(c) => {
+                    value = iso.numbers.added.apart(a, c)
+                    if value is .None { why = .Some("Two results of nought cannot be compared") }
+                }
+                .Below(_) => why = .Some("The duplicate lies under its limit, so the two cannot be compared"),
+                .Missing => why = .Some("The duplicate is missing"),
+            },
+            .Below(_) => why = .Some("The parent lies under its limit, so the two cannot be compared"),
+            .Missing => why = .Some("The unspiked parent is missing"),
+        }
+        d.put("percent", iso.numbers.added.shown(value))
+        d.put("why", iso.numbers.support.jopt_str(why))
+        let verdict = iso.numbers.added.within(value, most)
+        tally(mut counts, verdict, !(most is .None))
+        d.put("within", verdict)
+        out.put("duplicate", .Object(d))
+    } else {
+        out.put("duplicate", .Null)
+    }
+    out.put("passed", .Uint(counts[0]))
+    out.put("failed", .Uint(counts[1]))
+    out.put("untested", .Uint(counts[2]))
+    .Object(out)
+}

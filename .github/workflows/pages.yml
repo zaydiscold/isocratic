@@ -10,29 +10,33 @@ permissions:
 concurrency:
   group: pages
 jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: brew install --quiet lld wabt binaryen brotli
+      - run: npm ci && sh scripts/build-web.sh && sh scripts/site.sh
+      # A page opened or kept just before this still asks for the engine it was made with, so that one stays too.
+      - run: |
+          live=https://zaydiscold.github.io/isocratic
+          for old in $(curl -fsSL "$live/" | grep -oE '(engine|tools)-[0-9a-f]{12}\.wasm' | sort -u || true); do
+            [ -e "dist/site/$old" ] || for f in "$old" "$old.br"; do curl -fsSL "$live/$f" -o "dist/site/$f" || rm -f "dist/site/$f"; done
+          done
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist/site
   publish:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.pages.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: ./scripts/build-web.sh && ./scripts/site.sh
-      # A page opened or kept just before this still asks for the engine it was made with, so that one stays too.
-      - run: |
-          live=https://zaydiscold.github.io/isocratic
-          old=$(curl -fsSL "$live/" | grep -oE 'engine-[0-9a-f]{12}\.wasm' | head -1 || true)
-          if [ -n "$old" ] && [ ! -e "dist/site/$old" ]; then
-            for f in "$old" "$old.br"; do curl -fsSL "$live/$f" -o "dist/site/$f" || rm -f "dist/site/$f"; done
-          fi
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: dist/site
       - id: pages
         uses: actions/deploy-pages@v5

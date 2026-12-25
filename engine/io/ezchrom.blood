@@ -1,0 +1,91 @@
+namespace iso.io
+
+priv struct HeaderLine { key: str, items: Vec<str> }
+
+priv fn items(head: [HeaderLine], key: str) -> Option<Vec<str>> {
+    for h in head { if h.key == key { return .Some(h.items.clone()) } }
+    .None
+}
+
+priv fn whole(head: [HeaderLine], key: str) -> str { std.text.join(items(head,key) ?? []," ") }
+
+pub fn ezchrom(text: str) -> Option<Read> fails { ReadError } {
+    let lines = text.lines()
+    let head: Vec<HeaderLine> = []
+    let first: u64 = 0
+    while first < lines.len() && first < 60 {
+        let line = lines[first].trim()
+        if (try std.num.parse_f64(line)).is_ok() { break }
+        if (try line.find(":")) is .Ok(i) {
+            let parts: Vec<str> = []
+            for v in line[i+1..line.len()].clone().split("\t") {
+                let value = v.trim()
+                if !value.is_empty() { parts.push(move value) }
+            }
+            head.push(HeaderLine { key: line[0..i].trim().lower(), items: move parts })
+        }
+        first += 1
+    }
+    let .Some(rate) = items(head,"sampling rate") else { return .None }
+    let .Some(points) = items(head,"total data points") else { return .None }
+    let path = whole(head,"method").split("\\")
+    let out = Read { format: "EZChrom text", sample: whole(head,"sample id"), acquired: whole(head,"acquisition date and time"), operator: whole(head,"user name"), method: if path.is_empty() { "" } else { path[path.len()-1].clone() } }
+    let counts: Vec<u64> = []
+    let total: u64 = 0
+    let overflow = false
+    for p in points {
+        let n = std.num.parse_u64(p) ?? std.u64.MAX
+        if n == std.u64.MAX && p != "18446744073709551615" { break }
+        counts.push(n)
+        if n > std.u64.MAX-total { overflow = true; break }
+        total += n
+    }
+    let values: Vec<f64> = []
+    for j in first..lines.len() {
+        let s = lines[j].trim()
+        if s.is_empty() { continue }
+        let index = values.len()+1
+        let .Some(v) = finite(s) else { fail damaged("point $index is not a number") }
+        values.push(v)
+    }
+    let size = values.len()
+    if overflow { total = 0 }
+    if overflow || total != size || counts.is_empty() { fail damaged("the head of the file announces $total points, and $size are there") }
+    let hertz = !rate.is_empty() && rate[rate.len()-1].ascii_lower_str() == "hz"
+    let from: u64 = 0
+    let empty: Vec<str> = []
+    let multipliers = items(head,"y axis multiplier") ?? []
+    let titles = items(head,"y axis title") ?? []
+    for k in 0..counts.len() {
+        let i = k+1
+        let name = "Channel $i"
+        let end = from+counts[k]
+        let flat = true
+        for j in from..end { if values[j] != values[from] { flat = false; break } }
+        if counts[k] < 30 || flat { empty.push(move name); from = end; continue }
+        let every = finite(at_cell(rate,k)) ?? 0.0
+        if !hertz || every <= 0.0 { fail damaged("$name has no sampling rate") }
+        let times = if k >= multipliers.len() { 1.0f64 } else { finite(multipliers[k]) ?? 0.0 }
+        if times == 0.0 { fail damaged("$name has no usable scale") }
+        let units = if k >= titles.len() { "units" } else { titles[k].clone() }
+        if units == "mVolts" { units = "mV" } else if units == "uVolts" { units = "uV" } else if units == "Volts" { units = "V" }
+        let y = Vec.from_fn(counts[k],{ j => values[from+j]*times })
+        out.signals.push(iso.model.Signal { name: move name, units: move units, step_min: 1.0/every/60.0, values: move y,
+        start_min: 0.0, gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] })
+        from = end
+    }
+    if out.signals.is_empty() { fail unsupported("no channel of this EZChrom export holds a trace. Each is empty, very short or one flat line") }
+    if !empty.is_empty() {
+        let names = listed(empty)
+        out.notes.push("Empty and left out: $names.")
+    }
+    .Some(move out)
+}
+
+test "EZChrom reads every channel in its own scale" {
+    let s: str = "Sampling rate: 2\t4\tHz\nTotal data points: 40\t40\nY Axis Title: mVolts\tVolts\nY Axis Multiplier: 2\t3\n"
+    for i in 0u64..80 { s.push("$i\n") }
+    let .Some(r) = ezchrom(s)? else { assert false; return }
+    assert r.signals.len() == 2 && r.signals[1].values[0] == 120.0
+    assert r.signals[0].units == "mV" && r.signals[1].step_min == 0.25/60.0
+}

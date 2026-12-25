@@ -1,0 +1,51 @@
+// The peak part of `explain`, on a trace small enough to work out by hand.
+namespace iso.peaks
+
+/// Eight points from 1.0 to 4.5, and a peak from 1.5 to 3.5 on a baseline that climbs from 1 to 3.
+fn small_trace() -> iso.model.Signal {
+    let s = iso.model.Signal.default()
+    s.start_min = 1.0
+    s.step_min = 0.5
+    s.values = [0.0, 1.0, 4.0, 9.0, 4.0, 1.0, 0.0, 0.0]
+    s
+}
+
+fn small_peak() -> iso.model.Peak {
+    let p = blank_peak()
+    p.start_min = 1.5
+    p.retention_min = 2.5
+    p.end_min = 3.5
+    p.baseline = [1.0, 3.0]
+    p
+}
+
+test "the points under a peak" {
+    let (s, p) = (small_trace(), small_peak())
+    let got = under(s, p)
+    assert got.0 == 1 && got.1 == 5
+    // A peak that ends before it starts still has its first point.
+    p.end_min = 1.0
+    let got = under(s, p)
+    assert got.0 == 1 && got.1 == 1
+}
+
+test "a straight baseline runs on beyond the peak" {
+    let p = small_peak()
+    assert baseline_at(p, 1.5) == 1.0 && baseline_at(p, 2.5) == 2.0 && baseline_at(p, 3.5) == 3.0
+    assert baseline_at(p, 4.5) == 4.0 && baseline_at(p, 0.5) == 0.0
+}
+
+test "a bent baseline is straight between its points and beyond them" {
+    let p = small_peak()
+    p.baseline_curve = .Some([[1.5, 1.0], [2.5, 0.0], [3.5, 3.0]])
+    assert baseline_at(p, 1.5) == 1.0 && baseline_at(p, 2.0) == 0.5 && baseline_at(p, 2.5) == 0.0 && baseline_at(p, 3.0) == 1.5
+    assert baseline_at(p, 4.0) == 4.5 && baseline_at(p, 1.0) == 1.5
+    // One point is no bend, so the straight line counts.
+    p.baseline_curve = .Some([[1.5, 7.0]])
+    assert baseline_at(p, 2.5) == 2.0
+}
+
+test "what explain lists for a peak" {
+    let (s, p) = (small_trace(), small_peak())
+    assert iso.json.write(points(s, p)) == "[[1.5,1.0,1.0],[2.0,4.0,1.5],[2.5,9.0,2.0],[3.0,4.0,2.5],[3.5,1.0,3.0]]"
+}

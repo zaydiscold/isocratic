@@ -1,0 +1,221 @@
+namespace iso.calibration
+
+priv struct Reader { text: str, at: u64 = 0, checking: bool = false }
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn peek(r: Reader) -> u8 {
+    if r.at == r.text.len() { 0 } else { r.text.byte(r.at) }
+}
+
+priv fn space(mut r: Reader) {
+    while r.at < r.text.len() {
+        let c = peek(r)
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' { break }
+        r.at += 1
+    }
+}
+
+priv fn expect(mut r: Reader, c: u8, what: str) fails { Refused } {
+    space(mut r)
+    if peek(r) != c { fail no("Expected $what at byte ${r.at+1}.") }
+    r.at += 1
+}
+
+priv fn identifier(mut r: Reader) -> str fails { Refused } {
+    space(mut r)
+    let start = r.at
+    if !letter(peek(r)) { fail no("Expected a name at byte ${start+1}.") }
+    while letter(peek(r)) || digit(peek(r)) { r.at += 1 }
+    r.text[start..r.at].clone()
+}
+
+priv fn peak_name(mut r: Reader) -> str fails { Refused } {
+    space(mut r)
+    if peek(r) == '[' {
+        r.at += 1
+        expect(mut r,'"',"a quoted peak name")?
+        let start = r.at
+        while r.at < r.text.len() && peek(r) != '"' { r.at += 1 }
+        let name = r.text[start..r.at].clone()
+        expect(mut r,'"',"a closing quote")?
+        expect(mut r,']',"a closing bracket")?
+        return name
+    }
+    expect(mut r,'.',"a dot before the peak name")?
+    identifier(mut r)?
+}
+
+priv fn literal(mut r: Reader) -> f64 fails { Refused } {
+    let start = r.at
+    let dot = false
+    let nonzero = false
+    let digits: u64 = 0
+    while digit(peek(r)) || (!dot && peek(r) == '.') {
+        let c = peek(r)
+        if c == '.' { dot = true }
+        else {
+            digits += 1
+            if c != '0' { nonzero = true }
+        }
+        r.at += 1
+    }
+    if digits == 0 { fail no("A decimal point needs digits.") }
+    if peek(r) == 'e' || peek(r) == 'E' {
+        r.at += 1
+        if peek(r) == '+' || peek(r) == '-' { r.at += 1 }
+        if !digit(peek(r)) { fail no("Give digits after the exponent sign.") }
+        while digit(peek(r)) { r.at += 1 }
+    }
+    let x = std.num.parse_f64(r.text[start..r.at]) catch {
+        std.Malformed { .. } => fail no("Invalid number at byte ${start+1}.")
+    }
+    if x == 0.0 && nonzero { fail no("The number is too small to read.") }
+    checked(x,"literal")?
+}
+
+priv fn atom(mut r: Reader, run: iso.json.Value, depth: u64) -> f64 fails { Refused } {
+    if depth > 24 { fail no("The formula nests too deeply. Use at most 24 levels.") }
+    space(mut r)
+    let c = peek(r)
+    if c == '+' || c == '-' {
+        r.at += 1
+        let x = atom(mut r,run,depth+1)?
+        return if c == '-' { -x } else { x }
+    }
+    if c == '(' {
+        r.at += 1
+        let x = expression(mut r,run,depth+1)?
+        expect(mut r,')',"a closing parenthesis")?
+        return x
+    }
+    if digit(c) || c == '.' { return literal(mut r)? }
+    let name = identifier(mut r)?
+    if name == "run" {
+        expect(mut r,'.',"a dot before the run value")?
+        let field_name = identifier(mut r)?
+        if r.checking {
+            if field_name != "dilution" && field_name != "amount" && field_name != "weight" { fail no("Unknown run field $field_name") }
+            return 1.0
+        }
+        return number(field(run,"values")?,field_name)?
+    }
+    if name == "peak" {
+        let key = peak_name(mut r)?
+        expect(mut r,'.',"a dot before the peak value")?
+        let peaks = list(run,"peaks",256)?
+        let peak = named(peaks[0..peaks.len()],key)?
+        let metric = identifier(mut r)?
+        if r.checking {
+            if !single_metric(metric) { fail no("Unknown peak field $metric") }
+            return 1.0
+        }
+        return peak_value(peak,metric)?
+    }
+    if name != "abs" && name != "sqrt" && name != "min" && name != "max" {
+        fail no("Unknown name '$name' in the formula.")
+    }
+    expect(mut r,'(',"an opening parenthesis")?
+    let x = expression(mut r,run,depth+1)?
+    if name == "min" || name == "max" {
+        expect(mut r,',',"a comma and a second argument")?
+        let y = expression(mut r,run,depth+1)?
+        expect(mut r,')',"a closing parenthesis")?
+        return if name == "min" { iso.maths.min(x,y) } else { iso.maths.max(x,y) }
+    }
+    expect(mut r,')',"a closing parenthesis")?
+    if name == "abs" { return x.abs() }
+    if r.checking { return 1.0 }
+    if x < 0.0 { fail no("A square root needs a nonnegative value.") }
+    x.sqrt()
+}
+
+priv fn product(mut r: Reader, run: iso.json.Value, depth: u64) -> f64 fails { Refused } {
+    let x = atom(mut r,run,depth)?
+    while true {
+        space(mut r)
+        let c = peek(r)
+        if c != '*' && c != '/' { break }
+        r.at += 1
+        let y = atom(mut r,run,depth)?
+        if r.checking { continue }
+        if c == '/' && y == 0.0 { fail no("The formula divides by zero.") }
+        x = checked(if c == '*' { x*y } else { x/y },"product or quotient")?
+    }
+    x
+}
+
+priv fn expression(mut r: Reader, run: iso.json.Value, depth: u64) -> f64 fails { Refused } {
+    let x = product(mut r,run,depth)?
+    while true {
+        space(mut r)
+        let c = peek(r)
+        if c != '+' && c != '-' { break }
+        r.at += 1
+        let y = product(mut r,run,depth)?
+        if r.checking { continue }
+        x = checked(if c == '+' { x+y } else { x-y },"sum or difference")?
+    }
+    x
+}
+
+pub fn formula_value(text: str, run: iso.json.Value) -> f64 fails { Refused } {
+    usable(run)?
+    if run.get("peaks").is_some() {
+        let peaks = list(run,"peaks",256)?
+        unique(peaks[0..peaks.len()])?
+    }
+    let r = Reader { text: text.clone() }
+    let x = expression(mut r,run,0)?
+    if r.at != text.len() { fail no("Unexpected text at byte ${r.at+1}.") }
+    x
+}
+
+pub fn formula_column(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(p,["formula","runs"])?
+    let .Some(text) = p.str_at("formula") else { fail no("Give the formula as text.") }
+    if text.len() > 512 || text.trim().is_empty() { fail no("Give a formula of 1 to 512 bytes.") }
+    let runs = list(p,"runs",256)?
+    if runs.is_empty() { fail no("Give at least one run.") }
+    unique(runs[0..runs.len()])?
+    let rows: Vec<iso.json.Value> = []
+    for run in runs[0..runs.len()] {
+        keys(run,["name","values","peaks","failed"])?
+        let o = iso.json.Object.new()
+        o.put("name",.Str(word(run,"name")?))
+        o.put("formula",.Str(text.clone()))
+        match try formula_value(text,run) {
+            .Ok(x) => o.put("value",.Float(x)),
+            .Err(err) => o.put("why",.Str(err.why)),
+        }
+        rows.push(.Object(o))
+    }
+    table("rows",rows)
+}
+
+pub fn single_metric(name: str) -> bool {
+    match name {
+        "area" | "height" | "amount" | "area_percent" | "retention_min" | "width_half_min" |
+        "width_tangent_min" | "tailing" | "asymmetry" | "signal_to_noise" | "retention_factor" |
+        "peak_to_valley" | "plates_half" | "plates_tangent" => true,
+        _ => false,
+    }
+}
+
+pub fn check_formula(text: str, names: [str]) fails { Refused } {
+    let peaks: Vec<iso.json.Value> = []
+    for name in names {
+        let p = iso.json.Object.new()
+        p.put("name",.Str(name.clone()))
+        peaks.push(.Object(p))
+    }
+    let run = iso.json.Object.new()
+    run.put("peaks",.Array(peaks))
+    let r = Reader { text: text.clone(), checking: true }
+    let _ = expression(mut r,.Object(run),0)?
+    if r.at != text.len() { fail no("Unexpected text at byte ${r.at+1}.") }
+}

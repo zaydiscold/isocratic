@@ -1,0 +1,6 @@
+Package {
+    name: "iso.plan"
+    version: "2.0.0"
+    entry: "replay.blood"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.maths" }, Dep { name: "iso.model" }]
+}

@@ -1,0 +1,177 @@
+// The operation `trace`: steps of arithmetic on a trace, one after another (docs/inside/traces.md).
+namespace iso.traces
+
+/// The most readings times window points a filter works through.
+priv const MOST_WORK: u64 = 200000000
+
+priv fn known(v: iso.json.Value, keys: [str], what: str) fails { Refused } {
+    let .Some(o) = v.as_object() else { fail no("Give $what as an object") }
+    for m in o.members {
+        let found = false
+        for key in keys { if key == m.key { found = true } }
+        if !found { fail no("There is no setting called \"${m.key}\" in $what") }
+    }
+}
+
+priv fn number(v: iso.json.Value, key: str, fallback: f64) -> f64 fails { Refused } {
+    if v.null_at(key) { return fallback }
+    if v.get(key) is .Some(x) && x.as_f64() is .Some(n) && n.is_finite() && n.abs() <= 1e30 { return n }
+    fail no("Give $key as a number")
+}
+
+/// A whole number from `from` to `to`.
+priv fn whole(v: iso.json.Value, key: str, fallback: u64, from: u64, to: u64) -> u64 fails { Refused } {
+    let n = number(v, key, fallback.to_f64())?
+    if !(n >= from.to_f64() && n <= to.to_f64() && n == n.floor()) { fail no("Give $key as a whole number from $from to $to") }
+    n.to_u64()
+}
+
+priv fn window(v: iso.json.Value) -> u64 fails { Refused } {
+    let points = whole(v, "points", 0, 3, 100001)?
+    if points % 2 == 0 { fail no("Give points as an odd number, so that a window has a middle") }
+    points
+}
+
+/// A trace given in the request: `{"start_min", "step_min", "values", "units", "name"}`.
+priv fn given(v: iso.json.Value) -> iso.model.Signal fails { Refused } {
+    known(v, ["name", "units", "start_min", "step_min", "values"], "the trace")?
+    let s = iso.model.Signal.default()
+    s.name = (v.str_at("name") ?? "the trace").clone()
+    s.units = (v.str_at("units") ?? "").clone()
+    s.start_min = number(v, "start_min", 0.0)?
+    s.step_min = number(v, "step_min", 0.0)?
+    if !(s.step_min > 0.0) { fail no("Give step_min above zero") }
+    let .Some(list) = v.get("values") else { fail no("Give the values of the trace") }
+    s.values = try { iso.json.to_f64s(list)? } catch { b => fail no("Values: ${b.text()}") }
+    if s.values.len() == 0 { fail no("Give at least one value") }
+    for x in s.values {
+        if !(x.abs() <= 1e300) { fail no("A value of the trace is not a number that can be held") }
+    }
+    s
+}
+
+/// The open run's signal that a step or the request names.
+priv fn opened(e: iso.engine.Engine, v: iso.json.Value) -> (u64, u64) fails { Refused } {
+    try {
+        let at = e.run_of(v, "run")?
+        let k = e.signal_in(at, v, "signal")?
+        (at, k)
+    } catch { r => fail no(r.why.clone()) }
+}
+
+/// One step on a trace, and the sentence that says it.
+priv fn step(e: iso.engine.Engine, mut s: iso.model.Signal, v: iso.json.Value) -> str fails { Refused } {
+    let what = v.str_at("do") ?? ""
+    let n = s.values.len()
+    if what == "add" || what == "subtract" {
+        known(v, ["do", "run", "signal", "trace", "scale", "shift_min"], "the step $what")?
+        let other = if v.get("trace") is .Some(t) {
+            given(t)?
+        } else {
+            let (at, k) = opened(e, v)?
+            e.runs[at].signals[k].clone()
+        }
+        let scale = number(v, "scale", 1.0)?
+        let (out, how) = combine(s, other, if what == "add" { scale } else { -scale }, number(v, "shift_min", 0.0)?)?
+        s = out
+        let times = if scale == 1.0 { "" } else { " times ${shown(scale)}" }
+        let done = if what == "add" { "Added" } else { "Subtracted" }
+        return "$done ${other.name}$times, $how"
+    }
+    if what == "scale" {
+        known(v, ["do", "by", "offset"], "the step scale")?
+        let (by, offset) = (number(v, "by", 1.0)?, number(v, "offset", 0.0)?)
+        for x in mut s.values { x = x * by + offset }
+        s.measured = .None
+        return "Multiplied by ${shown(by)}, and ${shown(offset)} added"
+    }
+    if what == "moving_average" || what == "median" {
+        known(v, ["do", "points"], "the step $what")?
+        let points = window(v)?
+        if points > MOST_WORK / (n + 1) { fail no("Choose a shorter window for a trace of $n points") }
+        s.values = running(s.values, points, what == "median")
+        s.measured = .None
+        let kind = if what == "median" { "Median" } else { "Mean" }
+        return "$kind of $points points around each reading, fewer at the ends"
+    }
+    if what == "savitzky_golay" {
+        known(v, ["do", "points", "order", "derivative"], "the step savitzky_golay")?
+        let points = window(v)?
+        let order = whole(v, "order", 2, 0, 6)?
+        let derivative = whole(v, "derivative", 0, 0, 2)?
+        if order >= points { fail no("A polynomial of degree $order needs more than $order points") }
+        if derivative > order { fail no("A polynomial of degree $order has no derivative of order $derivative") }
+        if points > MOST_WORK / (n + 1) { fail no("Choose a shorter window for a trace of $n points") }
+        s.values = savitzky_golay(s.values, points, order, derivative)?
+        s.measured = .None
+        let fitted = "a polynomial of degree $order over $points points"
+        if derivative == 0 { return "Savitzky-Golay: $fitted" }
+        per_minute(mut s, derivative)
+        return "Savitzky-Golay derivative of order $derivative: $fitted, in ${s.units}"
+    }
+    if what == "derivative" {
+        known(v, ["do"], "the step derivative")?
+        s.values = slope(s.values)
+        s.measured = .None
+        per_minute(mut s, 1)
+        return "First derivative from the neighbours of each reading, in ${s.units}"
+    }
+    fail no("There is no step called \"$what\". Use add, subtract, scale, moving_average, savitzky_golay, median or derivative")
+}
+
+/// A derivative per step made one per minute, or per unit of the axis, and named so.
+priv fn per_minute(mut s: iso.model.Signal, order: u64) {
+    let by = iso.maths.powi(s.step_min, order.to_i64().to_i32())
+    for x in mut s.values { x /= by }
+    let base = if s.units == "" { "signal" } else { s.units.clone() }
+    let power = if order == 1 { "" } else { "^2" }
+    s.units = "$base/${s.along()}$power"
+}
+
+priv fn trace(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    known(p, ["run", "signal", "trace", "steps", "keep"], "the request")?
+    let at: Option<u64> = .None
+    let s = if p.get("trace") is .Some(t) {
+        given(t)?
+    } else {
+        let (run, k) = opened(e, p)?
+        at = .Some(run)
+        e.runs[run].signals[k].clone()
+    }
+    let .Some(list) = p.get("steps") else { fail no("Give the steps") }
+    let .Some(steps) = list.as_array() else { fail no("Give the steps as a list") }
+    if steps.len() > 64 { fail no("Give at most 64 steps") }
+    let said: Vec<str> = Vec.new()
+    for i in 0..steps.len() { said.push(step(e, mut s, steps[i])?) }
+    for x in s.values {
+        if !x.is_finite() { fail no("The steps give a reading that is not a number") }
+    }
+    let o = iso.json.Object.new()
+    o.put("start_min", iso.json.float(s.start_min))
+    o.put("step_min", iso.json.float(s.step_min))
+    o.put("units", .Str(s.units.clone()))
+    o.put("values", iso.json.floats(s.values))
+    o.put("said", iso.json.strs(said))
+    if !p.null_at("keep") {
+        let name = p.str_at("keep") ?? ""
+        if name.trim() == "" { fail no("Give keep as the name of the new signal") }
+        let .Some(run) = at else { fail no("Only a trace made from an open run can be kept beside its signals") }
+        for other in e.runs[run].signals {
+            if other.name == name { fail no("${e.runs[run].file} already has a signal called $name") }
+        }
+        let made = s.clone()
+        made.name = name.clone()
+        made.band = .None
+        made.vendor = Vec.new()
+        o.put("signal", .Uint(e.runs[run].signals.len()))
+        e.runs[run].signals.push(move made)
+        e.runs[run].notes.push("$name was made from another signal: ${iso.numbers.support.join_str(said, ". Then: ")}")
+    }
+    .Object(move o)
+}
+
+/// The operations of this package, or nothing when `op` is none of them.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value) -> Option<iso.json.Value> fails { Refused } {
+    if op == "trace" { return .Some(trace(mut e, params)?) }
+    .None
+}

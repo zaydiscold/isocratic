@@ -1,0 +1,10 @@
+namespace iso.all
+
+test "review: a false unit conflict does not explain away a difference" {
+    let e = engine()
+    let _ = asked(mut e,"open",r#"{"name":"sample.csv","time_unit":"min"}"#,made(30.0))
+    let q = r#"{"run":1,"integration":{"peak_width_min":0.3,"widening":0},"peaks":[{"time":1.5,"height":30,"height_unit":"mAU","unit_conflict":false}]}"#
+    let row = item(part(asked(mut e,"vendor_beside",q,""),"rows"),0)
+    assert !part(row,"difference").null_at("height")
+    assert !iso.json.write(part(row,"evidence")).contains("disagrees")
+}

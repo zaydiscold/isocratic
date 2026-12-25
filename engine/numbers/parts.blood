@@ -1,0 +1,123 @@
+// The seven parts the engine asks this package for, in the exact types of `Parts` in
+// engine/engine/state.blood. Each is a plain function: it reads what it is given and hands back a
+// value of its own, and one that can refuse hands back `.Err` with 1.0's words.
+namespace iso.numbers.parts
+
+/// identify.rs `identify`: which peak each compound is.
+pub fn identify(compounds: [iso.model.Compound], peaks: [iso.model.Peak], fixed: bool) -> iso.engine.Matches {
+    let m = iso.numbers.identify.identify(compounds, peaks, fixed)
+    iso.engine.Matches { peaks: m.peaks.clone(), at: m.at.clone(), follows: m.follows }
+}
+
+/// identify.rs `Matches::moved`: says how far the windows moved, if they did.
+pub fn moved(m: iso.engine.Matches, compounds: [iso.model.Compound], along: str) -> Option<str> {
+    iso.numbers.identify.Matches.moved(ours(m), compounds, along)
+}
+
+/// related.rs `Related::sound`: nothing when the list can be meant, the refusal when it cannot.
+pub fn related_sound(r: iso.model.Related, compounds: [iso.model.Compound]) -> Option<str> {
+    match try iso.numbers.related.Related.sound(r, compounds) {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.text),
+    }
+}
+
+/// sums.rs `sensible`: what a run of a sequence says that cannot be meant.
+pub fn item_sensible(m: iso.model.Method, item: iso.model.Item, run: iso.model.Run, role: str, saved: bool) -> std.Result<Vec<str>, str> {
+    match try iso.numbers.sums.sensible(m, item, run, role, saved) {
+        .Ok(notes) => .Ok(notes),
+        .Err(e) => .Err(e.text),
+    }
+}
+
+/// sums.rs `comparable`: whether the areas of two traces can be set against each other.
+pub fn comparable(a: iso.model.Signal, b: iso.model.Signal) -> bool {
+    iso.numbers.sums.comparable(a, b)
+}
+
+/// sums.rs `work_out`: from peaks to amounts and checks.
+pub fn work_out(e: iso.engine.Engine, batch: iso.model.Batch, rows: [iso.engine.Row]) -> std.Result<iso.json.Value, str> {
+    let own = rows_of(e, batch, rows)
+    for q in batch.method.compounds {
+        if q.group.is_some() {
+            iso.numbers.sums.groups(batch.method,mut own)
+            break
+        }
+    }
+    match try iso.numbers.sums.work_out(batch.method, own) {
+        .Ok(v) => .Ok(v),
+        .Err(e) => .Err(e.text),
+    }
+}
+
+/// demo.rs `runs` with `recorded`, and `COMPOUNDS`.
+pub fn demo() -> iso.engine.Demos {
+    let runs: Vec<iso.engine.Demo> = Vec.new()
+    for d in iso.numbers.demo.runs() {
+        let (signal, spectra) = iso.numbers.demo.DemoRun.recorded(d)
+        runs.push(iso.engine.Demo { file: d.file.clone(), role: d.role.clone(), amount: d.amount, signal: move signal, spectra: move spectra })
+    }
+    let compounds: Vec<iso.model.Named> = Vec.new()
+    for c in iso.numbers.demo.COMPOUNDS {
+        compounds.push(iso.model.Named { name: c.0.clone(), value: c.1 })
+    }
+    iso.engine.Demos { runs: move runs, compounds: move compounds }
+}
+
+/// The engine's matches as this package holds them.
+pub fn ours(m: iso.engine.Matches) -> iso.numbers.identify.Matches {
+    iso.numbers.identify.Matches { peaks: m.peaks.clone(), at: m.at.clone(), follows: m.follows }
+}
+
+/// The engine's rows, which point into the batch and the open runs, as rows that hold them.
+pub fn rows_of(e: iso.engine.Engine, batch: iso.model.Batch, rows: [iso.engine.Row]) -> Vec<iso.numbers.sums.Row> {
+    let own: Vec<iso.numbers.sums.Row> = Vec.with_capacity(rows.len())
+    for r in rows {
+        let run = e.runs[r.run].clone()
+        let taken: Option<u32> = .None
+        if r.taken is .Some(t) {
+            run.signals[r.signal] = t.trace.clone()
+            taken = .Some(t.from)
+        }
+        own.push(iso.numbers.sums.Row {
+            decisions: r.decisions.clone(),
+            item: batch.runs[r.item].clone(),
+            run: move run,
+            taken,
+            role: r.role.clone(),
+            signal: r.signal,
+            peaks: r.peaks.clone(),
+            matches: ours(r.matches),
+            notes: r.notes.clone(),
+            done: r.done.clone(),
+            scan: r.scan.clone(),
+        })
+    }
+    own
+}
+
+/// engine.rs `measure` as the operations of this package use it: every run of a batch with its
+/// peaks, refusing in 1.0's words.
+pub fn measured(mut e: iso.engine.Engine, move method: iso.model.Method, move runs: Vec<iso.model.Item>, saved: bool) -> Vec<iso.numbers.sums.Row> fails { iso.numbers.support.Fault } {
+    let batch = iso.model.Batch { method: move method, runs: move runs, saved }
+    let got = e.measure(batch) catch { iso.engine.Refused { why } => fail iso.numbers.support.Fault { text: why } }
+    rows_of(e, batch, got.rows)
+}
+
+/// engine.rs `call("process", ..)` from inside another operation.
+pub fn process(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    iso.engine.Engine.call(mut e, "process", params, []) catch { iso.engine.Refused { why } => fail iso.numbers.support.Fault { text: why } }
+}
+
+/// The operations of together.rs, two.rs and steady.rs, then those of section D, or nothing when
+/// `op` is none of them.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, data: [u8]) -> Option<iso.json.Value> fails { iso.engine.Refused } {
+    let got: Option<iso.json.Value> = iso.numbers.together.call(mut e, op, params, data) catch { iso.numbers.support.Fault { text } => fail iso.engine.Refused { why: text } }
+    if got is .Some(_) { return got }
+    let two: Option<iso.json.Value> = iso.numbers.two.call(mut e, op, params, data) catch { iso.numbers.support.Fault { text } => fail iso.engine.Refused { why: text } }
+    if two is .Some(_) { return two }
+    let steady: Option<iso.json.Value> = iso.numbers.steady.call(mut e, op, params, data) catch { iso.numbers.support.Fault { text } => fail iso.engine.Refused { why: text } }
+    if steady is .Some(_) { return steady }
+    // What 2.0 adds: interval, intervals, recovery, chiral, balance.
+    iso.numbers.added.call(mut e, op, params, data) catch { iso.numbers.support.Fault { text } => fail iso.engine.Refused { why: text } }
+}

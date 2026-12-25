@@ -1,0 +1,975 @@
+// A picture of a run: above at full height, below only the bottom of it, where small peaks and
+// wrong baselines show. The same drawing becomes an SVG file with real letters, or a PNG with
+// letters drawn as outlines, so that it looks alike on a computer without fonts. Ported from
+// look.rs of 1.0.
+namespace iso.cli
+
+const INK: str = "#14181B"
+const SOFT: str = "#4F5A60"
+const AXIS: str = "#8A959B"
+const GRID: str = "#ECEFF0"
+const PLAIN: str = "#8C979D"
+const WASH: str = "#F1F4F4"
+/// Baselines: found by itself, and drawn by hand.
+const LINE: str = "#1D4ED8"
+const HAND: str = "#C2410C"
+/// How much of the height the lower panel shows.
+const BOTTOM: f64 = 0.05
+/// Peaks listed beside a picture.
+const LISTED: u64 = 40
+/// A letter outside the table is a box, so that nobody takes it for another.
+const BOX: str = "M80 0V-700H540V0ZM130 -50H490V-650H130Z"
+
+/// The app's own colours for compounds on paper.
+priv fn colours() -> Vec<str> { list(["#D1495B", "#0F82B8", "#B8397F", "#C2841A", "#0E9A93", "#B9591B", "#7A5BB4", "#2F9A62"]) }
+
+// Letters ---------------------------------------------------------------
+
+/// The table of letters, read once for a picture.
+pub struct Font { letters: Vec<Letter>, marks: Vec<(u64, u32)> }
+
+pub fn font() -> Font { Font { letters: font_letters(), marks: font_marks() } }
+
+priv fn Font.find(me: Font, bold: bool, c: u32) -> Option<u64> {
+    let weight: u64 = if bold { 600 } else { 400 }
+    let key = weight * 0x200000 + c.to_u64()
+    let lo: u64 = 0
+    let hi = me.letters.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if me.letters[mid].key < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < me.letters.len() && me.letters[lo].key == key { .Some(lo) } else { .None }
+}
+
+/// How wide a letter is. Where the picture is an SVG, real letters stand there, and those of East
+/// Asia are as wide as they are high.
+priv fn Font.wide_of(me: Font, bold: bool, c: u32) -> f64 {
+    match me.find(bold, c) {
+        .Some(i) => me.letters[i].wide,
+        .None => if broad(c) { 1000.0 } else { 620.0 },
+    }
+}
+
+priv fn Font.shape_of(me: Font, bold: bool, c: u32) -> str {
+    match me.find(bold, c) {
+        .Some(i) => me.letters[i].shape.clone(),
+        .None => BOX,
+    }
+}
+
+/// A letter and a mark that make one letter of the table. File names on a Mac are often stored so.
+priv fn Font.joined(me: Font, base: u32, mark: u32) -> Option<u32> {
+    let key = base.to_u64() * 0x200000 + mark.to_u64()
+    let lo: u64 = 0
+    let hi = me.marks.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if me.marks[mid].0 < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < me.marks.len() && me.marks[lo].0 == key { .Some(me.marks[lo].1) } else { .None }
+}
+
+priv fn writing(c: u32) -> str {
+    if (c >= 0x3040 && c <= 0x30FF) || (c >= 0x31F0 && c <= 0x31FF) || (c >= 0xFF66 && c <= 0xFF9F) { return "Japanese" }
+    if (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F) || (c >= 0xAC00 && c <= 0xD7FF) { return "Korean" }
+    if (c >= 0x2E80 && c <= 0x303F) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x20000 && c <= 0x3FFFF) { return "Chinese" }
+    if (c >= 0x0590 && c <= 0x05FF) || (c >= 0xFB1D && c <= 0xFB4F) { return "Hebrew" }
+    if (c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F) || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC) { return "Arabic" }
+    if c >= 0x0900 && c <= 0x097F { return "Devanagari" }
+    if c >= 0x0E00 && c <= 0x0E7F { return "Thai" }
+    "other"
+}
+
+/// The writing of a row of letters that began in one and goes on in another.
+priv fn writing_of_both(k: str, w: str) -> str {
+    if k == w { return k.clone() }
+    // Both of these also write with Chinese characters.
+    if k == "Chinese" && (w == "Japanese" || w == "Korean") { return w.clone() }
+    if w == "Chinese" && (k == "Japanese" || k == "Korean") { return k.clone() }
+    "other"
+}
+
+/// Text as a picture with drawn letters can show it, and whether anything had to be left out. In
+/// place of letters it has no shapes for it says what they are. A row of empty boxes would look the
+/// same for every name, and like a fault.
+pub fn drawable(f: Font, text: str) -> (str, bool) {
+    let chars: Vec<u32> = Vec.new()
+    for c0 in points(tidy(text)) {
+        // Letters and digits in the wide form of East Asia are the same letters and digits.
+        let c: u32 = if c0 == 0x3000 { 0x20 } else if c0 >= 0xFF01 && c0 <= 0xFF5E { c0 - 0xFEE0 } else { c0 }
+        let n = chars.len()
+        let whole: Option<u32> = if n > 0 { f.joined(chars[n - 1], c) } else { .None }
+        match whole {
+            .Some(w) => { chars[n - 1] = w },
+            .None => chars.push(c),
+        }
+    }
+    let out = ""
+    let held: u64 = 0
+    let lost = false
+    // A row of letters without shapes: its writing and how many. None while `row` is 0.
+    let kind = ""
+    let row: u64 = 0
+    for k in 0..chars.len() + 1 {
+        let ended = k == chars.len()
+        let c: u32 = if ended { 0 } else { chars[k] }
+        if !ended && (f.find(false, c) is .None) {
+            let w = writing(c)
+            kind = if row == 0 { w } else { writing_of_both(kind, w) }
+            row += 1
+            held = 0
+            lost = true
+        } else if !ended && c == 0x20 && row > 0 {
+            held += 1
+        } else {
+            if row > 0 {
+                out.push("[$row $kind character${if row == 1 { "" } else { "s" }}]${std.text.repeat(" ", held)}")
+                held = 0
+                row = 0
+            }
+            if !ended { std.text.push_scalar(mut out, c) }
+        }
+    }
+    (out, lost)
+}
+
+/// The widths of the letters of a text, each added to those before it.
+priv fn widths(f: Font, cs: [u32], bold: bool) -> Vec<f64> {
+    let sums: Vec<f64> = Vec.new()
+    let all = 0.0
+    for c in cs {
+        all += f.wide_of(bold, c)
+        sums.push(all)
+    }
+    sums
+}
+
+pub fn wide(f: Font, text: str, size: f64, bold: bool) -> f64 {
+    let all = 0.0
+    for c in points(text) { all += f.wide_of(bold, c) }
+    all * size / 1000.0
+}
+
+pub fn escaped(text: str) -> str {
+    let out = ""
+    for c in points(tidy(text)) {
+        if c == '&' {
+            out.push("&amp;")
+        } else if c == '<' {
+            out.push("&lt;")
+        } else if c == '>' {
+            out.push("&gt;")
+        } else if c == '"' {
+            out.push("&quot;")
+        } else if c == 0xFFFE || c == 0xFFFF {
+            std.text.push_scalar(mut out, 0xFFFD)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// Text no wider than there is room for.
+priv fn cut(f: Font, text: str, size: f64, bold: bool, room: f64) -> str {
+    if wide(f, text, size, bold) <= room { return text.clone() }
+    let all = points(text)
+    let n = lower(all.len(), 400)
+    let cs = all[0..n].to_vec()
+    let sums = widths(f, cs, bold)
+    let dots = wide(f, "…", size, bold)
+    while n > 0 && sums[n - 1] * size / 1000.0 + dots > room { n -= 1 }
+    "${spelled(cs[0..n])}…"
+}
+
+// The pen ---------------------------------------------------------------
+
+enum Side { Left, Middle, Right }
+
+struct Pen {
+    out: str,
+    /// Letters as outlines, for a picture without fonts.
+    outlines: bool,
+    font: Font,
+}
+
+/// A white edge around letters that lie on the trace.
+priv fn halo_of(k: f64) -> str { " stroke=\"#fff\" stroke-width=\"${fixed(3.5 * k, 0)}\" stroke-linejoin=\"round\" paint-order=\"stroke\"" }
+
+/// A name from a file, as this pen can write it.
+priv fn Pen.name(me: Pen, t: str) -> str {
+    if me.outlines { drawable(me.font, t).0 } else { t.clone() }
+}
+
+priv fn Pen.text(mut me: Pen, t: str, x: f64, y: f64, size: f64, bold: bool, side: Side, fill: str, halo: bool) {
+    let w = wide(me.font, t, size, bold)
+    let left = x - (match side { .Left => 0.0, .Middle => w / 2.0, .Right => w })
+    if !me.outlines {
+        let anchor = match side { .Left => "start", .Middle => "middle", .Right => "end" }
+        let around = if halo { halo_of(1.0) } else { "" }
+        me.out.push("<text x=\"${fixed(x, 1)}\" y=\"${fixed(y, 1)}\" font-size=\"${rust_display(size)}\" font-weight=\"${if bold { "600" } else { "400" }}\" text-anchor=\"$anchor\" fill=\"$fill\"$around>${escaped(t)}</text>")
+        return
+    }
+    let k = size / 1000.0
+    let cs = points(t)
+    // All halos first, or each would bite into the letter before it.
+    let rounds: u64 = if halo { 2 } else { 1 }
+    for round in 0..rounds {
+        let halo_only = halo && round == 0
+        let around = if halo_only { halo_of(1.0 / k) } else { "" }
+        let at = left
+        for c in cs {
+            let d = me.font.shape_of(bold, c)
+            if d != "" {
+                me.out.push("<path transform=\"translate(${fixed(at, 2)} ${fixed(y, 2)}) scale(${rust_display(k)})\" d=\"$d\" fill=\"$fill\"$around/>")
+            }
+            at += me.font.wide_of(bold, c) * k
+        }
+    }
+}
+
+priv fn Pen.line(mut me: Pen, a: (f64, f64), b: (f64, f64), colour: str, thick: f64) {
+    me.out.push("<path d=\"M${fixed(a.0, 2)} ${fixed(a.1, 2)}L${fixed(b.0, 2)} ${fixed(b.1, 2)}\" stroke=\"$colour\" stroke-width=\"${rust_display(thick)}\"/>")
+}
+
+priv fn Pen.path(mut me: Pen, ps: [(f64, f64)], how: str) {
+    if ps.len() == 0 { return }
+    me.out.push("<path d=\"")
+    for i in 0..ps.len() {
+        me.out.push("${if i == 0 { "M" } else { "L" }}${fixed(ps[i].0, 2)} ${fixed(ps[i].1, 2)}")
+    }
+    me.out.push("\" $how/>")
+}
+
+priv fn Pen.rect(mut me: Pen, x: f64, y: f64, w: f64, h: f64, fill: str) {
+    me.out.push("<rect x=\"${fixed(x, 2)}\" y=\"${fixed(y, 2)}\" width=\"${fixed(iso.maths.max(w, 0.0), 2)}\" height=\"${fixed(iso.maths.max(h, 0.0), 2)}\" fill=\"$fill\"/>")
+}
+
+/// The power of ten at or below a number. 1.0 asks the system for ten to a whole power, and the
+/// system gives the nearest number there is, which is what reading "1e-3" gives too.
+priv fn unit_of(raw: f64) -> f64 {
+    let n = std.f64.floor(log10(raw))
+    if !std.f64.is_finite(n) { return if n > 0.0 { std.f64.INFINITY } else if n < 0.0 { 0.0 } else { n } }
+    if n > 308.0 { return std.f64.INFINITY }
+    if n < -324.0 { return 0.0 }
+    std.num.parse_f64("1e${n.to_i64()}") ?? 0.0
+}
+
+/// Round numbers for an axis.
+pub fn ticks(lo: f64, hi: f64, count: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    let raw = (hi - lo) / iso.maths.max(count, 1.0)
+    if raw.is_nan() || raw <= 0.0 {
+        out.push(lo)
+        return out
+    }
+    let unit = unit_of(raw)
+    let step = raw
+    for m in [1.0f64, 2.0, 2.5, 5.0, 10.0] {
+        if m * unit >= raw * 0.999 {
+            step = m * unit
+            break
+        }
+    }
+    let first = std.f64.ceil(lo / step - 1e-9)
+    for k in 0..60 {
+        let v = (first + k.to_f64()) * step
+        if !(v <= hi + step * 1e-9) { break }
+        out.push(if std.f64.abs(v) < step * 1e-6 { 0.0 } else { v })
+    }
+    out
+}
+
+/// Their labels, all with as many places as the step needs.
+pub fn labels(all: [f64]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let step = if all.len() > 1 { std.f64.abs(all[1] - all[0]) } else if all.len() == 1 { std.f64.abs(all[0]) } else { 1.0 }
+    if !(step >= 1e-5 && step < 1e7) {
+        for v in all { out.push(if v == 0.0 { "0" } else { sci(v, 1) }) }
+        return out
+    }
+    let places: u64 = 7
+    for p in 0..7 {
+        let k = iso.maths.powi(10.0, p.to_i32())
+        if std.f64.abs(std.f64.round(step * k) / k - step) <= step * 1e-6 {
+            places = p
+            break
+        }
+    }
+    for v in all {
+        let s = fixed(v, places)
+        let whole = s.clone()
+        let rest = ""
+        for i in 0..s.len() {
+            if std.text.byte(s, i) == '.' {
+                whole = s[0..i].clone()
+                rest = s[i..].clone()
+                break
+            }
+        }
+        let sign = ""
+        let digits = whole.clone()
+        if whole.starts_with("-") {
+            sign = "-"
+            digits = whole[1..].clone()
+        }
+        let grouped = ""
+        for i in 0..digits.len() {
+            if i > 0 && (digits.len() - i) % 3 == 0 { grouped.push(",") }
+            std.text.push_scalar(mut grouped, std.text.byte(digits, i).to_u32())
+        }
+        out.push("$sign$grouped$rest")
+    }
+    out
+}
+
+// What to draw ----------------------------------------------------------
+
+struct Peak {
+    /// Its place in the run, from 1.
+    n: u64,
+    name: Option<str>,
+    colour: str,
+    top: (f64, f64),
+    span: (f64, f64),
+    under: Vec<(f64, f64)>,
+    outline: Vec<(f64, f64)>,
+    /// Which of its sides were cut from a neighbour.
+    cut: (bool, bool),
+    hand: bool,
+}
+
+pub struct Scene {
+    title: str,
+    about: str,
+    units: str,
+    axis: str,
+    start: f64,
+    step: f64,
+    values: Vec<f64>,
+    gaps: Vec<(f64, f64)>,
+    /// Time outside this was left out by the method.
+    searched: (f64, f64),
+    peaks: Vec<Peak>,
+    view: (f64, f64),
+}
+
+/// One panel: where it stands, and what range it shows.
+struct Panel { x: f64, y: f64, w: f64, h: f64, t: (f64, f64), v: (f64, f64) }
+
+priv fn Panel.at(me: Panel, p: (f64, f64)) -> (f64, f64) {
+    // Far outside the panel is far enough. Endless numbers would break the drawing.
+    (me.x + (p.0 - me.t.0) / (me.t.1 - me.t.0) * me.w, iso.maths.clamp(me.y + me.h - (p.1 - me.v.0) / (me.v.1 - me.v.0) * me.h, -20000.0, 20000.0))
+}
+
+priv fn Panel.shape(me: Panel, l: [(f64, f64)]) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = Vec.new()
+    for q in l { out.push(me.at(q)) }
+    out
+}
+
+priv fn pairs(v: iso.json.Value) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = Vec.new()
+    for p in arr(v) {
+        if idx(p, 0).as_f64() is .Some(a) {
+            if idx(p, 1).as_f64() is .Some(b) { out.push((a, b)) }
+        }
+    }
+    out
+}
+
+priv fn Scene.time(me: Scene, i: u64) -> f64 { me.start + i.to_f64() * me.step }
+
+priv fn Scene.near(me: Scene, t: f64) -> u64 {
+    lower(as_count(iso.maths.max(std.f64.round((t - me.start) / me.step), 0.0)), me.values.len() - 1)
+}
+
+/// The points of a stretch and one beyond on each side.
+priv fn Scene.part(me: Scene, a: f64, b: f64) -> (u64, u64) {
+    (lower(as_count(iso.maths.max(std.f64.floor((a - me.start) / me.step), 0.0)), me.values.len() - 1), lower(as_count(iso.maths.max(std.f64.ceil((b - me.start) / me.step), 0.0)), me.values.len() - 1))
+}
+
+priv fn Scene.level(me: Scene, t: f64) -> f64 { me.values[me.near(t)] }
+
+/// The trace as the panel can show it. Every pixel keeps its lowest and highest point, so that no
+/// spike vanishes.
+priv fn Scene.trace(me: Scene, p: Panel, a: f64, b: f64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = Vec.new()
+    let (i0, i1) = me.part(a, b)
+    if i0 > i1 { return out }
+    let per = higher(as_count((i1 - i0).to_f64() / (p.w * 1.5)), 1)
+    let i = i0
+    while i <= i1 {
+        let end = lower(i + per, i1 + 1)
+        let found = false
+        let lo: u64 = 0
+        let hi: u64 = 0
+        for j in i..end {
+            if !std.f64.is_finite(me.values[j]) { continue }
+            if !found {
+                found = true
+                lo = j
+                hi = j
+                continue
+            }
+            // The first of the lowest and the last of the highest, as `min_by` and `max_by` choose.
+            if iso.maths.total_cmp(me.values[j], me.values[lo]) is .Less { lo = j }
+            if !(iso.maths.total_cmp(me.values[j], me.values[hi]) is .Less) { hi = j }
+        }
+        if found {
+            let first = lower(lo, hi)
+            let last = higher(lo, hi)
+            out.push(p.at((me.time(first), me.values[first])))
+            if lo != hi { out.push(p.at((me.time(last), me.values[last]))) }
+        }
+        i += per
+    }
+    out
+}
+
+/// Whether a peak gets its name in this panel. With a lower panel, small peaks get their names there.
+priv fn named_here(top: f64, bottom: bool, both: bool, foot: (f64, f64)) -> bool {
+    if !both { return true }
+    if bottom { top <= foot.1 && top > foot.0 } else { top > foot.1 || top <= foot.0 }
+}
+
+/// A stretch of a panel with a grey ground, and why.
+struct Wash { a: f64, b: f64, why: str }
+
+priv fn Scene.panel(me: Scene, mut pen: Pen, p: Panel, clip: str, bottom: bool, numbers: bool, both: bool, foot: (f64, f64)) {
+    // Marks and lines behind everything.
+    let across = ticks(p.v.0, p.v.1, p.h / 44.0)
+    let across_said = labels(across)
+    for i in 0..across.len() {
+        let y = std.f64.round(p.at((0.0, across[i])).1) + 0.5
+        pen.line((p.x, y), (p.x + p.w, y), GRID, 1.0)
+        pen.text(across_said[i], p.x - 9.0, y + 3.8, 11.0, false, .Right, SOFT, false)
+    }
+    pen.out.push("<clipPath id=\"$clip\"><rect x=\"${fixed(p.x, 1)}\" y=\"${fixed(p.y, 1)}\" width=\"${fixed(p.w, 1)}\" height=\"${fixed(p.h, 1)}\"/></clipPath><g clip-path=\"url(#$clip)\">")
+    let washes: Vec<Wash> = Vec.new()
+    washes.push(Wash { a: iso.maths.min(me.start, p.t.0), b: me.searched.0, why: "Not integrated" })
+    washes.push(Wash { a: me.searched.1, b: p.t.1, why: "Not integrated" })
+    for g in me.gaps { washes.push(Wash { a: g.0, b: g.1, why: "No points here" }) }
+    let notes: Vec<(str, f64)> = Vec.new()
+    for w in washes {
+        let a = iso.maths.max(w.a, p.t.0)
+        let b = iso.maths.min(w.b, p.t.1)
+        if b > a {
+            let x0 = p.at((a, 0.0)).0
+            let x1 = p.at((b, 0.0)).0
+            pen.rect(x0, p.y, x1 - x0, p.h, WASH)
+            if x1 - x0 > wide(pen.font, w.why, 11.0, false) + 16.0 { notes.push((w.why.clone(), x0 + 8.0)) }
+        }
+    }
+    let seen: Vec<u64> = Vec.new()
+    for k in 0..me.peaks.len() {
+        if me.peaks[k].span.1 >= p.t.0 && me.peaks[k].span.0 <= p.t.1 { seen.push(k) }
+    }
+    for k in seen {
+        // Fitted peaks share the trace, so each is drawn as its own curve.
+        let fitted = me.peaks[k].outline.len() > 0
+        let area = if fitted { p.shape(me.peaks[k].outline) } else { me.trace(p, me.peaks[k].span.0, me.peaks[k].span.1) }
+        if !fitted {
+            let under = p.shape(me.peaks[k].under)
+            let n = under.len()
+            for i in 0..n { area.push(under[n - 1 - i]) }
+        }
+        pen.path(area, "fill=\"${me.peaks[k].colour}\" fill-opacity=\"${if me.peaks[k].name is .Some(_) { "0.3" } else { "0.2" }}\"")
+        if fitted { pen.path(p.shape(me.peaks[k].outline), "fill=\"none\" stroke=\"${me.peaks[k].colour}\" stroke-width=\"1.2\"") }
+    }
+    let trace = me.trace(p, p.t.0, p.t.1)
+    pen.path(trace, "fill=\"none\" stroke=\"$INK\" stroke-width=\"1.35\" stroke-linejoin=\"round\"")
+    let (i0, i1) = me.part(p.t.0, p.t.1)
+    if i1 >= i0 && (i1 - i0).to_f64() < p.w / 9.0 {
+        // Few enough points to see each one that was measured.
+        for q in trace { pen.out.push("<circle cx=\"${fixed(q.0, 2)}\" cy=\"${fixed(q.1, 2)}\" r=\"1.9\" fill=\"$INK\"/>") }
+    }
+    for k in seen {
+        let hand = me.peaks[k].hand
+        let colour = if hand { HAND } else { LINE }
+        let thick = if hand { 2.4 } else { 1.6 }
+        let under = p.shape(me.peaks[k].under)
+        pen.path(under, "fill=\"none\" stroke=\"$colour\" stroke-width=\"${rust_display(thick)}\"")
+        if me.peaks[k].outline.len() > 0 { continue }
+        let n = under.len()
+        if n == 0 { continue }
+        if me.peaks[k].cut.0 {
+            let t = me.peaks[k].span.0
+            pen.line(under[0], p.at((t, me.level(t))), colour, 1.2)
+        }
+        if me.peaks[k].cut.1 {
+            let t = me.peaks[k].span.1
+            pen.line(under[n - 1], p.at((t, me.level(t))), colour, 1.2)
+        }
+        // Where a baseline starts and ends.
+        for foot_at in [under[0], under[n - 1]] {
+            pen.line((foot_at.0, foot_at.1 - 4.0), (foot_at.0, foot_at.1 + 4.0), colour, thick)
+        }
+    }
+    pen.out.push("</g>")
+    for note in notes { pen.text(note.0, note.1, p.y + 16.0, 11.0, false, .Left, SOFT, false) }
+    // The time axis.
+    let base = p.y + p.h + 0.5
+    pen.line((p.x, base), (p.x + p.w, base), AXIS, 1.0)
+    let along_axis = ticks(p.t.0, p.t.1, p.w / 84.0)
+    let along_said = labels(along_axis)
+    for i in 0..along_axis.len() {
+        let x = std.f64.round(p.at((along_axis[i], 0.0)).0) + 0.5
+        pen.line((x, base), (x, base + 4.0), AXIS, 1.0)
+        if numbers { pen.text(along_said[i], x, base + 17.0, 11.0, false, .Middle, SOFT, false) }
+    }
+    if numbers { pen.text(me.axis, p.x + p.w, base + 32.0, 11.0, false, .Right, SOFT, false) }
+    me.names(mut pen, p, bottom, seen, both, foot)
+}
+
+/// Whether one peak chooses its place before another: named ones first, then the taller.
+priv fn Scene.sooner(me: Scene, a: u64, b: u64) -> bool {
+    let na = me.peaks[a].name is .Some(_)
+    let nb = me.peaks[b].name is .Some(_)
+    if na != nb { return na }
+    me.peaks[a].top.1 > me.peaks[b].top.1
+}
+
+/// Numbers and names above the peaks. Named ones, then the tallest, choose their place first.
+priv fn Scene.names(me: Scene, mut pen: Pen, p: Panel, bottom: bool, seen: [u64], both: bool, foot: (f64, f64)) {
+    let order: Vec<u64> = Vec.new()
+    for k in seen {
+        let top = me.peaks[k].top
+        if named_here(top.1, bottom, both, foot) && top.0 >= p.t.0 && top.0 <= p.t.1 { order.push(k) }
+    }
+    // Sorted as Rust sorts a short list: each one moved left past those it comes sooner than.
+    for i in 1..order.len() {
+        let x = order[i]
+        let at = i
+        while at > 0 && me.sooner(x, order[at - 1]) {
+            order[at] = order[at - 1]
+            at -= 1
+        }
+        order[at] = x
+    }
+    let taken: Vec<(f64, f64, f64)> = Vec.new()
+    for k in order {
+        let text = "${me.peaks[k].n}"
+        let bold = me.peaks[k].name is .Some(_)
+        if me.peaks[k].name is .Some(name) { text = "$text ${cut(pen.font, pen.name(name), 11.0, true, 180.0)}" }
+        if me.peaks[k].hand { text = "$text, by hand" }
+        let half = wide(pen.font, text, 11.0, bold) / 2.0 + 4.0
+        let (x, top0) = p.at(me.peaks[k].top)
+        let ceiling = if bottom { p.y + 11.0 } else { p.y - 2.0 }
+        let top = iso.maths.clamp(top0 - 7.0, ceiling, p.y + p.h - 6.0)
+        let found = false
+        let best: (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for up in [0.0f64, 13.0, 26.0, 39.0] {
+            for side in [0.0f64, 1.0, -1.0] {
+                let mid = iso.maths.clamp(x + side * (half - 6.0), p.x + half, iso.maths.max(p.x + p.w - half, p.x + half))
+                let y = top - up
+                if y < ceiling { continue }
+                let clash = false
+                for t in taken {
+                    if std.f64.abs(t.0 - mid) < t.2 + half && std.f64.abs(t.1 - y) < 13.0 {
+                        clash = true
+                        break
+                    }
+                }
+                if clash { continue }
+                // How much of the text would lie on a taller neighbour.
+                let on: f64 = 0.0
+                for step in 0..9 {
+                    let part = step.to_f64() - 4.0
+                    let t = p.t.0 + (mid + part / 4.0 * (half - 4.0) - p.x) / p.w * (p.t.1 - p.t.0)
+                    if p.at((t, me.level(t))).1 < y + 2.0 { on += 1.0 }
+                }
+                let cost = on * 1.1 + up / 13.0 + (if side == 0.0 { 0.0 } else { 0.6 })
+                if !found || cost < best.0 {
+                    found = true
+                    best = (cost, mid, y)
+                }
+            }
+        }
+        if !found { continue }
+        taken.push((best.1, best.2, half))
+        let fill = if me.peaks[k].hand { HAND } else if bold { INK } else { SOFT }
+        pen.text(text, best.1, best.2, 11.0, bold, .Middle, fill, true)
+    }
+}
+
+/// Lowest and highest value in view.
+priv fn Scene.reach(me: Scene) -> (f64, f64) {
+    let (a, b) = me.part(me.view.0, me.view.1)
+    let lo = std.f64.MAX
+    let hi = std.f64.MIN
+    if a > b { return (lo, hi) }
+    for i in a..b + 1 {
+        let v = me.values[i]
+        if !std.f64.is_finite(v) { continue }
+        lo = iso.maths.min(lo, v)
+        hi = iso.maths.max(hi, v)
+    }
+    (lo, hi)
+}
+
+/// The range of the lower panel. It starts from the baselines, so that a trace that floats or
+/// drifts is still seen from its foot.
+priv fn Scene.foot(me: Scene, lo: f64, range: f64) -> (f64, f64) {
+    // Lines drawn by hand do not count: one that climbs a peak would lift the panel off its foot.
+    let a = std.f64.MAX
+    let b = std.f64.MIN
+    for q in me.peaks {
+        if q.hand { continue }
+        for u in q.under {
+            if u.0 >= me.view.0 && u.0 <= me.view.1 {
+                a = iso.maths.min(a, u.1)
+                b = iso.maths.max(b, u.1)
+            }
+        }
+    }
+    if a > b {
+        a = lo
+        b = lo
+    }
+    // A trace that sinks a little below its baselines is shown whole. A deep dip is cut off.
+    (iso.maths.min(a, if lo > a - BOTTOM * range { lo } else { a }) - 0.012 * range, b + BOTTOM * range)
+}
+
+priv fn sig_f(x: f64) -> iso.json.Value { sig(iso.json.float(x)) }
+
+/// A number with six digits that say something, as it stands in a sentence.
+priv fn sig_said(x: f64) -> str { shown_json(sig_f(x)) }
+
+/// The whole picture as SVG, and the heights its panels show.
+priv fn Scene.draw(me: Scene, move f: Font, w: f64, h: f64, panels: str, outlines: bool) -> (str, iso.json.Value, Font) {
+    let pen = Pen { out: "", outlines: outlines, font: f }
+    let left = 72.0
+    let right = 18.0
+    let (lo, hi) = me.reach()
+    let range = if hi > lo { hi - lo } else { 1.0 }
+    let full = (lo - 0.03 * range, hi + 0.1 * range)
+    let foot = me.foot(lo, range)
+    let part = 100.0 * (foot.1 - foot.0) / range
+    pen.text(cut(pen.font, pen.name(me.title), 15.0, true, w - 40.0), 20.0, 27.0, 15.0, true, .Left, INK, false)
+    // The key to the two kinds of baseline, where both or the rarer one can be seen.
+    let hand = false
+    for q in me.peaks { if q.hand && q.span.1 >= me.view.0 && q.span.0 <= me.view.1 { hand = true } }
+    let key = w - right
+    for k in 0..2 {
+        if k == 0 && !hand { continue }
+        let word = if k == 0 { "drawn by hand" } else { "baseline" }
+        pen.text(word, key, 46.0, 11.0, false, .Right, SOFT, false)
+        let x = key - wide(pen.font, word, 11.0, false) - 7.0
+        pen.line((x - 18.0, 42.0), (x, 42.0), if k == 0 { HAND } else { LINE }, if k == 0 { 2.4 } else { 1.6 })
+        key = x - 34.0
+    }
+    pen.text(cut(pen.font, pen.name(me.about), 12.0, false, key - 24.0), 20.0, 46.0, 12.0, false, .Left, SOFT, false)
+    let top = 84.0
+    let end = h - 42.0
+    let inner = w - left - right
+    let gap = 44.0
+    let both = panels == "both"
+    let tall = if both { (end - top - gap) * 0.54 } else { end - top }
+    let units = pen.name(me.units)
+    let foot_said = "The bottom ${sig_said(std.f64.round(part * 10.0) / 10.0)}%, in $units"
+    if panels != "baseline" {
+        let p = Panel { x: left, y: top, w: inner, h: tall, t: me.view, v: full }
+        pen.text("Whole height, in $units", 20.0, top - 14.0, 11.0, true, .Left, SOFT, false)
+        me.panel(mut pen, p, "whole", false, !both, both, foot)
+    }
+    if panels != "full" {
+        let y = if both { top + tall + gap } else { top }
+        let p = Panel { x: left, y: y, w: inner, h: end - y, t: me.view, v: foot }
+        pen.text(foot_said, 20.0, y - 14.0, 11.0, true, .Left, SOFT, false)
+        me.panel(mut pen, p, "bottom", true, true, both, foot)
+    }
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${rust_display(w)} ${rust_display(h)}\" width=\"${rust_display(w)}\" height=\"${rust_display(h)}\" font-family=\"Inter, Helvetica, Arial, sans-serif\"><title>${escaped(me.title)}</title><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>${pen.out}</svg>"
+    let heights = j().k("whole", pair_of(sig_f(full.0), sig_f(full.1))).k("bottom", pair_of(sig_f(foot.0), sig_f(foot.1))).done()
+    let Pen { font, .. } = pen
+    (svg, heights, font)
+}
+
+/// The amount found for a peak, by the place of the peak from 0.
+priv fn amount_at(amounts: [iso.json.Value], k: u64) -> Option<iso.json.Value> {
+    for x in amounts { if at(x, "peak").as_u64() == .Some(k) { return .Some(x.clone()) } }
+    .None
+}
+
+/// Choose the run and the stretch, keeping the original peak indices for drawing.
+priv fn scene_of(s: Session, p: iso.json.Value, v: iso.json.Value, ids: [u32], n: u64, a: iso.json.Value) -> (Scene, Option<str>) fails { Stop } {
+    let r = idx(at(v, "runs"), n - 1)
+    let item = idx(at(p, "runs"), n - 1)
+    let id = ids[n - 1].to_u64()
+    let i = s.which(id, at(item, "signal"))?
+    let signal = idx(s.signals_of(id), i)
+    let values: Vec<f64> = Vec.new()
+    for x in list_at(signal, "values") { values.push(x.as_f64() ?? std.f64.NAN) }
+    let start = f_or(signal, "start_min", 0.0)
+    let step = f_or(signal, "step_min", 0.0)
+    if values.len() < 2 || !std.f64.is_finite(step) || step <= 0.0 { fail no("this signal holds too few points to draw") }
+    let unit = signal.str_at("axis") ?? "min"
+    let end = start + step * (values.len() - 1).to_f64()
+    let compounds = list_at(at(p, "method"), "compounds")
+    let amounts = list_at(r, "amounts")
+    let found = list_at(r, "peaks")
+    let tints = colours()
+    let peaks: Vec<Peak> = Vec.new()
+    for k in 0..found.len() {
+        let q = found[k]
+        let name: Option<str> = match amount_at(amounts, k) {
+            .Some(x) => x.str_at("compound"),
+            .None => .None,
+        }
+        let colour = PLAIN
+        if name is .Some(called) {
+            for c in 0..compounds.len() {
+                if is_at(compounds[c], "name", called) {
+                    colour = tints[c % 8].clone()
+                    break
+                }
+            }
+        }
+        let under = pairs(at(q, "baseline_curve"))
+        if under.len() == 0 {
+            under.push((f_or(q, "start_min", 0.0), idx(at(q, "baseline"), 0).as_f64() ?? 0.0))
+            under.push((f_or(q, "end_min", 0.0), idx(at(q, "baseline"), 1).as_f64() ?? 0.0))
+        }
+        let kind = word_at(q, "kind")
+        let top_at = as_count(iso.maths.clamp(std.f64.round((f_or(q, "retention_min", 0.0) - start) / step), 0.0, (values.len() - 1).to_f64()))
+        peaks.push(Peak {
+            n: k + 1, name: name, colour: colour, top: (f_or(q, "retention_min", 0.0), values[top_at]), span: (f_or(q, "start_min", 0.0), f_or(q, "end_min", 0.0)), under: under, outline: pairs(at(q, "outline")),
+            cut: (kind.len() > 0 && std.text.byte(kind, 0) == 'V', kind.len() > 1 && std.text.byte(kind, 1) == 'V'), hand: yes_at(q, "manual"),
+        })
+    }
+
+    // The stretch to show, and why.
+    let missing: Option<str> = .None
+    let view = (f_or(a, "from", start), f_or(a, "to", end))
+    if a.str_at("compound") is .Some(name) {
+        let names: Vec<str> = Vec.new()
+        for c in compounds { if c.str_at("name") is .Some(x) { names.push(x.clone()) } }
+        let which: Option<u64> = .None
+        for c in 0..compounds.len() {
+            if is_at(compounds[c], "name", name) {
+                which = .Some(c)
+                break
+            }
+        }
+        let .Some(c) = which else { fail no("compound \"${tidy(name)}\" is not in the method.${meant(name, names)} It has: ${if compounds.len() == 0 { "nothing" } else { std.text.join(names, ", ") }}") }
+        let peak: Option<u64> = .None
+        for x in amounts {
+            if is_at(x, "compound", name) {
+                peak = at(x, "peak").as_u64()
+                break
+            }
+        }
+        match peak {
+            .Some(k) => {
+                if k >= peaks.len() { fail our_mistake() }
+                let half = half_of(found[k], step)
+                view = (peaks[k].span.0 - 3.0 * half, peaks[k].span.1 + 3.0 * half)
+            },
+            .None => {
+                let mid = f_or(compounds[c], "retention_min", 0.0)
+                let w = f_or(compounds[c], "window_min", 0.15)
+                missing = .Some("$name was not found in this run. This is where it was looked for: ${sig_said(mid)} $unit, give or take ${sig_said(w)}")
+                view = (mid - 4.0 * w, mid + 4.0 * w)
+            },
+        }
+    } else if at(a, "peak").as_f64() is .Some(asked) {
+        let k = as_count(asked)
+        if k == 0 || k > peaks.len() { fail no("there is no peak $k. This run has ${peaks.len()}") }
+        let half = half_of(found[k - 1], step)
+        view = (peaks[k - 1].span.0 - 3.0 * half, peaks[k - 1].span.1 + 3.0 * half)
+    }
+    view = (iso.maths.max(view.0, start), iso.maths.min(view.1, end))
+    if view.1 - view.0 < step { fail no("that stretch holds no points. The run goes from ${sig_said(start)} to ${sig_said(end)} $unit") }
+    let set = at2(p, "method", "integration")
+    let sample = "Run"
+    if r.str_at("file") is .Some(x) { sample = x.clone() }
+    if r.str_at("sample") is .Some(x) { if x != "" { sample = x.clone() } }
+    let title = sample.clone()
+    if a.str_at("compound") is .Some(c) {
+        title = "$sample: $c"
+    } else if at(a, "peak").as_u64() is .Some(k) {
+        title = "$sample: peak $k"
+    }
+    let about: Vec<str> = Vec.new()
+    for x in [if ids.len() > 1 { "Run $n" } else { "" }, word_at(r, "file"), word_at(signal, "name"), "${sig_said(std.f64.round(view.0 * 1000.0) / 1000.0)} to ${sig_said(std.f64.round(view.1 * 1000.0) / 1000.0)} $unit"] {
+        // Nothing empty, and nothing twice in a row.
+        if x == "" { continue }
+        if about.len() > 0 && about[about.len() - 1] == x { continue }
+        about.push(x.clone())
+    }
+    let scene = Scene {
+        title: title, about: std.text.join(about, "  ·  "), units: word_at(signal, "units"), axis: signal.str_at("axis") ?? "minutes", start: start, step: step, values: values, gaps: pairs(at(signal, "gaps")),
+        searched: (f_or(set, "from_min", std.f64.MIN), f_or(set, "to_min", std.f64.MAX)), peaks: peaks, view: view,
+    }
+    let (lo, hi) = scene.reach()
+    if lo > hi || !std.f64.is_finite(hi - lo) || (hi - lo) > 1e300 { fail no("the values in this stretch cannot be drawn") }
+    (scene, missing)
+}
+
+/// Half the width of a peak at half its height, or ten points where it has none.
+priv fn half_of(q: iso.json.Value, step: f64) -> f64 {
+    match f64_at(q, "width_half_min") {
+        .Some(w) => if w > 0.0 { w } else { 10.0 * step },
+        .None => 10.0 * step,
+    }
+}
+
+/// Each chart is its own SVG so its clip paths belong to that chart alone.
+pub fn chart(s: Session, p: iso.json.Value, v: iso.json.Value, ids: [u32], n: u64) -> str fails { Stop } {
+    let (scene, _missing) = scene_of(s, p, v, ids, n, .Null)?
+    let (svg, _heights, _font) = scene.draw(font(), 980.0, 460.0, "both", false)
+    iso.output.base64(svg)
+}
+
+priv fn pixels(x: f64) -> u32 { lower(as_count(x), 0xffffffff).to_u32() }
+
+pub fn look_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let to = a.str_at("save_as")
+    if to is .Some(t) { may_write(t, ["svg", "png"])? }
+    let ways: u64 = 0
+    if has(a, "compound") { ways += 1 }
+    if has(a, "peak") { ways += 1 }
+    if has(a, "from") || has(a, "to") { ways += 1 }
+    if ways > 1 { fail no("choose one: compound, peak, or a stretch with from and to") }
+    let (p, v, ids) = changed(mut s, a)?
+    let n: u64 = 1
+    match at(a, "run").as_f64() {
+        .Some(x) => {
+            if as_count(x) > ids.len() { fail no("there is no run ${rust_display(x)}. The sequence has ${ids.len()}") }
+            n = as_count(x)
+        },
+        .None => {
+            if ids.len() != 1 { fail no("say which run, from 1 to ${ids.len()}") }
+        },
+    }
+    if n == 0 { fail our_mistake() }
+    let (scene, missing) = scene_of(s, p, v, ids, n, a)?
+    let r = idx(at(v, "runs"), n - 1)
+    let id = ids[n - 1].to_u64()
+    let signal = idx(s.signals_of(id), s.which(id, at(idx(at(p, "runs"), n - 1), "signal"))?)
+    let view = scene.view
+    let amounts = list_at(r, "amounts")
+    let w = f_or(a, "width", 1200.0)
+    let h = f_or(a, "height", 640.0)
+    let panels = a.str_at("panels") ?? "both"
+    let (outlined, heights, f) = scene.draw(font(), w, h, panels, true)
+    let picture = picture_png(outlined, pixels(w), pixels(h))?
+    let svg = match to {
+        .Some(t) => std.text.lower(t).ends_with(".svg"),
+        .None => false,
+    }
+    if to is .Some(t) {
+        if svg {
+            let (real, _heights, back) = scene.draw(f, w, h, panels, false)
+            f = back
+            write_new(t, ["svg", "png"], real)?
+        } else {
+            write_new(t, ["svg", "png"], picture)?
+        }
+    }
+
+    // The numbers that belong to the picture.
+    let seen: Vec<u64> = Vec.new()
+    for k in 0..scene.peaks.len() {
+        if scene.peaks[k].top.0 >= view.0 && scene.peaks[k].top.0 <= view.1 { seen.push(k) }
+    }
+    let remarks: Vec<Said> = Vec.new()
+    let rows: Vec<iso.json.Value> = Vec.new()
+    let found = list_at(r, "peaks")
+    for at_seen in 0..lower(seen.len(), LISTED) {
+        let k = seen[at_seen]
+        let full = found[k]
+        let x = amount_at(amounts, k)
+        let said: Vec<str> = match x {
+            .Some(amount) => words_at(amount, "flags"),
+            .None => words_at(full, "warnings"),
+        }
+        if x is .Some(amount) { if amount.str_at("note") is .Some(note) { said.push(note.clone()) } }
+        if scene.peaks[k].hand { said.push("baseline drawn by hand") }
+        for t in said {
+            let known = false
+            for m in 0..remarks.len() {
+                if remarks[m].text == t {
+                    remarks[m].places.push("${k + 1}")
+                    known = true
+                    break
+                }
+            }
+            if !known { remarks.push(Said { text: t.clone(), places: list(["${k + 1}"]) }) }
+        }
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(count(k + 1))
+        row.push(match scene.peaks[k].name { .Some(name) => st(name), .None => .Null })
+        row.push(sig_at(full, "retention_min"))
+        row.push(sig_at(full, "area"))
+        row.push(sig_at(full, "height"))
+        row.push(match x { .Some(amount) => amount_of(amount), .None => .Null })
+        rows.push(.Array(row))
+    }
+    let noted: Vec<iso.json.Value> = Vec.new()
+    for m in remarks { noted.push(j().s("text", m.text).s("peaks", std.text.join(m.places, ", ")).done()) }
+    let edits: iso.json.Value = .Null
+    if list_is(v, "edits") {
+        let own: Vec<iso.json.Value> = Vec.new()
+        for e in list_at(v, "edits") { if at(e, "run").as_u64() == .Some(n) { own.push(e.clone()) } }
+        edits = .Array(own)
+    }
+    let o = j()
+        .k("amount_unit", at(v, "amount_unit")).n("run", n).k("sample", at(r, "sample")).k("file", at(r, "file")).k("signal", at(signal, "name")).k("units", at(signal, "units")).s("measured_in", along(r)).k("area_unit", at(r, "area_unit"))
+        .k("from", sig_f(view.0)).k("to", sig_f(view.1)).k("heights", heights).k("not_found", match missing { .Some(m) => st(m), .None => .Null })
+        .k("columns", texts(["peak", "compound", "retention_min", "area", "height", "amount"])).k("rows", .Array(rows))
+        .k("peaks_not_listed", if seen.len() > LISTED { st("${seen.len() - LISTED} more in this stretch. Look at a shorter one") } else { .Null })
+        .k("remarks", .Array(noted)).k("edits", edits).k("saved", match to { .Some(t) => st(t), .None => .Null })
+        .done()
+    round_edits(mut o)
+    if !svg {
+        let lost = drawable(f, scene.title).1 || drawable(f, scene.about).1 || drawable(f, scene.units).1
+        for k in seen {
+            if scene.peaks[k].name is .Some(name) { if drawable(f, name).1 { lost = true } }
+        }
+        if lost { set(mut o, "not_drawn", st("Some names hold characters this picture has no shapes for, and it says so in their place. Saved as .svg it shows them")) }
+    }
+    lean(mut o)
+    if seen.len() == 0 { set(mut o, "note", st("no peak in this stretch")) }
+    set(mut o, "picture", st(iso.output.base64(picture)))
+    o
+}
+
+test "axes read well" {
+    assert labels(ticks(0.0, 10.0, 5.0)) == list(["0", "2", "4", "6", "8", "10"])
+    assert labels(ticks(-0.1, 0.3, 4.0)) == list(["-0.1", "0.0", "0.1", "0.2", "0.3"])
+    assert labels(ticks(0.0, 2000000.0, 2.0)) == list(["0", "1,000,000", "2,000,000"])
+    assert ticks(1e15, 1e15 + 1.0, 5.0).len() <= 60
+}
+
+test "every letter of the table can be found" {
+    let f = font()
+    assert f.letters.len() == 1202 && f.marks.len() == 295
+    for i in 1..f.letters.len() { assert f.letters[i - 1].key < f.letters[i].key }
+    for i in 1..f.marks.len() { assert f.marks[i - 1].0 < f.marks[i].0 }
+    for c in 0x21..0x7f { assert (f.find(false, c.to_u32()) is .Some(_)) && (f.find(true, c.to_u32()) is .Some(_)) }
+    for c in points("µ°·…−²³éüßñŁőşțΩЖя₂") { assert (f.find(false, c) is .Some(_)) && (f.find(true, c) is .Some(_)) }
+}
+
+test "a name is drawn or the picture says what it is" {
+    let f = font()
+    for t in ["Café 5 µg/mL", "Łódź próbka 3", "Şeker çözeltisi", "Кофе проба 2", "Καφεΐνη", "Cà phê sữa đá", "a  b "] {
+        let (said, lost) = drawable(f, t)
+        assert said == t && !lost
+    }
+    // The same letters as a Mac stores them in the name of a file: letter and mark apart.
+    let (apart, lost) = drawable(f, "Cafe\u{301} Cu\u{308}vette su\u{31b}\u{303}a")
+    assert apart == "Café Cüvette sữa" && !lost
+    let names = ["咖啡样品 3", "标准 品 5 mg", "コーヒー豆.cdf", "커피 1", "قهوة", "Blank ☕", "ＡＢ１２（空白）"]
+    let pictures = ["[4 Chinese characters] 3", "[3 Chinese characters] 5 mg", "[5 Japanese characters].cdf", "[2 Korean characters] 1", "[4 Arabic characters]", "Blank [1 other character]", "AB12([2 Chinese characters])"]
+    for i in 0..names.len() {
+        let (said, gone) = drawable(f, names[i])
+        assert said == pictures[i] && gone
+    }
+    assert wide(f, "咖啡", 10.0, false) == 20.0
+}
+
+test "names cannot become markup" {
+    assert escaped("<script>&\"\u{1b}[2J") == "&lt;script&gt;&amp;&quot;\u{FFFD}[2J"
+}

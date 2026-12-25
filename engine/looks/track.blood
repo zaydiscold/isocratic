@@ -1,0 +1,197 @@
+namespace iso.looks
+
+struct Observation {
+    run: u64
+    peak: u64
+    area: f64
+    spec: Spectrum
+    held: bool = false
+}
+
+@derive(Copy)
+struct Shot {
+    id: u64
+    total: f64
+    listed: f64 = 0.0
+    assigned: f64 = 0.0
+}
+
+priv fn compatible(a: Spectrum, b: Spectrum, span: f64, minimum: f64) -> bool {
+    if (a.time - b.time).abs() > span { return false }
+    let d = separation(a, b) + 3.0 * (a.noise + b.noise)
+    d * d <= 2.0 * (1.0 - minimum)
+}
+
+priv fn read_shots(e: iso.engine.Engine, p: iso.json.Value, mut items: Vec<Observation>, mut grid: Vec<f64>) -> Vec<Shot> fails { iso.engine.Refused } {
+    let runs = list(p, "runs")?
+    if runs.len() == 0 || runs.len() > 512 { fail iso.engine.Refused { why: "Supply one to 512 distinct runs" } }
+    let order: Vec<u64> = Vec.new()
+    for i in 0..runs.len() {
+        let .Some(id) = runs[i].u64_at("id") else { fail iso.engine.Refused { why: "Each run needs a numeric id" } }
+        if id == 0 { fail iso.engine.Refused { why: "Use positive run ids" } }
+        order.push(i)
+        let j = i
+        while j > 0 {
+            let prior = runs[order[j - 1]].u64_at("id") ?? 0
+            if prior == id { fail iso.engine.Refused { why: "The same run was supplied twice" } }
+            if prior < id { break }
+            let prev = order[j - 1]
+            order[j] = prev
+            j -= 1
+        }
+        order[j] = i
+    }
+    let shots: Vec<Shot> = Vec.new()
+    for i in order {
+        let run = runs[i]
+        let id = run.u64_at("id") ?? 0
+        let shot = Shot { id, total: number(run, "total_area")? }
+        let ps = list(run, "peaks")?
+        if items.len() + ps.len() > 512 { fail iso.engine.Refused { why: "Track at most 512 peaks together" } }
+        for k in 0..ps.len() {
+            let peak = ps[k]
+            let area = number(peak, "area")?
+            if !(area > 0.0) { fail iso.engine.Refused { why: "Use positive peak areas" } }
+            shot.listed += area
+            let spec = if peak.null_at("values") {
+                if (peak.u64_at("run") ?? 0) != id { fail iso.engine.Refused { why: "The peak window belongs to another run" } }
+                apex(e, peak)?
+            } else {
+                let nm = vector(peak, "nm", 1024)?
+                let row = read_spectrum(peak, nm)?
+                row.time = number(peak, "apex_min")?
+                row
+            }
+            if grid.len() == 0 { grid = spec.nm.clone() }
+            if !aligned(grid, spec.nm) { fail iso.engine.Refused { why: "Align the wavelengths before tracking" } }
+            let held = (peak.str_at("warning") ?? "") != "" || peak.get("accepted") is .Some(.Bool(false))
+            items.push(Observation { run: shots.len(), peak: k, area, spec, held })
+        }
+        if !(shot.total >= 0.0 && shot.listed <= shot.total * (1.0 + 1e-12)) {
+            fail iso.engine.Refused { why: "The sum of peak areas exceeds the run total" }
+        }
+        shots.push(move shot)
+    }
+    shots
+}
+
+priv fn member(q: Observation, s: Shot) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("run", .Uint(s.id))
+    o.put("peak", .Uint(q.peak))
+    o.put("apex_min", iso.json.float(q.spec.time))
+    o.put("area", iso.json.float(q.area))
+    o.put("share", iso.json.float(q.area / s.total))
+    .Object(move o)
+}
+
+/// Find all competing candidates first. A connected set alone is never enough.
+priv fn components(items: [Observation], n: u64, span: f64, minimum: f64) -> Vec<u64> {
+    let labels = Vec.from_fn(items.len()) { i => i }
+    for i in 0..items.len() {
+        if items[i].held { continue }
+        for j in 0..i {
+            if j >= n || items[j].held || labels[i] == labels[j] { continue }
+            if !compatible(items[i].spec, items[j].spec, span, minimum) { continue }
+            let (old, new) = (labels[i], labels[j])
+            for label in mut labels { if label == old { label = new } }
+        }
+    }
+    labels
+}
+
+priv fn objection(items: [Observation], group: [u64], n: u64, span: f64, minimum: f64) -> str {
+    if items[group[0]].held { return "The source measurement was held" }
+    if group.len() < 2 { return "No other run or reference agrees in time and spectrum" }
+    for i in 0..group.len() {
+        let a = items[group[i]]
+        for j in 0..i {
+            let b = items[group[j]]
+            if group[j] >= n { return "More than one reference fits" }
+            if a.run == b.run { return "Two peaks from the same run compete" }
+            if !compatible(a.spec, b.spec, span, minimum) { return "A chain of matches fails the all-pairs check" }
+        }
+    }
+    ""
+}
+
+pub fn track(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let span = number(p, "window_min")?
+    let minimum = if p.null_at("min_cosine") { 0.995f64 } else { number(p, "min_cosine")? }
+    if !(span > 0.0 && minimum >= 0.9 && minimum <= 1.0) { fail iso.engine.Refused { why: "Use a positive time window and cosine from 0.9 through 1" } }
+    let items: Vec<Observation> = Vec.new()
+    let nm: Vec<f64> = Vec.new()
+    let shots = read_shots(e, p, mut items, mut nm)?
+    let n = items.len()
+    if !p.null_at("references") && n > 0 && list(p, "references")?.len() > 0 {
+        for r in list(p, "references")? {
+            if !r.null_at("values") && r.null_at("apex_min") { fail iso.engine.Refused { why: "Each reference needs a retention time" } }
+        }
+        let refs = library(e, p, nm, 128)?
+        for r in refs { items.push(Observation { run: shots.len(), peak: 0, area: 0.0, spec: r.clone() }) }
+    }
+    let labels = components(items, n, span, minimum)
+    let groups: Vec<iso.json.Value> = Vec.new()
+    let rejected: Vec<iso.json.Value> = Vec.new()
+    for i in 0..n {
+        let group: Vec<u64> = Vec.new()
+        for j in 0..items.len() { if labels[j] == labels[i] { group.push(j) } }
+        if group[0] != i { continue }
+        let why = objection(items, group, n, span, minimum)
+        let members: Vec<iso.json.Value> = Vec.new()
+        let name: iso.json.Value = .Null
+        for j in group {
+            let q = items[j]
+            if j >= n { name = .Str(q.spec.name.clone()); continue }
+            members.push(member(q, shots[q.run]))
+            if why == "" { shots[q.run].assigned += q.area }
+        }
+        let o = iso.json.Object.new()
+        o.put("members", .Array(move members))
+        if why == "" {
+            o.put("name", move name)
+            groups.push(.Object(move o))
+        } else {
+            o.put("reason", .Str(why))
+            rejected.push(.Object(move o))
+        }
+    }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for s in shots {
+        let o = iso.json.Object.new()
+        o.put("id", .Uint(s.id))
+        o.put("total_area", iso.json.float(s.total))
+        o.put("assigned_area", iso.json.float(s.assigned))
+        o.put("rejected_area", iso.json.float(iso.maths.max(0.0, s.listed - s.assigned)))
+        o.put("unlisted_area", iso.json.float(iso.maths.max(0.0, s.total - s.listed)))
+        o.put("missing_area", iso.json.float(iso.maths.max(0.0, s.total - s.assigned)))
+        runs.push(.Object(move o))
+    }
+    let out = iso.json.Object.new()
+    out.put("groups", .Array(move groups))
+    out.put("rejected", .Array(move rejected))
+    out.put("runs", .Array(move runs))
+    .Object(move out)
+}
+
+test "look: no chain and no second peak of a run" {
+    let items: Vec<Observation> = Vec.new()
+    for i in 0..3u64 {
+        let spec = Spectrum { time: i.to_f64(), nm: [210.0, 220.0, 230.0], values: [0.0, 1.0, 0.0], noise: 0.0 }
+        items.push(Observation { run: i, peak: 0, area: 1.0, spec })
+    }
+    let ids = components(items, 3, 1.1, 0.99)
+    assert ids[0] == ids[2] && objection(items, [0, 1, 2], 3, 1.1, 0.99).contains("chain")
+    items[1].run = 0
+    assert objection(items, [0, 1], 3, 1.1, 0.99).contains("same run")
+}
+
+test "look: exact spectral agreement separates equality from a tiny difference" {
+    let s = Spectrum { nm: [210.0, 220.0, 230.0], values: [1.0, 2.0, 13.0], noise: 0.0, time: 1.0 }
+    normalize(mut s.values)?
+    assert compatible(s, s, 0.1, 1.0)
+    let other = s.clone()
+    other.values[0] += 1e-10
+    normalize(mut other.values)?
+    assert !compatible(s, other, 0.1, 1.0)
+}

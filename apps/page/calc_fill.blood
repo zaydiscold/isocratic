@@ -1,0 +1,416 @@
+// What the open sequence already holds, for the boxes of a Calculate form. An entry names the source of
+// a field; here each source is looked up. A source that has nothing leaves its box empty.
+// Part: tools
+namespace page
+
+/// The runs as they are open, with their names and their detector signals.
+pub fn calc_context(seen: Seen, signals: J) -> J {
+    let runs: Vec<J> = []
+    if seen.known {
+        let sigs = calc_all(signals)
+        let shown = listed(seen.shown, "runs")
+        for i in 0..shown.len() {
+            let r = calc_map()
+            for key in ["id", "name", "role", "amount", "sample"] { r = calc_with(r, key, under(shown[i], key)) }
+            runs.push(calc_merged(r, given(sigs, i)))
+        }
+    }
+    let c = calc_with(calc_map(), "runs", .List(runs))
+    let names: Vec<J> = []
+    if seen.known { for n in calc_compounds(seen) { names.push(.Str(n.clone())) } }
+    c = calc_with(c, "compounds", .List(names))
+    let unit = calc_told(under(seen.method, "calibration"), "unit")
+    calc_with(calc_with(c, "unit", .Str(unit)), "name", under(seen.view, "name"))
+}
+
+pub fn calc_open(ctx: J) -> bool { listed(ctx, "runs").len() > 0 }
+
+/// Whether an entry can take anything from what is open.
+pub fn calc_starts(e: CalcEntry) -> bool {
+    for f in e.fields { if (f.from != "" && f.from != "unit" && f.from != "curve.kind") || calc_among(f.kind, "runs trace run row") { return true } }
+    false
+}
+
+/// The path of the field that says which compound, or which run, the rest of a form is about.
+pub fn calc_field_of(e: CalcEntry, what: str) -> str {
+    for f in e.fields { if f.kind == what || (what == "run" && calc_among(f.kind, "trace row")) { return f.path.clone() } }
+    "~$what"
+}
+
+/// Whether another field is filled for the name in this one.
+pub fn calc_named_from(e: CalcEntry, path: str) -> bool {
+    for f in e.fields { if f.path == path { return f.from.starts_with("pair.") } }
+    false
+}
+
+pub fn calc_compounds(seen: Seen) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in listed(seen.method, "compounds") { out.push(calc_told(c, "name")) }
+    out
+}
+
+/// What a form is about: a compound, a run, and one of its peaks by its place, where the form asks for one.
+priv struct CalcFrom { compound: str, c: u64, run: u64, picks: bool, k: u64 }
+
+priv fn calc_from(seen: Seen, e: CalcEntry, state: J) -> CalcFrom {
+    let names = calc_compounds(seen)
+    let name = calc_text(e, state, calc_field_of(e, "compound"))
+    let c = names.len()
+    for i in 0..names.len() { if names[i] == name { c = i } }
+    let id = calc_text(e, state, calc_field_of(e, "run"))
+    let run = seen.runs.len()
+    for i in 0..seen.runs.len() { if seen.runs[i].id.said() == id { run = i } }
+    let picks = false
+    let k: u64 = CALC_BOX
+    for f in e.fields { if f.kind == "peak" {
+        picks = true
+        k = calc_place(calc_text(e, state, f.path)) ?? CALC_BOX
+    } }
+    CalcFrom { compound: name, c, run, picks, k }
+}
+
+/// The peaks a box offers, by their place in the run: one by one, or the pairs that share an edge.
+pub fn calc_peaks_of(seen: Seen, e: CalcEntry, f: CalcField, state: J) -> Vec<Choice> {
+    calc_peaks_in(seen, calc_from(seen, e, state).run, f.mode == "touch")
+}
+
+pub fn calc_peaks_in(seen: Seen, ri: u64, touch: bool) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let peaks = calc_all(run_part(seen, ri, "peaks"))
+    let says: Vec<str> = []
+    for k in 0..peaks.len() {
+        let at = fixed(under(peaks[k], "retention_min").number() ?? 0.0, 3)
+        let name = calc_name_of(seen, peaks[k], ri, k)
+        if touch {
+            says.push(if name == "" { "$at min" } else { "$name" })
+            if k > 0 && calc_touch(peaks[k - 1], peaks[k]) { out.push(choice("$k", "${says[k - 1]} and ${says[k]}")) }
+        } else { out.push(choice("$k", if name == "" { "$at min" } else { "$name, $at min" })) }
+    }
+    out
+}
+
+priv fn calc_touch(a: J, b: J) -> bool { !(under(a, "end_min") is .Null) && write(under(a, "end_min")) == write(under(b, "start_min")) }
+
+/// The peak that stands chosen first: that of the compound looked at last, or else the largest.
+priv fn calc_first_peak(seen: Seen, ri: u64, touch: bool) -> J {
+    let all = calc_peaks_in(seen, ri, touch)
+    if touch { return if all.len() > 0 { .Str(all[0].value.clone()) } else { .Null } }
+    let names = calc_compounds(seen)
+    let last = place_at([under(seen.view, "last")], 0) ?? 0
+    let peaks = calc_all(run_part(seen, ri, "peaks"))
+    let best = peaks.len()
+    let most = -1.0
+    for k in 0..peaks.len() {
+        if last < names.len() { if calc_name_of(seen, peaks[k], ri, k) == names[last] { return .Str("$k") } }
+        let area = under(peaks[k], "area").number() ?? 0.0
+        if area > most { best = k; most = area }
+    }
+    if best < peaks.len() { .Str("$best") } else { .Null }
+}
+
+/// A row for a table of peaks, from the peak chosen: its run, where it starts and ends, and its name.
+pub fn calc_peak_row(seen: Seen, cols: [CalcCol], id: str, k: u64) -> J {
+    let row: Vec<J> = []
+    for ri in 0..seen.runs.len() { if seen.runs[ri].id.said() == id {
+        let p = given(calc_all(run_part(seen, ri, "peaks")), k)
+        for c in cols { row.push(if c.key == "run" { .Str(id.clone()) } else if c.key == "name" { .Str(calc_name_of(seen, p, ri, k)) } else { calc_cell_of(under(p, c.key)) }) }
+    } }
+    .List(row)
+}
+
+priv fn calc_rows_table(heads: Vec<J>, rows: Vec<J>) -> J {
+    if rows.len() == 0 { return .Null }
+    calc_with(calc_with(calc_map(), "h", .List(heads.clone())), "r", .List(rows.clone()))
+}
+
+/// A number as it stands in a box: eight digits, more than any instrument means and few enough to read.
+priv fn calc_brief(x: f64) -> str {
+    let whole = std.text.replace(number_text(x), ",", "")
+    if x == 0.0 || whole.len() <= 9 || whole.contains("e") { return whole }
+    let places = 7.0 - std.f64.floor(std.f64.log10(std.f64.abs(x)))
+    if places < 0.0 || places > 20.0 { return whole }
+    let t = std.text.replace(fixed(x, places.to_u64()), ",", "")
+    if !t.contains(".") { return t }
+    let n = t.len()
+    while t.byte(n - 1) == '0' { n -= 1 }
+    if t.byte(n - 1) == '.' { n -= 1 }
+    t[..n].clone()
+}
+
+pub fn calc_cell_of(v: J) -> J { if v is .Num(x) { .Str(calc_brief(x)) } else { .Str(calc_typed(v, "")) } }
+
+/// The curve the engine fitted for a compound.
+priv fn calc_curve(seen: Seen, name: str) -> J {
+    for c in listed(calc_with(calc_map(), "a", out_of(seen, "curves")), "a") { if calc_told(c, "compound") == name { return c.clone() } }
+    .Null
+}
+
+/// What the engine read as the response of a compound in a run: its own word where it gives one, else the area or the height, as the method says.
+priv fn calc_response(seen: Seen, from: CalcFrom) -> J {
+    for a in calc_all(run_part(seen, from.run, "amounts")) {
+        if calc_told(a, "compound") != from.compound { continue }
+        if under(a, "response") is .Num(x) { return .Num(x) }
+        let cal = under(seen.method, "calibration")
+        // Read against an internal standard, the response is a ratio that the answer does not hold.
+        if calc_told(cal, "internal") != "" { return .Null }
+        let peaks = calc_all(run_part(seen, from.run, "peaks"))
+        let k = place_at([under(a, "peak")], 0) ?? return .Null
+        return if k < peaks.len() { under(peaks[k], if under(cal, "height").truthy() { "height" } else { "area" }) } else { .Null }
+    }
+    .Null
+}
+
+/// What a source holds, as the box of its field takes it.
+priv fn calc_source_of(seen: Seen, ctx: J, f: CalcField, from: CalcFrom) -> J {
+    let none: Vec<J> = []
+    let rows: Vec<J> = []
+    if f.from == "unit" { return .Str(calc_told(ctx, "unit")) }
+    if f.from == "name" { return .Str(calc_told(ctx, "name")) }
+    if f.from == "batch" {
+        let v = calc_map()
+        for key in calc_cut(f.opts, ",") { v = calc_with(v, key, calc_marker(key, .Null)) }
+        return calc_with(calc_map(), "raw", v)
+    }
+    let curve = calc_curve(seen, from.compound)
+    if f.from == "curve.points" {
+        for p in listed(curve, "points") { if !under(p, "skipped").truthy() && !under(p, "zero").truthy() { rows.push(.List([calc_cell_of(under(p, "amount")), calc_cell_of(under(p, "response"))])) } }
+        return calc_rows_table(none, rows)
+    }
+    if f.from == "curve.kind" || f.from == "curve.weight" {
+        // A compound may have a curve of its own beside that of the method.
+        let key = if f.from == "curve.kind" { "curve" } else { "weight" }
+        let v = under(under(seen.method, "calibration"), key)
+        return if v is .Null { .Null } else { .Str(v.said()) }
+    }
+    if f.from == "peak.response" { return calc_cell_or_none(calc_response(seen, from)) }
+    calc_more_of(seen, ctx, f, from)
+}
+
+/// The peak the engine took for a compound in a run.
+priv fn calc_peak_of(seen: Seen, ri: u64, name: str) -> J {
+    for a in calc_all(run_part(seen, ri, "amounts")) { if calc_told(a, "compound") == name {
+        let k = place_at([under(a, "peak")], 0) ?? return .Null
+        return given(calc_all(run_part(seen, ri, "peaks")), k)
+    } }
+    .Null
+}
+
+priv fn calc_area_in_all(seen: Seen, ri: u64) -> J {
+    let sum = 0.0
+    for p in calc_all(run_part(seen, ri, "peaks")) { sum += under(p, "area").number() ?? 0.0 }
+    .Num(sum)
+}
+
+/// What a run was made to hold of a compound.
+pub fn calc_known(run: J, name: str) -> J {
+    let own = under(under(run, "amounts"), name)
+    if own is .Null { under(run, "amount") } else { own }
+}
+
+priv fn calc_name_of(seen: Seen, p: J, ri: u64, k: u64) -> str {
+    for a in calc_all(run_part(seen, ri, "amounts")) { if place_at([under(a, "peak")], 0) is .Some(at) { if at == k { return calc_told(a, "compound") } } }
+    ""
+}
+
+/// The rest of what can be filled in, table by table.
+priv fn calc_more_of(seen: Seen, ctx: J, f: CalcField, from: CalcFrom) -> J {
+    let none: Vec<J> = []
+    let rows: Vec<J> = []
+    let runs = listed(ctx, "runs")
+    let names = calc_compounds(seen)
+    let what = f.from
+    if calc_among(what, "out project method") { return calc_with(calc_map(), "raw", calc_marker(what, .Null)) }
+    if what == "batch.runs" { return calc_with(calc_map(), "raw", calc_with(calc_with(calc_map(), "method", calc_marker("method", .Null)), "runs", calc_marker("runs", .Null))) }
+    if what == "compound.name" { return if from.c < names.len() { .Str(from.compound.clone()) } else { .Null } }
+    if what == "compound.time" || what == "compound.window" {
+        let c = given(listed(seen.method, "compounds"), from.c)
+        return calc_cell_or_none(under(c, if what == "compound.time" { "retention_min" } else { "window_min" }))
+    }
+    if what == "method.times" {
+        for c in listed(seen.method, "compounds") { rows.push(.List([calc_cell_of(under(c, "retention_min"))])) }
+        return calc_rows_table(none, rows)
+    }
+    // Which signals a run has is known only when the page is drawn: calc_signal_of.
+    if what == "signal" { return .Null }
+    // Two compounds read against each other.
+    if what == "pair.first" { return if names.len() > 1 { .Str(names[0].clone()) } else { .Null } }
+    if what == "pair.second" { return if names.len() > 1 { .Str(names[1].clone()) } else { .Null } }
+    if what.starts_with("area:") { return calc_cell_or_none(under(calc_peak_of(seen, from.run, what[5..].clone()), "area")) }
+    let peaks = calc_all(run_part(seen, from.run, "peaks"))
+    let peak = if from.picks { given(peaks, from.k) } else { calc_peak_of(seen, from.run, from.compound) }
+    if what == "peak.name" { return if peak is .Null { .Null } else { .Str(calc_name_of(seen, peak, from.run, from.k)) } }
+    if what == "peak.start" { return calc_cell_or_none(under(peak, "start_min")) }
+    if what == "peak.end" { return calc_cell_or_none(under(peak, "end_min")) }
+    // Two peaks that share an edge are the ones there is a choice about.
+    if what.starts_with("touch.") { return if peak is .Null || from.k == 0 { .Null } else { calc_cell_or_none(if what == "touch.start" { under(peaks[from.k - 1], "start_min") } else if what == "touch.end" { under(peak, "end_min") } else { under(peak, "start_min") }) } }
+    if what == "peaks.group" || what == "peaks.times" || what == "peaks.window" || what == "istd.peaks" {
+        for k in 0..peaks.len() {
+            let p = peaks[k]
+            let name = calc_name_of(seen, p, from.run, k)
+            if what == "peaks.group" { rows.push(.List([.Str("${k + 1}"), .Str(name.clone()), calc_cell_of(under(p, "retention_min")), calc_cell_of(under(p, "area"))])) }
+            if what == "peaks.times" { rows.push(.List([.Str(if name == "" { "Peak ${k + 1}" } else { name.clone() }), calc_cell_of(under(p, "retention_min"))])) }
+            if what == "istd.peaks" && name != "" { rows.push(.List([.Str(name.clone()), calc_cell_of(under(p, "area")), .Str("")])) }
+        }
+        if what == "peaks.window" && peaks.len() > 0 { rows.push(.List([.Str("All peaks"), calc_cell_of(under(peaks[0], "start_min")), calc_cell_of(under(peaks[peaks.len() - 1], "end_min")), .Str("straight")])) }
+        return calc_rows_table(none, rows)
+    }
+    if what == "istd.compounds" {
+        let shared = calc_told(under(seen.method, "calibration"), "internal")
+        for n in names { rows.push(.List([.Str(n.clone()), .Str(if shared == n { "" } else { shared.clone() }), .Str(""), .Str("")])) }
+        return calc_rows_table(none, rows)
+    }
+    if what == "sequence.rows" {
+        for r in runs { rows.push(.List([.Str(calc_told(r, "name")), .Str(under(r, "id").said()), .Str(calc_told(r, "role"))])) }
+        return calc_rows_table(none, rows)
+    }
+    if what == "check.first" || what == "check.later" {
+        // Only the checks are one material measured again and again. Fewer than four are all needed for the limits.
+        let all: Vec<J> = []
+        for i in 0..runs.len() { if calc_told(runs[i], "role") == "check" { for a in calc_all(run_part(seen, i, "amounts")) { if calc_told(a, "compound") == from.compound { if under(a, "amount") is .Num(_) { all.push(under(a, "amount")) } } } } }
+        let half = if all.len() < 4 { all.len() } else { all.len() - all.len() / 2 }
+        for i in 0..all.len() { if (i < half) == (what == "check.first") { rows.push(.List([calc_cell_of(all[i])])) } }
+        return calc_rows_table(none, rows)
+    }
+    if what == "formula" { return if names.len() > 0 { .Str("peak[\"${names[0]}\"].area") } else { .Null } }
+    if what == "levels" {
+        // The standards of a compound by amount, each with every response it gave.
+        for p in listed(calc_curve(seen, from.compound), "points") {
+            if under(p, "zero").truthy() || under(p, "skipped").truthy() { continue }
+            let amount = calc_cell_of(under(p, "amount"))
+            let at: u64 = rows.len()
+            for i in 0..rows.len() { if given(calc_all(rows[i]), 0).said() == amount.said() { at = i } }
+            if at == rows.len() { rows.push(.List([amount, .Str("")])) }
+            let row = calc_all(rows[at])
+            row[1] = .Str(trim("${row[1].said()} ${calc_cell_of(under(p, "response")).said()}"))
+            rows[at] = .List(row)
+        }
+        return calc_rows_table(none, rows)
+    }
+    if what == "tests.limits" {
+        // The limits the method has for every peak, on the strongest standard.
+        let limits = under(seen.method, "limits")
+        for n in names {
+            let best = calc_strongest(seen, runs, n)
+            if best == runs.len() { continue }
+            let empty = J.Str("")
+            rows.push(.List([.Str("Tailing of $n"), .Str("tailing"), .Str(n.clone()), empty.clone(), .Str(calc_one_name(runs, best)), .Str("value"), empty, .Str(calc_brief(under(limits, "max_tailing").number() ?? 1.8))]))
+        }
+        return calc_rows_table(none, rows)
+    }
+    if what == "spectra.references" {
+        // Each compound from the strongest standard of it.
+        for n in names {
+            let best = calc_strongest(seen, runs, n)
+            if best == runs.len() { continue }
+            let p = calc_peak_of(seen, best, n)
+            rows.push(.List([.Str(n.clone()), .Str(under(runs[best], "id").said()), calc_cell_of(under(p, "start_min")), calc_cell_of(under(p, "end_min"))]))
+        }
+        return calc_rows_table(none, rows)
+    }
+    // The run on screen beside the strongest standard: the engine lays two over each other.
+    let best = runs.len()
+    let shown = from.run
+    if what == "spectra.peaks" { for i in 0..runs.len() { if under(runs[i], "id").said() == calc_first_run(seen, ctx) { shown = i } } }
+    if what == "spectra.peaks" { for i in 0..runs.len() { if i != shown && calc_told(runs[i], "role") == "standard" && !(calc_peak_of(seen, i, from.compound) is .Null) { if best == runs.len() || (calc_known(runs[i], from.compound).number() ?? 0.0) > (calc_known(runs[best], from.compound).number() ?? 0.0) { best = i } } } }
+    // The rest goes run by run.
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let id = J.Str(under(r, "id").said())
+        let name = J.Str(calc_one_name(runs, i))
+        let role = calc_told(r, "role")
+        let p = calc_peak_of(seen, i, from.compound)
+        if what == "formula.runs" { rows.push(.List([name.clone()])) }
+        if what == "spectra.peaks" && !(p is .Null) && (i == shown || i == best) { rows.push(.List([id.clone(), calc_cell_of(under(p, "start_min")), calc_cell_of(under(p, "end_min"))])) }
+        if what == "curve.standards" && role == "standard" && !(p is .Null) { rows.push(.List([calc_cell_of(calc_known(r, from.compound)), calc_cell_of(under(p, "area")), calc_cell_of(calc_area_in_all(seen, i))])) }
+        if what == "curve.areas" && role == "standard" && !(p is .Null) { rows.push(.List([calc_cell_of(calc_known(r, from.compound)), calc_cell_of(under(p, "area"))])) }
+        if what == "curve.sampled" && role != "standard" && role != "blank" && !(p is .Null) { rows.push(.List([name.clone(), calc_cell_of(under(p, "area"))])) }
+        if what == "curve.samples" && role != "standard" && role != "blank" && !(p is .Null) { rows.push(.List([name.clone(), calc_cell_of(under(p, "area")), calc_cell_of(calc_area_in_all(seen, i))])) }
+        if what == "istd.standards" && role == "standard" { for n in names {
+            let q = calc_peak_of(seen, i, n)
+            if !(q is .Null) { rows.push(.List([name.clone(), .Str(n.clone()), calc_cell_of(calc_known(r, n)), calc_cell_of(under(q, "area"))])) }
+        } }
+        if what == "formula.peaks" || what == "tests.runs" { for a in calc_all(run_part(seen, i, "amounts")) {
+            let n = calc_told(a, "compound")
+            let q = calc_peak_of(seen, i, n)
+            if q is .Null { continue }
+            rows.push(.List(if what == "formula.peaks" { [name.clone(), J.Str(n), calc_cell_under(q, "area"), calc_cell_under(q, "height"), calc_cell_under(q, "retention_min"), calc_cell_of(under(a, "amount"))] } else { [name.clone(), J.Str(n), calc_cell_under(q, "retention_min"), calc_cell_under(q, "area"), calc_cell_under(q, "height"), calc_cell_under(q, "width_half_min"), J.Str(""), calc_cell_under(q, "tailing"), calc_cell_under(q, "asymmetry"), calc_cell_under(q, "signal_to_noise")] }))
+        } }
+    }
+    calc_rows_table(none, rows)
+}
+
+/// The standard that holds the most of a compound, by its place, or the count of runs where there is none.
+priv fn calc_strongest(seen: Seen, runs: [J], name: str) -> u64 {
+    let best = runs.len()
+    for i in 0..runs.len() { if calc_told(runs[i], "role") == "standard" && !(calc_peak_of(seen, i, name) is .Null) { if best == runs.len() || (calc_known(runs[i], name).number() ?? 0.0) > (calc_known(runs[best], name).number() ?? 0.0) { best = i } } }
+    best
+}
+
+/// The name of a run, with its number behind it where another before it has the same.
+priv fn calc_one_name(runs: [J], i: u64) -> str {
+    let name = calc_told(runs[i], "name")
+    let n: u64 = 1
+    for k in 0..i { if calc_told(runs[k], "name") == name { n += 1 } }
+    if n > 1 { "$name ($n)" } else { name }
+}
+
+priv fn calc_cell_under(p: J, key: str) -> J { calc_cell_of(under(p, key)) }
+
+priv fn calc_cell_or_none(v: J) -> J { if v is .Null { .Null } else { calc_cell_of(v) } }
+
+/// The form of an entry filled from what is open, for the compound, the run and the peak chosen in it.
+/// `chosen` is the box that was changed, or nothing for a new form. What a person typed over stays.
+pub fn calc_from_open(seen: Seen, e: CalcEntry, ctx: J, move state: J, chosen: str) -> J {
+    let again = chosen != ""
+    let names = calc_compounds(seen)
+    for f in e.fields {
+        // The compound and the run looked at last stand chosen first.
+        if f.path == calc_field_of(e, "compound") && !again && names.len() > 0 {
+            let last = place_at([under(seen.view, "last")], 0) ?? 0
+            state = calc_set(state, f.path, .Str(names[if last < names.len() { last } else { 0 }].clone()), "")
+        }
+        if f.path == calc_field_of(e, "run") && !again { state = calc_set(state, f.path, .Str(calc_first_run(seen, ctx)), "") }
+        if f.kind == "runs" && !again {
+            let ids: Vec<J> = []
+            for r in listed(ctx, "runs") { if f.mode == "" || calc_told(r, "role") == f.mode { ids.push(under(r, "id")) } }
+            state = calc_set(state, f.path, .List(ids), "open")
+        }
+    }
+    for f in e.fields { if f.kind == "peak" && calc_among(chosen, "${calc_field_of(e, "run")} ${calc_field_of(e, "compound")}") == again { state = calc_set(state, f.path, calc_first_peak(seen, calc_from(seen, e, state).run, f.mode == "touch"), "") } }
+    let from = calc_from(seen, e, state)
+    for f in e.fields {
+        if f.from == "" { continue }
+        if again && under(under(state, "from"), f.path) is .Null && !(calc_value(state, f.path) is .Null) && calc_text(e, state, f.path) != "" { continue }
+        if !calc_stands(e, state, f.when) { continue }
+        let one = f.clone()
+        // The area of a pair belongs to the name that stands in the box before it.
+        if f.from == "pair.first_area" { one.from = "area:${calc_text(e, state, "first.name")}" }
+        if f.from == "pair.second_area" { one.from = "area:${calc_text(e, state, "second.name")}" }
+        let v = calc_source_of(seen, ctx, one, from)
+        state = calc_set(state, f.path, v, if v is .Null { "" } else { "open" })
+    }
+    state
+}
+
+/// The run on screen, or the first that is a sample.
+priv fn calc_first_run(seen: Seen, ctx: J) -> str {
+    let runs = listed(ctx, "runs")
+    let at = under(seen.view, "at").said()
+    for r in runs { if under(r, "id").said() == at { return at } }
+    for r in runs { if calc_told(r, "role") == "unknown" { return under(r, "id").said() } }
+    if runs.len() > 0 { under(runs[0], "id").said() } else { "" }
+}
+
+/// Puts a value into a box, by its path as one key, and says where it came from.
+pub fn calc_set(state: J, path: str, v: J, from: str) -> J {
+    let vals = calc_keep(under(state, "v"), path, v)
+    let marks = calc_keep(under(state, "from"), path, if from == "" { .Null } else { .Str(from.clone()) })
+    calc_with(calc_with(state, "v", vals), "from", marks)
+}
+
+priv fn calc_keep(o: J, key: str, v: J) -> J {
+    let pairs: Vec<Pair> = []
+    if o is .Map(all) { for p in all { if p.key != key { pairs.push(p.clone()) } } }
+    if !(v is .Null) { pairs.push(Pair { key: key.clone(), value: v.clone() }) }
+    .Map(pairs)
+}

@@ -1,0 +1,9 @@
+namespace iso.moving
+
+test "review: the protected column preserves a leading tab" {
+    let given = iso.json.read(r#"{"compounds":[{"name":"\tA","time":1,"window":0.2,"unit":"ppm","levels":[]}]}"#)?
+    let text = write_csv(given)?.str_at("csv") ?? ""
+    assert text.contains("\"'\tA\"")
+    let again = read_csv(text)?
+    assert list(again,"compounds")[0].str_at("name") == .Some("\tA")
+}

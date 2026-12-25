@@ -1,0 +1,230 @@
+namespace iso.model
+
+priv fn invalid(move why: str) -> iso.json.Bad { iso.json.Bad { why, line: 0, column: 0 } }
+
+priv fn keys_of(v: iso.json.Value, field: str, names: [str]) fails { iso.json.Bad } {
+    let .Object(o) = v else { fail invalid("$field needs an object") }
+    for m in o.members {
+        let known = false
+        for name in names { if m.key == name { known = true } }
+        if !known { fail invalid("$field has no setting called ${m.key}") }
+    }
+}
+
+priv fn choice_name(v: iso.json.Value, field: str) -> str fails { iso.json.Bad } {
+    let s = v.as_str() ?? fail invalid("$field needs a name")
+    if s.trim() == "" || s.len() > 128 { fail invalid("$field needs a name of 1 to 128 bytes") }
+    s.to_owned()
+}
+
+priv fn measure_number(v: iso.json.Value, key: str) -> f64 fails { iso.json.Bad } {
+    let n = v.as_f64() ?? fail invalid("$key needs a number")
+    if !n.is_finite() || n.abs() > 1e30 || (n != 0.0 && n.abs() < 1e-30) { fail invalid("$key is out of range") }
+    n
+}
+
+priv fn entries(v: iso.json.Value, key: str, limit: u64) -> Vec<iso.json.Value> fails { iso.json.Bad } {
+    let .Array(a) = v else { fail invalid("$key needs an array") }
+    if a.is_empty() || a.len() > limit { fail invalid("$key needs 1 to $limit entries") }
+    a.clone()
+}
+
+priv fn read_qualifiers(v: iso.json.Value) -> Vec<iso.json.Value> fails { iso.json.Bad } {
+    let qs = entries(v,"qualifiers",32)?
+    let seen: Vec<str> = []
+    for q in qs {
+        keys_of(q,"qualifiers",["signal","ratio","absolute","relative_percent"])?
+        let name = choice_name(setting(q,"signal"),"signal")?
+        if seen.contains(name) { fail invalid("Repeated qualifier signal $name") }
+        seen.push(name)
+        if q.get("absolute").is_some() == q.get("relative_percent").is_some() {
+            fail invalid("Give exactly one of absolute and relative_percent")
+        }
+        for key in ["ratio","absolute","relative_percent"] {
+            if q.get(key) is .Some(x) {
+                let n = measure_number(x,key)?
+                if n < 0.0 || (key == "ratio" && n == 0.0) { fail invalid("Check $key, ratio must be positive and tolerances nonnegative") }
+            }
+        }
+    }
+    qs
+}
+
+priv fn compound_at(m: Method, name: str, key: str) -> u64 fails { iso.json.Bad } {
+    for i in 0..m.compounds.len() { if m.compounds[i].name == name { return i } }
+    fail invalid("$key names unknown compound $name")
+}
+
+priv fn check_links(m: Method) fails { iso.json.Bad } {
+    if !m.columns.is_empty() || !m.tests.is_empty() || m.calibration.options() { return check_extended(m)? }
+    for q in m.compounds {
+        if q.reference_spectrum.is_some() || q.group.is_some() || q.factor.is_some() || q.curve.is_some() || q.internal.is_some() {
+            return check_extended(m)?
+        }
+    }
+}
+
+@inline(never)
+priv fn check_extended(m: Method) fails { iso.json.Bad } {
+    check_options(m)?
+    check_custom(m)?
+    for q in m.compounds {
+        if q.reference_spectrum is .Some(s) { check_reference(q,s)? }
+        if q.group is .Some(g) {
+            if m.related.is_some() || m.calibration.height || !q.qualifiers.is_empty() {
+                fail invalid("Use group with area, without related or qualifiers on the group")
+            }
+            if m.calibration.internal is .Some(marker) && marker == q.name {
+                fail invalid("calibration.internal cannot name a group")
+            }
+            let spec = iso.calibration.group_of(g) catch { iso.calibration.Refused { why } => fail invalid(why) }
+            for name in spec.members {
+                if m.compounds[compound_at(m,name,"group.members")?].group.is_some() { fail invalid("group.members cannot contain a group") }
+            }
+        }
+        if q.factor.is_some() != q.curve.is_some() { fail invalid("A borrowed curve needs a factor, and only a borrowed curve takes one") }
+        if q.internal.is_none() && q.curve.is_none() { continue }
+        if m.calibration.internal.is_some() { fail invalid("Choose compound internal standards or calibration.internal") }
+        if m.related.is_some() || m.calibration.height || m.calibration.bracketing is .Each {
+            fail invalid("Use area and an overall curve without related for compound internal or curve")
+        }
+        if q.internal is .Some(name) {
+            let marker = m.compounds[compound_at(m,name,"internal")?]
+            if name == q.name || marker.group.is_some() || marker.internal.is_some() || marker.curve.is_some() {
+                fail invalid("internal must name a separate marker without its own internal or borrowed curve")
+            }
+        }
+        if q.curve is .Some(name) {
+            let owner = m.compounds[compound_at(m,name,"curve")?]
+            if name == q.name || owner.curve.is_some() || (owner.internal ?? "") != (q.internal ?? "") {
+                fail invalid("Borrow a direct curve with the same internal standard")
+            }
+            for other in m.compounds {
+                if other.internal is .Some(marker) && marker == name { fail invalid("A marker has no curve to borrow") }
+            }
+        }
+    }
+}
+
+priv fn one_of(v: iso.json.Value, key: str, names: [str]) -> str fails { iso.json.Bad } {
+    let s = choice_name(v,key)?
+    for name in names { if name == s { return s } }
+    fail invalid("Unknown $key $s")
+}
+
+pub fn Calibration.options(a: Calibration) -> bool {
+    a.basis.is_some() || a.replicates.is_some() || a.spread.is_some() || a.source.is_some()
+}
+
+priv fn check_options(m: Method) fails { iso.json.Bad } {
+    let a = m.calibration
+    if !a.options() { return }
+    if !(a.curve is .Linear) || a.height || !(a.weight is .None) || a.internal.is_some() || !(a.bracketing is .None) {
+        fail invalid("Calibration options need a linear area curve without internal, bracketing or weight by amount")
+    }
+    for q in m.compounds {
+        if q.internal.is_some() { fail invalid("Cannot combine internal with calibration options") }
+    }
+    if a.source is .Some(s) {
+        keys_of(s,"source",["sequence","unit","signal","units","standards"])?
+        let _ = choice_name(setting(s,"sequence"),"source.sequence")?
+        let _ = choice_name(setting(s,"signal"),"source.signal")?
+        let _ = choice_name(setting(s,"units"),"source.units")?
+        if choice_name(setting(s,"unit"),"source.unit")? != a.unit { fail invalid("source.unit must match calibration.unit") }
+        let standards = entries(setting(s,"standards"),"source.standards",10000)?
+        for p in standards {
+            keys_of(p,"source.standards",["compound","amount","area","total_area"])?
+            let name = choice_name(setting(p,"compound"),"compound")?
+            let c = compound_at(m,name,"source.standards.compound")?
+            if m.compounds[c].curve.is_some() { fail invalid("source.standards must name a curve owner") }
+            if measure_number(setting(p,"amount"),"amount")? < 0.0 { fail invalid("source amount cannot be negative") }
+            let area = measure_number(setting(p,"area"),"area")?
+            if area < 0.0 { fail invalid("source area cannot be negative") }
+            if a.basis is .Some("relative_area") {
+                let total = measure_number(setting(p,"total_area"),"total_area")?
+                if total <= 0.0 || total < area { fail invalid("Check source total_area") }
+            } else if p.get("total_area").is_some() { fail invalid("total_area needs relative_area") }
+        }
+        for q in m.compounds {
+            if q.curve.is_some() { continue }
+            let found = false
+            for p in standards { if p.str_at("compound") is .Some(name) && name == q.name { found = true } }
+            if !found { fail invalid("No source standards for ${q.name}") }
+        }
+    }
+}
+
+priv fn check_custom(m: Method) fails { iso.json.Bad } {
+    if m.columns.is_empty() && m.tests.is_empty() { return }
+    if m.compounds.len() > 256 { fail invalid("tests and columns take at most 256 compounds") }
+    let names: Vec<str> = []
+    for q in m.compounds { names.push(choice_name(.Str(q.name.clone()),"compound")?) }
+    let seen: Vec<str> = []
+    for columns in [false,true] {
+        let list = if columns { m.columns[0..m.columns.len()] } else { m.tests[0..m.tests.len()] }
+        for v in list {
+            let name = choice_name(setting(v,"name"),"name")?
+            if seen.contains(name) { fail invalid("Duplicate test or column name $name") }
+            seen.push(name)
+            let lo = if v.get("min") is .Some(x) { measure_number(x,"min")? } else { -std.f64.MAX }
+            let hi = if v.get("max") is .Some(x) { measure_number(x,"max")? } else { std.f64.MAX }
+            if lo > hi { fail invalid("min exceeds max") }
+            if columns {
+                keys_of(v,"columns",["name","formula","unit","min","max"])?
+                if v.get("unit") is .Some(u) { let _ = choice_name(u,"unit")? }
+                let formula = v.str_at("formula") ?? ""
+                if formula.trim() == "" || formula.len() > 512 { fail invalid("formula needs 1 to 512 bytes") }
+                iso.calibration.check_formula(formula,names) catch { iso.calibration.Refused { why } => fail invalid("formula: $why") }
+                continue
+            }
+            keys_of(v,"tests",["name","metric","peak","other","statistic","runs","min","max"])?
+            if v.get("min").is_none() && v.get("max").is_none() { fail invalid("tests need min or max") }
+            let metric = choice_name(setting(v,"metric"),"metric")?
+            let pair = metric == "resolution_half" || metric == "resolution_tangent"
+            if !pair && !iso.calibration.single_metric(metric) { fail invalid("Unknown metric $metric") }
+            let peak = compound_at(m,choice_name(setting(v,"peak"),"peak")?,"peak")?
+            if pair != v.get("other").is_some() { fail invalid("Only resolution requires other") }
+            if pair && compound_at(m,choice_name(setting(v,"other"),"other")?,"other")? == peak { fail invalid("other must be another peak") }
+            let stat = one_of(setting(v,"statistic"),"statistic",["value","difference","mean","rsd","maximum"])?
+            if v.get("runs") is .Some(rs) {
+                let selected = entries(rs,"runs",256)?
+                let labels: Vec<str> = []
+                for label in selected {
+                    let s = choice_name(label,"runs")?
+                    if labels.contains(s) { fail invalid("Repeated selection $s in runs") }
+                    labels.push(s)
+                }
+                if (stat == "value" && labels.len() != 1) || (stat == "difference" && labels.len() != 2) || (stat == "rsd" && labels.len() < 2) {
+                    fail invalid("Wrong number of runs for $stat")
+                }
+            } else if stat != "value" { fail invalid("Give runs for $stat") }
+        }
+    }
+}
+
+priv fn check_reference(q: Compound, s: iso.json.Value) fails { iso.json.Bad } {
+    keys_of(s,"reference_spectrum",["name","nm","values","noise","apex_min","from_nm","to_nm"])?
+    if q.group.is_some() { fail invalid("reference_spectrum needs a single peak") }
+    if choice_name(setting(s,"name"),"reference_spectrum.name")? != q.name {
+        fail invalid("reference_spectrum.name must match the compound")
+    }
+    let nm = entries(setting(s,"nm"),"reference_spectrum.nm",1024)?
+    let values = entries(setting(s,"values"),"reference_spectrum.values",1024)?
+    if nm.len() < 3 || values.len() != nm.len() { fail invalid("reference_spectrum needs at least three matching nm and values") }
+    let last = 0.0
+    let sum = 0.0
+    for i in 0..nm.len() {
+        let x = measure_number(nm[i],"reference_spectrum.nm")?
+        let v = measure_number(values[i],"reference_spectrum.values")?
+        if x <= last || x >= 1e30 { fail invalid("reference_spectrum.nm must increase from a positive wavelength") }
+        if v < 0.0 || v >= 1e30 { fail invalid("reference_spectrum.values must be nonnegative and below 1e30") }
+        last = x
+        sum += v*v
+    }
+    if sum.sqrt() <= 1e-25 { fail invalid("reference_spectrum.values have no usable signal") }
+    let noise = measure_number(setting(s,"noise"),"reference_spectrum.noise")?
+    if noise < 0.0 || noise >= 0.05 { fail invalid("reference_spectrum.noise must be at least zero and below 0.05") }
+    if s.get("apex_min") is .Some(x) { let _ = measure_number(x,"apex_min")? }
+    if s.get("from_nm") is .Some(x) && measure_number(x,"from_nm")? != (nm[0].as_f64() ?? 0.0) { fail invalid("Check from_nm") }
+    if s.get("to_nm") is .Some(x) && measure_number(x,"to_nm")? != last { fail invalid("Check to_nm") }
+}

@@ -1,0 +1,130 @@
+// Made-up compounds whose answers are known, for testing the studies. Each is held as Neue and Kuss
+// say, with ln kw and the steepness moving along 1/T, along the blend and, for some, with pH.
+namespace iso.plan
+
+@derive(Copy)
+priv struct Truth {
+    ln_k: f64,
+    steep: f64,
+    bend: f64,
+    /// Change of ln k at 35% for one unit of 1000/T.
+    heat: f64,
+    /// Change of the steepness for one unit of 1000/T.
+    heat_steep: f64,
+}
+
+priv fn truths(bend: f64) -> Vec<Truth> {
+    [
+        Truth { ln_k: 0.4, steep: 19.0, bend, heat: 1.6, heat_steep: 2.0 },
+        Truth { ln_k: 0.9, steep: 23.0, bend, heat: 0.9, heat_steep: 1.0 },
+        Truth { ln_k: 1.3, steep: 18.0, bend, heat: 2.6, heat_steep: 3.0 },
+        Truth { ln_k: 1.9, steep: 25.0, bend, heat: 1.2, heat_steep: 1.5 },
+        Truth { ln_k: 2.6, steep: 22.0, bend, heat: 2.0, heat_steep: 2.5 },
+    ]
+}
+
+priv fn truth_hold(t: Truth, temp: f64) -> Hold {
+    let x = 1000.0 / (temp + 273.15) - 1000.0 / 313.15
+    Hold.from_here(t.ln_k + t.heat * x, t.steep + t.heat_steep * x, t.bend)
+}
+
+/// A study of the made compounds: every temperature with every gradient length.
+priv fn made_study(compounds: Vec<Truth>, temps: Vec<f64>, minutes: Vec<f64>) -> iso.json.Object {
+    let runs: Vec<iso.json.Value> = []
+    for t in temps {
+        for m in minutes {
+            let r = iso.json.Object.new()
+            r.put("name", .Str("$m min at $t"))
+            r.put("program", iso.json.pairs([[0.0, 5.0], [m, 95.0]]))
+            r.put("temp_c", .Float(t))
+            runs.push(.Object(r))
+        }
+    }
+    let seen: Vec<iso.json.Value> = []
+    for c in 0..compounds.len() {
+        let at: Vec<iso.json.Value> = []
+        let wide: Vec<iso.json.Value> = []
+        for t in temps {
+            for m in minutes {
+                let program: [[f64; 2]; 2] = [[0.0, 0.05], [m, 0.95]]
+                let h = truth_hold(compounds[c], t)
+                if leaves(program, 1.0, 0.8, h) is .Some(e) {
+                    at.push(.Float(e.at))
+                    wide.push(.Float(sigma(e, 1.0, 12000.0, h) * HALF))
+                } else {
+                    at.push(.Null)
+                    wide.push(.Null)
+                }
+            }
+        }
+        let o = iso.json.Object.new()
+        o.put("at_min", .Array(at))
+        o.put("name", .Str("c$c"))
+        o.put("width_half_min", .Array(wide))
+        seen.push(.Object(o))
+    }
+    let s = iso.json.Object.new()
+    s.put("compounds", .Array(seen))
+    s.put("dead_min", .Float(1.0))
+    s.put("dwell_min", .Float(0.8))
+    s.put("flow_ml_min", .Float(1.0))
+    s.put("runs", .Array(runs))
+    s
+}
+
+/// The same study with its last run left out.
+priv fn without_last_run(study: iso.json.Object) -> iso.json.Object {
+    let whole = iso.json.Value.Object(study.clone())
+    let runs = list(whole, "runs")
+    let keep = runs.len() - 1
+    runs.truncate(keep)
+    let compounds: Vec<iso.json.Value> = []
+    for c in list(whole, "compounds") {
+        let o = iso.json.Object.new()
+        o.put("name", pick(c, "name"))
+        for key in ["at_min", "width_half_min"] {
+            let v = list(c, key)
+            v.truncate(keep)
+            o.put("$key", .Array(v))
+        }
+        compounds.push(.Object(o))
+    }
+    let out = study.clone()
+    out.put("runs", .Array(runs))
+    out.put("compounds", .Array(compounds))
+    out
+}
+
+/// `{"study": .., ..more}`.
+priv fn with_study(study: iso.json.Object, more: str) -> iso.json.Value fails { iso.json.Bad } {
+    let o = match iso.json.read(more)? {
+        .Object(o) => o.clone(),
+        _ => iso.json.Object.new(),
+    }
+    o.put("study", .Object(study.clone()))
+    .Object(o)
+}
+
+/// The worst miss of a predicted time against the truth, at a condition of one gradient.
+priv fn worst_miss(out: iso.json.Value, compounds: Vec<Truth>, temp: f64, minutes: f64) -> f64 {
+    let program: [[f64; 2]; 2] = [[0.0, 0.05], [minutes, 0.95]]
+    let worst_ = 0.0
+    let found: u64 = 0
+    for p in list(out, "peaks") {
+        for c in 0..compounds.len() {
+            if said(p, "name") != "c$c" { continue }
+            if leaves(program, 1.0, 0.8, truth_hold(compounds[c], temp)) is .Some(e) {
+                worst_ = iso.maths.max(worst_, (number(p, "at_min") - e.at).abs())
+                found += 1
+            }
+        }
+    }
+    if found == compounds.len() { worst_ } else { 1000.0 }
+}
+
+priv fn why(op: str, params: iso.json.Value) -> str {
+    try {
+        asked(op, params)?
+        "answered"
+    } catch { r => r.why.clone() }
+}

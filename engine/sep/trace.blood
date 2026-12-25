@@ -1,0 +1,144 @@
+// A trace as it comes off a detector: times that rise and one value to each. The other files cut it,
+// take a baseline off it and slice it here.
+namespace iso.sep
+
+priv const MOST_SAMPLES: u64 = 2000000
+
+priv struct Trace {
+    at: Vec<f64>,
+    y: Vec<f64>,
+}
+
+priv fn trace_of(v: iso.json.Value, what: str) -> Trace fails { Refused } {
+    let rows = pairs_of(v, what, MOST_SAMPLES)?
+    if rows.len() < 2 { fail no("$what needs at least 2 samples") }
+    let at: Vec<f64> = Vec.with_capacity(rows.len())
+    let y: Vec<f64> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let t = rows[i][0]
+        if i > 0 && !(t > at[i - 1]) {
+            let before = in_words(at[i - 1])
+            let now = in_words(t)
+            fail no("$what: the times must rise. Row ${i + 1} is at $now minutes, after $before")
+        }
+        at.push(t)
+        y.push(rows[i][1])
+    }
+    Trace { at, y }
+}
+
+/// The value at `t`, on the straight line between the samples either side; the end value outside.
+priv fn value_at(tr: Trace, t: f64) -> f64 {
+    let n = tr.at.len()
+    if t <= tr.at[0] { return tr.y[0] }
+    if t >= tr.at[n - 1] { return tr.y[n - 1] }
+    let j = iso.maths.first_above(tr.at, t)
+    let i = j - 1
+    tr.y[i] + (tr.y[j] - tr.y[i]) * ((t - tr.at[i]) / (tr.at[j] - tr.at[i]))
+}
+
+/// Takes off the straight line through the samples in one or two stretches known to hold no sample.
+/// One stretch gives a level, two give a sloping line.
+priv fn take_baseline(mut tr: Trace, given: iso.json.Value, what: str) fails { Refused } {
+    if given is .Null { return }
+    let stretches = pairs_of(given, "$what: baseline", 2)?
+    if stretches.len() == 0 { fail no("$what: baseline needs one or two stretches, each as [from, to] in minutes") }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for s in stretches {
+        let from = s[0]
+        let to = s[1]
+        if !(to > from) { fail no("$what: a baseline stretch is [from, to] with to after from") }
+        let found = 0u64
+        for i in 0..tr.at.len() {
+            if tr.at[i] >= from && tr.at[i] <= to {
+                ts.push(tr.at[i])
+                ys.push(tr.y[i])
+                found += 1
+            }
+        }
+        if found == 0 {
+            let a = in_words(from)
+            let b = in_words(to)
+            fail no("$what: there is no sample between $a and $b minutes to set the baseline from")
+        }
+    }
+    let n = ts.len().to_f64()
+    let mean_t = 0.0f64
+    let mean_y = 0.0f64
+    for i in 0..ts.len() {
+        mean_t += ts[i] / n
+        mean_y += ys[i] / n
+    }
+    let slope = 0.0f64
+    if stretches.len() == 2 {
+        let top = 0.0f64
+        let under = 0.0f64
+        for i in 0..ts.len() {
+            let d = ts[i] - mean_t
+            top += d * (ys[i] - mean_y)
+            under += d * d
+        }
+        if under > 0.0 { slope = top / under }
+    }
+    for i in 0..tr.at.len() { tr.y[i] = tr.y[i] - (mean_y + slope * (tr.at[i] - mean_t)) }
+}
+
+/// The part of the trace between two times, with a sample put in at each edge.
+priv fn cut(tr: Trace, from: f64, to: f64) -> Trace {
+    let at: Vec<f64> = []
+    let y: Vec<f64> = []
+    let n = tr.at.len()
+    let lo = iso.maths.max(from, tr.at[0])
+    let hi = iso.maths.min(to, tr.at[n - 1])
+    if !(hi > lo) { return Trace { at, y } }
+    at.push(lo)
+    y.push(value_at(tr, lo))
+    for i in 0..n {
+        if tr.at[i] > lo && tr.at[i] < hi {
+            at.push(tr.at[i])
+            y.push(tr.y[i])
+        }
+    }
+    at.push(hi)
+    y.push(value_at(tr, hi))
+    Trace { at, y }
+}
+
+/// The window asked for, or the whole trace.
+priv fn window_of(o: iso.json.Object, tr: Trace, what: str) -> Trace fails { Refused } {
+    let from = tr.at[0]
+    let to = tr.at[tr.at.len() - 1]
+    if has(o, "window") {
+        let w = part_of(o, "window")
+        let rows: Vec<iso.json.Value> = [w]
+        let pair = pairs_of(.Array(move rows), "$what: window", 1)?
+        from = pair[0][0]
+        to = pair[0][1]
+        if !(to > from) { fail no("$what: window is [from, to] with to after from") }
+    }
+    let part = cut(tr, from, to)
+    if part.at.len() < 2 { fail no("$what: the window holds none of the trace") }
+    part
+}
+
+/// The share of the time axis each sample stands for, so that value times share adds up to the
+/// trapezoid area.
+priv fn shares(at: [f64]) -> Vec<f64> {
+    let n = at.len()
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let before = if i > 0 { at[i] - at[i - 1] } else { 0.0 }
+        let after = if i + 1 < n { at[i + 1] - at[i] } else { 0.0 }
+        out.push((before + after) / 2.0)
+    }
+    out
+}
+
+priv fn highest(ys: [f64]) -> u64 {
+    let best = 0u64
+    for i in 1..ys.len() {
+        if ys[i] > ys[best] { best = i }
+    }
+    best
+}

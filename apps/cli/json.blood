@@ -1,0 +1,361 @@
+// Short ways to build and read JSON, for what 1.0 writes with serde_json's json! and v["key"].
+// A key that is not there reads as null, as it does there.
+namespace iso.cli
+
+/// A JSON value written out in the source.
+pub fn js(text: str) -> iso.json.Value {
+    iso.json.read(text) catch { iso.json.Bad { .. } => .Null }
+}
+
+/// A value as it comes back from its own text. The reader takes a number of seventeen digits one
+/// unit off now and then, as serde_json does in 1.0, and a seal is checked against what is read:
+/// so what this version adds under a seal is made of numbers that read back as themselves. A
+/// number that was read from text once is settled already.
+pub fn settled(v: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Float(_) => settled_number(v),
+        .Array(xs) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in xs { out.push(settled(x)) }
+            .Array(out)
+        }
+        .Object(o) => {
+            let out = iso.json.Object.new()
+            for m in o.members { out.put(m.key.clone(), settled(m.value)) }
+            .Object(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+/// With an exponent a number can move at every reading. After eight of them it gives up its last
+/// digit, then two, and so on until it stands: the sixteenth digit of an area is none that anybody measured.
+priv fn settled_number(v: iso.json.Value) -> iso.json.Value {
+    let now = v.clone()
+    for round in 0..20 {
+        let text = iso.json.write(now)
+        let back = js(text)
+        if iso.json.write(back) == text { return back }
+        now = back
+        if round >= 8 {
+            let cut: u64 = text.len()
+            for i in 0..text.len() { if text.byte(i) == 'e' { cut = i } }
+            let less = round - 7
+            if cut > less + 3 { now = js("${text[0..cut - less]}${text[cut..text.len()]}") }
+        }
+    }
+    now
+}
+
+/// The same value as a browser writes it again: 2.0 is 2. A page reads an entry of the trail and
+/// hands it back as text of its own, and the hash has to hold for both.
+pub fn plain_numbers(v: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Float(x) => {
+            if x != std.f64.round(x) || std.f64.abs(x) > 9007199254740991.0 { return v.clone() }
+            if x >= 0.0 { .Uint(as_count(x)) } else { .Int(0 - as_count(0.0 - x).to_i64()) }
+        }
+        .Array(xs) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in xs { out.push(plain_numbers(x)) }
+            .Array(out)
+        }
+        .Object(o) => {
+            let out = iso.json.Object.new()
+            for m in o.members { out.put(m.key.clone(), plain_numbers(m.value)) }
+            .Object(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+pub fn st(text: str) -> iso.json.Value { .Str(text.clone()) }
+
+pub fn object() -> iso.json.Value { .Object(iso.json.Object.new()) }
+
+pub fn texts(xs: [str]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for x in xs { out.push(.Str(x.clone())) }
+    .Array(out)
+}
+
+/// A whole number as serde_json holds a usize.
+pub fn count(n: u64) -> iso.json.Value { .Uint(n) }
+
+/// `v[key]`, as a copy.
+pub fn at(v: iso.json.Value, key: str) -> iso.json.Value {
+    if v.get(key) is .Some(x) { return x.to_owned() }
+    .Null
+}
+
+/// `v[a][b]`, as a copy.
+pub fn at2(v: iso.json.Value, a: str, b: str) -> iso.json.Value {
+    if v.get(a) is .Some(x) { return at(x, b) }
+    .Null
+}
+
+/// `v[key].as_str().unwrap_or("")`.
+pub fn word_at(v: iso.json.Value, key: str) -> str { v.str_at(key) ?? "" }
+
+/// `!v[key].is_null()`.
+pub fn has(v: iso.json.Value, key: str) -> bool { !v.null_at(key) }
+
+/// `v[key] == true`.
+pub fn yes_at(v: iso.json.Value, key: str) -> bool {
+    match v.get(key) {
+        .Some(x) => (x.as_bool() ?? false),
+        .None => false,
+    }
+}
+
+/// `v[key].as_f64()`.
+pub fn f64_at(v: iso.json.Value, key: str) -> Option<f64> {
+    match v.get(key) {
+        .Some(x) => x.as_f64(),
+        .None => .None,
+    }
+}
+
+/// `v[key].as_array()` as a copy, empty when there is none.
+pub fn list_at(v: iso.json.Value, key: str) -> Vec<iso.json.Value> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Array(a) => a.clone(),
+            _ => Vec.new(),
+        },
+        .None => Vec.new(),
+    }
+}
+
+/// How long the list under `key` is. Nothing when it is no list.
+pub fn len_at(v: iso.json.Value, key: str) -> Option<u64> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Array(a) => .Some(a.len()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The texts in the list under `key`. What is no text is passed over.
+pub fn words_at(v: iso.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    match v.get(key) {
+        .Some(x) => match x {
+            .Array(a) => { for w in a { if w is .Str(s) { out.push(s.clone()) } } }
+            _ => {}
+        },
+        .None => {}
+    }
+    out
+}
+
+/// The keys of an object, in their order. None for anything else.
+pub fn keys(v: iso.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if v is .Object(o) { for m in o.members { out.push(m.key.clone()) } }
+    out
+}
+
+/// `v[key] = x`. Anything that is no object becomes one first, as a null does in serde_json.
+pub fn set(mut v: iso.json.Value, key: str, move x: iso.json.Value) {
+    let taken: iso.json.Value = .Null
+    std.mem.swap(mut v, mut taken)
+    let o: iso.json.Object = match move taken {
+        .Object(o) => o,
+        _ => iso.json.Object.new(),
+    }
+    o.put(key.clone(), x)
+    v = .Object(o)
+}
+
+/// Takes `key` out of an object and gives what was there. Null when there was nothing.
+pub fn take(mut v: iso.json.Value, key: str) -> iso.json.Value {
+    let had = at(v, key)
+    let taken: iso.json.Value = .Null
+    std.mem.swap(mut v, mut taken)
+    match move taken {
+        .Object(o) => {
+            let _was = o.remove(key)
+            v = .Object(o)
+        }
+        other => { v = other }
+    }
+    had
+}
+
+/// Whether an object has the key at all, a null under it included.
+pub fn holds(v: iso.json.Value, key: str) -> bool {
+    match v {
+        .Object(o) => o.has(key),
+        _ => false,
+    }
+}
+
+/// Whether two values are the same, as serde_json's == has it: 1 and 1.0 are not.
+pub fn same(a: iso.json.Value, b: iso.json.Value) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => (b is .Bool(y)) && x == y,
+        .Uint(x) => (b is .Uint(y)) && x == y,
+        .Int(x) => (b is .Int(y)) && x == y,
+        .Float(x) => (b is .Float(y)) && x == y,
+        .Str(x) => (b is .Str(y)) && x == y,
+        .Array(x) => {
+            let .Array(y) = b else { return false }
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
+            true
+        }
+        .Object(x) => {
+            let .Object(y) = b else { return false }
+            if x.len() != y.len() { return false }
+            for i in 0..x.members.len() {
+                if x.members[i].key != y.members[i].key || !same(x.members[i].value, y.members[i].value) { return false }
+            }
+            true
+        }
+    }
+}
+
+/// The code points of a text.
+pub fn points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = std.text.byte(s, i).to_u32()
+        if b < 0x80 {
+            out.push(b)
+            i += 1
+        } else if b < 0xe0 {
+            out.push(((b & 0x1f) << 6) | (std.text.byte(s, i + 1).to_u32() & 0x3f))
+            i += 2
+        } else if b < 0xf0 {
+            out.push(((b & 0x0f) << 12) | ((std.text.byte(s, i + 1).to_u32() & 0x3f) << 6) | (std.text.byte(s, i + 2).to_u32() & 0x3f))
+            i += 3
+        } else {
+            out.push(((b & 0x07) << 18) | ((std.text.byte(s, i + 1).to_u32() & 0x3f) << 12) | ((std.text.byte(s, i + 2).to_u32() & 0x3f) << 6) | (std.text.byte(s, i + 3).to_u32() & 0x3f))
+            i += 4
+        }
+    }
+    out
+}
+
+/// A text from code points.
+pub fn spelled(cs: [u32]) -> str {
+    let out = ""
+    for c in cs { std.text.push_scalar(mut out, c) }
+    out
+}
+
+/// An object in the making: `j().k("a", x).s("b", "text").done()`.
+pub struct J { v: iso.json.Value }
+
+pub fn j() -> J { J { v: object() } }
+
+pub fn J.k(move me: J, key: str, move x: iso.json.Value) -> J {
+    set(mut me.v, key, x)
+    me
+}
+
+pub fn J.s(move me: J, key: str, text: str) -> J {
+    set(mut me.v, key, .Str(text.clone()))
+    me
+}
+
+pub fn J.n(move me: J, key: str, n: u64) -> J {
+    set(mut me.v, key, .Uint(n))
+    me
+}
+
+/// The object that was made.
+pub fn J.done(move me: J) -> iso.json.Value { me.v }
+
+/// `v[i]`, as a copy.
+pub fn idx(v: iso.json.Value, i: u64) -> iso.json.Value {
+    match v {
+        .Array(a) => if i < a.len() { a[i].clone() } else { .Null },
+        _ => .Null,
+    }
+}
+
+/// The list a value is, as a copy. Empty for anything else.
+pub fn arr(v: iso.json.Value) -> Vec<iso.json.Value> {
+    match v {
+        .Array(a) => a.clone(),
+        _ => Vec.new(),
+    }
+}
+
+pub fn is_num(v: iso.json.Value) -> bool { (v is .Uint(_)) || (v is .Int(_)) || (v is .Float(_)) }
+
+/// `v.as_str().unwrap_or("")`.
+pub fn str_of(v: iso.json.Value) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        _ => "",
+    }
+}
+
+/// `v[key] == "text"`.
+pub fn is_at(v: iso.json.Value, key: str, text: str) -> bool {
+    match v.get(key) {
+        .Some(.Str(s)) => s == text,
+        _ => false,
+    }
+}
+
+/// `v[key] == false`.
+pub fn no_at(v: iso.json.Value, key: str) -> bool {
+    match v.get(key) {
+        .Some(.Bool(b)) => !b,
+        _ => false,
+    }
+}
+
+/// `v[key].as_f64().unwrap_or(other)`.
+pub fn f_or(v: iso.json.Value, key: str, other: f64) -> f64 { f64_at(v, key) ?? other }
+
+/// `v[key].is_array()`.
+pub fn list_is(v: iso.json.Value, key: str) -> bool { v.get(key) is .Some(.Array(_)) }
+
+/// `v[key].is_object()`.
+pub fn object_is(v: iso.json.Value, key: str) -> bool { v.get(key) is .Some(.Object(_)) }
+
+/// What serde_json does when a field is reached for in order to change it: a field that is not
+/// there comes to be, as null.
+pub fn touch(mut v: iso.json.Value, key: str) {
+    if (v is .Null) || ((v is .Object(_)) && !holds(v, key)) { set(mut v, key, .Null) }
+}
+
+/// Puts a changed list back where a list was. Where there was none, nothing happens.
+pub fn put_list(mut v: iso.json.Value, key: str, move xs: Vec<iso.json.Value>) {
+    if list_is(v, key) { set(mut v, key, .Array(xs)) }
+}
+
+/// The smaller of two counts.
+pub fn lower(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+/// The larger of two counts.
+pub fn higher(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// A value as JSON text, as `to_string` and `{}` give it in Rust.
+pub fn shown_json(v: iso.json.Value) -> str { iso.json.write(v) }
+
+test "values are built, read and changed as serde_json does" {
+    let v = js("{\"b\":[1,\"x\",2.0],\"a\":{\"c\":true}}")
+    assert iso.json.write(v) == "{\"a\":{\"c\":true},\"b\":[1,\"x\",2.0]}"
+    assert yes_at(at(v, "a"), "c") && !yes_at(v, "a") && !has(v, "z") && word_at(v, "z") == ""
+    set(mut v, "z", st("last"))
+    set(mut v, "a", count(3))
+    assert iso.json.write(v) == "{\"a\":3,\"b\":[1,\"x\",2.0],\"z\":\"last\"}"
+    assert (take(mut v, "b") is .Array(l)) && l.len() == 3
+    assert iso.json.write(v) == "{\"a\":3,\"z\":\"last\"}"
+    let n: iso.json.Value = .Null
+    set(mut n, "k", .Bool(false))
+    assert iso.json.write(n) == "{\"k\":false}"
+    assert same(js("[1,{\"a\":null}]"), js("[1, {\"a\": null}]")) && !same(js("1"), js("1.0"))
+    assert spelled(points("aé…😀")) == "aé…😀" && points("é…")[1] == 0x2026
+}

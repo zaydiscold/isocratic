@@ -1,0 +1,464 @@
+// Review: the bar above the chart, the table of peaks and the panel beside it (app.js of 1.0).
+//
+// Asked with one object, `facts`: what the page knows of the run that is looked at and Blood does not see. How things
+// read stands in APP_LINES, for these screens and for the frame, in the words of app_say.blood.
+namespace page
+
+const APP_LINES: str = """
+dim: span.dim([Peak {nr}])
+flag: span.care title=[{flag}] role=img aria-label=[Warning: {flagged}] (' ⚠')
+star: span.care(' *')
+three: td colSpan=3 (span.dim.none title='Resolution, tailing and plates need the width of the peak at half its height, and here it cannot be measured' ([p.kind=Fit?{p.warnings^houlder?a shoulder:{/close}}:{/close}]))
+cells: td class=[p.resolution<limits.min_resolution?no:] ([p.resolution*?{p.resolution~2}:k=0?#lone:#blurred]) td class=[p.tailing<limits.min_tailing?no:limits.max_tailing<p.tailing?no:] ([p.tailing*?{p.tailing~2}:p.warnings^Flat top?#flat:p.kind^V?#cut:p.warnings^Cut off?#cut:#nofoot]) td class=[p.plates<limits.min_plates?no:] ([million<p.plates?#many:{p.plates~0}])
+lone: span.dim.none title='Resolution is measured from the peak before' ('first peak')
+blurred: span.dim.none title='The peak before it has no width at half its height' ('–')
+flat: span.dim.none title='Tailing is measured from the top down, and the top of this peak is missing' ('flat top')
+cut: span.dim.none title='Tailing is measured at 5% of the height, and there a neighbour or the end of the run cuts this peak off' ('cut off')
+nofoot: span.dim.none title='Tailing is measured at 5% of the height. Between its start and its end this peak does not come down that far' ('no clear foot')
+many: span.none title=[{p.plates~0}. So many usually mean a spike, not a peak from a column] ('over 2 million')
+empty: span.dim.none title=[a.note*?{a.note}:Fill in under Sequence how much each standard holds] ([a.note=internal standard?int. std.:no standards])
+nameit: button.link type=button onclick=[>appNameIt,=k,=k] ('Name a peak')
+noiseless: span.dim.none title='This trace has no noise to measure, as if it was computed or filtered' ('no noise')
+unquiet: span.dim.none title='Noise is measured in a quiet stretch beside the peak, and there is none' ([p.width_half_min*?no quiet stretch:no width])
+row: tr.pick aria-selected=[k~chosen?true:false] tabIndex=[k~chosen?0:chosen*?-1:k=0?0:-1] (td.l(span.chip style=[background:{colour*?{colour}:var(--plain)}] [a.compound*?{a.compound}:#dim] [flag?#flag:!]) td([{p.retention_min~3}]) td class=[unfit?no:] title=[{a.note}] ([k~biggest?#nameit:a.amount*?{a.amount~h}:a*?#empty:!] [a.amount*?a.note?#star:!]) td([{p.area~s}]) td.soft.opt([{p.area_percent~2}]) td.opt([{p.height~s}]) [p.width_half_min*?#cells:p.resolution*?#cells:p.tailing*?#cells:p.plates*?#cells:#three] td([p.signal_to_noise*?{p.signal_to_noise~0}:p.noise_widths*?#noiseless:#unquiet]) td.l.soft.kind title=[/why] ([/kind]))
+close: p.kind^V?too close to a neighbour:p.warnings^Hardly separated?too close to a neighbour:p.warnings^Merged?too close to a neighbour:p.warnings^valley?too close to a neighbour:no width at half height
+kind: p.kind=MM?By hand:{p.kind=BB?to baseline:p.kind=Fit?fitted curve:p.kind^T?on a tail:p.kind^V?shared valley:{p.kind}}{p.manual?, by hand:}
+why: p.kind=Fit?Separated from its neighbour with fitted curves:p.kind=MM?Baseline drawn by hand:p.kind=TT?Rides on the tail of a larger peak and is measured from that tail. Other software calls this a skim:to*?Starts at {from}, ends at {to}. Other software writes {p.kind}:{p.kind}
+areas: units?{units} × {axis=min?s:{axis}}:axis=min?:{axis}
+B: the baseline
+V: a valley
+T: the tail of a larger peak
+ofcounts: ' ' span.whole([({counts})])
+ofareas: ' ' span.whole([({areas})])
+ofheights: ' ' span.whole([({units})])
+table: table.found (thead(tr(th.l scope=col ('Peak') th scope=col ('Retention' ' ' span.whole([({axis})])) th scope=col ('Amount' [counts?#ofcounts:!]) th scope=col ('Area' [areas?#ofareas:!]) th.opt scope=col ('Area %') th.opt scope=col ('Height' [units?#ofheights:!]) th scope=col ('Resolution') th scope=col ('Tailing') th scope=col ('Plates') th class='' title='Signal to noise' scope=col ('S/N') th class='l kind' title='How the peak meets its neighbours' scope=col ('Type'))) tbody data-rows=0)
+notall: No peak in this run is taller than the smallest height in Method.
+noclear: No peak stands clear of the noise in this run. Draw baseline measures one anyway.
+nopeaks: p.lead style=padding:16px ([=words])
+run: button.run type=button aria-current=false title=[{file}{nl}⌘ click or Ctrl click to compare] (span.n([@]) span.name([=name]) span class=[dot {dot}] role=img aria-label=[=says] title=[=says] span.meta([{role}{holds}{hand?, {hand} hand edit{hand~+}:}]))
+diluted: dilution?, diluted {dilution}×:
+holds: stated*?, {stated}:own?, {own} amounts:, no amount yet
+tab: button type=button class=[it.marks^f?first:] aria-current=[it.page~view.tab?page:!] onclick=[>go,=it.page] ([=it.page] [it.marks^c?n?#count:!] [it.marks^u?unreasoned?#unsaid:!])
+unsaid: span.count title=[{unreasoned} change{unreasoned~+} by hand without a reason] ([{unreasoned}])
+count: span.count title=[{failed} checks failed, for {n} reason{n~+}] ([{n}])
+tabs: nav.tabs aria-label=Pages ([*tabs,tab])
+the look: marks^r?{marks^s?:no-side}:no-runs{marks^s?: no-side}
+the list: marks^r?!nothing:!
+the side: marks^s?!nothing:!
+the tabs: #tabs
+the find: #find
+the keep: #keep
+the head: #head
+the foot: #foot
+find: button class='btn quiet find' type=button title='Find a command or a run' (span.wordy('Find a command ') kbd('⌘K'))
+keep: button.btn type=button onclick=[>save] ('Save') button.btn.solid type=button onclick=[>report] ('Report')
+head: div.head(span('Runs') [chosen?#chosen:#runs] [failed?#failed:!])
+chosen: button.link type=button title='Show every run again' onclick=[>clearChosen] ([{chosen} chosen, clear])
+runs: small([{runs}])
+failed: button class='link no failed' type=button onclick=[>go,Checks] ([{failed} failed check{failed~+}])
+foot: span([{name}{dirty?, not saved:}]) span class=[failed?no:] ([passed?#tests:failed?#tests:Nothing tested yet])
+tests: '' [{passed} checks passed{failed?, {failed} failed:}]
+spoken: {a.compound*?{a.compound}:Peak {nr}}, {a.amount*?{a.amount~h}{unit}, :}{p.retention_min~2} {axis*?{axis}:minutes}{doubt?, with a warning:}
+bar: div.bar(h1 title=[=file] ([one?{name}:picked?{picked} runs:All runs]) div.seg role=group aria-label='How to show runs' (button type=button aria-pressed=[view.mode=One?true:false] onclick=[>appMode,One] ('One') button type=button aria-pressed=[view.mode=Overlay?true:false] title=[alone?Open a second run to compare:!] disabled=[view.mode=Overlay?!:=alone] onclick=[>appMode,Overlay] ('Overlay') button type=button aria-pressed=[view.mode=Stacked?true:false] title=[alone?Open a second run to compare:!] disabled=[view.mode=Stacked?!:=alone] onclick=[>appMode,Stacked] ('Stacked')) [names.1*?#signals:!] span.sep button.btn type=button onclick=[=Draw] aria-pressed=[tool=Draw?true:false] disabled=[!one] title='Measure a peak between two points you choose (I)' ('Draw baseline') button.btn type=button onclick=[=Split] aria-pressed=[tool=Split?true:false] disabled=[!one] title='Cut a peak in two (S)' ('Split') button.btn type=button onclick=[>removePeak] disabled=[!peaked] title='Remove the selected peak (Delete)' ('Remove') span.sep button.btn.quiet type=button onclick=[>undo] disabled=[!past] title='Undo (⌘Z)' ('Undo') button.btn.quiet type=button onclick=[>redo] disabled=[!next] title='Redo (⇧⌘Z)' ('Redo'))
+map: div.map(canvas id=map style=[height:{tall}px] title='Every run, darker where more was detected. Click a row to open it')
+chart: div.chart(canvas id=chart tabIndex=0 role=img aria-label=[Chromatogram of {name}, {peaks} peaks. The table below holds the same numbers] div.read id=read div.tip id=tip hidden=[!nothing] aria-hidden=true div.corner([turn?#theirs:!] [near?#near:!] [apart?#apart:!] button class=[near?btn on:btn quiet] type=button onclick=[>see,!,home] disabled=[!near] title='Show the whole run (F)' ('Show all') button.btn.quiet type=button aria-haspopup=menu ('Figure')) [tool?#hint:!])
+theirs: button.btn.quiet type=button onclick=[=turn] aria-pressed=[theirs?true:false] title='Dashed: where the instrument software drew its baselines' ('Instrument’s baseline')
+near: span.zoom([{near.0~2} to {near.1~2} {axis}])
+apart: span.zoom([{apart} counted in {axes}, not drawn])
+hint: div.hint([tool=Split?Click where the peak should be cut. Esc to stop:Drag from the start of the peak to its end. Esc to stop])
+signals: select.trace aria-label='Detector signal' title='Detector signal, for every run that has it' onchange=[>appTrace] ([*names,signal])
+signal: option value=[=it] selected=[it~signal?!nothing:!] ([=it])
+under: div.table([=table])
+peak: section(h2([a.compound*?#chip:!] [a.compound*?{a.compound}:Peak {nr}] button.link.right type=button onclick=[>appNameIt,=k] ([a*?Rename:Name this peak])) [a.amount*?#amount:#big] [a.error_percent*?#off:!] [a.prepared?#prepared:!] [=verdict] [purpose?#purpose:!] [note?#note:!] [=flags] [mini?#mini:!])
+chip: span.chip style=[background:{colour}]
+amount: i id=amount
+big: div.big([{p.retention_min~3}] small([=axis]))
+off: p.soft style='margin-top:4px' ([{a.error_percent~g}% from the stated {stated}{unit}])
+prepared: p style='margin-top:4px' ([=content]) p.soft.small([=a.prepared.sum])
+purpose: p.soft.small('One check here fails on purpose. ' button.link type=button onclick=[>go,Checks] ('See why under Checks') '.')
+note: p class=[look*?{look}:a.note=internal standard?soft:note] ([=note])
+mini: canvas.mini id=mini title='Where this result sits on the calibration curve'
+nopeak: section(p.soft([peaks?Select a peak to see its amount, its shape and its place on the calibration curve. Its round handles move the baseline.:Nothing to select in this run.]))
+measured: section(h2('Measurements') [&measures])
+measures: Retention|{p.retention_min~3} {axis};Area{areas? ({areas}):}|{p.area~s};Height|{p.height~s} {signalunit};Width at half height|p.width_half_min?{p.width_half_min~4} {axis}:!;Plates|million<p.plates?#many:{p.plates~0};Tailing|{p.tailing~2};Asymmetry|{p.asymmetry~2};Resolution|{p.resolution~2};Retention factor|{p.retention_factor~2};Signal to noise|{p.signal_to_noise~0}|p.noise_widths?Noise measured over {p.noise_widths} peak widths{p.noise_span?, from {p.noise_span.0~2} to {p.noise_span.1~2} {axis}:}:!;Baseline|{p.start_min~3} to {p.end_min~3};Fraction marks|ended*?{begun} to {ended}:=begun|The fractions the file marks between the start and the end of this peak. The volume between detector and collector is not taken into account;Type|/kind|/why
+beside: section(h2('Instrument software') [said?&theirsays:#silent] button.link type=button style='margin-top:8px' onclick=[>comparePeaks] ('Compare every peak'))
+silent: p.soft('It did not report this peak.')
+theirsays: Retention|{v.retention_min~3} {axis};Area|#offarea;Height|#offheight;Type|=v.kind
+offarea: '' [{v.area~s}] small([ {area~g}% here])
+offheight: '' [{v.height~s}] small([ {height~g}% here])
+about: section(h2('Run') [=wrong] [times?#times:!] div.field(span.soft('Sample type') select aria-label='Sample type' onchange=[>appRole,=file] (option value=standard selected=[run.role=standard?!nothing:!] ('Standard') option value=unknown selected=[run.role=unknown?!nothing:!] ('Sample') option value=check selected=[run.role=check?!nothing:!] ('Check') option value=blank selected=[run.role=blank?!nothing:!] ('Blank'))) [run.role=standard?#held:run.role=check?#held:!] div style=height:8px [&file] [edits?#clear:!])
+held: '' [made?#sum:#stated]
+stated: div.field(label htmlFor=stated ([Stated amount{counts? ({counts}):}]) input id=stated value=[{run.amount}] inputMode=decimal placeholder=[own?see Sequence:] autocomplete=off onchange=[>appTyped,=file,Stated amount{counts? ({counts}):}])
+times: div.field(span.soft('Times are in') div.seg role=group aria-label='Times are in' (button type=button aria-pressed=[times=minutes?true:false] onclick=[>appTimes,minutes] ('Minutes') button type=button aria-pressed=[times=seconds?true:false] onclick=[>appTimes,seconds] ('Seconds')))
+sum: p.soft.small([Prepared: {made.sum}{unit}])
+file: File|=short|=file;Injection|injection?{injection}:!;Format|=format;Detector|=signal;Acquired|=when;Operator|=operator;Method|=method;Points|{points~0};Noise|{noise~t} {signalunit};Fingerprint|#code
+code: code title=[SHA-256 of the file: {sha}] ([=print])
+clear: div style='margin-top:10px' (button.btn type=button onclick=[>appClear,=file] ([Clear {edits} hand edit{edits~+}]))
+do appNamed: >app,name,=first,=typed
+do appTrace: >app,trace,=typed
+do appTimes: >app,times,=first
+do appMode: >app,see,=now,home
+do appNameIt: >ask,{a*?New name:Name this peak},{a.compound},/named
+named: >appNamed,=first
+do appRole: role|Change sample type|{first}: {typed}
+do appClear: edits|Clear hand edits|{first}
+do appTyped: amount|Change amount|{first}: {v*?{v}:none}
+"""
+
+/// The engine's answer about the run at a place.
+priv fn app_res(seen: Seen, ri: u64) -> Option<view iso.json.Value> {
+    if ri < seen.runs.len() { if seen.out.get("runs") is .Some(x) { if x is .Array(all) {
+        if seen.runs[ri].from < all.len() { return .Some(all[seen.runs[ri].from]) }
+    } } }
+    .None
+}
+
+/// The thing at a place in a list of the engine's answer.
+priv fn app_item(v: iso.json.Value, key: str, at: u64) -> Option<view iso.json.Value> {
+    if v.get(key) is .Some(x) { if x is .Array(all) { if at < all.len() { return .Some(all[at]) } } }
+    .None
+}
+
+/// The place of the run that is looked at.
+pub fn app_now(seen: Seen) -> u64 {
+    let at = under(seen.view, "at")
+    for i in 0..seen.runs.len() { if alike(seen.runs[i].id, at) { return i } }
+    0
+}
+
+/// The place of the compound that a peak of a run is, and past every place where it is none.
+pub fn app_compound(seen: Seen, ri: u64, k: J) -> u64 {
+    if ri >= seen.runs.len() || k is .Null { return std.u64.MAX }
+    for i in 0..seen.runs[ri].amounts.len() { if alike(seen.runs[ri].amounts[i].peak, k) { return i } }
+    std.u64.MAX
+}
+
+/// The unit of the amounts with a space in front, where there is one.
+priv fn app_unit(seen: Seen) -> str {
+    let unit = under_k(under_k(seen.method, .calibration), .unit)
+    if unit.truthy() { " ${unit.text()}" } else { "" }
+}
+
+/// What a standard or check holds: worked out from its preparation, or as it was typed.
+priv fn app_stated(seen: Seen, ri: u64) -> J {
+    let made = under_k(run_part_k(seen, ri, .prepared), .amount)
+    if made is .Null { under_k(app_shown(seen, ri), .amount) } else { made }
+}
+
+/// What the page keeps of a run.
+priv fn app_shown(seen: Seen, ri: u64) -> J {
+    if seen.shown.get("runs") is .Some(x) { if x is .List(all) { return given(all, ri) } }
+    .Null
+}
+
+/// The amount a run is said to hold, worked out or as it was typed.
+priv fn app_stated_text(seen: Seen, ri: u64) -> str {
+    let typed = under_k(app_shown(seen, ri), .amount)
+    let have = app_stated(seen, ri)
+    if alike(have, typed) { plain(typed) } else { short(have.number() ?? std.f64.NAN, 4) }
+}
+
+/// Whether this compound of a sample is one that cannot be used, by the verdict on the sample.
+priv fn app_unfit(verdict: J, name: str) -> bool {
+    if told_k(verdict, .state) == "not usable" { return true }
+    for x in listed_k(verdict, .not_usable) { if x.text() == name { return true } }
+    false
+}
+
+// The table --------------------------------------------------------------------
+
+/// Puts into a bag what a peak starts and ends at, by the letters other software uses.
+priv fn app_kinds(mut bag: Vec<Pair>, p: iso.json.Value) {
+    let kind = kept(p, "kind").text()
+    if kind.len() > 1 { for i in 0..2 {
+        let letter = spelled([kind.byte(i).to_u32()])
+        let side = app_line(letter)
+        say(mut bag, if i == 0 { "from" } else { "to" }, if side == "" { letter } else { side })
+    } }
+}
+
+/// The warning sign, with what there is to say.
+priv fn app_flag(list: [str]) -> J {
+    if list.len() == 0 { return .Null }
+    let bag: Vec<Pair> = []
+    app_flags(mut bag, list)
+    app_from("flag", bag)
+}
+
+/// Puts what the warning sign says into a bag, for the eye and for the ear.
+@inline(never)
+priv fn app_flags(mut bag: Vec<Pair>, list: [str]) {
+    say(mut bag, "flag", joined_texts(list, "\n"))
+    say(mut bag, "flagged", joined_texts(list, ". "))
+}
+
+/// The peaks of the run that is looked at: the element, and the shape of a row with what goes into each.
+priv fn app_table(mut bag: Vec<Pair>, seen: Seen, ri: u64, res: iso.json.Value) -> J {
+    let n = length(res, "peaks")
+    if n == 0 {
+        tell(mut bag, "words", .Str(app_line(if under(under(seen.method, "integration"), "min_height") is .Null { "noclear" } else { "notall" })))
+        tell(mut bag, "table", app_from("nopeaks", bag))
+        return .Null
+    }
+    tell(mut bag, "table", app_from("table", bag))
+    let limits = under(seen.method, "limits")
+    let colours = app_list(bag, "colours")
+    let verdict = run_part_k(seen, ri, .verdict)
+    let biggest: J = .Null
+    let most = std.f64.NEG_INFINITY
+    for k in 0..n { if app_item(res, "peaks", k) is .Some(p) {
+        let area = plot_real(p, "area")
+        if area > most {
+            most = area
+            if seen.compounds == 0 { biggest = .Num(k.to_f64()) }
+        }
+    } }
+    let parts: Vec<str> = []
+    let shape = app_shape("row", mut parts)
+    let rows: Vec<J> = []
+    for k in 0..n {
+        let .Some(p) = app_item(res, "peaks", k) else { continue }
+        let place = J.Num(k.to_f64())
+        let row: Vec<Pair> = []
+        app_about(mut row, seen, ri, place)
+        let c = app_compound(seen, ri, place)
+        let named = c != std.u64.MAX
+        tell(mut row, "chosen", under_k(seen.view, .peak))
+        tell(mut row, "biggest", biggest.clone())
+        if named { tell(mut row, "colour", given(colours, c)) }
+        app_flags(mut row, doubts(seen, ri, place))
+        if named {
+            // A limit counts for the compounds of the method.
+            tell(mut row, "limits", limits.clone())
+            let a = app_taken(row, "a")
+            app_on(mut row, "unfit", !(under_k(a, .amount) is .Null) && app_unfit(verdict, told_k(a, .compound)))
+        }
+        app_kinds(mut row, p)
+        put_list(mut rows, app_filled(parts, row))
+    }
+    .List([J.List([shape, .List(rows)])])
+}
+
+// The panel beside the chart -------------------------------------------------
+
+/// What the instrument's own software said about the same peak: how much it had, and how far off this is.
+priv fn app_beside(mut bag: Vec<Pair>, p: iso.json.Value) -> J {
+    let list = app_list(bag, "vendor")
+    if list.len() == 0 { return .Null }
+    let at = plot_real(p, "retention_min")
+    let best: u64 = 0
+    for i in 1..list.len() { if std.f64.abs(counted_k(list[i], .retention_min) - at) < std.f64.abs(counted_k(list[best], .retention_min) - at) { best = i } }
+    let v = list[best].clone()
+    let wide = plot_real(p, "width_half_min")
+    app_on(mut bag, "said", !(std.f64.abs(counted_k(v, .retention_min) - at) > (if wide > 0.03 { wide } else { 0.03 })))
+    for key in ["area", "height"] { app_num(mut bag, key, (plot_real(p, key) / counted(v, key) - 1.0) * 100.0) }
+    tell(mut bag, "v", v)
+    app_from("beside", bag)
+}
+
+/// Puts the fractions into a bag that were being collected while a peak passed the detector: the first and the last.
+priv fn app_fractions(mut bag: Vec<Pair>, p: iso.json.Value) {
+    let start = plot_real(p, "start_min")
+    let first: J = .Null
+    let last: J = .Null
+    for m in app_list(bag, "fractions") {
+        let at = counted(m, "at")
+        if at <= start { first = under(m, "text") } else if at < plot_real(p, "end_min") { if first is .Null { first = under(m, "text") } else { last = under(m, "text") } }
+    }
+    tell(mut bag, "begun", first)
+    tell(mut bag, "ended", last)
+}
+
+/// What the verdict on a sample says already.
+priv fn app_judged(note: str) -> bool { note == "above highest standard" || note == "does not fit the curve" || note == "outside 80 to 120% of the standard" }
+
+/// A line under a peak or a run, in one of the looks of a paragraph.
+@inline(never)
+priv fn app_note(mut to: Vec<J>, look: str, text: str) {
+    let bag: Vec<Pair> = []
+    say(mut bag, "look", look)
+    say(mut bag, "note", text)
+    put(mut to, app_from("note", bag))
+}
+
+/// The peak that is selected: its name, its amount and what speaks against it, everything that was measured on it, and
+/// what other software said. The amount itself and how steady it is are put in by the page.
+priv fn app_peak(mut bag: Vec<Pair>, mut side: Vec<J>, seen: Seen, ri: u64, p: iso.json.Value, k: J) {
+    let c = app_compound(seen, ri, k)
+    let named = c != std.u64.MAX
+    let a = app_taken(bag, "a")
+    let name = under_k(a, .compound)
+    if named {
+        tell(mut bag, "colour", given(app_list(bag, "colours"), c))
+        let own = under(under_k(app_shown(seen, ri), .amounts), name.said())
+        say(mut bag, "stated", if own is .Null { app_stated_text(seen, ri) } else { plain(own) })
+        say(mut bag, "content", content_text(under_k(a, .prepared)))
+        tell(mut bag, "verdict", verdict_on(seen, ri, name))
+        app_on(mut bag, "purpose", app_taken(bag, "demo").truthy() && app_unfit(run_part_k(seen, ri, .verdict), name.said()))
+    }
+    let note = told(a, "note")
+    if under(a, "note").truthy() && !(seen.runs[ri].judged && app_judged(note)) {
+        say(mut bag, "note", sentence(note))
+    }
+    // What puts the size in doubt first, and loud. The rest describes the peak.
+    let given_flags = under(a, "flags")
+    let says: Vec<str> = if given_flags is .Null { texts(p, "warnings") } else { texts_at([given_flags], 0) }
+    let flags = bare("")
+    for loud in [true, false] { for w in says { if size_in_doubt(w, named) == loud { app_note(mut flags, if loud { "note" } else { "soft small aside" }, w) } } }
+    tell(mut bag, "flags", .List(flags))
+    if seen.out.get("curves") is .Some(x) { if x is .Array(all) { if c < all.len() { app_on(mut bag, "mini", holds(all[c], "fit")) } } }
+    put(mut side, app_from("peak", bag))
+    put(mut side, fixed_pattern("i id=steady"))
+    app_kinds(mut bag, p)
+    app_fractions(mut bag, p)
+    put(mut side, app_from("measured", bag))
+    put(mut side, app_beside(mut bag, p))
+}
+
+/// The name of a file that is too long for its line, cut in front, and never through a letter that takes two places.
+priv fn app_file(name: str) -> str {
+    let all = points(name)
+    let long: u64 = 0
+    for c in all { long += if c > 0xffff { 2 } else { 1 } }
+    if long <= 26 { return name.clone() }
+    let from = all.len()
+    let kept: u64 = 0
+    while from > 0 {
+        kept += if all[from - 1] > 0xffff { 2 } else { 1 }
+        if kept > 25 { break }
+        from -= 1
+    }
+    "…${spelled(all[from..])}"
+}
+
+/// The run: what is wrong with it, what it is, and what its file says.
+priv fn app_run(mut bag: Vec<Pair>, seen: Seen, ri: u64, res: iso.json.Value) -> J {
+    let facts = J.Map(bag.clone())
+    let wrong = bare("")
+    if out_of(seen, "problems") is .List(all) { for x in all { if alike(under_k(x, .run), seen.runs[ri].id) { app_note(mut wrong, "note bad", sentence(told_k(x, .problem))) } } }
+    let notes = texts_at([under(facts, "notes")], 0)
+    for n in texts(res, "notes") { notes.push(n.clone()) }
+    for t in notes { app_note(mut wrong, if t.starts_with("Volumes count from") || t.starts_with("The flow changed") || t.starts_with("The file also holds") { "soft small" } else { "note" }, t) }
+    tell(mut bag, "wrong", .List(wrong))
+    tell(mut bag, "made", run_part_k(seen, ri, .prepared))
+    app_on(mut bag, "own", if under_k(app_shown(seen, ri), .amounts) is .Map(all) { all.len() > 0 } else { false })
+    let sha = told(facts, "sha")
+    say(mut bag, "print", if sha.len() > 12 { sha[0..12].clone() } else { sha.clone() })
+    say(mut bag, "short", app_file(told(facts, "file")))
+    say(mut bag, "when", when(under(facts, "acquired").said()))
+    app_num(mut bag, "noise", plot_real(res, "noise"))
+    app_from("about", bag)
+}
+
+// The whole of it --------------------------------------------------------------
+
+/// Review: what stands in the middle, the rows of its table, and what stands beside it.
+pub fn app_review(seen: Seen, facts: J) -> J {
+    let ri = app_now(seen)
+    let .Some(res) = app_res(seen, ri) else { return .Null }
+    let one = told(seen.view, "mode") == "One"
+    let k = under_k(seen.view, .peak)
+    let bag = app_start(seen, facts)
+    let peaks = length(res, "peaks")
+    app_on(mut bag, "one", one)
+    app_on(mut bag, "peaked", one && !(k is .Null))
+    app_on(mut bag, "alone", seen.runs.len() < 2)
+    app_num(mut bag, "peaks", peaks.to_f64())
+    say(mut bag, "name", seen.runs[ri].name)
+    if under(facts, "axis") is .Null { say(mut bag, "axis", "min") }
+    say(mut bag, "counts", trim(app_unit(seen)))
+    // Not every file names its unit.
+    let units = told(facts, "signalunit")
+    if app_which("unit|units", lower(units)) == 2 { say(mut bag, "units", units) }
+    tell(mut bag, "areas", app_eval(app_line("areas"), bag))
+    for tool in ["Draw", "Split"] { tell(mut bag, tool, app_use(seen, under(facts, "tool").said(), tool)) }
+    let main = bare("")
+    put(mut main, app_from("bar", bag))
+    if seen.runs.len() > 1 {
+        let runs = seen.runs.len().to_f64()
+        let each = std.f64.max(5.0, std.f64.min(13.0, 170.0 / runs))
+        app_num(mut bag, "tall", std.f64.floor(18.5 + std.f64.min(200.0, each * runs)))
+        put(mut main, app_from("map", bag))
+    }
+    if one { if under(facts, "theirs") is .Bool(on) {
+        let now: Vec<Pair> = []
+        app_on(mut now, "theirs", !on)
+        tell(mut bag, "turn", app_see(move now, ""))
+    } } else {
+        let others = texts_at([under(facts, "others")], 0)
+        let axes: Vec<str> = []
+        for o in others { if place_of(axes, o) == axes.len() { axes.push(o.clone()) } }
+        app_num(mut bag, "apart", others.len().to_f64())
+        say(mut bag, "axes", joined_texts(axes, ", "))
+    }
+    put(mut main, app_from("chart", bag))
+    let rows = app_table(mut bag, seen, ri, res)
+    put(mut main, app_from("under", bag))
+    let side: Vec<J> = []
+    let there = app_about(mut bag, seen, ri, k)
+    if there { if k is .Num(x) { if app_item(res, "peaks", x.to_u64()) is .Some(p) { app_peak(mut bag, mut side, seen, ri, p, k) } } } else { put(mut side, app_from("nopeak", bag)) }
+    put(mut side, app_run(mut bag, seen, ri, res))
+    .List([J.List(main), rows, .List(side)])
+}
+
+/// What using something in Review does.
+priv fn app_review_do(seen: Seen, name: str, args: [J], typed: J) -> Option<J> fails { Refused } {
+    let line = app_line("do $name")
+    if line == "" { return .None }
+    let ri = app_now(seen)
+    let bag: Vec<Pair> = []
+    tell(mut bag, "first", given(args, 0))
+    say(mut bag, "typed", if name == "appRole" { app_role(typed.said()) } else { typed.said() })
+    let acts: Vec<J> = []
+    if name == "appNameIt" {
+        app_about(mut bag, seen, ri, given(args, 0))
+        // The first peak that is given a name is chosen with the same click.
+        if args.len() > 1 { put(mut acts, app_eval(">pickPeak,=first", bag)) }
+    }
+    if name == "appMode" {
+        if said_at(args, 0) == told(seen.view, "mode") { return .Some(.List(acts)) }
+        let now: Vec<Pair> = []
+        tell(mut now, "mode", given(args, 0))
+        tell(mut now, "tool", .Null)
+        tell(mut bag, "now", .Map(now))
+    }
+    if line.byte(0) == '>' {
+        put(mut acts, app_eval(line, bag))
+        return .Some(.List(acts))
+    }
+    // The rest changes something of the run: what it is, what the history calls it, and how it is told there.
+    let parts = std.text.split(line, "|")
+    let v = if name == "appRole" { typed.clone() } else if name == "appClear" { J.List(acts) } else { maybe(typed_number(said_at(args, 1), typed)?) }
+    tell(mut bag, "v", v.clone())
+    let patches: Vec<J> = []
+    put_at(mut patches, app_way(ri, parts[0]), v)
+    .Some(changed(parts[1], app_eval(parts[2], bag).text(), move patches))
+}
+
+test "the table says why a value is missing, and marks the limits that are missed" {
+    let seen = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"a\",\"peak\":1}")
+    let said = answer(mut seen, "[\"appReview\",{\"file\":\"std.csv\",\"axis\":\"min\",\"signalunit\":\"mAU\",\"tool\":\"Draw\",\"colours\":[\"red\"],\"points\":900}]")
+    assert said.contains("\"too close to a neighbour\"") && said.contains("\"Starts at the baseline, ends at a valley. Other software writes BV\"") && said.contains("\"over 2 million\"") && said.contains("\"no width\"") && said.contains("\"no noise\"") && said.contains("\"Area (mAU × s)\"")
+    assert said.contains("[\"td\",{\"className\":\"\"},\"4.00\"],[\"td\",{\"className\":\"no\"},\"2.50\"]")
+    // The tool in hand is put down by its own button, the other one is taken up.
+    assert said.contains("[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":null},\"\"]") && said.contains("[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":\"Split\"},\"\"]")
+    let empty = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"d\"}")
+    let none = answer(mut empty, "[\"appReview\",{\"file\":\"w.csv\",\"points\":3}]")
+    assert none.contains("No peak stands clear of the noise in this run") && none.contains("Nothing to select in this run.") && none.contains("[\"p\",{\"className\":\"note bad\"},\"No signal\"]")
+}
+
+test "a long file name is cut in front and never through a letter" {
+    assert app_file("short.csv") == "short.csv" && app_file("abcdefghijklmnopqrstuvwxyz") == "abcdefghijklmnopqrstuvwxyz"
+    assert app_file("0abcdefghijklmnopqrstuvwxyz") == "…bcdefghijklmnopqrstuvwxyz" && app_file("012🍵abcdefghijklmnopqrstuvwx") == "…abcdefghijklmnopqrstuvwx" && app_file("012🍵bcdefghijklmnopqrstuvwx") == "…🍵bcdefghijklmnopqrstuvwx"
+}
+
+test "what a deed in Review changes" {
+    let seen = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"a\",\"peak\":1}")
+    assert answer(mut seen, "[\"deed\",\"appMode\",[\"One\"]]") == "[]" && answer(mut seen, "[\"deed\",\"appMode\",[\"Stacked\"]]") == "[[\"app\",\"see\",{\"mode\":\"Stacked\",\"tool\":null},\"home\"]]"
+    assert answer(mut seen, "[\"deed\",\"appNameIt\",[1]]") == "[[\"ask\",\"New name\",\"Tea\",[\"appNamed\",1]]]" && answer(mut seen, "[\"deed\",\"appNameIt\",[0,0]]") == "[[\"pickPeak\",0],[\"ask\",\"Name this peak\",\"\",[\"appNamed\",0]]]"
+    assert answer(mut seen, "[\"deed\",\"appNamed\",[0],\"Milk\"]") == "[[\"app\",\"name\",0,\"Milk\"]]" && answer(mut seen, "[\"deed\",\"appTimes\",[\"seconds\"]]") == "[[\"app\",\"times\",\"seconds\"]]"
+    assert answer(mut seen, "[\"deed\",\"appRole\",[\"std.csv\"],\"unknown\"]") == "[[\"change\",\"Change sample type\",\"std.csv: Sample\",[[[\"runs\",0,\"role\"],\"unknown\"]]]]"
+    assert answer(mut seen, "[\"deed\",\"appTyped\",[\"std.csv\",\"Stated amount\"],\"\"]") == "[[\"change\",\"Change amount\",\"std.csv: none\",[[[\"runs\",0,\"amount\"],null]]]]"
+    assert answer(mut seen, "[\"deed\",\"appTyped\",[\"std.csv\",\"Stated amount\"],\"2,5\"]") == "[[\"change\",\"Change amount\",\"std.csv: 2.5\",[[[\"runs\",0,\"amount\"],2.5]]]]"
+    assert answer(mut seen, "[\"deed\",\"appClear\",[\"std.csv\"]]") == "[[\"change\",\"Clear hand edits\",\"std.csv\",[[[\"runs\",0,\"edits\"],[]]]]]"
+}

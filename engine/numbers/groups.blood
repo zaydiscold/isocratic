@@ -1,0 +1,66 @@
+namespace iso.numbers.sums
+
+pub struct GroupArea {
+    compound: u64
+    area: f64
+    first: u64
+    manual: bool
+    ids: Vec<iso.json.Value>
+    overlaps: u64
+}
+
+priv fn group_result(row: Row, c: u64) -> Option<view GroupArea> from { row } {
+    for g in row.sums { if g.compound == c { return .Some(g) } }
+    .None
+}
+
+priv fn peak_table(m: iso.model.Method, row: Row) -> iso.json.Value {
+    let peaks: Vec<iso.json.Value> = []
+    for k in 0..row.peaks.len() {
+        let p = row.peaks[k]
+        let o = iso.json.Object.new()
+        o.put("id",.Str("$k"))
+        o.put("retention_min",iso.json.float(p.retention_min))
+        o.put("area",iso.json.float(p.area))
+        for c in 0..m.compounds.len() {
+            if row.matches.peaks[c] == .Some(k) {
+                o.put("name",.Str(m.compounds[c].name.clone()))
+                if held_reason(row,c) != "" { o.put("failed",.Bool(true)) }
+            }
+        }
+        for d in row.decisions {
+            if d.rejected_peak == .Some(k) { o.put("failed",.Bool(true)) }
+        }
+        peaks.push(.Object(o))
+    }
+    iso.engine.one("peaks",.Array(peaks))
+}
+
+pub fn groups(m: iso.model.Method, mut rows: Vec<Row>) {
+    for c in 0..m.compounds.len() {
+        let .Some(spec) = m.compounds[c].group else { continue }
+        let .Ok(group) = try iso.calibration.group_of(spec) else { continue }
+        for row in mut rows {
+            let input = peak_table(m,row)
+            match try iso.calibration.group_sum(group,input) {
+                .Ok(result) => {
+                    let manual = false
+                    let first = row.peaks.len()
+                    for id in result.ids {
+                        let k = std.num.parse_u64(id.as_str() ?? "") ?? row.peaks.len()
+                        if k < row.peaks.len() {
+                            if row.peaks[k].manual { manual = true }
+                            if k < first { first = k }
+                        }
+                    }
+                    if first < row.peaks.len() {
+                        row.sums.push(GroupArea { compound: c, area: result.area, first, manual, ids: result.ids.clone(), overlaps: result.overlaps })
+                    }
+                }
+                .Err(err) => if row.role != "blank" {
+                    row.decisions.push(iso.engine.Decision { compound: c, kind: "Group", detail: spec.clone(), why: err.why.clone() })
+                }
+            }
+        }
+    }
+}

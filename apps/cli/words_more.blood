@@ -1,0 +1,354 @@
+// What a person reads at the terminal for peaks, sequences, comparisons and pictures.
+// The rest of words.rs of 1.0, beside words.blood.
+namespace iso.cli
+
+/// The first letter of a text made large, when it is a plain one.
+priv fn capital(s: str) -> str {
+    if s == "" || std.text.byte(s, 0) >= 0x80 { return s.clone() }
+    "${std.text.ascii_upper_str(s[0..1].clone())}${s[1..]}"
+}
+
+priv fn time_or_volume(v: iso.json.Value) -> str { if along(v) == "min" { "time" } else { "volume" } }
+
+/// The amount that belongs to the peak at place `k`, or null.
+priv fn amount_at_peak(amounts: [iso.json.Value], k: u64) -> iso.json.Value {
+    match named_by(amounts, k) {
+        .Some(i) => amounts[i].clone(),
+        .None => .Null,
+    }
+}
+
+/// The peaks of one run, for `peaks` and for one run of a sequence.
+pub fn peak_table(r: iso.json.Value, mut out: str) {
+    let amounts = list_at(r, "amounts")
+    let rows: Vec<Vec<str>> = Vec.new()
+    let peaks = list_at(r, "peaks")
+    for k in 0..peaks.len() {
+        let p = peaks[k]
+        let a = amount_at_peak(amounts, k)
+        rows.push(list(["${k + 1}", fit(text_at(a, "compound"), 18), if a is .Null { "" } else { digits(amount_of(a), 4) }, places(at(p, "retention_min"), 3), digits(at(p, "area"), 5), places(at(p, "area_percent"), 2), digits(at(p, "height"), 4), places(at(p, "resolution"), 2), places(at(p, "tailing"), 2), places(at(p, "plates"), 0), places(at(p, "signal_to_noise"), 0), places(at(p, "retention_factor"), 2)]))
+    }
+    table(["#", "compound", "amount", time_or_volume(r), "area", "area %", "height", "resolution", "tailing", "plates", "S/N", "k"], 2, rows, mut out)
+}
+
+pub fn units_words(r: iso.json.Value) -> str {
+    "${if along(r) == "min" { "Times" } else { "Volumes" }} in ${along(r)}, areas in ${std.text.replace(text_at(r, "area_unit"), " x ", " × ")}"
+}
+
+/// `isocratic peaks` for one run. `name` is what the person typed.
+pub fn peaks_words(r: iso.json.Value, name: str) -> str {
+    let short = one_file(r)
+    let sample = text_at(r, "sample")
+    let known = false
+    if file_name(name) is .Some(n) { known = n.starts_with(sample) }
+    let out = "$name\n${line_of([if known { "" } else { sample }, text_at(r, "signal")])}\n"
+    let n = len_at(r, "peaks") ?? 0
+    if n == 0 {
+        out.push("No peak stands clear of the noise.\n")
+    } else {
+        out.push("${plural(n, "peak")}. ${units_words(r)}\n\n")
+        peak_table(r, mut out)
+    }
+    remarks("Before you trust these", list_at(short, "remarks"), "peaks", mut out)
+    notes(short, mut out)
+    out
+}
+
+/// One failed check in words.
+pub fn failure_words(f: iso.json.Value) -> str {
+    let run = ""
+    if f.null_at("run") {
+        let runs = text_at(f, "runs")
+        let from = std.text.skip_bytes(runs, 0, { b => b == '[' || b == ']' })
+        let to = std.text.rskip_bytes(runs, runs.len(), { b => b == '[' || b == ']' })
+        if from < to { run = std.text.replace(runs[from..to].clone(), ",", ", ") }
+    } else {
+        run = std.text.replace(line_of([text_at(f, "run"), text_at(f, "sample")]), "   ", " ")
+    }
+    let what = if run == "" { "" } else { "Run $run" }
+    let compound = text_at(f, "compound")
+    if compound != "" { what = if what == "" { compound } else { "$what, $compound" } }
+    let check = text_at(f, "check")
+    let limit = text_at(f, "limit")
+    let said = if check == "Found" { "not found" } else { "$check: ${digits(at(f, "value"), 4)}${if limit == "" { "" } else { ", $limit" }}" }
+    if what == "" { said } else { "$what. $said" }
+}
+
+/// Files a place under what was said there, in the order in which things were first said. One place
+/// can stand there twice.
+priv fn say_at(mut all: Vec<Said>, text: str, place: str) {
+    for i in 0..all.len() {
+        if all[i].text == text {
+            all[i].places.push(place.clone())
+            return
+        }
+    }
+    all.push(Said { text: text.clone(), places: list([place.clone()]) })
+}
+
+/// How many different texts a list has.
+priv fn different(xs: [str]) -> u64 {
+    let all = list(xs)
+    all.sort()
+    let n: u64 = 0
+    for i in 0..all.len() { if i == 0 || all[i] != all[i - 1] { n += 1 } }
+    n
+}
+
+/// Names cut to one width. Two long names can differ only in the part that was cut out, so then
+/// they get more room.
+priv fn cut_apart(names: [str]) -> Vec<str> {
+    let widest: u64 = 0
+    for n in names { widest = higher(widest, cells(n)) }
+    let whole = different(names)
+    let room = widest
+    for w in 16..higher(widest, 16) + 1 {
+        let short: Vec<str> = Vec.new()
+        for n in names { short.push(fit(n, w)) }
+        if different(short) == whole {
+            room = w
+            break
+        }
+    }
+    let out: Vec<str> = Vec.new()
+    for n in names { out.push(fit(n, room)) }
+    out
+}
+
+priv fn verdict_word(u: iso.json.Value) -> str { if yes_at(u, "pass") { "passed" } else if no_at(u, "pass") { "failed" } else { "not judged" } }
+
+/// The amounts, with a word on every sample that is not beyond doubt.
+priv fn amounts_words(v: iso.json.Value, short: iso.json.Value, names: [str], unit: str, mut out: str) {
+    out.push("\nAmounts${if unit == "" { "" } else { " in $unit" }}\n")
+    let why: Vec<Said> = Vec.new()
+    let stars = false
+    let rows: Vec<Vec<str>> = Vec.new()
+    for r in list_at(v, "runs") {
+        // A star at the run says that something is held against this sample.
+        let doubt = object_is(r, "verdict") && !is_at(at(r, "verdict"), "state", "usable")
+        if doubt { stars = true }
+        let run = shown_json(at(r, "run"))
+        let row = list(["$run${if doubt { "*" } else { "" }}", fit(text_at(r, "sample"), 28)])
+        for a in list_at(r, "amounts") {
+            if !a.null_at("amount") {
+                row.push(digits(at(a, "amount"), 4))
+                continue
+            }
+            say_at(mut why, a.str_at("note") ?? "no amount", "run $run ${text_at(a, "compound")}")
+            row.push("none")
+        }
+        rows.push(row)
+    }
+    let heads = list(["run", "sample"])
+    for n in cut_apart(names) { heads.push(n.clone()) }
+    table(heads, 2, rows, mut out)
+    if stars { out.push("\n  * Think about this sample first. The reason stands below\n") } else if why.len() > 0 { out.push("\n") }
+    for w in why {
+        let n = w.places.len()
+        let where = if n > 6 { "${std.text.join(list(w.places[0..5]), ", ")} and ${n - 5} more" } else { std.text.join(w.places, ", ") }
+        wrap("  ", "None: ${w.text} ($where)", mut out)
+    }
+    remarks("Samples to think about", list_at(at(short, "samples"), "reasons"), "runs", mut out)
+}
+
+priv fn curves_words(short: iso.json.Value, mut out: str) {
+    let rows: Vec<Vec<str>> = Vec.new()
+    let said: Vec<Said> = Vec.new()
+    for c in list_at(short, "curves") {
+        if !c.null_at("r2") { rows.push(list([fit(text_at(c, "compound"), 24), places(at(c, "r2"), 6), digits(at(c, "low"), 3), digits(at(c, "high"), 3), digits(at(c, "lod"), 2), digits(at(c, "loq"), 2)])) }
+        for k in ["problem", "detection_note", "is"] { if c.str_at(k) is .Some(t) { say_at(mut said, t, text_at(c, "compound")) } }
+        for t in words_at(c, "notes") { say_at(mut said, t, text_at(c, "compound")) }
+    }
+    if rows.len() > 0 {
+        out.push("\nCalibration\n")
+        table(["compound", "R²", "from", "to", "detection limit", "quantitation limit"], 1, rows, mut out)
+    }
+    for s in said { wrap("  ", "${s.text} (${std.text.join(s.places, ", ")})", mut out) }
+}
+
+priv fn other_peaks_words(v: iso.json.Value, other: iso.json.Value, mut out: str) {
+    if !(other is .Object(_)) { return }
+    wrap("\n", "Other peaks. ${std.text.replace(text_at(other, "about"), "detail run shows them", "isocratic process with --run shows them")}.", mut out)
+    let rows: Vec<Vec<str>> = Vec.new()
+    for r in list_at(other, "rows") { rows.push(list([places(idx(r, 0), 3), fit(text_of(idx(r, 1)), 30), places(idx(r, 2), 2), text_of(idx(r, 3)), if idx(r, 4) is .Bool(true) { "yes" } else { "" }])) }
+    table([time_or_volume(v), "in runs", "largest area %", "in run", "also in a blank"], 1, rows, mut out)
+    if other.str_at("not_listed") is .Some(t) { wrap("  ", t, mut out) }
+}
+
+priv fn repeats_words(repeats: iso.json.Value, mut out: str) {
+    let rows: Vec<Vec<str>> = Vec.new()
+    for g in list_at(repeats, "rows") { rows.push(list([fit(text_of(idx(g, 0)), 24), fit(text_of(idx(g, 1)), 24), digits(idx(g, 2), 4), text_of(idx(g, 3)), places(idx(g, 4), 2), text_of(idx(g, 5))])) }
+    if rows.len() == 0 { return }
+    out.push("\nRepeated injections\n")
+    table(["compound", "runs", "mean", "of", "spread %", "limit"], 2, rows, mut out)
+}
+
+priv fn uniformity_words(u: iso.json.Value, mut out: str) {
+    if !(u is .Object(_)) { return }
+    let compound = text_at(u, "compound")
+    match u.str_at("problem") {
+        .Some(p) => wrap("\n", "Content uniformity of $compound: ${if no_at(u, "pass") { "failed" } else { "not judged" }}. $p.", mut out),
+        .None => wrap("\n", "Content uniformity of $compound: acceptance value ${digits(at(u, "acceptance_value"), 4)}, ${verdict_word(u)}.", mut out),
+    }
+}
+
+/// The two commands that show the first failure that stands for one peak or one compound.
+priv fn why_words(v: iso.json.Value, failed: [iso.json.Value], name: str, mut out: str) {
+    for f in failed {
+        if !is_num(at(f, "run")) || !(f.get("compound") is .Some(.Str(_))) { continue }
+        let run = shown_json(at(f, "run"))
+        if peak_of_check(v, f) is .Some(found) {
+            let here = rust_display(std.f64.round(found.1 * 1000.0) / 1000.0)
+            out.push("\nTo see why:    isocratic explain $name --run $run --at $here\nTo see it:     isocratic look $name --run $run --peak ${found.0}\n")
+            return
+        }
+        if compound_of_check(v, f) {
+            let c = quoted(text_at(f, "compound"))
+            out.push("\nTo see why:    isocratic explain $name --run $run --compound $c\nTo see it:     isocratic look $name --run $run --compound $c\n")
+            return
+        }
+    }
+}
+
+/// A whole sequence. `name` is how to call it again.
+pub fn sequence_words(v: iso.json.Value, unit: str, name: str) -> str {
+    let short = brief_sequence(v, unit)
+    let runs = list_at(v, "runs")
+    let standards: u64 = 0
+    let checks: u64 = 0
+    let blanks: u64 = 0
+    for r in runs {
+        if is_at(r, "role", "standard") { standards += 1 }
+        if is_at(r, "role", "check") { checks += 1 }
+        if is_at(r, "role", "blank") { blanks += 1 }
+    }
+    let parts: Vec<str> = Vec.new()
+    if standards > 0 { parts.push(plural(standards, "standard")) }
+    if checks > 0 { parts.push(plural(checks, "check")) }
+    if blanks > 0 { parts.push(plural(blanks, "blank")) }
+    let samples = runs.len() - standards - checks - blanks
+    if samples > 0 { parts.push(plural(samples, "sample")) }
+    let out = "${capital(verdict(v))}.\n${std.text.join(parts, ", ")}\n"
+    let failed = list_at(v, "failed_checks")
+    if failed.len() > 0 { out.push("\nFailed\n") }
+    for f in failed { wrap("  - ", failure_words(f), mut out) }
+
+    let names: Vec<str> = Vec.new()
+    for c in list_at(v, "curves") { names.push(text_at(c, "compound")) }
+    if names.len() == 0 {
+        out.push("\nPeaks\n")
+        let rows: Vec<Vec<str>> = Vec.new()
+        for r in runs { rows.push(list([text_at(r, "run"), fit(text_at(r, "sample"), 40), "${len_at(r, "peaks") ?? 0}"])) }
+        table(["run", "sample", "peaks"], 2, rows, mut out)
+        out.push("\nThe method names no compounds, so there are no amounts.\n")
+    } else {
+        amounts_words(v, short, names, unit, mut out)
+    }
+
+    curves_words(short, mut out)
+    other_peaks_words(v, at(short, "other_peaks"), mut out)
+    repeats_words(at(short, "repeats"), mut out)
+    let drift = list_at(v, "drift")
+    if drift.len() > 0 { out.push("\nDrift of the standards\n") }
+    for d in drift { wrap("  ", "${text_at(d, "compound")}: ${digits(at(d, "percent"), 3)}%", mut out) }
+    uniformity_words(at(v, "uniformity"), mut out)
+    for e in list_at(v, "edits") {
+        wrap("\n", "Hand edit ${shown_json(at(e, "edit"))} of run ${shown_json(at(e, "run"))}: ${text_at(e, "did")}.", mut out)
+        for w in list_at(e, "warnings") { wrap("  - ", text_of(w), mut out) }
+    }
+    // What the blank, the rules and the method's own calculations did, so that numbers they
+    // changed are not read as the raw ones. A project of 1.0 has none of them.
+    let applied = list_at(short, "applied")
+    if applied.len() > 0 { out.push("\nDone to the runs\n") }
+    for a in applied { wrap("  - ", text_of(a), mut out) }
+    // Changes made by hand without a reason, and whether a review still stands (docs/inside/reasons.md).
+    let by_hand = at(short, "hand_changes")
+    if by_hand is .Object(_) {
+        out.push("\nChanges by hand\n")
+        wrap("  - ", word_at(by_hand, "in_words"), mut out)
+    }
+    remarks("Before you trust these", list_at(short, "remarks"), "at", mut out)
+    let untested = list_at(short, "not_tested")
+    if untested.len() > 0 { out.push("\nNot tested\n") }
+    for t in untested { wrap("  - ", text_of(t), mut out) }
+    why_words(v, failed, name, mut out)
+    out.push("${if failed.len() == 0 { "\n" } else { "" }}One run:       isocratic process $name --run 1\nAs a table:    isocratic table $name amounts\n")
+    if by_hand is .Object(_) { out.push("Reasons:       isocratic reasons $name\n") }
+    out
+}
+
+/// One run of a sequence with everything known about it.
+pub fn one_run_words(v: iso.json.Value, unit: str, n: u64) -> str fails { Stop } {
+    let short = brief_run(v, n)?
+    let r = idx(at(v, "runs"), n - 1)
+    let out = "${line_of(["Run $n", text_at(r, "sample"), text_at(r, "file"), text_at(r, "signal"), std.text.replace(text_at(r, "role"), "unknown", "sample")])}\n"
+    if object_is(r, "verdict") {
+        let judged = at(r, "verdict")
+        out.push("Verdict: ${text_at(judged, "state")}\n")
+        for t in list_at(judged, "reasons") { wrap("  - ", text_of(t), mut out) }
+    }
+    let amounts = if unit == "" || (len_at(r, "amounts") ?? 0) == 0 { "" } else { ", amounts in $unit" }
+    out.push("${units_words(r)}$amounts\n\n")
+    peak_table(r, mut out)
+    let missing: Vec<str> = Vec.new()
+    for t in list_at(short, "not_found") { missing.push(text_of(t)) }
+    if missing.len() > 0 { wrap("\n", "Not found: ${std.text.join(missing, ", ")}", mut out) }
+    let content: Vec<Vec<str>> = Vec.new()
+    for c in list_at(short, "content") { content.push(list([text_at(c, "compound"), digits(at(c, "content"), 4), places(at(c, "percent_of_label"), 2), text_at(c, "sum")])) }
+    if content.len() > 0 {
+        out.push("\nContent\n")
+        table(["compound", "content", "% of label", "sum"], 1, content, mut out)
+    }
+    let checks: Vec<Vec<str>> = Vec.new()
+    for c in list_at(at(short, "checks"), "rows") { checks.push(list([fit(text_of(idx(c, 0)), 24), text_of(idx(c, 1)), digits(idx(c, 2), 4), text_of(idx(c, 3)), if idx(c, 4) is .Bool(true) { "passed" } else { "FAILED" }])) }
+    if checks.len() > 0 {
+        out.push("\nChecks\n")
+        table(["compound", "check", "value", "limit", ""], 2, checks, mut out)
+    }
+    for p in list_at(short, "problems") { wrap("\n", "${text_at(p, "problem")}.", mut out) }
+    let failed = list_at(v, "failed_checks")
+    if failed.len() > 0 { out.push("\nFailed checks\n") }
+    for f in failed { wrap("  - ", failure_words(f), mut out) }
+    if object_is(short, "related") || list_is(short, "related") {
+        out.push("\nImpurities\n")
+        for l in rust_lines(plain(at(short, "related"))) { out.push("  $l\n") }
+    }
+    remarks("Before you trust these", list_at(short, "remarks"), "peaks", mut out)
+    notes(short, mut out)
+    out
+}
+
+/// Our peaks beside those of the instrument software.
+pub fn instrument_words(v: iso.json.Value) -> str {
+    let out = "${text_at(v, "file")}   ${if along(v) == "min" { "Times in min" } else { "Places in the unit of the run" }}\n"
+    for s in list_at(brief_instrument(v), "signals") {
+        out.push("\n${text_at(s, "signal")}: ${plural(s.u64_at("their_peaks") ?? 0, "peak")} by the instrument software, ${text_at(s, "our_peaks")} by us\n\n")
+        let rows: Vec<Vec<str>> = Vec.new()
+        for r in list_at(s, "rows") { rows.push(list([places(idx(r, 0), 3), places(idx(r, 1), 2), digits(idx(r, 2), 5), digits(idx(r, 3), 5), places(idx(r, 4), 2), places(idx(r, 5), 2), places(idx(r, 6), 2)])) }
+        table(["at", "share %", "their area", "our area", "differs %", "same baseline %", "height %"], 1, rows, mut out)
+        remarks("To know", list_at(s, "remarks"), "at", mut out)
+    }
+    wrap("\n", "Same baseline: our arithmetic on the baseline of the instrument software. Near zero means that the arithmetic agrees, and any other difference is where the baseline goes.", mut out)
+    out
+}
+
+/// What a picture shows, and where it went.
+pub fn picture_words(v: iso.json.Value) -> str {
+    let out = "Saved ${text_at(v, "saved")}\n"
+    let said = v.str_at("not_found")
+    if said is .None { said = v.str_at("note") }
+    if said is .Some(t) { wrap("", "$t.", mut out) }
+    let rows: Vec<Vec<str>> = Vec.new()
+    for r in list_at(v, "rows") { rows.push(list([text_of(idx(r, 0)), fit(text_of(idx(r, 1)), 24), places(idx(r, 2), 3), digits(idx(r, 3), 5), digits(idx(r, 4), 4), digits(idx(r, 5), 4)])) }
+    if rows.len() > 0 {
+        out.push("${units_words(v)}\n\n")
+        table(["#", "compound", time_or_volume(v), "area", "height", "amount"], 2, rows, mut out)
+    }
+    if v.str_at("peaks_not_listed") is .Some(t) { wrap("  ", t, mut out) }
+    if v.str_at("not_drawn") is .Some(t) {
+        out.push("\n")
+        wrap("", "$t.", mut out)
+    }
+    remarks("Before you trust these", list_at(v, "remarks"), "peaks", mut out)
+    out
+}

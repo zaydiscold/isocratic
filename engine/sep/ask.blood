@@ -1,0 +1,122 @@
+// Reading what the operations are asked. A key that is not known is refused, so a typing slip never
+// passes for a default. Every number must be finite and of a believable size.
+namespace iso.sep
+
+priv const HUGE: f64 = 1.0e15
+
+priv fn object_of(v: iso.json.Value, what: str, known: [str]) -> iso.json.Object fails { Refused } {
+    let out = iso.json.Object.new()
+    match v {
+        .Object(o) => {
+            for m in o.members {
+                if !listed(known, m.key) {
+                    let all: Vec<str> = []
+                    for k in known { all.push(k.clone()) }
+                    let takes = std.text.join(all, ", ")
+                    fail no("$what has no setting called \"${m.key}\". It takes: $takes")
+                }
+                if !(m.value is .Null) { out.put(m.key.clone(), m.value.clone()) }
+            }
+        },
+        .Null => { fail no("$what is missing") },
+        _ => { fail no("$what must be a group of named settings, in braces") },
+    }
+    out
+}
+
+priv fn listed(known: [str], key: str) -> bool {
+    for k in known {
+        if k == key { return true }
+    }
+    false
+}
+
+priv fn part_of(o: iso.json.Object, key: str) -> iso.json.Value {
+    let out = iso.json.Value.Null
+    if o.get(key) is .Some(v) { out = v.to_owned() }
+    out
+}
+
+priv fn has(o: iso.json.Object, key: str) -> bool { o.has(key) }
+
+/// A finite number of a believable size, or a refusal that names it.
+priv fn a_number(v: iso.json.Value, what: str) -> f64 fails { Refused } {
+    match v.as_f64() {
+        .Some(x) => {
+            if !(x >= -HUGE && x <= HUGE) { fail no("$what is too large to be a measurement") }
+            x
+        },
+        .None => { fail no("$what must be a number") },
+    }
+}
+
+priv fn maybe_number(o: iso.json.Object, key: str, what: str) -> Option<f64> fails { Refused } {
+    match part_of(o, key) {
+        .Null => .None,
+        v => .Some(a_number(v, "$what: $key")?),
+    }
+}
+
+priv fn number_of(o: iso.json.Object, key: str, what: str) -> f64 fails { Refused } {
+    match maybe_number(o, key, what)? {
+        .Some(x) => x,
+        .None => { fail no("$what needs $key") },
+    }
+}
+
+priv fn maybe_text(o: iso.json.Object, key: str, what: str) -> Option<str> fails { Refused } {
+    match part_of(o, key) {
+        .Str(s) => .Some(s.clone()),
+        .Null => .None,
+        _ => { fail no("$what: $key must be text") },
+    }
+}
+
+priv fn text_of(o: iso.json.Object, key: str, what: str) -> str fails { Refused } {
+    match maybe_text(o, key, what)? {
+        .Some(s) => s,
+        .None => { fail no("$what needs $key") },
+    }
+}
+
+priv fn yes_or(o: iso.json.Object, key: str, what: str, otherwise: bool) -> bool fails { Refused } {
+    match part_of(o, key) {
+        .Null => otherwise,
+        .Bool(b) => b,
+        _ => { fail no("$what: $key must be true or false") },
+    }
+}
+
+priv fn list_of(o: iso.json.Object, key: str, what: str, most: u64) -> Vec<iso.json.Value> fails { Refused } {
+    match part_of(o, key) {
+        .Array(a) => {
+            if a.len() > most { fail no("$what: $key holds more than $most entries") }
+            a.clone()
+        },
+        .Null => { fail no("$what needs $key") },
+        _ => { fail no("$what: $key must be a list") },
+    }
+}
+
+/// A list of pairs of numbers, each pair finite.
+priv fn pairs_of(v: iso.json.Value, what: str, most: u64) -> Vec<[f64; 2]> fails { Refused } {
+    let out: Vec<[f64; 2]> = []
+    match v {
+        .Array(a) => {
+            if a.len() > most { fail no("$what holds more than $most rows") }
+            for i in 0..a.len() {
+                let row = i + 1
+                match a[i] {
+                    .Array(p) => {
+                        if p.len() != 2 { fail no("$what, row $row: each row is two numbers") }
+                        out.push([a_number(p[0], "$what, row $row")?, a_number(p[1], "$what, row $row")?])
+                    },
+                    _ => { fail no("$what, row $row: each row is two numbers") },
+                }
+            }
+        },
+        .Null => { fail no("$what is missing") },
+        _ => { fail no("$what must be a list of pairs") },
+    }
+    out
+}

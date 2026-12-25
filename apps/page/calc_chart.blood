@@ -1,0 +1,735 @@
+// The drawings of the Calculate page: points with lines and bands, bars, a control chart and a map.
+// An entry names what goes into one; here it is taken from the answer and drawn, in the look of the
+// calibration curve (curve.blood).
+// Part: tools
+namespace page
+
+priv fn calc_pair(a: J, b: J) -> J { .List([a.clone(), b.clone()]) }
+
+priv fn calc_item(as_what: str, label: str, move at: Vec<J>) -> J {
+    calc_with(calc_with(calc_with(calc_map(), "as", .Str(as_what.clone())), "label", .Str(label.clone())), "at", .List(at))
+}
+
+/// A value of an item: a path, a plain number, or either with a minus before it.
+priv fn calc_place_of(t: CalcSaid, row: Option<CalcAt>, word: str) -> J {
+    if word == "" { return .Null }
+    if word.starts_with("log10 ") { return if calc_place_of(t, row, word[6..].clone()) is .Num(x) { if x > 0.0 { .Num(std.f64.log10(x)) } else { .Null } } else { .Null } }
+    // `.0` is the first of a row that is a list, as 0 alone is the number.
+    if word.starts_with(".") { if row is .Some(r) { return calc_at(r.v, word[1..].clone()) } }
+    if read_number(word) is .Some(x) { return .Num(x) }
+    if word.starts_with("-") { return if calc_pick(t, row, word[1..].clone()).0 is .Num(x) { .Num(0.0 - x) } else { .Null } }
+    let v = calc_pick(t, row, word).0
+    if v is .Str(s) { return maybe(read_number(s)) }
+    v
+}
+
+/// The rows an item is made of: of the reply, of the request with `=`, or of the sweep with `+`.
+priv fn calc_source(t: CalcSaid, swept: J, path: str) -> Vec<CalcAt> {
+    if path == "+" { return calc_rows_at(swept, "") }
+    if path.starts_with("=") { return calc_rows_at(t.params, path[1..].clone()) }
+    calc_rows_at(t.reply, path)
+}
+
+/// What a chart line of an entry asks to be drawn, or nothing where the answer holds nothing for it.
+pub fn calc_chart(t: CalcSaid, swept: J, line: CalcLine) -> J {
+    let p = line.parts
+    let (kind, _) = calc_halves(calc_part(p, 0), " ")
+    if !calc_holds(t, .None, calc_part(p, 4)) { return .Null }
+    let out = calc_with(calc_map(), "kind", .Str(kind.clone()))
+    out = calc_with(out, "across", .Str(calc_unit(t.e, t.state, calc_part(p, 1))))
+    out = calc_with(out, "upward", .Str(calc_unit(t.e, t.state, calc_part(p, 2))))
+    if kind == "control" {
+        for key in ["baseline", "points", "limits", "chart"] { out = calc_with(out, key, under(t.reply, key)) }
+        return out
+    }
+    if kind == "map" { return calc_with(calc_with(calc_with(out, "axes", under(t.reply, "axes")), "cells", calc_at(t.reply, calc_part(p, 3))), "words", under(t.reply, "words")) }
+    let items: Vec<J> = []
+    for one in calc_cut(calc_part(p, 3), ";") {
+        let w = calc_cut(one, ":")
+        let what = calc_part(w, 0)
+        let at: Vec<J> = []
+        if what == "dots" || what == "line" || what == "bars" || what == "steps" {
+            let y = calc_part(w, 3)
+            for r in calc_source(t, swept, calc_part(w, 1)) {
+                let row: Option<CalcAt> = .Some(r.clone())
+                let x = if what == "bars" { J.Str(calc_show(calc_pick(t, row, calc_part(w, 2)).0, calc_part(w, 6), t.runs)) } else { calc_place_of(t, row, calc_part(w, 2)) }
+                if y.starts_with("*") {
+                    if calc_at(r.v, y[1..].clone()) is .Map(all) { for q in all { at.push(.List([x.clone(), q.value.clone(), .Str(q.key.clone())])) } }
+                    continue
+                }
+                let v = calc_place_of(t, row, y)
+                // Several readings at one amount are several points.
+                for one in calc_all(if v is .List(_) { v } else { .List([v.clone()]) }) { if one is .Num(_) && (x is .Num(_) || what == "bars") { at.push(calc_pair(x, one)) } }
+            }
+            if at.len() == 0 { continue }
+            let item = calc_item(what, calc_unit(t.e, t.state, calc_part(w, 4)), move at)
+            // The bars that count, by name: the tubes that go into the pool.
+            if calc_part(w, 5) != "" { item = calc_with(item, "on", calc_pick(t, .None, calc_part(w, 5)).0.clone()) }
+            items.push(item)
+            continue
+        }
+        if what == "peaks" {
+            // Peaks as they are foretold: each as high as the next, with its width at half height.
+            let tops: Vec<J> = []
+            for r in calc_source(t, swept, calc_part(w, 1)) {
+                let row: Option<CalcAt> = .Some(r.clone())
+                let x = calc_place_of(t, row, calc_part(w, 2))
+                let wide = calc_place_of(t, row, calc_part(w, 3))
+                if x is .Num(_) && wide is .Num(_) { tops.push(.List([x, wide, .Str(calc_pick(t, row, calc_part(w, 4)).0.said())])) }
+            }
+            if tops.len() == 0 { continue }
+            items.push(calc_item(what, calc_part(w, 5), move tops))
+            continue
+        }
+        if what == "trace" {
+            // Readings with the same time between each and the next: `trace:VALUES:START:STEP:Label`.
+            let start = calc_place_of(t, .None, calc_part(w, 2)).number() ?? 0.0
+            let step = calc_place_of(t, .None, calc_part(w, 3)).number() ?? 1.0
+            let all = calc_all(calc_pick(t, .None, calc_part(w, 1)).0)
+            for i in 0..all.len() { if all[i] is .Num(_) { at.push(calc_pair(.Num(start + step * i.to_f64()), all[i])) } }
+            if at.len() > 0 { items.push(calc_item("line", calc_part(w, 4), move at)) }
+            continue
+        }
+        if what == "lines" {
+            // One line for each row, whose places stand in two lists of it: `lines:ROWS:XS:YS:Name:format`.
+            for r in calc_source(t, swept, calc_part(w, 1)) {
+                let row: Option<CalcAt> = .Some(r.clone())
+                let xs = calc_all(calc_pick(t, row, calc_part(w, 2)).0)
+                let ys = calc_all(calc_pick(t, row, calc_part(w, 3)).0)
+                let line: Vec<J> = []
+                for i in 0..xs.len() { if i < ys.len() { line.push(calc_pair(xs[i], ys[i])) } }
+                if line.len() > 1 { items.push(calc_item("line", calc_show(calc_pick(t, row, calc_part(w, 4)).0, calc_part(w, 5), t.runs), move line)) }
+            }
+            continue
+        }
+        if what == "curve" {
+            // Two lists of the same length: `curve:XS:YS:Label`.
+            let xs = calc_all(calc_pick(t, .None, calc_part(w, 1)).0)
+            let ys = calc_all(calc_pick(t, .None, calc_part(w, 2)).0)
+            for i in 0..xs.len() { if i < ys.len() { at.push(calc_pair(xs[i], ys[i])) } }
+            if at.len() > 1 { items.push(calc_item("line", calc_part(w, 3), move at)) }
+            continue
+        }
+        if what == "trails" {
+            // One line for each row, from the pairs that stand in it: `trails:ROWS:PAIRS:Name`.
+            for r in calc_source(t, swept, calc_part(w, 1)) {
+                let line = calc_all(calc_pick(t, .Some(r.clone()), calc_part(w, 2)).0)
+                if line.len() > 1 { items.push(calc_item("line", calc_pick(t, .Some(r.clone()), calc_part(w, 3)).0.said(), move line)) }
+            }
+            continue
+        }
+        if what == "woven" {
+            // Readings of several things one after the other at each time: `woven:XS:YS:ROWS:Name`.
+            let xs = calc_all(calc_pick(t, .None, calc_part(w, 1)).0)
+            let ys = calc_all(calc_pick(t, .None, calc_part(w, 2)).0)
+            let of = calc_source(t, swept, calc_part(w, 3))
+            for k in 0..of.len() {
+                let line: Vec<J> = []
+                for i in 0..xs.len() { if i * of.len() + k < ys.len() { line.push(calc_pair(xs[i], ys[i * of.len() + k])) } }
+                if line.len() > 1 { items.push(calc_item("line", calc_pick(t, .Some(of[k].clone()), calc_part(w, 4)).0.said(), move line)) }
+            }
+            continue
+        }
+        if what == "spans" {
+            for r in calc_source(t, swept, calc_part(w, 1)) {
+                let a = calc_place_of(t, .Some(r.clone()), calc_part(w, 2))
+                let b = calc_place_of(t, .Some(r.clone()), calc_part(w, 3))
+                if a is .Num(_) && b is .Num(_) { items.push(calc_item("span", if r.i == 0 { calc_part(w, 4) } else { "" }, [a, b])) }
+            }
+            continue
+        }
+        if what == "poly" {
+            // A curve by its coefficients in (x - centre) / scale: `poly:COEFFICIENTS:CENTRE:SCALE:FROM:TO:Label`.
+            let c = calc_all(calc_pick(t, .None, calc_part(w, 1)).0)
+            let of: Vec<f64> = []
+            for k in 2..6 { of.push(calc_place_of(t, .None, calc_part(w, k)).number() ?? std.f64.NAN) }
+            for i in 0..61 {
+                let x = of[2] + (of[3] - of[2]) * i.to_f64() / 60.0
+                let y = 0.0
+                for k in 0..c.len() { y = y * (x - of[0]) / of[1] + (c[c.len() - 1 - k].number() ?? 0.0) }
+                if std.f64.is_finite(y) { at.push(calc_pair(.Num(x), .Num(y))) }
+            }
+            if at.len() > 1 { items.push(calc_item("line", calc_part(w, 6), move at)) }
+            continue
+        }
+        if what == "sweep" {
+            for r in calc_source(t, swept, "+") { if under(r.v, "low") is .Num(_) && under(r.v, "high") is .Num(_) { at.push(.List([under(r.v, "x"), under(r.v, "y"), under(r.v, "low"), under(r.v, "high")])) } }
+            if at.len() > 1 { items.push(calc_item(what, calc_part(w, 1), move at)) }
+            continue
+        }
+        // The rest says places: `level:Y`, `upright:X`, `span:FROM:TO`, `band:FROM:TO`, `slope:AT NOTHING:SLOPE`, `mark:X:Y`.
+        let count: u64 = if what == "level" || what == "upright" { 1 } else { 2 }
+        for i in 0..count {
+            let v = calc_place_of(t, .None, calc_part(w, i + 1))
+            if v is .Num(_) { at.push(v) }
+        }
+        if at.len() == count { items.push(calc_item(what, calc_unit(t.e, t.state, calc_part(w, count + 1)), move at)) }
+    }
+    let real = false
+    for i in items { if calc_among(calc_told(i, "as"), "dots line bars sweep steps peaks") { real = true } }
+    if real { calc_with(out, "items", .List(items)) } else { .Null }
+}
+
+// Drawing ----------------------------------------------------------------------------
+
+priv struct CalcEnds { lo: f64, hi: f64 }
+
+priv fn calc_wider(mut e: CalcEnds, x: f64) {
+    if !std.f64.is_finite(x) { return }
+    if x < e.lo { e.lo = x }
+    if x > e.hi { e.hi = x }
+}
+
+/// A little room at both ends, and nothing as the start where the numbers stand near enough to it.
+priv fn calc_room(e: CalcEnds, bars: bool) -> CalcEnds {
+    if !(e.lo <= e.hi) { return CalcEnds { lo: 0.0, hi: 1.0 } }
+    let lo = e.lo
+    let hi = e.hi
+    if bars || (lo >= 0.0 && lo < hi * 0.4) { lo = smaller(lo, 0.0); hi = larger(hi, 0.0) }
+    let by = (hi - lo) * 0.06
+    if by == 0.0 { by = if hi == 0.0 { 1.0 } else { std.f64.abs(hi) * 0.1 } }
+    CalcEnds { lo: if lo == 0.0 { 0.0 } else { lo - by }, hi: if hi == 0.0 && bars { 0.0 } else { hi + by } }
+}
+
+priv fn calc_path(mut pen: Pen, points: [[f64; 2]]) {
+    pen_begin(mut pen)
+    for i in 0..points.len() { if i == 0 { pen_move(mut pen, points[i][0], points[i][1]) } else { pen_line(mut pen, points[i][0], points[i][1]) } }
+}
+
+priv fn calc_dash(mut pen: Pen, on: bool) {
+    let none: Vec<f64> = []
+    if on { pen_dash(mut pen, [4.0f64, 4.0]) } else { pen_dash(mut pen, none) }
+}
+
+priv fn calc_dot(mut pen: Pen, x: f64, y: f64, colour: str, fill: str) {
+    pen_begin(mut pen)
+    pen_arc(mut pen, x, y, 4.5, 0.0, 6.283185307179586)
+    pen_ink(mut pen, fill)
+    pen_fill(mut pen)
+    pen_line_ink(mut pen, colour)
+    pen_width(mut pen, 1.5)
+    pen_stroke(mut pen)
+}
+
+priv fn calc_colour(inks: J, i: u64) -> str { given(listed(inks, "list"), i % 8).said() }
+
+/// The grid with its numbers, and what both axes count.
+priv fn calc_axes(mut pen: Pen, seen: Seen, f: Frame, w: f64, inks: J, across: str, upward: str, numbers: bool) {
+    pen_font(mut pen, "10.5px ${FONT}")
+    pen_width(mut pen, 1.0)
+    // An axis that counts nothing has its name and no numbers.
+    let yt = if upward.starts_with("(") { [] } else { ticks(f.y0, f.y1, larger(2.0, smaller(5.0, f.ih / 40.0))) }
+    let words = axis_text(yt)
+    pen_align(mut pen, "right")
+    pen_baseline(mut pen, "middle")
+    for i in 0..yt.len() {
+        let y = frame_y(f, yt[i])
+        pen_line_ink(mut pen, calc_told(inks, if yt[i] == 0.0 { "axis" } else { "grid" }))
+        calc_path(mut pen, [[f.l, y], [f.l + f.iw, y]])
+        pen_stroke(mut pen)
+        pen_ink(mut pen, calc_told(inks, "soft"))
+        pen_text(mut pen, calc_unsigned_text(words[i]), f.l - 7.0, y)
+    }
+    if numbers {
+        let xt = ticks(f.x0, f.x1, larger(3.0, smaller(8.0, f.iw / 70.0)))
+        let below = axis_text(xt)
+        pen_align(mut pen, "center")
+        pen_baseline(mut pen, "top")
+        for i in 0..xt.len() {
+            let half = pen_wide(mut pen, seen, below[i]) / 2.0
+            pen_text(mut pen, calc_unsigned_text(below[i]), smaller(frame_x(f, xt[i]), w - 4.0 - half), f.t + f.ih + 5.0)
+        }
+    }
+    pen_ink(mut pen, calc_told(inks, "soft"))
+    pen_baseline(mut pen, "top")
+    if across != "" {
+        pen_align(mut pen, "right")
+        pen_text(mut pen, across, f.l + f.iw, f.t + f.ih + 20.0)
+    }
+    if upward != "" {
+        pen_align(mut pen, "left")
+        pen_text(mut pen, if upward.starts_with("(") { upward[1..upward.len() - 1].clone() } else { upward.clone() }, 4.0, 4.0)
+    }
+}
+
+priv fn calc_unsigned_text(t: str) -> str { if t.starts_with("-") { "−${t[1..]}" } else { t.clone() } }
+
+priv fn calc_spot(mut spots: Vec<J>, x: f64, y: f64, text: str) { spots.push(.List([.Num(x), .Num(y), .Str(text.clone())])) }
+
+priv fn calc_num(v: J, i: u64) -> f64 { given(calc_all(v), i).number() ?? std.f64.NAN }
+
+priv fn calc_draw_xy(mut pen: Pen, seen: Seen, w: f64, h: f64, o: J, inks: J) -> J {
+    let items = listed(o, "items")
+    let xs = CalcEnds { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY }
+    let ys = CalcEnds { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY }
+    for it in items {
+        let kind = calc_told(it, "as")
+        let at = under(it, "at")
+        if kind == "dots" || kind == "line" || kind == "steps" { for p in calc_all(at) { calc_wider(mut xs, calc_num(p, 0)); calc_wider(mut ys, calc_num(p, 1)) } }
+        if kind == "sweep" { for p in calc_all(at) { calc_wider(mut xs, calc_num(p, 0)); calc_wider(mut ys, calc_num(p, 1)) } }
+        if kind == "peaks" {
+            for p in calc_all(at) { calc_wider(mut xs, calc_num(p, 0) - 3.0 * calc_num(p, 1)); calc_wider(mut xs, calc_num(p, 0) + 3.0 * calc_num(p, 1)) }
+            calc_wider(mut ys, 0.0)
+            calc_wider(mut ys, 1.15)
+        }
+        if kind == "level" { calc_wider(mut ys, calc_num(at, 0)) }
+        if kind == "upright" { calc_wider(mut xs, calc_num(at, 0)) }
+        if kind == "span" { calc_wider(mut xs, calc_num(at, 0)); calc_wider(mut xs, calc_num(at, 1)) }
+        if kind == "band" {
+            // A band shows its edges, so there is room beyond them.
+            let by = (calc_num(at, 1) - calc_num(at, 0)) * 0.12
+            calc_wider(mut ys, calc_num(at, 0) - by)
+            calc_wider(mut ys, calc_num(at, 1) + by)
+        }
+        if kind == "mark" { calc_wider(mut xs, calc_num(at, 0)); calc_wider(mut ys, calc_num(at, 1)) }
+        if kind == "slope" { calc_wider(mut ys, calc_num(at, 0)) }
+    }
+    xs = calc_room(xs, false)
+    ys = calc_room(ys, false)
+    let f = frame_in(w, h, xs.lo, xs.hi, ys.lo, ys.hi, 58.0, 12.0, 26.0, 38.0)
+    let spots: Vec<J> = []
+    // Areas lie behind the grid, so its lines stay in sight.
+    for i in 0..items.len() {
+        let kind = calc_told(items[i], "as")
+        let at = under(items[i], "at")
+        if kind != "span" && kind != "band" { continue }
+        pen_ink(mut pen, calc_told(inks, "focus"))
+        pen_alpha(mut pen, 0.13)
+        if kind == "span" {
+            let a = frame_x(f, calc_num(at, 0))
+            pen_fill_rect(mut pen, a, f.t, larger(1.0, frame_x(f, calc_num(at, 1)) - a), f.ih)
+        } else {
+            let a = frame_y(f, calc_num(at, 1))
+            pen_fill_rect(mut pen, f.l, a, f.iw, larger(1.0, frame_y(f, calc_num(at, 0)) - a))
+        }
+        pen_alpha(mut pen, 1.0)
+    }
+    calc_axes(mut pen, seen, f, w, inks, calc_told(o, "across"), calc_told(o, "upward"), true)
+    pen_save(mut pen)
+    pen_begin(mut pen)
+    pen_rect(mut pen, f.l - 6.0, f.t - 6.0, f.iw + 12.0, f.ih + 12.0)
+    pen_clip(mut pen)
+    for i in 0..items.len() {
+        let kind = calc_told(items[i], "as")
+        let at = under(items[i], "at")
+        let colour = calc_colour(inks, calc_series(items, i))
+        if kind == "line" || kind == "steps" {
+            let path: Vec<[f64; 2]> = []
+            for p in calc_all(at) { path.push([frame_x(f, calc_num(p, 0)), frame_y(f, calc_num(p, 1))]) }
+            calc_path(mut pen, path)
+            pen_line_ink(mut pen, colour)
+            pen_width(mut pen, if path.len() > 200 { 1.3 } else { 2.0 })
+            pen_stroke(mut pen)
+        }
+        if kind == "sweep" {
+            let all = calc_all(at)
+            let area: Vec<[f64; 2]> = []
+            for p in all { area.push([frame_x(f, calc_num(p, 2)), frame_y(f, calc_num(p, 1))]) }
+            for k in 0..all.len() { area.push([frame_x(f, calc_num(all[all.len() - 1 - k], 3)), frame_y(f, calc_num(all[all.len() - 1 - k], 1))]) }
+            calc_path(mut pen, area)
+            pen_close(mut pen)
+            pen_ink(mut pen, colour)
+            pen_alpha(mut pen, 0.16)
+            pen_fill(mut pen)
+            pen_alpha(mut pen, 1.0)
+            let path: Vec<[f64; 2]> = []
+            for p in all { path.push([frame_x(f, calc_num(p, 0)), frame_y(f, calc_num(p, 1))]) }
+            calc_path(mut pen, path)
+            pen_line_ink(mut pen, colour)
+            pen_width(mut pen, 2.0)
+            pen_stroke(mut pen)
+        }
+        if kind == "peaks" {
+            let all = calc_all(at)
+            let path: Vec<[f64; 2]> = []
+            let count = larger(300.0, f.iw * 2.0).to_u64()
+            for k in 0..count {
+                let x = f.x0 + (f.x1 - f.x0) * k.to_f64() / (count - 1).to_f64()
+                let y = 0.0
+                // Half the height stands half a width from the top, which is where the 4 ln 2 comes from.
+                for p in all { let z = (x - calc_num(p, 0)) / calc_num(p, 1); if std.f64.abs(z) < 5.0 { y += std.f64.exp(0.0 - 2.772588722239781 * z * z) } }
+                path.push([frame_x(f, x), frame_y(f, y)])
+            }
+            calc_path(mut pen, path)
+            pen_line_ink(mut pen, colour)
+            pen_width(mut pen, 1.6)
+            pen_stroke(mut pen)
+            pen_ink(mut pen, calc_told(inks, "ink"))
+            pen_align(mut pen, "center")
+            pen_baseline(mut pen, "bottom")
+            let least = 0.0 - 1.0e9
+            for p in all {
+                let x = frame_x(f, calc_num(p, 0))
+                let name = given(calc_all(p), 2).said()
+                let half = pen_wide(mut pen, seen, name) / 2.0
+                if x - half > least + 5.0 { pen_text(mut pen, name, x, frame_y(f, 1.0) - 5.0); least = x + half }
+                calc_spot(mut spots, x, frame_y(f, 1.0), "$name: ${calc_digits(calc_num(p, 0), "")}")
+            }
+        }
+        if kind == "slope" {
+            let a = calc_num(at, 0)
+            let b = calc_num(at, 1)
+            calc_path(mut pen, [[frame_x(f, f.x0), frame_y(f, a + b * f.x0)], [frame_x(f, f.x1), frame_y(f, a + b * f.x1)]])
+            pen_line_ink(mut pen, colour)
+            pen_width(mut pen, 2.0)
+            pen_stroke(mut pen)
+        }
+        if kind == "level" || kind == "upright" {
+            let v = calc_num(at, 0)
+            calc_path(mut pen, if kind == "level" { [[f.l, frame_y(f, v)], [f.l + f.iw, frame_y(f, v)]] } else { [[frame_x(f, v), f.t], [frame_x(f, v), f.t + f.ih]] })
+            pen_line_ink(mut pen, calc_told(inks, "ink"))
+            pen_width(mut pen, 1.2)
+            calc_dash(mut pen, true)
+            pen_stroke(mut pen)
+            calc_dash(mut pen, false)
+        }
+        if kind == "mark" {
+            let x = frame_x(f, calc_num(at, 0))
+            let y = frame_y(f, calc_num(at, 1))
+            calc_path(mut pen, [[x, f.t + f.ih], [x, y], [f.l, y]])
+            pen_line_ink(mut pen, calc_told(inks, "focus"))
+            pen_width(mut pen, 1.2)
+            calc_dash(mut pen, true)
+            pen_stroke(mut pen)
+            calc_dash(mut pen, false)
+        }
+    }
+    // Points last, so no line crosses them.
+    for i in 0..items.len() {
+        let kind = calc_told(items[i], "as")
+        let at = under(items[i], "at")
+        if kind == "dots" {
+            let colour = calc_colour(inks, calc_series(items, i))
+            for p in calc_all(at) {
+                let x = frame_x(f, calc_num(p, 0))
+                let y = frame_y(f, calc_num(p, 1))
+                calc_dot(mut pen, x, y, colour, colour)
+                calc_spot(mut spots, x, y, "${calc_told(items[i], "label")}: ${calc_digits(calc_num(p, 0), "")}, ${calc_digits(calc_num(p, 1), "")}")
+            }
+        }
+        if kind == "mark" {
+            let x = frame_x(f, calc_num(at, 0))
+            let y = frame_y(f, calc_num(at, 1))
+            calc_dot(mut pen, x, y, calc_told(inks, "focus"), calc_told(inks, "focus"))
+            calc_spot(mut spots, x, y, "${calc_told(items[i], "label")}: ${calc_digits(calc_num(at, 0), "")}, ${calc_digits(calc_num(at, 1), "")}")
+        }
+    }
+    pen_restore(mut pen)
+    .List(spots)
+}
+
+/// Which colour an item has: items with a colour of their own count one after the other, and the
+/// points of a fitted line take the colour of the line before them.
+pub fn calc_series(items: [J], i: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..i { if calc_among(calc_told(items[k], "as"), "line steps sweep slope") && calc_told(items[i], "as") != "dots" { n += 1 } }
+    if calc_told(items[i], "as") == "dots" { for k in 0..i { if calc_told(items[k], "as") == "dots" { n += 1 } } }
+    n
+}
+
+/// The names in a bar chart whose bars stand side by side.
+pub fn calc_names(o: J) -> Vec<str> {
+    let names: Vec<str> = []
+    for it in listed(o, "items") { if calc_told(it, "as") == "bars" { for p in listed(it, "at") {
+        let n = given(calc_all(p), 2).said()
+        if n != "" && !names.contains(n) { names.push(n) }
+    } } }
+    names
+}
+
+priv fn calc_draw_bars(mut pen: Pen, seen: Seen, w: f64, h: f64, o: J, inks: J) -> J {
+    let names = calc_names(o)
+    let groups: Vec<str> = []
+    let ys = CalcEnds { lo: 0.0, hi: 0.0 }
+    let on: Vec<str> = []
+    let marked = false
+    for it in listed(o, "items") {
+        if calc_told(it, "as") == "bars" {
+            if !(under(it, "on") is .Null) { marked = true }
+            for x in listed(it, "on") { on.push(x.said()) }
+            for p in listed(it, "at") {
+                let g = given(calc_all(p), 0).said()
+                if !groups.contains(g) { groups.push(g) }
+                calc_wider(mut ys, calc_num(p, 1))
+            }
+        } else { calc_wider(mut ys, calc_num(under(it, "at"), 0)) }
+    }
+    ys = calc_room(ys, true)
+    let f = frame_in(w, h, 0.0, groups.len().to_f64(), ys.lo, ys.hi, 58.0, 12.0, 26.0, 38.0)
+    let wide = f.iw / larger(1.0, groups.len().to_f64())
+    let spots: Vec<J> = []
+    for i in 0..groups.len() { if marked && on.contains(groups[i]) {
+        pen_ink(mut pen, calc_told(inks, "focus"))
+        pen_alpha(mut pen, 0.11)
+        pen_fill_rect(mut pen, f.l + i.to_f64() * wide, f.t, wide, f.ih)
+        pen_alpha(mut pen, 1.0)
+    } }
+    calc_axes(mut pen, seen, f, w, inks, calc_told(o, "across"), calc_told(o, "upward"), false)
+    let each = smaller(46.0, wide * 0.7 / larger(1.0, names.len().to_f64()))
+    let least = 0.0 - 1.0e9
+    for i in 0..groups.len() {
+        let mid = f.l + (i.to_f64() + 0.5) * wide
+        for it in listed(o, "items") { if calc_told(it, "as") == "bars" { for p in listed(it, "at") {
+            if given(calc_all(p), 0).said() != groups[i] { continue }
+            let k: u64 = 0
+            for n in 0..names.len() { if names[n] == given(calc_all(p), 2).said() { k = n } }
+            let v = calc_num(p, 1)
+            let x = mid + (k.to_f64() - larger(1.0, names.len().to_f64()) / 2.0) * each
+            let y = frame_y(f, v)
+            let zero = frame_y(f, 0.0)
+            pen_ink(mut pen, calc_colour(inks, k))
+            pen_alpha(mut pen, if marked && !on.contains(groups[i]) { 0.45 } else { 1.0 })
+            pen_fill_rect(mut pen, x + each * 0.06, smaller(y, zero), each * 0.88, larger(1.0, std.f64.abs(y - zero)))
+            pen_alpha(mut pen, 1.0)
+            let name = given(calc_all(p), 2).said()
+            calc_spot(mut spots, x + each / 2.0, y, if name == "" { "${groups[i]}: ${calc_digits(v, "")}" } else { "${groups[i]}, $name: ${calc_digits(v, "")}" })
+        } } }
+        // Names below, as many as fit beside each other.
+        let text = calc_fitting(mut pen, seen, groups[i], larger(wide * 1.6, 60.0))
+        let half = pen_wide(mut pen, seen, text) / 2.0
+        if mid - half > least + 6.0 && mid + half < w {
+            pen_ink(mut pen, calc_told(inks, if marked && on.contains(groups[i]) { "ink" } else { "soft" }))
+            pen_align(mut pen, "center")
+            pen_baseline(mut pen, "top")
+            pen_text(mut pen, text, mid, f.t + f.ih + 5.0)
+            least = mid + half
+        }
+    }
+    for it in listed(o, "items") { if calc_told(it, "as") == "level" {
+        let y = frame_y(f, calc_num(under(it, "at"), 0))
+        calc_path(mut pen, [[f.l, y], [f.l + f.iw, y]])
+        pen_line_ink(mut pen, calc_told(inks, "ink"))
+        pen_width(mut pen, 1.2)
+        calc_dash(mut pen, true)
+        pen_stroke(mut pen)
+        calc_dash(mut pen, false)
+    } }
+    .List(spots)
+}
+
+priv fn calc_fitting(mut pen: Pen, seen: Seen, text: str, room: f64) -> str {
+    if pen_wide(mut pen, seen, text) <= room { return text.clone() }
+    let c = points(text)
+    let n = c.len()
+    while n > 1 && n.to_f64() * 6.0 > room { n -= 1 }
+    "${spelled(c[..n])}…"
+}
+
+/// A control chart: the centre with one, two and three sigma, the results in order, and those a rule caught.
+priv fn calc_draw_control(mut pen: Pen, seen: Seen, w: f64, h: f64, o: J, inks: J) -> J {
+    let limits = under(o, "limits")
+    let points = listed(o, "points")
+    let before = listed(o, "baseline")
+    let three = under(limits, "three_sigma")
+    let ys = CalcEnds { lo: calc_num(three, 0), hi: calc_num(three, 1) }
+    // The runs the limits were made from come first, where they are single values.
+    let lead: Vec<f64> = []
+    for v in before { if v is .Num(x) { lead.push(x); calc_wider(mut ys, x) } }
+    for p in points { calc_wider(mut ys, counted(p, "value")) }
+    let by = (ys.hi - ys.lo) * 0.08
+    let count = lead.len() + points.len()
+    let ranges = !(under(limits, "mr_limits") is .Null)
+    let split = if ranges { h * 0.68 } else { h }
+    let f = frame_in(w, split, 0.5, count.to_f64() + 0.5, ys.lo - by, ys.hi + by, 58.0, 40.0, 26.0, if ranges { 14.0 } else { 38.0 })
+    let spots: Vec<J> = []
+    // Between two and three sigma a result is a warning.
+    let two = under(limits, "two_sigma")
+    pen_ink(mut pen, calc_told(inks, "warn"))
+    pen_alpha(mut pen, 0.09)
+    for i in 0..2 {
+        let a = frame_y(f, calc_num(three, i))
+        let b = frame_y(f, calc_num(two, i))
+        pen_fill_rect(mut pen, f.l, smaller(a, b), f.iw, std.f64.abs(a - b))
+    }
+    pen_alpha(mut pen, 1.0)
+    calc_axes(mut pen, seen, f, w, inks, if ranges { "" } else { calc_told(o, "across") }, calc_told(o, "upward"), false)
+    if lead.len() > 0 {
+        let x = frame_x(f, lead.len().to_f64() + 0.5)
+        calc_path(mut pen, [[x, f.t], [x, f.t + f.ih]])
+        pen_line_ink(mut pen, calc_told(inks, "axis"))
+        pen_width(mut pen, 1.0)
+        pen_stroke(mut pen)
+    }
+    pen_align(mut pen, "left")
+    pen_baseline(mut pen, "middle")
+    for (key, name) in [("one_sigma", "1s"), ("two_sigma", "2s"), ("three_sigma", "3s")] {
+        for i in 0..2 {
+            let y = frame_y(f, calc_num(under(limits, key), i))
+            calc_path(mut pen, [[f.l, y], [f.l + f.iw, y]])
+            pen_line_ink(mut pen, calc_told(inks, if name == "3s" { "bad" } else if name == "2s" { "warn" } else { "axis" }))
+            pen_width(mut pen, if name == "3s" { 1.4 } else { 1.0 })
+            calc_dash(mut pen, name != "3s")
+            pen_stroke(mut pen)
+            calc_dash(mut pen, false)
+            pen_ink(mut pen, calc_told(inks, "soft"))
+            pen_text(mut pen, "${if i == 0 { "−" } else { "+" }}$name", f.l + f.iw + 7.0, y)
+        }
+    }
+    let mid = frame_y(f, counted(limits, "center"))
+    calc_path(mut pen, [[f.l, mid], [f.l + f.iw, mid]])
+    pen_line_ink(mut pen, calc_told(inks, "ink"))
+    pen_width(mut pen, 1.2)
+    pen_stroke(mut pen)
+    pen_text(mut pen, "mean", f.l + f.iw + 7.0, mid)
+    let path: Vec<[f64; 2]> = []
+    for i in 0..lead.len() { path.push([frame_x(f, i.to_f64() + 1.0), frame_y(f, lead[i])]) }
+    calc_path(mut pen, path)
+    pen_line_ink(mut pen, calc_told(inks, "plain"))
+    pen_width(mut pen, 1.3)
+    pen_stroke(mut pen)
+    for i in 0..path.len() {
+        calc_dot(mut pen, path[i][0], path[i][1], calc_told(inks, "plain"), calc_told(inks, "card"))
+        calc_spot(mut spots, path[i][0], path[i][1], "Baseline ${i + 1}: ${calc_digits(lead[i], "")}")
+    }
+    let line: Vec<[f64; 2]> = []
+    for i in 0..points.len() { line.push([frame_x(f, (lead.len() + i).to_f64() + 1.0), frame_y(f, counted(points[i], "value"))]) }
+    calc_path(mut pen, line)
+    pen_line_ink(mut pen, calc_colour(inks, 0))
+    pen_width(mut pen, 1.6)
+    pen_stroke(mut pen)
+    for i in 0..points.len() {
+        let rules = listed(points[i], "rules")
+        let caught = false
+        for r in rules { if !r.said().starts_with("MR") { caught = true } }
+        let x = line[i][0]
+        let y = line[i][1]
+        if caught {
+            // A diamond, so that the mark does not hang on its colour.
+            pen_begin(mut pen)
+            pen_move(mut pen, x, y - 7.0)
+            pen_line(mut pen, x + 7.0, y)
+            pen_line(mut pen, x, y + 7.0)
+            pen_line(mut pen, x - 7.0, y)
+            pen_close(mut pen)
+            pen_ink(mut pen, calc_told(inks, "bad"))
+            pen_fill(mut pen)
+            pen_line_ink(mut pen, calc_told(inks, "card"))
+            pen_width(mut pen, 1.2)
+            pen_stroke(mut pen)
+        } else { calc_dot(mut pen, x, y, calc_colour(inks, 0), calc_colour(inks, 0)) }
+        let said = "Result ${i + 1}: ${calc_digits(counted(points[i], "value"), "")}"
+        for r in rules { said.push(". ${r.said()}") }
+        calc_spot(mut spots, x, y, said)
+    }
+    if !ranges { return .List(spots) }
+    // The differences from one result to the next, with their upper limit.
+    let upper = calc_num(under(limits, "mr_limits"), 1)
+    let high = CalcEnds { lo: 0.0, hi: upper }
+    for p in points { calc_wider(mut high, under(p, "moving_range").number() ?? 0.0) }
+    let g = frame_in(w, h - split, 0.5, count.to_f64() + 0.5, 0.0, high.hi * 1.1, 58.0, 40.0, 22.0, 24.0)
+    g.t = split + 22.0
+    calc_axes(mut pen, seen, g, w, inks, "", "", false)
+    pen_ink(mut pen, calc_told(inks, "soft"))
+    pen_align(mut pen, "left")
+    pen_baseline(mut pen, "top")
+    pen_text(mut pen, "Moving range", 4.0, split + 2.0)
+    pen_align(mut pen, "right")
+    pen_text(mut pen, calc_told(o, "across"), g.l + g.iw, h - 14.0)
+    let limit = frame_y(g, upper)
+    calc_path(mut pen, [[g.l, limit], [g.l + g.iw, limit]])
+    pen_line_ink(mut pen, calc_told(inks, "bad"))
+    pen_width(mut pen, 1.4)
+    pen_stroke(mut pen)
+    for i in 0..points.len() {
+        let .Num(v) = under(points[i], "moving_range") else { continue }
+        let x = frame_x(g, (lead.len() + i).to_f64() + 1.0)
+        let y = frame_y(g, v)
+        pen_ink(mut pen, if v > upper { calc_told(inks, "bad") } else { calc_colour(inks, 0) })
+        pen_fill_rect(mut pen, x - 3.0, y, 6.0, larger(1.0, frame_y(g, 0.0) - y))
+        calc_spot(mut spots, x, y, "Moving range ${i + 1}: ${calc_digits(v, "")}")
+    }
+    .List(spots)
+}
+
+/// How a cell of a map is marked, so that no judgement hangs on its colour: the mark, its words, and its colour.
+pub fn calc_mark(word: str) -> [str; 3] {
+    for m in [["safe", "✓", "Reaches it, and so do its neighbours", "good"], ["pass", "✓", "Reaches it on every column", "good"], ["maybe", "~", "May reach it, with little to spare", "warn"], ["no", "✗", "Falls short", "bad"], ["fail", "✗", "Falls short", "bad"], ["beyond", "?", "Outside the runs made", "axis"], ["unknown", "?", "Outside the runs made", "axis"]] { if m[0] == word { return [m[1].clone(), m[2].clone(), m[3].clone()] } }
+    ["", word.clone(), "axis"]
+}
+
+/// A map: one or two things that are changed along the sides, and in each cell the resolution with its mark. Where a
+/// third is changed, the map shows its best layer, and says which.
+priv fn calc_draw_map(mut pen: Pen, seen: Seen, w: f64, h: f64, o: J, inks: J) -> J {
+    let axes = listed(o, "axes")
+    let cells = listed(o, "cells")
+    let words = listed(o, "words")
+    let spots: Vec<J> = []
+    if axes.len() == 0 || cells.len() == 0 { return .List(spots) }
+    let xs = listed(axes[0], "values")
+    let ys: Vec<J> = if axes.len() > 1 { listed(axes[1], "values") } else { [J.Null] }
+    let layer = xs.len() * ys.len()
+    let best: u64 = 0
+    let top = 0.0 - 1.0
+    for i in 0..cells.len() { if cells[i] is .Num(v) { if v > top { top = v; best = i } } }
+    let from = best / layer * layer
+    pen_font(mut pen, "10.5px ${FONT}")
+    pen_ink(mut pen, calc_told(inks, "soft"))
+    pen_baseline(mut pen, "top")
+    pen_align(mut pen, "left")
+    let title = if axes.len() > 1 { calc_axis_name(axes[1]) } else { "" }
+    if axes.len() > 2 { title.push("${if title == "" { "" } else { ", " }}at ${calc_axis_name(axes[2])} ${calc_digits(calc_axis_at(axes, from, 2).number() ?? 0.0, "4")}") }
+    pen_text(mut pen, title, 4.0, 4.0)
+    let f = frame_in(w, h, 0.0, xs.len().to_f64(), 0.0, ys.len().to_f64(), 58.0, 12.0, 26.0, 38.0)
+    let wide = f.iw / xs.len().to_f64()
+    let high = f.ih / ys.len().to_f64()
+    let least = 0.0 - 1.0e9
+    for y in 0..ys.len() {
+        let mid = frame_y(f, y.to_f64() + 0.5)
+        if ys[y] is .Num(v) {
+            pen_ink(mut pen, calc_told(inks, "soft"))
+            pen_align(mut pen, "right")
+            pen_baseline(mut pen, "middle")
+            pen_text(mut pen, calc_digits(v, "4"), f.l - 7.0, mid)
+        }
+        for x in 0..xs.len() {
+            let i = from + y * xs.len() + x
+            let left = frame_x(f, x.to_f64())
+            let mark = calc_mark(given(words, i).said())
+            pen_ink(mut pen, calc_told(inks, mark[2]))
+            pen_alpha(mut pen, 0.17)
+            pen_fill_rect(mut pen, left + 1.0, mid - high / 2.0 + 1.0, wide - 2.0, high - 2.0)
+            pen_alpha(mut pen, 1.0)
+            pen_ink(mut pen, calc_told(inks, "ink"))
+            pen_align(mut pen, "center")
+            pen_baseline(mut pen, "middle")
+            let value = if given(cells, i) is .Num(v) { calc_digits(v, ".2") } else { "" }
+            if high >= 14.0 { pen_text(mut pen, if wide >= 46.0 { "${mark[0]} $value" } else if wide >= 28.0 && value.len() < 5 { value } else { mark[0].clone() }, left + wide / 2.0, mid) }
+            if i == best {
+                pen_begin(mut pen)
+                pen_rect(mut pen, left + 2.0, mid - high / 2.0 + 2.0, wide - 4.0, high - 4.0)
+                pen_line_ink(mut pen, calc_told(inks, "ink"))
+                pen_width(mut pen, 1.6)
+                pen_stroke(mut pen)
+            }
+            let says = "${mark[1]}: resolution $value at ${calc_axis_name(axes[0])} ${calc_digits(xs[x].number() ?? 0.0, "4")}"
+            if ys[y] is .Num(v) { says.push(", ${calc_axis_name(axes[1])} ${calc_digits(v, "4")}") }
+            calc_spot(mut spots, left + wide / 2.0, mid, says)
+        }
+    }
+    pen_ink(mut pen, calc_told(inks, "soft"))
+    pen_baseline(mut pen, "top")
+    pen_align(mut pen, "center")
+    for x in 0..xs.len() {
+        let text = calc_digits(xs[x].number() ?? 0.0, "4")
+        let at = frame_x(f, x.to_f64() + 0.5)
+        let half = pen_wide(mut pen, seen, text) / 2.0
+        if at - half > least + 6.0 { pen_text(mut pen, text, at, f.t + f.ih + 5.0); least = at + half }
+    }
+    pen_align(mut pen, "right")
+    pen_text(mut pen, calc_axis_name(axes[0]), f.l + f.iw, f.t + f.ih + 20.0)
+    .List(spots)
+}
+
+pub fn calc_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name != "calcChart" { return .None }
+    let w = number_at(args, 0)
+    let h = number_at(args, 1)
+    let o = given(args, 2)
+    let inks = given(args, 3)
+    let kind = calc_told(o, "kind")
+    if kind == "xy" { return .Some(calc_draw_xy(mut pen, seen, w, h, o, inks)) }
+    if kind == "bars" { return .Some(calc_draw_bars(mut pen, seen, w, h, o, inks)) }
+    if kind == "control" { return .Some(calc_draw_control(mut pen, seen, w, h, o, inks)) }
+    if kind == "map" { return .Some(calc_draw_map(mut pen, seen, w, h, o, inks)) }
+    .Some(.Null)
+}

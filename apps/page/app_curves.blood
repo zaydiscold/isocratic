@@ -1,0 +1,181 @@
+// The calibration page (app.js of 1.0): the settings of the curve, a card for every compound with its curve
+// and its standards, and what changing one of them does.
+// Part: tools
+namespace page
+
+/// What using one of the elements of the calibration does.
+priv fn app_curves_do(seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name == "appCurve" { return .Some(app_curve_setting(seen, "Curve", "curve", J.Str(said_at(args, 0)), said_at(args, 1))) }
+    if name == "appWeight" { return .Some(app_curve_setting(seen, "Weighting", "weight", J.Str(said_at(args, 0)), said_at(args, 1))) }
+    if name == "appResponse" { return .Some(app_curve_setting(seen, "Response", "height", J.Bool(said_at(args, 0) == "true"), said_at(args, 1))) }
+    if name == "appInternal" {
+        let who = given.said()
+        let patches: Vec<J> = []
+        put_at(mut patches, in_method(["calibration", "internal"]), if who == "" { .Null } else { .Str(who.clone()) })
+        return .Some(changed("Change internal standard", if who == "" { "none" } else { who }, move patches))
+    }
+    if name == "appStandard" { return .Some(app_standard(seen, said_at(args, 0), app_with(args, 1), said_at(args, 2))) }
+    .None
+}
+
+/// A setting of the curve. The page makes the change and says beside it what became of the results (kits.js).
+priv fn app_curve_setting(seen: Seen, text: str, key: str, value: J, word: str) -> J {
+    if alike(under(under(seen.method, "calibration"), key), value) { return no_acts() }
+    let patches: Vec<J> = []
+    put_at(mut patches, in_method(["calibration", key.clone()]), value.clone())
+    app_act("curve", [J.Str(key.clone()), .Str(text.clone()), .Str(word.clone()), .Str("Change calibration"), .Str("$text: $word"), .List(patches)])
+}
+
+/// Leaves a standard out of the curve of a compound, or brings it back.
+priv fn app_standard(seen: Seen, name: str, id: J, file: str) -> J {
+    let ri = app_place(seen, id)
+    let runs = listed(seen.shown, "runs")
+    if ri >= runs.len() { return no_acts() }
+    let on = false
+    let left: Vec<J> = []
+    for n in listed(runs[ri], "skip") { if n.text() == name { on = true } else { left.push(n.clone()) } }
+    if !on { left.push(.Str(name.clone())) }
+    let patches: Vec<J> = []
+    put_at(mut patches, app_way(ri, "skip"), .List(left))
+    changed(if on { "Include standard" } else { "Leave out standard" }, "$name, $file", move patches)
+}
+
+/// The whole page, and the rows of its tables of standards. `colours` has one for every compound.
+priv fn app_calibration(seen: Seen, colours: [str]) -> J {
+    let c = under_k(seen.method, .calibration)
+    let names = app_compounds(seen)
+    let bar = classed("div", "bar")
+    put(mut bar, worded_element("h1", "", "Calibration"))
+    let curve = told_k(c, .curve)
+    put(mut bar, segments_element("Curve", method_choices(seen, "curve"), curve, "appCurve"))
+    if curve != "one_point" { put(mut bar, segments_element("Weighting", method_choices(seen, "weight"), told(c, "weight"), "appWeight")) }
+    put(mut bar, segments_element("Response", method_choices(seen, "height"), told_k(c, .height), "appResponse"))
+    let brackets = worth_bracket_choice(seen)
+    put(mut bar, if method_fits(seen) { method_without(brackets, ["overall", "each"]) } else if method_why_not(seen, "each") != "" { method_without(brackets, ["each"]) } else { brackets })
+    if names.len() > 1 {
+        let options: Vec<Choice> = [choice("", "No internal standard")]
+        let compounds = listed(seen.method, "compounds")
+        let on = told(c, "internal")
+        for i in 0..names.len() { if names[i] == on || (!under(compounds[i], "group").truthy() && method_why_not(seen, "internal") == "") { options.push(choice(names[i], "Internal standard: ${names[i]}")) } }
+        put(mut bar, app_select("Internal standard", options, under(c, "internal").said(), deed("appInternal"), "A compound added to every run in a known amount"))
+    }
+    let page = classed("div", "page")
+    if names.len() == 0 { put(mut page, app_unnamed("Curves")) }
+    let notes = method_calibration_notes(seen)
+    if !(notes is .Null) { put(mut page, notes) }
+    let cards = classed("div", "cards")
+    let curves = app_out(seen, "curves")
+    let lists: Vec<J> = []
+    for i in 0..curves.len() { put(mut cards, app_curve_card(seen, curves[i], i, mut lists, if i < colours.len() { colours[i].clone() } else { "undefined" })) }
+    put_list(mut page, move cards)
+    let out = bare("")
+    put_list(mut out, move bar)
+    put_list(mut out, move page)
+    .List([J.List(out), .List(lists)])
+}
+
+/// The head of a card: the colour and the name of the compound, and one thing about it on the right.
+priv fn app_card_head(name: str, colour: str, move right: J) -> J {
+    fill("header(h2(span.chip style=$ $) $)", [J.Str("background:$colour"), .Str(name.clone()), right])
+}
+
+priv fn app_curve_card(seen: Seen, c: J, i: u64, mut lists: Vec<J>, colour: str) -> J {
+    let name = told_k(c, .compound)
+    if under(c, "internal").truthy() { return app_internal_card(seen, name, i, colour) }
+    let fit = under_k(c, .fit)
+    let bracketed = under_k(c, .brackets).truthy()
+    let own = fit.truthy() && !bracketed
+    let points = listed(c, "points")
+    let card = classed("article", "card")
+    let r2 = under(fit, "r2")
+    put(mut card, app_card_head(name, colour, if own { worded_element("span", if app_failed(c) { "no" } else { "soft" }, if r2 is .Null { app_without_r2(told_k(under_k(seen.method, .calibration), .curve)) } else { "R² ${report_exact(to_number(r2), 4)}" }) } else { .Null }))
+    let problem = under_k(c, .problem)
+    if problem.truthy() { put(mut card, worded_element("p", "note", if points.len() > 0 { problem.text() } else { "No standard with a stated amount holds this compound yet. Set types and amounts under Sequence." })) }
+    if points.len() > 0 {
+        put(mut card, fill("canvas data-curve=$ role=img aria-label=$ title='Click a standard to leave it out or bring it back'", [J.Num(i.to_f64()), .Str("Calibration curve of $name. The table below holds the same numbers")]))
+    }
+    if fit.truthy() {
+        let p = classed("p", "soft small")
+        put_text(mut p, if bracketed { "The line shows all standards together. Samples use their own bracket below." } else { fit_words(fit) })
+        if !(under(fit, "lod") is .Null) && !bracketed {
+            let unit = report_amounts_in(seen)
+            put(mut p, fixed_pattern("br"))
+            put_text(mut p, "Detection limit ${short(number_under(fit, "lod"), 3)}$unit, quantitation limit ${short(number_under(fit, "loq"), 3)}$unit")
+        }
+        put_list(mut card, move p)
+    }
+    let detected = under(c, "detection_note")
+    if detected.truthy() && !bracketed { put(mut card, worded_element("p", "soft small", "${detected.text()}.")) }
+    if curve_more(seen, i) is .List(more) { for x in more { put(mut card, x.clone()) } }
+    for n in listed_k(c, .notes) { put(mut card, worded_element("p", "note", n.said())) }
+    if points.len() > 0 { put(mut card, app_points(seen, name, points, mut lists)) }
+    .List(card)
+}
+
+/// What stands in place of R² for the kinds of curve that have none.
+priv fn app_without_r2(curve: str) -> str { if curve == "point_to_point" || curve == "average_factor" { method_called(METHOD_CURVES, curve) } else { "One point" } }
+
+/// The standards of a curve, each with what it holds, what the curve makes of it, and whether it takes part.
+priv fn app_points(seen: Seen, name: str, points: [J], mut lists: Vec<J>) -> J {
+    // Without a limit nothing is over it. In 1.0 an empty one counted as 0, and every standard stood in red.
+    let most = under(under(seen.method, "limits"), "max_error_percent").number() ?? std.f64.INFINITY
+    let rows: Vec<J> = []
+    for p in points {
+        // A standard from another sequence has no run here, and is left out in the table it came in with.
+        let lent = under_k(p, .run) is .Null
+        let who = if lent { method_said(p, "sequence") } else { name_by(seen, under_k(p, .run)) }
+        let zero = under(p, "zero").truthy()
+        let out = zero || under(p, "skipped").truthy()
+        let error = under(p, "error_percent")
+        rows.push(.List([
+            J.Str(if out { "out" } else { "" }), .Str(who.clone()), .Str(plain(under_k(p, .amount))), .Str(short(number_under(p, "back"), 4)),
+            .Str(if !out && std.f64.abs(to_number(error)) > most { "no" } else { "" }), .Str(if error is .Null { "" } else { "${app_signed(error, 1)}%" }),
+            .Str("Use $who for $name"), .Bool(!out), .Bool(zero || lent), .Str(if lent { "It stands in the table of standards on the Method page" } else if zero { "This calculation divides by the amount, so 0 cannot take part" } else { "" })]))
+    }
+    let holes: Vec<J> = []
+    for k in 0..10 { holes.push(app_hole(k)) }
+    let at = lists.len()
+    lists.push(.List([fill("tr class=$ (td.l($) td($) td($) td class=$ ($) td(input type=checkbox aria-label=$ checked=$ disabled=$ title=$))", holes), .List(rows)]))
+    report_box("table", "", fixed_pattern("thead(tr(th.l scope=col ('Standard') th scope=col ('Stated') th scope=col ('Found') th scope=col ('Error') th scope=col ('Used')))"), app_waiting(at))
+}
+
+/// The response of the internal standard in one run, and nothing where it was not found there.
+priv fn app_response(seen: Seen, ri: u64, i: u64, base: str) -> Option<f64> {
+    if seen.out.get("runs") is .Some(x) { if x is .Array(all) {
+        let k = seen.runs[ri].from
+        if k >= all.len() || i >= seen.runs[ri].amounts.len() { return .None }
+        let .Num(at) = seen.runs[ri].amounts[i].peak else { return .None }
+        if all[k].get("peaks") is .Some(y) { if y is .Array(peaks) { if at >= 0.0 && at.to_u64() < peaks.len() { if peaks[at.to_u64()].get(base) is .Some(v) { return v.as_f64() } } } }
+    } }
+    .None
+}
+
+/// The card of the internal standard: its response in every run, beside the mean of them.
+priv fn app_internal_card(seen: Seen, name: str, i: u64, colour: str) -> J {
+    let base = if under_k(under_k(seen.method, .calibration), .height).truthy() { "height" } else { "area" }
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for ri in 0..seen.runs.len() {
+        if seen.runs[ri].role == "blank" { continue }
+        if app_response(seen, ri, i, base) is .Some(v) {
+            sum += v
+            n += 1.0
+        }
+    }
+    let mean = sum / n
+    let body = bare("tbody")
+    for ri in 0..seen.runs.len() {
+        if seen.runs[ri].role == "blank" { continue }
+        let row = app_row(ri, .Num(i.to_f64()))
+        if app_response(seen, ri, i, base) is .Some(v) {
+            put(mut body, fill("tr.pick onclick=$ (td.l($) td($) td class=$ ($))", [row, .Str(seen.runs[ri].name.clone()), .Str(size(v)), .Str(if std.f64.abs(v / mean - 1.0) > 0.2 { "care" } else { "" }), .Str("${fixed(v / mean * 100.0, 0)}%")]))
+        } else {
+            put(mut body, fill("tr.pick onclick=$ (td.l($) td(span.no('not found')) td class='')", [row, .Str(seen.runs[ri].name.clone())]))
+        }
+    }
+    let card = classed("article", "card")
+    put(mut card, app_card_head(name, colour, worded_element("span", "soft", "Internal standard")))
+    put(mut card, worded_element("p", "soft", "Every other $base is divided by its $base in the same run. A run where it is far from the others deserves a look."))
+    put(mut card, report_box("table", "", fill("thead(tr(th.l scope=col ('Run') th scope=col ($) th scope=col ('Of the mean')))", [J.Str(sentence(base))]), .List(body)))
+    .List(card)
+}

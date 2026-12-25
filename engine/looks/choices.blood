@@ -1,0 +1,135 @@
+namespace iso.looks
+
+fn field(p: iso.json.Value, key: str) -> view iso.json.Value from { p } fails { iso.engine.Refused } {
+    let .Some(v) = p.get(key) else { fail iso.engine.Refused { why: "Supply $key" } }
+    v
+}
+
+fn number(p: iso.json.Value, key: str) -> f64 fails { iso.engine.Refused } {
+    let .Some(x) = field(p, key)?.as_f64() else { fail iso.engine.Refused { why: "Supply a number for $key" } }
+    if !(x.abs() <= 1e50) { fail iso.engine.Refused { why: "$key is outside the working range" } }
+    x
+}
+
+priv const FORMULAS: [str; 5] = [
+    "Cut vertically at the valley above the line between outer feet.",
+    "From the valley take the least slope to the far flank. Give the area below that tangent to the parent.",
+    "Above the outer line use V + (F - V) (1 - exp(-3x)) / (1 - exp(-3)) from valley V to tangent contact F. Give that tail to the parent.",
+    "Join each pair of adjacent feet or valleys by a straight line.",
+    "Fit the sum of area times unit Gaussian convolved with unit exponential. Use each full curve integral."
+]
+
+priv fn total_area(ps: [iso.model.Peak]) -> f64 {
+    let area = 0.0f64
+    for p in ps { area += p.area }
+    area
+}
+
+fn units(mut out: iso.json.Object, sig: iso.model.Signal) {
+    out.put("measured_in", .Str(sig.along()))
+    out.put("signal", .Str(sig.name.clone()))
+    out.put("units", .Str(sig.units.clone()))
+    let label = if sig.units == "" { "signal" } else { sig.units.clone() }
+    out.put("area_unit", .Str("$label x ${sig.axis ?? "s"}"))
+}
+
+pub fn choices(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let batch = iso.engine.checked_batch(field(p, "batch")?)?
+    let row = if p.null_at("row") { 0u64 } else { p.u64_at("row") ?? batch.runs.len() }
+    if row >= batch.runs.len() || batch.method.integration.dips { fail iso.engine.Refused { why: "Choose a batch row with positive peaks and dips off" } }
+    let got = e.measure(batch)?
+    if got.rows[row].trims.len() > 0 {
+        batch.method.rules.clear()
+        got = e.measure(batch)?
+    }
+    let sig = iso.peaks.preview_signal(e.searched(got.rows[row]))
+    let (a, b) = (number(p, "start_min")?, number(p, "end_min")?)
+    let m: Option<f64> = if p.null_at("valley_min") { .None } else { .Some(number(p, "valley_min")?) }
+    let drop = iso.peaks.comparison(sig, a, b, m, 0)?
+    let _before = iso.peaks.replaced(sig, got.rows[row].peaks, a, b)?
+    let all = total_area(drop)
+    let options: Vec<iso.json.Value> = Vec.new()
+    for way in 0..5u64 {
+        let o = iso.json.Object.new()
+        o.put("method", .Str(iso.model.WAYS[way].clone()))
+        o.put("formula", .Str(FORMULAS[way].clone()))
+        match try iso.peaks.comparison(sig, a, b, m, way) {
+            .Err(r) => o.put("refused", .Str(r.why.clone())),
+            .Ok(ps) => {
+                let edit = iso.model.Edit.Integrate { start_min: a, end_min: b, valley_min: m, way }
+                o.put("edit", edit.to_json())
+                let area = total_area(ps)
+                o.put("area", iso.json.float(area))
+                o.put("change", iso.json.float(area - all))
+                let rows: Vec<iso.json.Value> = Vec.new()
+                for i in 0..ps.len() {
+                    let item = iso.json.Object.new()
+                    let .Object(peak) = ps[i].to_json() else { fail iso.engine.Refused { why: "Missing peak details" } }
+                    peak.put("area_percent", .Null)
+                    item.put("peak", .Object(move peak))
+                    item.put("share", iso.json.float(ps[i].area / area))
+                    item.put("area_change", iso.json.float(ps[i].area - drop[i].area))
+                    item.put("height_change", iso.json.float(ps[i].height - drop[i].height))
+                    item.put("share_change", iso.json.float(ps[i].area / area - drop[i].area / all))
+                    rows.push(.Object(move item))
+                }
+                o.put("pieces", .Array(move rows))
+            }
+        }
+        options.push(.Object(move o))
+    }
+    let out = iso.json.Object.new()
+    units(mut out, sig)
+    out.put("choices", .Array(move options))
+    let points: Vec<[f64; 2]> = Vec.new()
+    for i in 0..sig.values.len() {
+        if sig.time(i) >= a - 0.5 * sig.step_min && sig.time(i) <= b + 0.5 * sig.step_min { points.push([sig.time(i), sig.values[i]]) }
+    }
+    out.put("trace", iso.json.pairs(points))
+    .Object(move out)
+}
+
+test "look: skims return the tail and recorded choices replay" {
+    let sig = iso.model.Signal.default()
+    sig.step_min = 1.0
+    sig.values = [0.0, 4.0, 10.0, 4.0, 2.0, 3.0, 5.0, 2.0, 0.0]
+    for way in 0..4u64 {
+        let .Ok(ps) = try iso.peaks.comparison(sig, 0.0, 8.0, .Some(4.0), way) else { assert false; return }
+        assert (total_area(ps) - (if way == 3 { 1320.0 } else { 1800.0 })).abs() < 1e-9
+        let ed = iso.model.Edit.Integrate { start_min: 0.0, end_min: 8.0, valley_min: .Some(4.0), way }
+        let .Ok(back) = try iso.model.Edit.from_json(ed.to_json()) else { assert false; return }
+        let done = iso.peaks.complete(sig, iso.model.Settings.default(), iso.model.Found.default(), [back], .None)
+        assert done.done[0].changed && done.peaks.len() == 2 && done.peaks[1].area == ps[1].area
+    }
+    sig.values[2] = -10.0
+    assert (try iso.peaks.comparison(sig, 0.0, 4.0, .None, 0)) is .Err(_)
+}
+
+test "look: later edits cannot count a skimmed rider twice" {
+    let sig = iso.model.Signal.default()
+    sig.step_min = 1.0
+    sig.values = [0.0, 4.0, 10.0, 4.0, 2.0, 3.0, 5.0, 2.0, 0.0]
+    for way in [1u64, 2] {
+        let skim = iso.model.Edit.Integrate { start_min: 0.0, end_min: 8.0, valley_min: .Some(4.0), way }
+        let split = iso.model.Edit.Split { at_min: 4.0 }
+        let part = iso.model.Edit.Set { start_min: 4.0, end_min: 8.0 }
+        for edit in [split, part] {
+            let done = iso.peaks.complete(sig, iso.model.Settings.default(), iso.model.Found.default(), [skim, edit], .None)
+            if done.done[1].changed { std.test.fail_msg("Area after edit: ${total_area(done.peaks)}") }
+            assert (total_area(done.peaks) - 1800.0).abs() < 1e-9
+        }
+        let full = iso.model.Edit.Set { start_min: 0.0, end_min: 8.0 }
+        let done = iso.peaks.complete(sig, iso.model.Settings.default(), iso.model.Found.default(), [skim, full], .None)
+        assert done.done[1].changed && done.peaks.len() == 1
+    }
+}
+
+test "look: a new skim may use the same rounded feet" {
+    let sig = iso.model.Signal.default()
+    sig.step_min = 1.0
+    sig.values = [0.0, 4.0, 10.0, 4.0, 2.0, 3.0, 5.0, 2.0, 0.0]
+    let a = iso.model.Edit.Integrate { start_min: 0.1, end_min: 7.9, valley_min: .Some(4.0), way: 1 }
+    let b = iso.model.Edit.Integrate { start_min: 0.1, end_min: 7.9, valley_min: .Some(4.0), way: 2 }
+    let done = iso.peaks.complete(sig, iso.model.Settings.default(), iso.model.Found.default(), [a, b], .None)
+    assert done.done[0].changed && done.done[1].changed
+}

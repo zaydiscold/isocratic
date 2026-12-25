@@ -1,0 +1,6 @@
+.venv*/
+build/
+dist/
+src/isocratic/_native/
+__pycache__/
+*.egg-info/

@@ -1,0 +1,384 @@
+// The engine's own operations, with small stand-ins where the other packages will plug in.
+namespace iso.engine
+
+priv fn asked(mut e: Engine, op: str, params: str, data: [u8]) -> str {
+    match e.ask(op, params, data) {
+        .Ok(s) => s,
+        .Err(s) => "error: $s",
+    }
+}
+
+priv fn fake_read(name: str, b: [u8], unit: Option<str>, injection: iso.json.Value) -> std.Result<iso.model.Run, str> {
+    if b.len() == 0 { return .Err("$name is empty") }
+    let run = iso.model.Run.default()
+    run.format = "Fake"
+    run.sample = "s"
+    let s = iso.model.Signal.default()
+    s.name = "A"
+    s.step_min = 0.5
+    for v in b { s.values.push(v.to_f64()) }
+    if b[0] == 'g' {
+        s.gaps.push([1.0, 2.5])
+        s.gaps.push([4.0, 5.5])
+        s.gaps.push([7.0, 7.25])
+    }
+    if b[0] == 'v' { s.axis = .Some("ml") }
+    run.signals.push(move s)
+    .Ok(move run)
+}
+
+priv fn fake_item(m: iso.model.Method, item: iso.model.Item, run: iso.model.Run, role: str, saved: bool) -> std.Result<Vec<str>, str> {
+    if role == "blank" { return .Err("${run.file}: no blanks today") }
+    .Ok(["checked ${item.id} as $role"])
+}
+
+priv fn fake_comparable(a: iso.model.Signal, b: iso.model.Signal) -> bool {
+    match a.axis {
+        .Some(_) => b.axis is .Some(_),
+        .None => b.axis is .None,
+    }
+}
+
+priv fn fake_widths(s: iso.model.Signal, set: iso.model.Settings) -> iso.model.Widths {
+    iso.model.Widths { narrowest: s.values.len().to_f64() / 100.0, widening: 0.25 }
+}
+
+priv fn fake_peaks(at: f64) -> Vec<iso.model.Peak> {
+    let o = iso.json.Object.new()
+    o.put("start_min", .Float(at - 0.5))
+    o.put("retention_min", .Float(at))
+    o.put("end_min", .Float(at + 0.5))
+    o.put("height", .Float(10.0))
+    o.put("area", .Float(120.0))
+    o.put("kind", .Str("BB"))
+    o.put("baseline", iso.json.floats([0.0, 0.0]))
+    o.put("manual", .Bool(false))
+    o.put("area_percent", .Float(100.0))
+    o.put("warnings", .Array(Vec.new()))
+    let list: Vec<iso.json.Value> = Vec.new()
+    list.push(.Object(move o))
+    iso.model.peaks_from_json(.Array(move list)) catch { iso.json.Bad { .. } => Vec.new() }
+}
+
+priv fn fake_find(s: iso.model.Signal, set: iso.model.Settings, scan: Option<Scan>) -> iso.model.Found {
+    let f = iso.model.Found.default()
+    f.peaks = fake_peaks(s.values.len().to_f64())
+    f.notes.push(match set.peak_width_min {
+        .Some(w) => "looked with width $w",
+        .None => "looked with no width",
+    })
+    f
+}
+
+priv fn fake_complete(s: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void: Option<f64>, scan: Option<Scan>) -> iso.model.Found {
+    let f = found.clone()
+    if edits.len() > 0 { f.notes.push("${edits.len()} edits") }
+    f
+}
+
+priv fn fake_identify(compounds: [iso.model.Compound], peaks: [iso.model.Peak], fixed: bool) -> Matches {
+    let m = Matches.default()
+    for c in compounds {
+        m.peaks.push(.None)
+        m.at.push(c.retention_min)
+    }
+    m.follows = fixed
+    m
+}
+
+priv fn fake_moved(m: Matches, compounds: [iso.model.Compound], along: str) -> Option<str> { .Some("moved along $along") }
+
+priv fn fake_work_out(e: Engine, batch: iso.model.Batch, rows: [Row]) -> std.Result<iso.json.Value, str> {
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for r in rows {
+        let o = iso.json.Object.new()
+        o.put("file", .Str(e.runs[r.run].file.clone()))
+        o.put("role", .Str(r.role.clone()))
+        o.put("notes", iso.json.strs(r.notes))
+        o.put("peaks", iso.model.peaks_to_json(r.peaks))
+        runs.push(.Object(move o))
+    }
+    .Ok(one("runs", .Array(move runs)))
+}
+
+priv fn fake_join(mut j: Joining) { j.run.notes.push("joined ${j.part.file}") }
+
+priv fn ready() -> Engine {
+    let e = Engine.new()
+    e.parts.read = .Some(fake_read)
+    e.parts.item_sensible = .Some(fake_item)
+    e.parts.comparable = .Some(fake_comparable)
+    e.parts.widths_for = .Some(fake_widths)
+    e.parts.find = .Some(fake_find)
+    e.parts.complete = .Some(fake_complete)
+    e.parts.identify = .Some(fake_identify)
+    e.parts.moved = .Some(fake_moved)
+    e.parts.work_out = .Some(fake_work_out)
+    e.parts.join = .Some(fake_join)
+    e
+}
+
+test "an audit trail is chained, sealed and checked" {
+    let e = Engine.new()
+    let first = asked(mut e, "record", "{\"entry\":{\"who\":\"a\",\"what\":\"opened\"}}", "")
+    assert first == "{\"entry\":{\"what\":\"opened\",\"who\":\"a\"},\"hash\":\"c042453fbdd3ebcec4ddae33364d1f1ced91b48e61d5db209f508604d3aed97b\",\"previous\":\"\"}"
+    assert asked(mut e, "record", "{\"previous\":\"x\"}", "") == "error: nothing to record"
+    assert asked(mut e, "record", "[1]", "") == "error: nothing to record"
+    let project = "\"method\":{\"void_min\":1.5},\"runs\":[{\"id\":1,\"role\":\"standard\",\"data\":\"AAAA\",\"also\":[{\"file\":\"b\",\"data\":\"BBBB\"}]}]"
+    assert asked(mut e, "seal", "{$project}", "") == "{\"contents\":\"af60f65a50cade90525676d7a8083c87276a6247e85a9fd350800a8f281dad16\"}"
+    assert asked(mut e, "seal", "[1]", "") == "error: cannot access key \"runs\" in JSON array"
+    let second = asked(mut e, "record", "{\"previous\":\"c042453fbdd3ebcec4ddae33364d1f1ced91b48e61d5db209f508604d3aed97b\",\"entry\":{\"contents\":\"af60f65a50cade90525676d7a8083c87276a6247e85a9fd350800a8f281dad16\"}}", "")
+    assert second.contains("\"hash\":\"892b1cf8e6dea5eaa06b10558cb6eb9d175570322c8c3345350aba237e6e26fd\"")
+    assert asked(mut e, "verify", "{\"trail\":[$first,$second]}", "") == "{\"intact\":true,\"last\":\"892b1cf8e6dea5eaa06b10558cb6eb9d175570322c8c3345350aba237e6e26fd\"}"
+    assert asked(mut e, "verify", "{\"trail\":[$first,$second],$project}", "") == "{\"intact\":true,\"last\":\"892b1cf8e6dea5eaa06b10558cb6eb9d175570322c8c3345350aba237e6e26fd\"}"
+    assert asked(mut e, "verify", "{\"trail\":[$second]}", "") == "{\"first_problem\":0,\"intact\":false,\"problem\":\"the audit trail was altered at entry 1\"}"
+    assert asked(mut e, "verify", "{\"trail\":[$first],$project}", "") == "{\"first_problem\":null,\"intact\":false,\"problem\":\"the audit trail does not end with a save, so entries may be missing\"}"
+    assert asked(mut e, "verify", "{$project}", "") == "{\"first_problem\":null,\"intact\":false,\"problem\":\"it has no audit trail, so nothing shows whether it was changed\"}"
+    assert asked(mut e, "verify", "{\"trail\":[$first,$second],\"method\":{},\"runs\":[]}", "").contains("were changed outside Isocratic")
+    assert asked(mut e, "verify", "null", "") == "{\"intact\":true,\"last\":\"\"}"
+    assert asked(mut e, "verify", "7", "") == "error: cannot access key \"trail\" in JSON number"
+}
+
+test "operations that are not there say so" {
+    let e = Engine.new()
+    assert asked(mut e, "nonsense", "{}", "") == "error: unknown operation nonsense"
+    assert asked(mut e, "version", "{}", "") == "{\"version\":\"2.0.0\"}"
+    assert asked(mut e, "close", "{\"id\":3}", "") == "{\"closed\":false}"
+    assert asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc") == "error: not ported yet: read of iso.io is not plugged in"
+    assert e.lacking.len() == 1 && e.lacking[0] == "read"
+    assert asked(mut e, "open", "{\"beside\":3}", "abc") == "error: invalid type: integer `3`, expected a sequence"
+    assert asked(mut e, "defaults", "{}", "").starts_with("{\"calibration\":{\"bracketing\":\"none\"")
+}
+
+test "a file is opened, joined and closed" {
+    let e = ready()
+    let one_run = asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    assert one_run.starts_with("{\"acquired\":\"\",\"also\":[],\"file\":\"a.csv\",\"format\":\"Fake\",\"hints\":{},\"id\":1,\"method\":\"\",\"notes\":[],\"operator\":\"\",\"sample\":\"s\",\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"")
+    assert asked(mut e, "open", "{}", "") == "error: file is empty"
+    let gaps = asked(mut e, "open", "{\"name\":\"g.csv\"}", "gap")
+    assert gaps.contains("\"notes\":[\"A: points are missing in 3 places, 3.250 min together, the longest from 4.000 to 5.500 min. A straight line stands in for them.\"]")
+    assert gaps.contains("\"id\":2")
+    let joined = asked(mut e, "open", "{\"name\":\"b.csv\",\"join\":1}", "xy")
+    assert joined.contains("\"also\":[{\"file\":\"b.csv\",\"sha256\":\"") && joined.contains("\"notes\":[\"joined b.csv\"]") && joined.contains("\"id\":1")
+    assert e.runs.len() == 2 && e.next == 3 && e.runs[0].signals.len() == 2
+    assert asked(mut e, "open", "{\"name\":\"c.csv\",\"join\":9}", "xy") == "error: the run to add to is not open"
+    assert e.runs.len() == 2 && e.next == 4
+    assert asked(mut e, "close", "{\"id\":2}", "") == "{\"closed\":true}"
+    assert asked(mut e, "close", "{\"id\":2}", "") == "{\"closed\":false}"
+    assert e.runs.len() == 1
+}
+
+test "a signal is chosen by number or by name" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    asked(mut e, "open", "{\"name\":\"b.csv\",\"join\":1}", "xy")
+    assert (e.which(1, .Null) catch { Refused { .. } => 9 }) == 0
+    assert (e.which(1, .Str("A")) catch { Refused { .. } => 9 }) == 0
+    assert (e.which(1, .Str(" 1 ")) catch { Refused { .. } => 9 }) == 1
+    assert (e.which(1, .Float(1.0)) catch { Refused { .. } => 9 }) == 1
+    assert (e.which(1, .Uint(2)) catch { Refused { .. } => 9 }) == 9
+    let why = try { "${e.which(1, .Str("B"))?}" } catch { r => r.why }
+    assert why == "a.csv has no signal \"B\". It has 0 (A), 1 (A)"
+    let none = try { "${e.which(1, .Float(0.5))?}" } catch { r => r.why }
+    assert none == "a.csv has no signal 0.5. It has 0 (A), 1 (A)"
+    let gone = try { "${e.which(7, .Null)?}" } catch { r => r.why }
+    assert gone == "no such run"
+}
+
+test "a batch is measured with the parts that are plugged in" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    asked(mut e, "open", "{\"name\":\"b.csv\"}", "abcdefg")
+    asked(mut e, "open", "{\"name\":\"v.csv\"}", "vwxyz")
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1},{\"id\":2,\"colour\":\"red\"}]}", "") == "error: run 2: there is no setting called \"colour\""
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}],\"extra\":1}", "") == "error: unknown field `extra`, expected one of `method`, `runs`, `saved`"
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":9}]}", "") == "error: run 9 is not open"
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1,\"role\":\"spare\"}]}", "") == "error: a.csv: there is no role \"spare\". Use standard, check, blank or unknown"
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1,\"role\":\"blank\"}]}", "") == "error: a.csv: no blanks today"
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1,\"signal\":4}]}", "") == "error: a.csv has no signal 4. It has 0 (A)"
+    assert asked(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0}},\"runs\":[]}", "") == "error: Peak width must be above zero"
+    assert asked(mut e, "process", "{\"method\":{\"integration\":{\"widening\":1}},\"runs\":[]}", "").starts_with("error: Widening is the part")
+    assert asked(mut e, "process", "{\"method\":{\"integration\":{\"from_min\":2,\"to_min\":2}},\"runs\":[]}", "") == "error: The time window ends before it starts"
+    assert asked(mut e, "process", "{\"method\":{\"compounds\":[{\"name\":\"a\",\"retention_min\":1},{\"name\":\"a\",\"retention_min\":2}]},\"runs\":[]}", "") == "error: Two compounds are called a"
+    assert asked(mut e, "process", "{\"method\":{\"compounds\":[{\"name\":\"a\",\"retention_min\":1,\"window_min\":0}]},\"runs\":[]}", "") == "error: a: the window must be above zero"
+    assert asked(mut e, "process", "{\"method\":{\"calibration\":{\"internal\":\"x\"}},\"runs\":[]}", "") == "error: The internal standard x is not in the list of compounds"
+    assert asked(mut e, "process", "{\"method\":{\"limits\":{\"internal_range_percent\":[3,2]}},\"runs\":[]}", "") == "error: The range of the internal standard ends before it starts"
+    // Two standards and a sample: the middle width of the standards is used for all.
+    let out = asked(mut e, "process", "{\"runs\":[{\"id\":2,\"role\":\"standard\"},{\"id\":1,\"role\":\"standard\"},{\"id\":2,\"role\":\"sample\",\"edits\":[{\"kind\":\"split\",\"at_min\":1}]}]}", "")
+    assert out.starts_with("{\"axis\":null,\"peak_width_min\":0.07,\"runs\":[{\"file\":\"b.csv\",\"notes\":[\"checked 2 as standard\",\"looked with width 0.07\"]")
+    assert out.contains("{\"file\":\"b.csv\",\"notes\":[\"checked 2 as unknown\",\"looked with width 0.07\",\"1 edits\"]") && out.ends_with(",\"widening\":0.25}")
+    assert e.found.len() == 2 && e.lacking.len() == 0
+    // A run by volume beside runs by time is searched with settings of its own, and no windows move in it.
+    let mixed = asked(mut e, "process", "{\"method\":{\"fixed_windows\":true,\"integration\":{\"peak_width_min\":0.5,\"widening\":0}},\"runs\":[{\"id\":1},{\"id\":3}]}", "")
+    assert mixed.contains("\"notes\":[\"checked 1 as unknown\",\"looked with width 0.5\",\"moved along min\"]")
+    assert mixed.contains("{\"file\":\"v.csv\",\"notes\":[\"checked 3 as unknown\",\"looked with no width\"]")
+    assert e.found.len() == 3
+}
+
+priv fn records_of(text: str) -> Vec<iso.json.Value> {
+    match iso.json.read(text) catch { iso.json.Bad { .. } => iso.json.Value.Null } {
+        .Array(list) => list,
+        _ => Vec.new(),
+    }
+}
+
+test "recorded answers stand in for parts that are not plugged in" {
+    let e = Engine.new()
+    e.parts.read = .Some(fake_read)
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == "error: not ported yet: item_sensible of iso.numbers is not plugged in"
+    let peak = iso.json.write(fake_peaks(2.0)[0].to_json())
+    let of = "\"run\":1,\"signal\":0"
+    let method = "\"method\":{\"fixed_windows\":true,\"related\":{\"main\":\"m\"},\"compounds\":[{\"name\":\"m\",\"retention_min\":2}]}"
+    let text = "[{\"call\":4,\"part\":\"item_sensible\",$of,\"notes\":[\"checked on the tape\"]},
+        {\"call\":4,\"part\":\"comparable\",$of,\"same\":true},
+        {\"call\":4,\"part\":\"widths\",$of,\"narrowest\":0.125,\"widening\":0.5},
+        {\"call\":4,\"part\":\"complete\",$of,\"peaks\":[$peak],\"notes\":[\"from the tape\"],\"done\":[]},
+        {\"call\":4,\"part\":\"identify\",$of,\"peaks\":[],\"at\":[],\"follows\":false},
+        {\"call\":4,\"part\":\"work_out\",\"run\":0,\"signal\":0,\"ok\":{\"runs\":[\"worked out on the tape\"]}},
+        {\"call\":6,\"part\":\"item_sensible\",\"run\":2,\"signal\":0,\"notes\":[]},
+        {\"call\":7,\"part\":\"related_sound\",\"run\":0,\"signal\":0,\"error\":null},
+        {\"call\":7,\"part\":\"item_sensible\",$of,\"notes\":[]},
+        {\"call\":7,\"part\":\"comparable\",$of,\"same\":true},
+        {\"call\":7,\"part\":\"complete\",$of,\"peaks\":[$peak],\"notes\":[],\"done\":[]},
+        {\"call\":7,\"part\":\"identify\",$of,\"peaks\":[0],\"at\":[2.5],\"follows\":true},
+        {\"call\":7,\"part\":\"moved\",$of,\"note\":\"the windows moved\"},
+        {\"call\":7,\"part\":\"work_out\",\"run\":0,\"signal\":0,\"error\":\"nothing to work out\"},
+        {\"call\":8,\"part\":\"related_sound\",\"run\":0,\"signal\":0,\"error\":\"the main compound is not sound\"},
+        {\"call\":9,\"part\":\"item_sensible\",$of,\"error\":\"a.csv is not sensible\"}]"
+    e.feed(records_of(text))
+    e.lacking.truncate(0)
+    e.stage_call(4)
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == "{\"axis\":null,\"peak_width_min\":0.125,\"runs\":[\"worked out on the tape\"],\"widening\":0.5}"
+    assert e.stage_left() == 0 && e.lacking.len() == 0
+    assert e.found.len() == 1
+    e.stage_call(5)
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == "error: the stage tape has no more records for call 5, and the engine asked for item_sensible of run 1 signal 0"
+    e.stage_call(6)
+    assert e.stage_left() == 1
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == "error: the stage tape is out of step in call 6: it holds item_sensible of run 2 signal 0, and the engine asked for item_sensible of run 1 signal 0"
+    // Widths that are set are not measured, a window that follows is said to have moved, and a
+    // refusal on the tape is the refusal here.
+    e.stage_call(7)
+    assert asked(mut e, "process", "{$method,\"runs\":[{\"id\":1}]}".replace("\"fixed_windows\":true", "\"integration\":{\"peak_width_min\":0.5,\"widening\":0}"), "") == "error: nothing to work out"
+    assert e.stage_left() == 0
+    e.stage_call(8)
+    assert asked(mut e, "process", "{$method,\"runs\":[{\"id\":1}]}", "") == "error: the main compound is not sound"
+    e.stage_call(9)
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == "error: a.csv is not sensible"
+    assert e.stage.unlike.len() == 0
+}
+
+test "a plugged part answers itself and is held against its record" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    let plain = asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "")
+    let found = iso.json.write(.Object(said_found(e.found[0].found)))
+    let w = fake_widths(e.runs[0].signals[0], iso.model.Settings.default())
+    let of = "\"run\":1,\"signal\":0"
+    let text = "[{\"call\":1,\"part\":\"item_sensible\",$of,\"notes\":[\"checked 1 as unknown\"]},
+        {\"call\":1,\"part\":\"comparable\",$of,\"same\":true},
+        {\"call\":1,\"part\":\"widths\",$of,\"narrowest\":${iso.json.write(iso.json.float(w.narrowest))},\"widening\":${iso.json.write(iso.json.float(w.widening))}},
+        {\"call\":1,\"part\":\"complete\",$of,\"peaks\":[],\"notes\":[],\"done\":[]},
+        {\"call\":1,\"part\":\"identify\",$of,\"peaks\":[],\"at\":[],\"follows\":false},
+        {\"call\":1,\"part\":\"work_out\",\"run\":0,\"signal\":0,\"ok\":{\"runs\":[]}}]"
+    e.found.truncate(0)
+    e.feed(records_of(text))
+    e.stage_call(1)
+    // The parts answer, so the reply is the one without a tape.
+    assert asked(mut e, "process", "{\"runs\":[{\"id\":1}]}", "") == plain
+    assert e.stage_left() == 0
+    assert found.len() > 0
+    assert e.stage.unlike.len() == 2
+    assert e.stage.unlike[0].text() == "call 1: complete of run 1 signal 0 gave another `peaks` than 1.0 did" || e.stage.unlike[0].text() == "call 1: complete of run 1 signal 0 gave another `notes` than 1.0 did"
+    assert e.stage.unlike[1].text() == "call 1: work_out of run 0 signal 0 gave another `ok` than 1.0 did"
+}
+
+priv fn fake_tables(b: [u8]) -> Vec<iso.model.VendorSignal> {
+    let out: Vec<iso.model.VendorSignal> = Vec.new()
+    let none: Vec<iso.model.VendorPeak> = Vec.new()
+    out.push(iso.model.VendorSignal { description: "empty", peaks: none.clone() })
+    let p = iso.model.VendorPeak.default()
+    p.number = 1
+    p.retention_min = b.len().to_f64()
+    p.area = 100.0
+    p.height = 20.0
+    p.baseline = .Some([[0.0, 90.0], [2.0, 90.0]])
+    let q = p.clone()
+    q.retention_min = 40.0
+    q.area = 0.0
+    q.baseline = .None
+    out.push(iso.model.VendorSignal { description: "A", peaks: [move p, move q] })
+    out
+}
+
+test "the instrument software's peaks are set beside ours" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    assert asked(mut e, "compare", "{\"run\":1}", "") == "error: a.csv: the instrument software left no peak table with this run"
+    assert asked(mut e, "compare", "{}", "") == "error: no such run"
+    assert asked(mut e, "report", "{\"run\":1}", "abc") == "error: not ported yet: tables of iso.io is not plugged in"
+    assert asked(mut e, "report", "{\"run\":1,\"vendor\":[[],[]]}", "") == "error: a.csv has 1 signals, but the project holds peak tables for 2"
+    assert asked(mut e, "report", "{\"run\":2,\"vendor\":[[]]}", "") == "error: no such run"
+    assert asked(mut e, "report", "{\"run\":1,\"vendor\":[[]]}", "") == "{\"vendor\":[[]],\"without_trace\":[]}"
+    e.parts.tables = .Some(fake_tables)
+    let kept = asked(mut e, "report", "{\"run\":1}", "abc")
+    assert kept.starts_with("{\"vendor\":[[{\"area\":100.0,\"area_percent\":0.0,\"baseline\":[[0.0,90.0],[2.0,90.0]],\"height\":20.0,") && kept.ends_with("\"without_trace\":[]}")
+    let both = asked(mut e, "compare", "{\"run\":1,\"integration\":{\"peak_width_min\":0.5,\"widening\":0}}", "")
+    // The trace is 97, 98, 99 at 0, 0.5 and 1 minute, held at 99 after. Above a line at 90 from 0 to
+    // 2 minutes that is 7.5 * 30 + 8.5 * 30 + 9 * 60.
+    assert both == "{\"file\":\"a.csv\",\"signals\":[{\"our_peaks\":1,\"rows\":[{\"area_difference_percent\":19.999999999999996,\"area_share_percent\":100.0,\"height_difference_percent\":-50.0,\"on_their_baseline_percent\":919.9999999999999,\"our_area\":120.0,\"retention_min\":3.0,\"their_area\":100.0,\"warnings\":[]},{\"area_difference_percent\":null,\"area_share_percent\":0.0,\"height_difference_percent\":null,\"on_their_baseline_percent\":null,\"our_area\":null,\"retention_min\":40.0,\"their_area\":0.0,\"warnings\":null}],\"signal\":\"A\",\"their_peaks\":2}]}"
+}
+
+/// How an operation of another package finds its run and signal.
+priv fn points(e: Engine, params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let at = e.run_of(params, "run")?
+    let k = e.signal_in(at, params, "signal")?
+    one("points", .Uint(e.runs[at].signals[k].values.len()))
+}
+
+test "an operation finds its run and signal or refuses as 1.0 does" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    let asks = iso.json.read("{\"run\":1}") catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    assert (try points(e, asks)) is .Ok(v) && iso.json.write(v) == "{\"points\":3}"
+    let named = iso.json.read("{\"run\":1,\"signal\":\"B\"}") catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    assert (try points(e, named)) is .Err(r) && r.why == "a.csv has no signal \"B\". It has 0 (A)"
+    assert (try points(e, .Null)) is .Err(r) && r.why == "no such run"
+}
+
+test "joining forgets the replaced trace in the main and alternate searches" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abc")
+    asked(mut e, "open", "{\"name\":\"b.csv\"}", "abcdefg")
+    asked(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.05,\"widening\":0}},\"runs\":[{\"id\":1}]}", "")
+    assert e.found.len() == 1
+    e.aside.push(Aside { key: "narrow", kept: e.found.clone() })
+    e.join(1, 2)?
+    assert e.found.is_empty() && e.aside[0].kept.is_empty()
+}
+
+test "measured widths survive the browser handoff and follow the signal and settings" {
+    let e = ready()
+    asked(mut e, "open", "{\"name\":\"a.csv\"}", "abcdef")
+    let batch = "{\"runs\":[{\"id\":1}]}"
+    let first = asked(mut e, "process", batch, "")
+    assert first.contains("looked with width 0.06")
+    assert e.readings.len() == 1
+    let key = e.readings[0].key.clone()
+    let held = e.give()
+    assert e.readings.is_empty()
+    e.take(move held)
+    assert asked(mut e, "process", batch, "") == first
+    assert e.readings.len() == 1 && e.readings[0].key == key
+    let changed = "{\"method\":{\"integration\":{\"from_min\":0.2}},\"runs\":[{\"id\":1}]}"
+    assert !asked(mut e, "process", changed, "").starts_with("error:")
+    assert e.readings.len() == 1 && e.readings[0].key != key
+    e.forget(1, 1)
+    assert e.readings.len() == 1
+    asked(mut e, "open", "{\"name\":\"b.csv\",\"join\":1}", "ab")
+    assert e.readings.is_empty()
+    assert !asked(mut e, "process", batch, "").starts_with("error:")
+    assert e.readings.len() == 1 && e.close(1)
+    assert e.readings.is_empty()
+}

@@ -1,0 +1,45 @@
+namespace iso.windows
+
+test "a gap can contain a missed peak on an uneven grid" {
+    let v = iso.json.read(r#"{"times":[0,1,2,3,5,6],"values":[1,5,7,7,5,1],"background":[1,1,1,1,1,1],"components":[],"peaks":[],"noise_sd":1}"#)?
+    let x = residuals(v)?
+    let gaps = list(x,"unpicked",1)?
+    assert gaps.len() == 1
+    assert value(gaps[0],"start_min")? == 1.0 && value(gaps[0],"end_min")? == 5.0
+    assert value(gaps[0],"area")? == 1260.0 && value(gaps[0],"height")? == 6.0
+    assert value(x,"signed_area")? == 1500.0
+    assert iso.json.write(residuals(v)?) == iso.json.write(x)
+}
+
+test "a sum can match while the fit misses the peak" {
+    let v = iso.json.read(r#"{"times":[0,1,2,3],"values":[0,10,0,0],"fitted":[10,0,0,0],"peaks":[],"noise_sd":2}"#)?
+    let x = residuals(v)?
+    assert value(x,"rms_over_noise")? > 3.5
+    assert list(x,"unpicked",0)?.len() == 0
+}
+
+test "an exact split with zero noise has no ratio" {
+    let x = residuals(iso.json.read(r#"{"times":[0,1,2,3],"values":[1,3,5,1],"background":[1,1,1,1],"components":[[0,2,1,0],[0,0,3,0]],"peaks":[],"noise_sd":0}"#)?)?
+    assert value(x,"rms")? == 0.0 && field(x,"rms_over_noise")?.is_null()
+    assert list(x,"unpicked",0)?.len() == 0
+}
+
+test "do not confuse missing fit samples with zero" {
+    for txt in [r#"{"times":[0,1,2,3],"values":[1,2,3,4],"peaks":[],"fitted":[0,0,0]}"#,
+                r#"{"times":[0,1,2,3],"values":[1,2,3,4],"peaks":[],"background":[0,0,0,0],"components":[[0]]}"#,
+                r#"{"times":[0,1,2,3],"values":[1,2,3,4],"peaks":[],"noise_sd":-1,"fitted":[0,0,0,0]}"#] {
+        let v = iso.json.read(txt)?
+        assert (try residuals(v)).is_err()
+    }
+}
+
+test "constant runs stay quiet and overlapping peak windows count once" {
+    let quiet = iso.json.read(r#"{"times":[0,1,2,3],"values":[1,1,1,1],"fitted":[1,1,1,1],"peaks":[]}"#)?
+    let empty = residuals(quiet)?
+    assert list(empty,"unpicked",0)?.len() == 0
+    let v = iso.json.read(r#"{"times":[0,1,2,3,4,5],"values":[6,6,6,6,6,6],"fitted":[0,0,0,0,0,0],"noise_sd":1,"peaks":[{"start_min":2,"retention_min":3,"end_min":4,"area":1,"area_percent":50,"height":6,"baseline":[0,0],"manual":false,"kind":"Fit","warnings":[]},{"start_min":1,"retention_min":2,"end_min":3,"area":1,"area_percent":50,"height":6,"baseline":[0,0],"manual":false,"kind":"Fit","warnings":[]}]}"#)?
+    let x = residuals(v)?
+    let groups = list(x,"groups",1)?
+    assert groups.len() == 1 && value(groups[0],"signed_area")? == 1080.0
+    assert list(x,"unpicked",0)?.len() == 0
+}

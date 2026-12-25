@@ -63,25 +63,25 @@ writeFileSync(at('scripts/icon.svg'), large); writeFileSync(at('scripts/icon-sma
 
 // The tab of a browser: the small drawing, in few bytes.
 const tab = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='#fff'/>${peaks([[9, 2.1, 18], [16.2, 2.5, 12.6], [23.8, 2.9, 8.4]], 24, 2, 30, 56).map(([d, c]) => `<path d='${d}' fill='${c}'/>`).join('')}<path d='M0 23h32v2H0z' fill='${INK}'/></svg>`;
-const page = readFileSync(at('apps/web/index.html'), 'utf8');
-writeFileSync(at('apps/web/index.html'), page.replace(/<link rel="icon".*>/, () => `<link rel="icon" href="data:image/svg+xml,${tab.replaceAll('#', '%23')}">`));
+const page = readFileSync(at('apps/web/page/index.html'), 'utf8');
+writeFileSync(at('apps/web/page/index.html'), page.replace(/<link rel="icon".*>/, () => `<link rel="icon" href="data:image/svg+xml,${tab.replaceAll('#', '%23')}">`));
 
 // The mark beside the name. Its line takes the colour of the text, light or dark.
 const mark = peaks([[6, 1.75, 15], [12.4, 2.2, 10.4], [19.2, 2.7, 6.8]], 17, 0, 26, 52).map(([d, c], i) => `<path class="${['m0', 'm1', 'm2', 'm1', 'm2'][i]}" fill="${c}" d="${d}"/>`).join('');
-writeFileSync(at('apps/web/mark.js'), `// The logo beside the name. Written by scripts/icon.mjs.\nexport const LOGO = '${mark}<path class="ml" d="M0 17H26"/>';\n`);
+writeFileSync(at('apps/web/page/mark.js'), `// The logo beside the name. Written by scripts/icon.mjs.\nexport const LOGO = '${mark}<path class="ml" d="M0 17H26"/>';\n`);
 
 if (process.platform === 'darwin') {
   const dir = mkdtempSync(join(tmpdir(), 'icon-')), set = join(dir, 'icon.iconset'), png = (px) => join(dir, `${px}.png`); mkdirSync(set);
   for (const px of [16, 24, 32, 48, 64, 128, 256, 512, 1024]) execFileSync('rsvg-convert', ['-w', px, '-h', px, at(px < 48 ? 'scripts/icon-small.svg' : 'scripts/icon.svg'), '-o', png(px)]);
-  const to = (name, px) => copyFileSync(png(px), at(`apps/desktop/icons/${name}`));
+  const to = (name, px) => copyFileSync(png(px), at(`apps/desktop/pack/${name}`));
   to('32x32.png', 32); to('64x64.png', 64); to('128x128.png', 128); to('128x128@2x.png', 256); to('icon.png', 512);
   // Without the plain 16 and 32: macOS puts a grey frame round those two on screens that are not Retina.
   for (const px of [16, 32, 128, 256, 512]) { if (px > 32) copyFileSync(png(px), join(set, `icon_${px}x${px}.png`)); copyFileSync(png(px * 2), join(set, `icon_${px}x${px}@2x.png`)); }
-  execFileSync('iconutil', ['-c', 'icns', set, '-o', at('apps/desktop/icons/icon.icns')]);
+  execFileSync('iconutil', ['-c', 'icns', set, '-o', at('apps/desktop/pack/icon.icns')]);
   // Six sizes in one Windows icon: a list of where each picture lies, then the pictures.
   const files = [16, 24, 32, 48, 64, 256].map((px) => [px, readFileSync(png(px))]), head = Buffer.alloc(6 + 16 * files.length); head.writeUInt16LE(1, 2); head.writeUInt16LE(files.length, 4);
   let from = head.length;
   files.forEach(([px, bytes], i) => { const o = 6 + 16 * i; head[o] = head[o + 1] = px % 256; head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(bytes.length, o + 8); head.writeUInt32LE(from, o + 12); from += bytes.length; });
-  writeFileSync(at('apps/desktop/icons/icon.ico'), Buffer.concat([head, ...files.map(([, b]) => b)]));
+  writeFileSync(at('apps/desktop/pack/icon.ico'), Buffer.concat([head, ...files.map(([, b]) => b)]));
   rmSync(dir, { recursive: true });
 }

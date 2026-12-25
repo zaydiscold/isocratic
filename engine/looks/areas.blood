@@ -1,0 +1,62 @@
+namespace iso.looks
+
+priv fn distinct(refs: [Spectrum]) fails { iso.engine.Refused } {
+    for i in 0..refs.len() {
+        for j in 0..i {
+            if indistinct(refs[i], refs[j]) {
+                fail iso.engine.Refused { why: "Cannot tell. Two standards are too alike to measure separately" }
+            }
+        }
+    }
+}
+
+pub fn areas(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let limit = number(p, "limit")?
+    let w = window(e, p)?
+    let refs = library(e, p, w.nm, 4)?
+    distinct(refs)?
+    let rows: Vec<f64> = Vec.new()
+    let transfer = number(p, "transfer_scatter")?
+    if !(transfer >= 0.0) { fail iso.engine.Refused { why: "Use nonnegative transfer scatter" } }
+    for r in refs {
+        for x in r.values { rows.push(x) }
+        transfer = iso.maths.max(transfer, r.noise)
+    }
+    let front: Option<f64> = if p.null_at("void_until") { .None } else { .Some(number(p, "void_until")?) }
+    let detector = iso.split.Detector {
+        limit, wings: w.wings, profile_scatter: number(p, "profile_scatter")?, transfer_scatter: transfer, void_until: front
+    }
+    let fit = iso.split.assay(w.times, w.nm, w.data, rows, detector)
+    if fit.report.peaks.len() != refs.len() { fail iso.engine.Refused { why: fit.report.warning.clone() } }
+    let peaks: Vec<iso.json.Value> = Vec.new()
+    for i in 0..refs.len() {
+        let q = fit.report.peaks[i]
+        let item = iso.json.Object.new()
+        item.put("name", .Str(refs[i].name.clone()))
+        item.put("area", iso.json.float(q.area * 60.0))
+        item.put("lower", iso.json.float(q.lower * 60.0))
+        item.put("upper", iso.json.float(q.upper * 60.0))
+        item.put("apex_min", iso.json.float(q.apex))
+        item.put("spectrum", iso.json.floats(q.spectrum))
+        peaks.push(.Object(move item))
+    }
+    let out = iso.json.Object.new()
+    out.put("accepted", .Bool(fit.report.warning == ""))
+    out.put("warning", .Str(fit.report.warning.clone()))
+    out.put("times", iso.json.floats(w.times))
+    out.put("nm", iso.json.floats(w.nm))
+    out.put("transfer_scatter", iso.json.float(transfer))
+    out.put("areas", .Array(move peaks))
+    out.put("relative_residual", iso.json.float(fit.relative_residual))
+    out.put("unexplained", iso.json.floats(fit.unexplained))
+    out.put("noise_rms", iso.json.float(fit.noise_rms))
+    out.put("profiles", iso.json.floats(fit.profiles))
+    out.put("baseline", iso.json.floats(fit.baseline))
+    out.put("residual", iso.json.floats(fit.residual))
+    .Object(move out)
+}
+
+test "look: refuse a collinear standards assay before projection" {
+    let a = Spectrum { nm: [200.0, 210.0, 220.0], values: [0.0, 1.0, 0.0], time: 0.5, noise: 0.0 }
+    assert (try distinct([a.clone(), a.clone()])) is .Err(_)
+}

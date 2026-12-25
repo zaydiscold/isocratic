@@ -1,0 +1,19 @@
+// The operations of method development, one shape for every caller: a name and a JSON value in, a
+// JSON value out, or a refusal in words. docs/inside/methods.md gives each shape with an example.
+namespace iso.plan
+
+/// Answers `op`, or nothing when the operation is not one of method development's.
+pub fn call(op: str, params: iso.json.Value) -> Option<iso.json.Value> fails { Refused } {
+    if op == "plan" { return .Some(plan(params)?) }
+    if op == "plan_match" { return .Some(matched(params)?) }
+    if op == "plan_demo" { return .Some(demo(params)?) }
+    if op == "plan_transfer" { return .Some(transfer(params)?) }
+    if op == "plan_at" { return .Some(predict(params)?) }
+    if op == "plan_map" { return .Some(study_map(params)?) }
+    if op == "plan_robust" { return .Some(robust(params)?) }
+    if op == "plan_columns" { return .Some(columns_(params)?) }
+    if op == "plan_next" { return .Some(next_(params)?) }
+    if op == "plan_pressure" { return .Some(pressure(params)?) }
+    if op == "plan_budget" { return .Some(budget(params)?) }
+    .None
+}

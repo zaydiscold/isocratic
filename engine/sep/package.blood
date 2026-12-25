@@ -1,0 +1,6 @@
+Package {
+    name: "iso.sep"
+    version: "2.0.0"
+    entry: "call.blood"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.maths" }, Dep { name: "iso.matrix" }]
+}

@@ -1,0 +1,549 @@
+// The app on a Mac: one window with one web view. The system calls the functions at the end of this
+// file by name, and each asks the shell what to do and does it. No Objective-C and no C is compiled.
+namespace desktop
+
+/// What the app holds between two calls of the system. It is put away while the system runs, since
+/// a dialog lets other events in.
+struct App {
+    shell: Shell
+    window: Obj
+    view: Obj
+    /// The folder with the page.
+    page: str
+    /// The person quits, or the computer shuts down, and the system waits for our word.
+    quitting: bool
+    /// The page has agreed. Nothing is asked again.
+    over: bool
+    /// The door is being looked after.
+    ticking: bool
+    /// What watches the door's socket.
+    watcher: u64
+}
+
+const WIDE: f64 = 1440.0
+const HIGH: f64 = 920.0
+/// The round buttons sit lower than usual, in the middle of the page's top bar.
+const BUTTONS_X: f64 = 16.0
+const BUTTONS_Y: f64 = 25.0
+const FULL_SCREEN: u64 = 16384
+
+bundle Here = { Ground, Mac, Calls, std.sys.Clock }
+
+/// Addresses of the functions below, which the system calls.
+pub extern service Calls {
+    @c_symbol("desk_ready") fn ready() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("desk_open") fn open() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_true") fn always() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>;
+    @c_symbol("desk_quit") fn quit() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("desk_end") fn end() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("desk_close") fn close() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>;
+    @c_symbol("desk_shape") fn shape() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("desk_chosen") fn chosen_item() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("desk_message") fn message() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_load") fn load() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_unload") fn unload() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_travel") fn travel() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_files") fn files() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64) -> ()>;
+    @c_symbol("desk_said") fn said() -> std.ffi.CFn<fn(u64, u64, u64, i64, u64) -> ()>;
+    @c_symbol("desk_tick") fn tick() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("desk_knock") fn knock() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("desk_gone") fn gone() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("desk_key") fn key() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("desk_key_done") fn key_done() -> std.ffi.CFn<fn(u64) -> ()>;
+}
+
+// Start -----------------------------------------------------------------
+
+pub fn start_mac(live: str, files: Vec<str>) needs { Here } {
+    let pool = Cocoa.pool_push()
+    let us = delegate()
+    let shell = Shell.new(live, true)
+    let _waiting = if files.len() > 0 { shell.opened(files) } else { [] }
+    let bundle_of = Cocoa.send(class(c"NSBundle"), sel(c"mainBundle"))
+    let page = "${text(Cocoa.send(bundle_of, sel(c"resourcePath")))}/page"
+    Cocoa.tie(us, sel(c"desk"), std.hot.box_new(App { shell: move shell, window: NIL, view: NIL, page, quitting: false, over: false, ticking: false, watcher: 0 }), 0)
+    let app = Cocoa.send(class(c"NSApplication"), sel(c"sharedApplication"))
+    // Files on the command line are ours to open. The system would hand them over a second time.
+    let no = Cocoa.send_oo(class(c"NSDictionary"), sel(c"dictionaryWithObject:forKey:"), ns("NO"), ns("NSTreatUnknownArgumentsAsOpen"))
+    let _d = Cocoa.send_o(Cocoa.send(class(c"NSUserDefaults"), sel(c"standardUserDefaults")), sel(c"registerDefaults:"), no)
+    let _p = Cocoa.send_n(app, sel(c"setActivationPolicy:"), 0)
+    let _t = Cocoa.send_n(class(c"NSWindow"), sel(c"setAllowsAutomaticWindowTabbing:"), 0)
+    let _o = Cocoa.send_o(app, sel(c"setDelegate:"), us)
+    menus(app, us)
+    Cocoa.pool_pop(pool)
+    let _r = Cocoa.send(app, sel(c"run"))
+}
+
+/// One object that answers for the app, the window and the web view.
+fn delegate() -> Obj needs { Mac, Calls } {
+    let c = Cocoa.new_class(class(c"NSObject"), c"IsocraticDesk", 0)
+    let _ = Cocoa.add_method(c, sel(c"applicationDidFinishLaunching:"), Calls.ready().raw(), c"v@:@")
+    let _ = Cocoa.add_method(c, sel(c"application:openURLs:"), Calls.open().raw(), c"v@:@@")
+    let _ = Cocoa.add_method(c, sel(c"applicationShouldTerminateAfterLastWindowClosed:"), Calls.always().raw(), c"B@:@")
+    let _ = Cocoa.add_method(c, sel(c"applicationSupportsSecureRestorableState:"), Calls.always().raw(), c"B@:@")
+    let _ = Cocoa.add_method(c, sel(c"applicationShouldTerminate:"), Calls.quit().raw(), c"Q@:@")
+    let _ = Cocoa.add_method(c, sel(c"applicationWillTerminate:"), Calls.end().raw(), c"v@:@")
+    let _ = Cocoa.add_method(c, sel(c"windowShouldClose:"), Calls.close().raw(), c"B@:@")
+    for s in [c"windowDidResize:", c"windowDidExitFullScreen:", c"windowDidBecomeKey:", c"windowDidResignKey:"] {
+        let _ = Cocoa.add_method(c, sel(s), Calls.shape().raw(), c"v@:@")
+    }
+    let _ = Cocoa.add_method(c, sel(c"chosen:"), Calls.chosen_item().raw(), c"v@:@")
+    let _ = Cocoa.add_method(c, sel(c"userContentController:didReceiveScriptMessage:"), Calls.message().raw(), c"v@:@@")
+    let _ = Cocoa.add_method(c, sel(c"webView:startURLSchemeTask:"), Calls.load().raw(), c"v@:@@")
+    let _ = Cocoa.add_method(c, sel(c"webView:stopURLSchemeTask:"), Calls.unload().raw(), c"v@:@@")
+    let _ = Cocoa.add_method(c, sel(c"webView:decidePolicyForNavigationAction:decisionHandler:"), Calls.travel().raw(), c"v@:@@@?")
+    let _ = Cocoa.add_method(c, sel(c"webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:"), Calls.files().raw(), c"v@:@@@@?")
+    let _ = Cocoa.add_method(c, sel(c"alertDidEnd:returnCode:contextInfo:"), Calls.said().raw(), c"v@:@q^v")
+    Cocoa.class_ready(c)
+    Cocoa.send(Cocoa.send(c, sel(c"alloc")), sel(c"init"))
+}
+
+/// The window with the page in it.
+fn window(us: Obj) -> (Obj, Obj) needs { Mac } {
+    let how = Cocoa.send(Cocoa.send(class(c"WKWebViewConfiguration"), sel(c"alloc")), sel(c"init"))
+    // Tab reaches links and buttons too, not only fields.
+    let _t = Cocoa.send_n(Cocoa.send(how, sel(c"preferences")), sel(c"setTabFocusesLinks:"), 1)
+    let _s = Cocoa.send_oo(how, sel(c"setURLSchemeHandler:forURLScheme:"), us, ns("tauri"))
+    let pipe = Cocoa.send(how, sel(c"userContentController"))
+    let _m = Cocoa.send_oo(pipe, sel(c"addScriptMessageHandler:name:"), us, ns("shell"))
+    let script = Cocoa.send_onb(Cocoa.send(class(c"WKUserScript"), sel(c"alloc")), sel(c"initWithSource:injectionTime:forMainFrameOnly:"), ns(BRIDGE), 0, 1)
+    let _u = Cocoa.send_o(pipe, sel(c"addUserScript:"), script)
+    // Title, close, minimize, resize, and the page runs up to the top edge.
+    let w = Cocoa.send_area_nnb(Cocoa.send(class(c"NSWindow"), sel(c"alloc")), sel(c"initWithContentRect:styleMask:backing:defer:"), Area { x: 0.0, y: 0.0, w: WIDE, h: HIGH }, 1 | 2 | 4 | 8 | 32768, 2, 0)
+    let _a = Cocoa.send_n(w, sel(c"setReleasedWhenClosed:"), 0)
+    let _b = Cocoa.send_o(w, sel(c"setTitle:"), ns("Isocratic"))
+    let _c = Cocoa.send_n(w, sel(c"setTitlebarAppearsTransparent:"), 1)
+    let _d = Cocoa.send_n(w, sel(c"setTitleVisibility:"), 1)
+    let _e = Cocoa.send_ff(w, sel(c"setContentMinSize:"), 720.0, 520.0)
+    let _r = Cocoa.send_n(w, sel(c"setRestorable:"), 0)
+    let v = Cocoa.send_area_o(Cocoa.send(class(c"WKWebView"), sel(c"alloc")), sel(c"initWithFrame:configuration:"), Area { x: 0.0, y: 0.0, w: WIDE, h: HIGH }, how)
+    let _f = Cocoa.send_o(v, sel(c"setNavigationDelegate:"), us)
+    let _g = Cocoa.send_o(v, sel(c"setUIDelegate:"), us)
+    let _h = Cocoa.send_o(w, sel(c"setContentView:"), v)
+    let _i = Cocoa.send_o(w, sel(c"setDelegate:"), us)
+    let _j = Cocoa.send(w, sel(c"center"))
+    let _k = Cocoa.send_o(w, sel(c"makeFirstResponder:"), v)
+    (w, v)
+}
+
+/// Puts the round buttons where the page leaves room for them. The system moves them back often.
+fn round_buttons(w: Obj) needs { Mac } {
+    if w == NIL || Cocoa.number(w, sel(c"styleMask")) & FULL_SCREEN != 0 { return }
+    let close = Cocoa.send_n(w, sel(c"standardWindowButton:"), 0)
+    let small = Cocoa.send_n(w, sel(c"standardWindowButton:"), 1)
+    let large = Cocoa.send_n(w, sel(c"standardWindowButton:"), 2)
+    if close == NIL || small == NIL || large == NIL { return }
+    let bar = Cocoa.send(Cocoa.send(close, sel(c"superview")), sel(c"superview"))
+    if bar == NIL { return }
+    let c = Cocoa.area(close, sel(c"frame"))
+    let apart = Cocoa.area(small, sel(c"frame")).x - c.x
+    let b = Cocoa.area(bar, sel(c"frame"))
+    let tall = c.h + BUTTONS_Y
+    let _s = Cocoa.send_area(bar, sel(c"setFrame:"), Area { x: b.x, y: Cocoa.area(w, sel(c"frame")).h - tall, w: b.w, h: tall })
+    let x = BUTTONS_X
+    for o in [close, small, large] {
+        let _o = Cocoa.send_ff(o, sel(c"setFrameOrigin:"), x, c.y)
+        x += apart
+    }
+}
+
+// Menus -------------------------------------------------------------------
+
+fn submenu(bar: Obj, title: str) -> Obj needs { Mac } {
+    let m = Cocoa.send(Cocoa.send_o(Cocoa.send(class(c"NSMenu"), sel(c"alloc")), sel(c"initWithTitle:"), ns(title)), sel(c"autorelease"))
+    let i = Cocoa.send_ooo(bar, sel(c"addItemWithTitle:action:keyEquivalent:"), ns(title), NIL, ns(""))
+    let _s = Cocoa.send_o(i, sel(c"setSubmenu:"), m)
+    m
+}
+/// A line of a menu the system itself carries out.
+fn line(menu: Obj, title: str, does: std.ffi.CStr, key: str) -> Obj needs { Mac } {
+    Cocoa.send_ooo(menu, sel(c"addItemWithTitle:action:keyEquivalent:"), ns(title), sel(does), ns(key))
+}
+/// A line of a menu for the page, by its place in COMMANDS.
+fn command(menu: Obj, us: Obj, title: str, which: u64, key: str) needs { Mac } {
+    let i = line(menu, title, c"chosen:", key)
+    let _t = Cocoa.send_o(i, sel(c"setTarget:"), us)
+    let _n = Cocoa.send_n(i, sel(c"setTag:"), which)
+}
+fn gap(menu: Obj) needs { Mac } { let _g = Cocoa.send_o(menu, sel(c"addItem:"), Cocoa.send(class(c"NSMenuItem"), sel(c"separatorItem"))) }
+
+fn menus(app: Obj, us: Obj) needs { Mac } {
+    let command_key: u64 = 1048576
+    let bar = Cocoa.send(Cocoa.send(class(c"NSMenu"), sel(c"alloc")), sel(c"init"))
+    let own = submenu(bar, "Isocratic")
+    let _ = line(own, "About Isocratic", c"orderFrontStandardAboutPanel:", "")
+    gap(own)
+    let services = submenu(own, "Services")
+    let _ = Cocoa.send_o(app, sel(c"setServicesMenu:"), services)
+    gap(own)
+    let _ = line(own, "Hide Isocratic", c"hide:", "h")
+    let others = line(own, "Hide Others", c"hideOtherApplications:", "h")
+    let _ = Cocoa.send_n(others, sel(c"setKeyEquivalentModifierMask:"), command_key | 524288)
+    gap(own)
+    // The system's own Quit would do too, since the page is asked either way.
+    command(own, us, "Quit Isocratic", 5, "q")
+
+    let file = submenu(bar, "File")
+    command(file, us, "Open…", 0, "o")
+    command(file, us, "Save", 1, "s")
+    command(file, us, "Save As…", 2, "S")
+    command(file, us, "Print Report…", 3, "p")
+    gap(file)
+    command(file, us, "Let Agents See This Window…", 4, "")
+    gap(file)
+    let _ = line(file, "Close Window", c"performClose:", "w")
+
+    let edit = submenu(bar, "Edit")
+    let _ = line(edit, "Undo", c"undo:", "z")
+    let _ = line(edit, "Redo", c"redo:", "Z")
+    gap(edit)
+    let _ = line(edit, "Cut", c"cut:", "x")
+    let _ = line(edit, "Copy", c"copy:", "c")
+    let _ = line(edit, "Paste", c"paste:", "v")
+    let _ = line(edit, "Select All", c"selectAll:", "a")
+
+    let view = submenu(bar, "View")
+    let full = line(view, "Enter Full Screen", c"toggleFullScreen:", "f")
+    let _ = Cocoa.send_n(full, sel(c"setKeyEquivalentModifierMask:"), command_key | 262144)
+
+    let win = submenu(bar, "Window")
+    let _ = line(win, "Minimize", c"performMiniaturize:", "m")
+    let _ = line(win, "Zoom", c"performZoom:", "")
+    let _ = Cocoa.send_o(app, sel(c"setWindowsMenu:"), win)
+    let help = submenu(bar, "Help")
+    let _ = Cocoa.send_o(app, sel(c"setHelpMenu:"), help)
+    let _ = Cocoa.send_o(app, sel(c"setMainMenu:"), bar)
+}
+
+// What the shell wants done -----------------------------------------------
+
+fn held(us: Obj) -> u64 needs { Mac } { Cocoa.tied(us, sel(c"desk")) }
+
+/// Asks the shell something and does what it answers.
+fn with_shell(us: Obj, f: |mut Shell| -> Vec<Act> from { f }) needs { Here } {
+    let at = held(us)
+    let app = std.hot.box_take<App>(at)
+    let acts = f(mut app.shell)
+    std.hot.box_put(at, move app)
+    perform(us, acts)
+}
+
+fn perform(us: Obj, acts: Vec<Act>) needs { Here } {
+    let (w, v) = std.hot.with_box(held(us), |a: App| (a.window, a.view))
+    for a in acts {
+        match a {
+            .Say(js) => { let _ = Cocoa.send_oo(v, sel(c"evaluateJavaScript:completionHandler:"), ns(js), NIL) }
+            .AskPlace { id, name } => {
+                let path = ask_place(name)
+                with_shell(us, |mut s| s.picked(id, path))
+            }
+            .AskPerson { id, title, text, buttons } => ask_person(us, w, id, title, text, buttons)
+            .Print { id } => {
+                print(us, w, v)
+                perform(us, [good(id, "null")])
+            }
+            .Drag => {
+                let now = Cocoa.send(Cocoa.send(class(c"NSApplication"), sel(c"sharedApplication")), sel(c"currentEvent"))
+                if now != NIL { let _ = Cocoa.send_o(w, sel(c"performWindowDragWithEvent:"), now) }
+            }
+            .Zoom => { let _ = Cocoa.send_o(w, sel(c"performZoom:"), NIL) }
+            .Destroy => finish(us, w)
+            .Stay => answer_quit(us, false)
+            .Full { id } => perform(us, [good(id, if Cocoa.number(w, sel(c"styleMask")) & FULL_SCREEN != 0 { "true" } else { "false" })])
+            .Keep { id, from, key } => keychain(us, id, .Put, from, key)
+            .Kept { id, from } => keychain(us, id, .Get, from, "")
+            .Forget { id, from } => keychain(us, id, .Drop, from, "")
+            .Listen { fd } => listen(us, fd)
+            .Unlisten { fd } => unlisten(us, fd)
+        }
+    }
+}
+
+/// The page agrees to close: the window goes, and with it the app.
+fn finish(us: Obj, w: Obj) needs { Here } {
+    let waits = std.hot.with_box_mut(held(us), |mut a: App| { a.over = true; a.quitting })
+    if waits { answer_quit(us, true) } else { let _ = Cocoa.send(w, sel(c"close")) }
+}
+
+/// The word the system waits for before it ends the app, if it does.
+fn answer_quit(us: Obj, go: bool) needs { Here } {
+    let waits = std.hot.with_box_mut(held(us), |mut a: App| { let was = a.quitting; a.quitting = false; was })
+    if waits { let _ = Cocoa.send_n(Cocoa.send(class(c"NSApplication"), sel(c"sharedApplication")), sel(c"replyToApplicationShouldTerminate:"), if go { 1 } else { 0 }) }
+}
+
+fn ask_place(name: str) -> Option<str> needs { Mac } {
+    let p = Cocoa.send(class(c"NSSavePanel"), sel(c"savePanel"))
+    let _n = Cocoa.send_o(p, sel(c"setNameFieldStringValue:"), ns(name))
+    let _c = Cocoa.send_n(p, sel(c"setCanCreateDirectories:"), 1)
+    if Cocoa.number(p, sel(c"runModal")) != 1 { return .None }
+    let path = text(Cocoa.send(Cocoa.send(p, sel(c"URL")), sel(c"path")))
+    if path == "" { .None } else { .Some(path) }
+}
+
+/// A question on a sheet of the window. The answer arrives at `desk_said`.
+fn ask_person(us: Obj, w: Obj, id: u64, title: str, words: str, buttons: Vec<str>) needs { Here } {
+    let a = Cocoa.send(Cocoa.send(class(c"NSAlert"), sel(c"alloc")), sel(c"init"))
+    let _t = Cocoa.send_o(a, sel(c"setMessageText:"), ns(title))
+    let _i = Cocoa.send_o(a, sel(c"setInformativeText:"), ns(words))
+    for i in 0..buttons.len() {
+        let b = Cocoa.send_o(a, sel(c"addButtonWithTitle:"), ns(buttons[i]))
+        // Escape always takes the answer that changes nothing.
+        if i > 0 && i == buttons.len() - 1 { let _k = Cocoa.send_o(b, sel(c"setKeyEquivalent:"), ns("\u{1b}")) }
+    }
+    // The names travel with the question, so the answer can be said in the page's own words.
+    let asked = std.hot.box_new(Asked { id, buttons: buttons.clone() })
+    let sheet = sel(c"beginSheetModalForWindow:modalDelegate:didEndSelector:contextInfo:")
+    if Cocoa.yes_o(a, sel(c"respondsToSelector:"), sheet) != 0 {
+        let _s = Cocoa.send_oooo(a, sheet, w, us, sel(c"alertDidEnd:returnCode:contextInfo:"), Obj { raw: asked })
+    } else {
+        said(us, a, Cocoa.number(a, sel(c"runModal")), asked)
+    }
+}
+struct Asked { id: u64, buttons: Vec<str> }
+
+fn said(us: Obj, alert: Obj, code: u64, about: u64) needs { Here } {
+    let q = std.hot.box_into_inner<Asked>(about)
+    let i = if code >= 1000 && code - 1000 < q.buttons.len() { code - 1000 } else { q.buttons.len() - 1 }
+    let _r = Cocoa.send(alert, sel(c"release"))
+    perform(us, [good(q.id, quoted(q.buttons[i]))])
+}
+
+/// Prints with a margin of about 15 mm. Left alone, the system prints to the edge of the paper.
+fn print(us: Obj, w: Obj, v: Obj) needs { Mac } {
+    let info = Cocoa.send(class(c"NSPrintInfo"), sel(c"sharedPrintInfo"))
+    for side in [c"setTopMargin:", c"setBottomMargin:", c"setLeftMargin:", c"setRightMargin:"] { let _m = Cocoa.send_f(info, sel(side), 42.0) }
+    let job = Cocoa.send_o(v, sel(c"printOperationWithPrintInfo:"), info)
+    let _s = Cocoa.send_n(job, sel(c"setCanSpawnSeparateThread:"), 1)
+    let _r = Cocoa.send_oooo(job, sel(c"runOperationModalForWindow:delegate:didRunSelector:contextInfo:"), w, NIL, NIL, NIL)
+}
+
+// The keychain --------------------------------------------------------------
+
+enum KeyWish { Put, Get, Drop }
+struct KeyJob { us: u64, id: u64, wish: KeyWish, from: str, key: str, good: bool, json: str }
+const SERVICE: str = "Isocratic Ask"
+
+/// Off the main thread, because the Mac may ask the person first and wait for the answer.
+fn keychain(us: Obj, id: u64, move wish: KeyWish, from: str, key: str) needs { Here } {
+    let job = std.hot.box_new_shared(KeyJob { us: us.raw, id, wish, from: from.clone(), key: key.clone(), good: false, json: "" })
+    Cocoa.on_queue(Cocoa.queue(0, 0), job, Calls.key().raw())
+}
+
+fn put(d: Obj, key: Obj, value: Obj) needs { Mac } { let _p = Cocoa.send_oo(d, sel(c"setObject:forKey:"), value, key) }
+
+/// One look into the keychain, for one of three names under one service of our own.
+fn look(service: str, mut j: KeyJob) needs { Mac } {
+    let missing: i32 = -25300
+    let q = Cocoa.send(class(c"NSMutableDictionary"), sel(c"dictionary"))
+    put(q, constant(Cocoa.sec_class()), constant(Cocoa.sec_password()))
+    put(q, constant(Cocoa.sec_service()), ns(service))
+    put(q, constant(Cocoa.sec_account()), ns(j.from))
+    j.json = "null"
+    let status: i32 = 0
+    match j.wish {
+        .Put => {
+            let secret = Cocoa.send_data(class(c"NSData"), sel(c"dataWithBytes:length:"), std.bytes.of_str(j.key))
+            let new = Cocoa.send(class(c"NSMutableDictionary"), sel(c"dictionary"))
+            put(new, constant(Cocoa.sec_data()), secret)
+            status = Cocoa.change(q, new)
+            if status == missing {
+                put(q, constant(Cocoa.sec_data()), secret)
+                status = Cocoa.keep(q, 0)
+            }
+        }
+        .Get => {
+            put(q, constant(Cocoa.sec_return()), Cocoa.send_n(class(c"NSNumber"), sel(c"numberWithBool:"), 1))
+            let found: u64 = 0
+            status = Cocoa.find(q, mut found)
+            if status == 0 && found != 0 {
+                let words = Cocoa.send(Cocoa.send_ono(Cocoa.send(class(c"NSString"), sel(c"alloc")), sel(c"initWithData:encoding:"), Obj { raw: found }, 4, NIL), sel(c"autorelease"))
+                let _r = Cocoa.send(Obj { raw: found }, sel(c"release"))
+                if words == NIL { j.good = false; j.json = quoted("what the Keychain holds is not a key"); return }
+                j.json = quoted(text(words))
+            }
+        }
+        .Drop => status = Cocoa.forget(q)
+    }
+    j.good = status == 0 || status == missing && !(j.wish is .Put)
+    if !j.good {
+        let why = Cocoa.words_for(status, 0)
+        j.json = quoted(if why == NIL { "the Keychain answered $status" } else { text(why) })
+        if why != NIL { let _r = Cocoa.send(why, sel(c"release")) }
+    }
+    j.key = ""
+}
+
+// The door ------------------------------------------------------------------
+
+/// Watches the socket, so nothing runs while nobody knocks.
+fn listen(us: Obj, fd: i32) needs { Here } {
+    let source = Cocoa.watch(Cocoa.can_read().raw(), fd.to_u64(), 0, Cocoa.main_queue().raw())
+    Cocoa.watch_about(source, us.raw)
+    Cocoa.watch_code(source, Calls.knock().raw())
+    Cocoa.watch_start(source)
+    std.hot.with_box_mut(held(us), |mut a: App| { a.watcher = source })
+}
+fn unlisten(us: Obj, fd: i32) needs { Here } {
+    let source = std.hot.with_box_mut(held(us), |mut a: App| { let was = a.watcher; a.watcher = 0; was })
+    if source != 0 { Cocoa.watch_stop(source); Cocoa.let_go(source) }
+    // The system may look at the socket for a moment after it is told to stop, so it is closed later.
+    Cocoa.later(Cocoa.from_now(0, 200000000), Cocoa.main_queue().raw(), fd.to_u64(), Calls.gone().raw())
+}
+
+fn turn(us: Obj) needs { Here } {
+    let now = std.sys.Clock.now() / 1000000
+    with_shell(us, |mut s| s.door.turn(now))
+    let again = std.hot.with_box_mut(held(us), |mut a: App| { let go = a.shell.door.busy() && !a.ticking; if go { a.ticking = true }; go })
+    if again { Cocoa.later(Cocoa.from_now(0, 5000000), Cocoa.main_queue().raw(), us.raw, Calls.tick().raw()) }
+}
+
+// The page's files ------------------------------------------------------------
+
+fn serve(us: Obj, task: Obj) needs { Here } {
+    let url = Cocoa.send(Cocoa.send(task, sel(c"request")), sel(c"URL"))
+    let ours = text(Cocoa.send(url, sel(c"host"))) == "localhost"
+    let name: Option<str> = if ours { asset(text(Cocoa.send(url, sel(c"path")))) } else { .None }
+    let page = std.hot.with_box(held(us), |a: App| a.page.clone())
+    let data = if name is .Some(n) { Cocoa.send_ono(class(c"NSData"), sel(c"dataWithContentsOfFile:options:error:"), ns("$page/$n"), 1, NIL) } else { NIL }
+    let head = Cocoa.send(class(c"NSMutableDictionary"), sel(c"dictionary"))
+    put(head, ns("Content-Type"), ns(kind(name ?? "")))
+    put(head, ns("Content-Security-Policy"), ns(RULES))
+    put(head, ns("X-Content-Type-Options"), ns("nosniff"))
+    if data != NIL { put(head, ns("Content-Length"), ns("${Cocoa.number(data, sel(c"length"))}")) }
+    let answer = Cocoa.send_onoo(Cocoa.send(class(c"NSHTTPURLResponse"), sel(c"alloc")), sel(c"initWithURL:statusCode:HTTPVersion:headerFields:"), url, if data == NIL { 404 } else { 200 }, ns("HTTP/1.1"), head)
+    let _a = Cocoa.send_o(task, sel(c"didReceiveResponse:"), answer)
+    if data != NIL { let _d = Cocoa.send_o(task, sel(c"didReceiveData:"), data) }
+    let _f = Cocoa.send(task, sel(c"didFinish"))
+    let _r = Cocoa.send(answer, sel(c"release"))
+}
+
+// What the system calls -----------------------------------------------------------
+
+@c_fn("desk_ready") @target(os: "macos")
+pub fn desk_ready(this: u64, cmd: u64, note: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let us = Obj { raw: this }
+    let (w, v) = window(us)
+    std.hot.with_box_mut(held(us), |mut a: App| { a.window = w; a.view = v })
+    let url = Cocoa.send_o(class(c"NSURL"), sel(c"URLWithString:"), ns(HOME))
+    let _l = Cocoa.send_o(v, sel(c"loadRequest:"), Cocoa.send_o(class(c"NSURLRequest"), sel(c"requestWithURL:"), url))
+    round_buttons(w)
+    let _o = Cocoa.send_o(w, sel(c"makeKeyAndOrderFront:"), NIL)
+} }
+
+/// Files from Finder, the Dock or `open`.
+@c_fn("desk_open") @target(os: "macos")
+pub fn desk_open(this: u64, cmd: u64, app: u64, urls: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let all = Obj { raw: urls }
+    let paths: Vec<str> = []
+    for i in 0..Cocoa.number(all, sel(c"count")) {
+        let u = Cocoa.send_n(all, sel(c"objectAtIndex:"), i)
+        if Cocoa.yes(u, sel(c"isFileURL")) != 0 { paths.push(text(Cocoa.send(u, sel(c"path")))) }
+    }
+    if paths.len() > 0 { with_shell(Obj { raw: this }, |mut s| s.opened(paths)) }
+} }
+
+@c_fn("desk_true") @target(os: "macos")
+pub fn desk_true(this: u64, cmd: u64, from: u64) -> u8 { 1 }
+
+/// Quit from the Dock, or the computer shuts down. The page is asked first here as well.
+@c_fn("desk_quit") @target(os: "macos")
+pub fn desk_quit(this: u64, cmd: u64, app: u64) -> u64 { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let us = Obj { raw: this }
+    let now = std.hot.with_box_mut(held(us), |mut a: App| { let go = a.over || !a.shell.minds; if !go { a.quitting = true }; go })
+    if now { 1 } else { with_shell(us, |mut s| s.closing()); 2 }
+} }
+
+/// The socket goes when the app goes.
+@c_fn("desk_end") @target(os: "macos")
+pub fn desk_end(this: u64, cmd: u64, note: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let _gone = std.hot.with_box_mut(held(Obj { raw: this }), |mut a: App| a.shell.door.path.clone())
+    with_shell(Obj { raw: this }, |mut s| s.shut_door())
+} }
+
+@c_fn("desk_close") @target(os: "macos")
+pub fn desk_close(this: u64, cmd: u64, from: u64) -> u8 { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    with_shell(Obj { raw: this }, |mut s| s.closing())
+    0
+} }
+
+@c_fn("desk_shape") @target(os: "macos")
+pub fn desk_shape(this: u64, cmd: u64, note: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    round_buttons(std.hot.with_box(held(Obj { raw: this }), |a: App| a.window))
+} }
+
+@c_fn("desk_chosen") @target(os: "macos")
+pub fn desk_chosen(this: u64, cmd: u64, item: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let which = Cocoa.number(Obj { raw: item }, sel(c"tag"))
+    if which == 5 { with_shell(Obj { raw: this }, |mut s| s.closing()) }
+    else if which < 5 { perform(Obj { raw: this }, [chosen(COMMANDS[which])]) }
+} }
+
+/// A message of the page. Only our own page in the window itself is heard, never a frame in it.
+@c_fn("desk_message") @target(os: "macos")
+pub fn desk_message(this: u64, cmd: u64, pipe: u64, message: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let m = Obj { raw: message }
+    let frame = Cocoa.send(m, sel(c"frameInfo"))
+    let origin = Cocoa.send(frame, sel(c"securityOrigin"))
+    let ours = Cocoa.yes(frame, sel(c"isMainFrame")) != 0 && text(Cocoa.send(origin, sel(c"protocol"))) == "tauri" && text(Cocoa.send(origin, sel(c"host"))) == "localhost"
+    let body = Cocoa.send(m, sel(c"body"))
+    if !ours || Cocoa.yes_o(body, sel(c"isKindOfClass:"), class(c"NSString")) == 0 { return }
+    let words = text(body)
+    with_shell(Obj { raw: this }, |mut s| s.take(words))
+} }
+
+@c_fn("desk_load") @target(os: "macos")
+pub fn desk_load(this: u64, cmd: u64, view: u64, task: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    serve(Obj { raw: this }, Obj { raw: task })
+} }
+/// Every file is handed over at once, so there is never one to stop.
+@c_fn("desk_unload") @target(os: "macos")
+pub fn desk_unload(this: u64, cmd: u64, view: u64, task: u64) {}
+
+/// The window shows our page and never goes anywhere else.
+@c_fn("desk_travel") @target(os: "macos")
+pub fn desk_travel(this: u64, cmd: u64, view: u64, action: u64, block: u64) { provide { std.Unsafe } { provide { Cocoa, Blocks } {
+    let url = Cocoa.send(Cocoa.send(Obj { raw: action }, sel(c"request")), sel(c"URL"))
+    let ours = text(Cocoa.send(url, sel(c"scheme"))) == "tauri" && text(Cocoa.send(url, sel(c"host"))) == "localhost"
+    answer(Obj { raw: block }, if ours { 1 } else { 0 })
+} } }
+
+/// The page wants files or a folder: the system's own dialog, with what the page may take.
+@c_fn("desk_files") @target(os: "macos")
+pub fn desk_files(this: u64, cmd: u64, view: u64, wants: u64, frame: u64, block: u64) { provide { std.Unsafe } { provide { Cocoa, Blocks } {
+    let w = Obj { raw: wants }
+    let folders = Cocoa.yes(w, sel(c"allowsDirectories")).to_u64()
+    let p = Cocoa.send(class(c"NSOpenPanel"), sel(c"openPanel"))
+    let _m = Cocoa.send_n(p, sel(c"setAllowsMultipleSelection:"), Cocoa.yes(w, sel(c"allowsMultipleSelection")).to_u64())
+    let _d = Cocoa.send_n(p, sel(c"setCanChooseDirectories:"), folders)
+    let _f = Cocoa.send_n(p, sel(c"setCanChooseFiles:"), 1 - folders)
+    let good = Cocoa.number(p, sel(c"runModal")) == 1
+    answer(Obj { raw: block }, if good { Cocoa.send(p, sel(c"URLs")).raw } else { 0 })
+} } }
+
+@c_fn("desk_said") @target(os: "macos")
+pub fn desk_said(this: u64, cmd: u64, alert: u64, code: i64, about: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    said(Obj { raw: this }, Obj { raw: alert }, if code < 0 { 0 } else { code.to_u64() }, about)
+} }
+
+@c_fn("desk_knock") @target(os: "macos")
+pub fn desk_knock(about: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } { turn(Obj { raw: about }) } }
+@c_fn("desk_tick") @target(os: "macos")
+pub fn desk_tick(about: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    std.hot.with_box_mut(held(Obj { raw: about }), |mut a: App| { a.ticking = false })
+    turn(Obj { raw: about })
+} }
+@c_fn("desk_gone") @target(os: "macos")
+pub fn desk_gone(fd: u64) { provide { std.sys.Host } { close_socket(fd.to_i32()) } }
+
+@c_fn("desk_key") @target(os: "macos")
+pub fn desk_key(job: u64) { provide { std.Unsafe, Cocoa, Calls } {
+    let pool = Cocoa.pool_push()
+    std.hot.with_box_mut(job, |mut j: KeyJob| look(SERVICE, mut j))
+    Cocoa.pool_pop(pool)
+    Cocoa.on_queue(Cocoa.main_queue().raw(), job, Calls.key_done().raw())
+} }
+@c_fn("desk_key_done") @target(os: "macos")
+pub fn desk_key_done(job: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls } {
+    let j = std.hot.box_into_inner<KeyJob>(job)
+    perform(Obj { raw: j.us }, [if j.good { good(j.id, j.json) } else { .Say("__shell.tell(${j.id},false,${j.json})") }])
+} }

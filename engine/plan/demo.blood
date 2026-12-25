@@ -1,0 +1,112 @@
+// An example mixture in three scouting gradients, as text files, or in the `program` that is asked
+// for. Its compounds bend more or less than either model assumes, as real ones do.
+namespace iso.plan
+
+/// ln k at 35%, steepness, bend, height. The first is not held.
+@derive(Copy)
+priv struct Made {
+    ln_k: f64,
+    steep: f64,
+    bend: f64,
+    height: f64,
+}
+
+@derive(Copy)
+priv struct Bell {
+    at: f64,
+    sigma: f64,
+    height: f64,
+}
+
+priv const DEAD: f64 = 1.0
+priv const DWELL: f64 = 0.8
+
+priv fn mixture() -> [Made; 8] {
+    [
+        Made { ln_k: -0.9, steep: 17.0, bend: 0.9, height: 62.0 },
+        Made { ln_k: 0.1, steep: 21.0, bend: 1.7, height: 118.0 },
+        Made { ln_k: 0.55, steep: 16.0, bend: 0.8, height: 34.0 },
+        Made { ln_k: 0.95, steep: 23.0, bend: 1.5, height: 150.0 },
+        Made { ln_k: 1.15, steep: 18.5, bend: 1.1, height: 81.0 },
+        Made { ln_k: 1.9, steep: 25.0, bend: 1.8, height: 47.0 },
+        Made { ln_k: 2.15, steep: 21.0, bend: 1.0, height: 205.0 },
+        Made { ln_k: 3.1, steep: 27.0, bend: 1.6, height: 98.0 },
+    ]
+}
+
+/// A small repeatable noise source: the next state.
+@overflow(wrap)
+priv fn stirred(state: u64) -> u64 {
+    let s = state
+    s ^= s << 13
+    s ^= s >> 7
+    s ^= s << 17
+    s
+}
+
+@overflow(wrap)
+priv fn seeded(seed: u64) -> u64 { (seed * 0x9E3779B97F4A7C15) ^ 0x5DEECE66 }
+
+priv fn bell(t: f64, c: f64, w: f64) -> f64 {
+    iso.maths.exp(-0.5 * iso.maths.powi((t - c) / w, 2))
+}
+
+priv fn demo_run(name: str, program: [[f64; 2]], seed: u64) -> iso.json.Value fails { Refused } {
+    sound(program, name)?
+    let q = parts(program)
+    let peaks: Vec<Bell> = []
+    for m in mixture() {
+        let h = Hold.from_here(m.ln_k, m.steep, m.bend)
+        if leaves(q, DEAD, DWELL, h) is .Some(e) {
+            let s = sigma(e, DEAD, 11000.0, h)
+            peaks.push(Bell { at: e.at, sigma: s, height: m.height * 0.05 / s })
+        }
+    }
+    let longest = DEAD
+    for p in peaks { longest = iso.maths.max(longest, p.at + 20.0 * p.sigma) }
+    let end = iso.maths.min(longest, 600.0) + 1.0
+    let state = seeded(seed)
+    let step = iso.maths.max(end / 60000.0, 0.004)
+    let text: str = "Time (min),Signal (mAU)\n"
+    let last = (end / step).to_u64()
+    for i in 0..last + 1 {
+        let t = i.to_f64() * step
+        let noise = 0.0
+        for _ in 0..12 {
+            state = stirred(state)
+            noise += (state >> 11).to_f64() / 9007199254740992.0
+        }
+        let tails = -0.0
+        for p in peaks {
+            if (t - p.at).abs() < 8.0 * p.sigma { tails += p.height * bell(t, p.at, p.sigma) }
+        }
+        let y = 0.8 + 0.05 * t + 0.12 * (noise - 6.0) + 9.0 * bell(t, DEAD, 0.025) + tails
+        std.text.push_f64_ties_even(mut text, t, 4)
+        text.push(",")
+        std.text.push_f64_ties_even(mut text, y, 3)
+        text.push("\n")
+    }
+    let o = iso.json.Object.new()
+    o.put("name", .Str(name.clone()))
+    o.put("program", iso.json.pairs(program))
+    o.put("text", .Str(text))
+    .Object(o)
+}
+
+priv fn demo(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let asked = read_part(params, "program")
+    let runs: Vec<iso.json.Value> = []
+    if asked is .Null {
+        runs.push(demo_run("Scouting 1, 5 min.csv", ramp(5.0, 5.0, 95.0), 1)?)
+        runs.push(demo_run("Scouting 2, 15 min.csv", ramp(15.0, 5.0, 95.0), 2)?)
+        runs.push(demo_run("Scouting 3, from 25%.csv", ramp(12.0, 25.0, 95.0), 3)?)
+    } else {
+        let program = try { iso.json.to_pairs(asked)? } catch { b => fail unread("the gradient", b) }
+        runs.push(demo_run("Asked for.csv", program, 9)?)
+    }
+    let o = iso.json.Object.new()
+    o.put("dead_min", num(DEAD))
+    o.put("dwell_min", num(DWELL))
+    o.put("runs", .Array(runs))
+    .Object(o)
+}

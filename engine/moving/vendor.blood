@@ -1,0 +1,171 @@
+namespace iso.moving
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value {
+    if v.get(key) is .Some(x) { return x.to_owned() }
+    .Null
+}
+
+priv fn list(v: iso.json.Value, key: str) -> Vec<iso.json.Value> {
+    if v.get(key) is .Some(a) && a.as_array() is .Some(rows) { return rows.to_owned() }
+    []
+}
+
+priv fn number(v: iso.json.Value, key: str) -> Option<f64> { v.get(key)?.as_f64() }
+
+priv fn minute_units(mut row: iso.json.Object) {
+    for key in ["time_unit","start_unit","end_unit"] { row.put(key.clone(),.Str("min")) }
+}
+
+priv fn table(signal: str, move peaks: Vec<iso.json.Value>) -> iso.json.Value {
+    let t = iso.json.Object.new()
+    t.put("signal",.Str(signal.clone()))
+    t.put("peaks",.Array(move peaks))
+    .Object(move t)
+}
+
+priv fn result(move tables: Vec<iso.json.Value>, move seq: Vec<iso.json.Value>, move compounds: Vec<iso.json.Value>, note: str) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    out.put("tables",.Array(move tables))
+    out.put("sequence",.Array(move seq))
+    out.put("compounds",.Array(move compounds))
+    out.put("notes",.Array([iso.json.Value.Str(note.clone())]))
+    .Object(move out)
+}
+
+priv fn chem(b: [u8]) -> Option<iso.json.Value> {
+    let text = iso.io.decode(b)
+    if text.contains("<ChemStationResult") { return chem_xml(text) }
+    let peaks: Vec<iso.json.Value> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        if line.len() > 2048 || peaks.len() >= 20000 { return .None }
+        let cells = line.split(",")
+        if cells.len() != 7 || !cells[2].starts_with("\"") || !cells[2].ends_with("\"") || cells[2].len() < 2 { return .None }
+        let id = std.num.parse_u64(cells[0]) ?? 0
+        if id == 0 { return .None }
+        let row = iso.json.Object.new()
+        row.put("number",.Uint(id))
+        row.put("time_unit",.Str("min"))
+        row.put("kind",.Str(cells[2][1..cells[2].len()-1].trim()))
+        row.put("name",.Null)
+        row.put("start",.Null)
+        row.put("end",.Null)
+        let keys = ["number","time","kind","width","area","height","area_percent"]
+        for j in [1u64,3,4,5,6] {
+            let x = std.num.parse_f64(cells[j]) ?? std.f64.NAN
+            if !x.is_finite() { return .None }
+            row.put(keys[j].clone(),.Float(x))
+        }
+        peaks.push(.Object(move row))
+    }
+    if peaks.is_empty() { return .None }
+    .Some(result([table("",move peaks)],[],[],"ChemStation REPORT01 has no sample, compound name, span, detector or unit labels. Retention times are interpreted as minutes. The peak type is kept as written."))
+}
+
+priv fn allotrope(b: [u8]) -> Option<iso.json.Value> {
+    let marks: u64 = 0
+    for c in b { if c == 44 || c == 91 || c == 123 { marks += 1 } }
+    if marks > 500000 { return .None }
+    let .Ok(root) = try iso.json.read_exact(b) else { return .None }
+    let docs = list(get(root,"liquid chromatography aggregate document"),"liquid chromatography document")
+    let tables: Vec<iso.json.Value> = []
+    let seq: Vec<iso.json.Value> = []
+    let total: u64 = 0
+    for doc in docs {
+        let seen: Vec<str> = []
+        for m in list(get(doc,"measurement aggregate document"),"measurement document") {
+            if tables.len() >= 4096 { return .None }
+            let inj = get(m,"injection document")
+            let id = inj.str_at("injection identifier")?
+            if id.len() > 256 { return .None }
+            let slot = seen.len()
+            for j in 0..seen.len() { if seen[j] == id { slot = j; break } }
+            let order = seq.len()-seen.len()+slot+1
+            let sample = get(m,"sample document")
+            let custom = get(sample,"custom information document")
+            let row = iso.json.Object.new()
+            row.put("order",.Uint(order))
+            row.put("id",.Str(id.clone()))
+            row.put("name",get(sample,"sample identifier"))
+            row.put("type",get(sample,"sample role type"))
+            row.put("dilution",get(custom,"dilution factor setting"))
+            row.put("weight",get(custom,"sample weight"))
+            row.put("vial",get(custom,"Vial"))
+            row.put("volume",get(inj,"autosampler injection volume setting (chromatography)"))
+            let entry = iso.json.Value.Object(move row)
+            if slot == seen.len() {
+                seen.push(id.clone())
+                seq.push(move entry)
+            } else if iso.json.write(seq[order-1]) != iso.json.write(entry) {
+                return .None
+            }
+            let t = iso.json.Object.new()
+            t.put("order",.Uint(order))
+            t.put("signal",get(get(m,"chromatogram data cube"),"label"))
+            t.put("measurement",get(m,"measurement identifier"))
+            let peaks: Vec<iso.json.Value> = []
+            for p in list(get(m,"processed data aggregate document"),"processed data document") {
+                for v in list(get(p,"peak list"),"peak") {
+                    total += 1
+                    if total > 20000 || v.as_object().is_none() { return .None }
+                    let row = iso.json.Object.new()
+                    row.put("name",get(v,"written name"))
+                    let custom = get(v,"custom information document")
+                    row.put("kind",get(custom,"IntType"))
+                    for pair in [("time","retention time"),("start","peak start"),("end","peak end"),("area","peak area"),("height","peak height")] {
+                        let q = get(v,pair.1)
+                        if pair.0 == "time" && q.is_null() { q = get(custom,"max peak retention") }
+                        if !q.is_null() && (number(q,"value").is_none() || q.str_at("unit").is_none()) { return .None }
+                        row.put(pair.0.clone(),get(q,"value"))
+                        row.put("${pair.0}_unit",get(q,"unit"))
+                    }
+                    row.put("source",v.clone())
+                    peaks.push(.Object(move row))
+                }
+            }
+            t.put("peaks",.Array(move peaks))
+            tables.push(.Object(move t))
+        }
+    }
+    if seq.is_empty() { return .None }
+    .Some(result(move tables,move seq,[],"Allotrope measurement order, first sample record per injection. Peak coordinates retain their stated units including mL. Null means absent. Empty tables mean no recognized peak list. No level or calibration method was mapped."))
+}
+
+priv fn waters(b: [u8]) -> Option<iso.json.Value> {
+    let text = iso.io.decode(b)
+    let stop = text.find("\r") ?? text.len()
+    if stop >= text.len() || stop > 4096 { return .None }
+    let end = text.find_from("\r",stop+1) ?? text.len()
+    if end-stop > 4096 { return .None }
+    let headings = text[0..stop].clone().split("\t")
+    let values = text[stop+1..end].clone().split("\t")
+    if headings.len() != values.len() || headings.len() < 2 { return .None }
+    let o = iso.json.Object.new()
+    for i in 0..headings.len() {
+        if !values[i].starts_with("\"") || !values[i].ends_with("\"") || values[i].len() < 2 { return .None }
+        let value = values[i][1..values[i].len()-1]
+        if value.contains("\"") { return .None }
+        let k = match headings[i] {
+            "\"SampleName\"" => "name", "\"Channel\"" => "signal", "\"Sample Set Name\"" => "set", "\"Instrument Method Name\"" => "instrument_method",
+            _ => return .None,
+        }
+        if o.has(k) { return .None }
+        o.put(k.clone(),.Str(value.clone()))
+    }
+    if !o.has("name") || !o.has("signal") { return .None }
+    .Some(result([],[iso.json.Value.Object(move o)],[],"Waters ARW header only. No sequence position, injection factors, compound table or stored peaks identified in this trace export."))
+}
+
+pub fn vendor(p: iso.json.Value, b: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let format = p.str_at("format") ?? ""
+    if b.len() > 134217728 || (format != "lcd" && b.len() > 8388608) { fail refuse("The vendor table exceeds the size limit.") }
+    let v = match format {
+        "chemstation" => chem(b),
+        "asm" => allotrope(b),
+        "arw" => waters(b),
+        "lcd" => return lcd(b)?,
+        _ => fail refuse("Choose chemstation, asm, arw or lcd. There is no verified reader for other result tables."),
+    }
+    let .Some(answer) = v else { fail refuse("The $format result table is missing, damaged or in an unsupported layout.") }
+    answer
+}

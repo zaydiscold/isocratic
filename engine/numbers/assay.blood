@@ -1,0 +1,327 @@
+// From a weighed amount to a solution and back, standards on both sides of a sample, and content
+// uniformity. Everything here is plain arithmetic on numbers the engine has already measured.
+namespace iso.numbers.assay
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+/// A number as a spreadsheet formula takes it, with every digit it has.
+pub fn exact(v: f64) -> str {
+    if v == 0.0 || (v.abs() >= 1e-9 && v.abs() < 1e15) {
+        iso.numbers.support.shortest(v)
+    } else {
+        iso.numbers.support.sci_short(v)
+    }
+}
+
+/// A number with up to six digits that say something.
+pub fn digits(v: f64) -> str {
+    if v == 0.0 || !v.is_finite() { return "0" }
+    let places = 5 - iso.maths.log10(v.abs()).floor().to_i32()
+    if places < 0 || places > 12 {
+        if places < 0 { return iso.numbers.support.fixed(v, 0) }
+        return iso.numbers.support.sci(v, 5)
+    }
+    let t = iso.numbers.support.fixed(v, places.to_u64())
+    if t.contains(".") {
+        let n = t.len()
+        while n > 0 && t.byte(n - 1) == '0' { n -= 1 }
+        if n > 0 && t.byte(n - 1) == '.' { n -= 1 }
+        t[..n].clone()
+    } else { t }
+}
+
+// Preparation ---------------------------------------------------------
+
+pub fn Prep.flask(p: iso.model.Prep) -> Option<f64> {
+    for s in p.volumes {
+        match s {
+            .Flask(v) => return .Some(v),
+            _ => {}
+        }
+    }
+    .None
+}
+
+pub fn Prep.dilutes(p: iso.model.Prep) -> bool {
+    for s in p.volumes {
+        match s {
+            .Dilute(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+pub fn Prep.sound(p: iso.model.Prep) -> () fails { iso.numbers.support.Fault } {
+    let named: [str; 5] = ["weight", "purity", "weight of one unit", "label claim", "recovery"]
+    let values: [Option<f64>; 5] = [p.weight, p.purity_percent, p.unit_weight, p.label_claim, p.recovery_percent]
+    for i in 0..5 {
+        match values[i] {
+            .Some(v) if !(v > 0.0) => fail refuse("the ${named[i]} must be above zero"),
+            _ => {}
+        }
+    }
+    for x in p.label_claims {
+        if !(x.value > 0.0) { fail refuse("the label claim must be above zero") }
+    }
+    for i in 0..p.volumes.len() {
+        match p.volumes[i] {
+            .Flask(v) => {
+                if !(v > 0.0) { fail refuse("a volume must be above zero") }
+                if i > 0 { fail refuse("only the first volume stands alone. Give each dilution as [taken, made up to]") }
+            }
+            .Dilute(d) => {
+                if !(d[0] > 0.0 && d[1] > 0.0) { fail refuse("a volume must be above zero") }
+                if d[0] > d[1] {
+                    fail refuse("${digits(d[0])} cannot be made up to ${digits(d[1])}. Give each dilution as [taken, made up to]")
+                }
+            }
+        }
+    }
+}
+
+/// The concentration of a standard made this way, and the sum in words.
+pub fn Prep.concentration(p: iso.model.Prep) -> Option<(f64, str)> {
+    let weight = match p.weight { .Some(v) => v, .None => return .None }
+    let flask = match Prep.flask(p) { .Some(v) => v, .None => return .None }
+    let purity = match p.purity_percent { .Some(v) => v, .None => 100.0 }
+    let c = weight * purity / 100.0 / flask
+    let steps = ""
+    for s in p.volumes {
+        match s {
+            .Dilute(d) => {
+                c = c * d[0] / d[1]
+                steps.push(" × ${digits(d[0])}/${digits(d[1])}")
+            }
+            _ => {}
+        }
+    }
+    let pure = match p.purity_percent {
+        .Some(_) => " × ${digits(purity)}%",
+        .None => "",
+    }
+    .Some((c, "${digits(weight)}${pure} / ${digits(flask)}${steps} = ${digits(c)}"))
+}
+
+/// What the amount in the injected solution is multiplied by to give the content, written out for
+/// a spreadsheet: "250*50/5*305.8/612.4".
+pub fn Prep.factor(p: iso.model.Prep) -> str {
+    let f = "1"
+    let flask = Prep.flask(p)
+    match flask {
+        .Some(v) => { f = exact(v) }
+        .None => {}
+    }
+    for s in p.volumes {
+        match s {
+            .Dilute(d) => {
+                f.push("*${exact(d[1])}/${exact(d[0])}")
+            }
+            _ => {}
+        }
+    }
+    match p.weight {
+        .Some(w) => {
+            let u = match p.unit_weight { .Some(v) => v, .None => 1.0 }
+            f.push("*${exact(u)}/${exact(w)}")
+        }
+        .None => {}
+    }
+    match p.recovery_percent {
+        .Some(r) => { f.push("/${exact(r)}*100") }
+        .None => {}
+    }
+    f
+}
+
+/// Back from the solution that was injected to what was weighed or dissolved.
+pub fn Prep.content(p: iso.model.Prep, compound: str, found: f64) -> Option<iso.json.Value> {
+    let flask = Prep.flask(p)
+    let claim: Option<f64> = p.label_claim
+    for x in p.label_claims {
+        if x.name == compound { claim = .Some(x.value) }
+    }
+    let dilutes = Prep.dilutes(p)
+    if flask is .None && claim is .None && p.recovery_percent is .None && p.weight is .None && !dilutes {
+        return .None
+    }
+    let v = found
+    let sum = digits(found)
+    match flask {
+        .Some(f) => {
+            v = v * f
+            sum.push(" × ${digits(f)}")
+        }
+        .None => {}
+    }
+    for s in p.volumes {
+        match s {
+            .Dilute(d) => {
+                v = v * (d[1] / d[0])
+                sum.push(" × ${digits(d[1])}/${digits(d[0])}")
+            }
+            _ => {}
+        }
+    }
+    match p.weight {
+        .Some(w) => {
+            match p.unit_weight {
+                .Some(u) => {
+                    v = v * (u / w)
+                    sum.push(" × ${digits(u)}/${digits(w)}")
+                }
+                .None => {
+                    v = v * (1.0 / w)
+                    sum.push(" / ${digits(w)}")
+                }
+            }
+        }
+        .None => {}
+    }
+    match p.recovery_percent {
+        .Some(r) => {
+            v = v / (r / 100.0)
+            sum.push(" / ${digits(r)}%")
+        }
+        .None => {}
+    }
+    let of = match (p.weight, p.unit_weight, flask) {
+        (.Some(_), .Some(_), _) => "unit",
+        (.Some(_), .None, _) => "weight",
+        (.None, _, .Some(_)) => "flask",
+        _ => "solution",
+    }
+    sum.push(" = ${digits(v)}")
+    let percent: Option<f64> = match claim {
+        .Some(l) => .Some(100.0 * v / l),
+        .None => .None,
+    }
+    match claim {
+        .Some(l) => {
+            match percent {
+                .Some(q) => { sum.push(", of ${digits(l)} = ${digits(q)}%") }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let o = iso.json.Object.new()
+    o.put("content", iso.numbers.support.jf(v))
+    o.put("of", .Str(of))
+    o.put("label_claim", iso.numbers.support.jopt_f(claim))
+    o.put("percent_of_label", iso.numbers.support.jopt_f(percent))
+    o.put("sum", .Str(sum))
+    .Some(.Object(o))
+}
+
+// Standards and sets --------------------------------------------------
+
+/// Runs of standards that stand together in the running order. Blanks between them do not part them.
+pub fn sets_of(roles: [str]) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = Vec.new()
+    let open = false
+    for i in 0..roles.len() {
+        let role = roles[i]
+        if role == "standard" {
+            if open {
+                out[out.len() - 1].push(i)
+            } else {
+                let one: Vec<u64> = Vec.new()
+                one.push(i)
+                out.push(one)
+                open = true
+            }
+        } else if role == "blank" {
+        } else {
+            open = false
+        }
+    }
+    out
+}
+
+/// The last set before a run and the first after it. A standard lies between its own set and the next.
+pub fn between(sets: [Vec<u64>], i: u64) -> (Option<u64>, Option<u64>) {
+    for k in 0..sets.len() {
+        let found = false
+        for x in sets[k] { if x == i { found = true } }
+        if found {
+            if k > 0 { return (.Some(k - 1), .Some(k)) }
+            return (.Some(0), if sets.len() > 1 { .Some(1) } else { .None })
+        }
+    }
+    let before: Option<u64> = .None
+    for k in 0..sets.len() {
+        if sets[k][sets[k].len() - 1] < i { before = .Some(k) }
+    }
+    let after: Option<u64> = .None
+    for k in 0..sets.len() {
+        if sets[k][0] > i { after = .Some(k); break }
+    }
+    (before, after)
+}
+
+// Content uniformity --------------------------------------------------
+
+pub fn mean(v: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in v { sum += x }
+    sum / v.len().to_f64()
+}
+
+/// Standard deviation with n - 1.
+pub fn deviation(v: [f64]) -> f64 {
+    let m = mean(v)
+    let sum: f64 = 0.0
+    for x in v {
+        let d = x - m
+        sum += iso.maths.powi(d, 2)
+    }
+    (sum / (v.len().to_f64() - 1.0)).sqrt()
+}
+
+/// The acceptance value of USP <905>, harmonised with Ph. Eur. 2.9.40, for 10 or 30 units in percent
+/// of the label claim.
+pub fn acceptance(units: [f64], target: f64) -> iso.json.Value {
+    let k: f64 = 0.0
+    let n = units.len()
+    if n == 10 {
+        k = 2.4
+    } else if n == 30 {
+        k = 2.0
+    } else {
+        let problem = "The test takes 10 units, or 30. There "
+        problem.push(if n == 1 { "is" } else { "are" })
+        problem.push(" ${n} here")
+        let o = iso.json.Object.new()
+        o.put("units", .Uint(n))
+        o.put("problem", .Str(problem))
+        return .Object(o)
+    }
+    let m = mean(units)
+    let s = deviation(units)
+    let reference = iso.maths.clamp(m, 98.5, iso.maths.max(target, 101.5))
+    let value = (reference - m).abs() + k * s
+    let outside: u64 = 0
+    for u in units {
+        if u < 0.75 * reference || u > 1.25 * reference { outside += 1 }
+    }
+    let verdict = if n == 10 {
+        if value <= 15.0 { "pass" } else { "test 20 more" }
+    } else if value <= 15.0 && outside == 0 {
+        "pass"
+    } else {
+        "fail"
+    }
+    let o = iso.json.Object.new()
+    o.put("units", .Uint(n))
+    o.put("mean", iso.numbers.support.jf(m))
+    o.put("deviation", iso.numbers.support.jf(s))
+    o.put("reference", iso.numbers.support.jf(reference))
+    o.put("k", iso.numbers.support.jf(k))
+    o.put("acceptance_value", iso.numbers.support.jf(value))
+    o.put("limit", iso.numbers.support.jf(15.0))
+    o.put("outside", .Uint(outside))
+    o.put("verdict", .Str(verdict))
+    o.put("problem", .Null)
+    .Object(o)
+}

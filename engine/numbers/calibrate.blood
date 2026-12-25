@@ -1,0 +1,270 @@
+// Calibration curves, back-calculation and detection limits.
+namespace iso.numbers.calibrate
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn weight_of(x: f64, weight: iso.model.Weight) -> f64 {
+    match weight {
+        .None => 1.0,
+        .X => 1.0 / x,
+        .X2 => 1.0 / (x * x),
+    }
+}
+
+/// Response = c0 + c1 x + c2 x^2, the terms in that order.
+pub fn at(c: [f64; 3], x: f64) -> f64 {
+    c[0] + c[1] * x + c[2] * x * x
+}
+
+/// A polynomial of the third order, which no curve of 1.0 reaches.
+priv fn value(c: [f64; 4], x: f64) -> f64 {
+    let y = at([c[0], c[1], c[2]], x)
+    if c[3] != 0.0 { y + c[3] * x * x * x } else { y }
+}
+
+/// Weighted least squares. Needs one more level than the curve has terms, except for one point.
+pub fn fit(points: [[f64; 2]], curve: iso.model.Curve, weight: iso.model.Weight) -> iso.model.Fit fails { iso.numbers.support.Fault } {
+    let p: Vec<[f64; 2]> = Vec.new()
+    for q in points {
+        if q[0].is_finite() && q[1].is_finite() { p.push([q[0], q[1]]) }
+    }
+    if curve is .OnePoint {
+        let used: Vec<[f64; 2]> = Vec.new()
+        for q in p {
+            if q[0] > 0.0 { used.push([q[0], q[1]]) }
+        }
+        if used.len() == 0 { fail refuse("This needs a standard with an amount above zero") }
+        let total: f64 = 0.0
+        for q in used { total += q[1] / q[0] }
+        let factor = total / used.len().to_f64()
+        if !(factor > 0.0) { fail refuse("The response does not rise with the amount") }
+        let low = std.f64.MAX
+        let high = 0.0f64
+        for q in used {
+            low = iso.maths.min(low, q[0])
+            high = iso.maths.max(high, q[0])
+        }
+        return iso.model.Fit { coefficients: [0.0, factor, 0.0], r2: .None, lod: .None, loq: .None, low, high, curve: .None, cubic: .None, levels: Vec.new(), factor_rsd_percent: .None }
+    }
+    if curve is .Power || curve is .PointToPoint || curve is .Average {
+        return match iso.curves.fit(p, curve) {
+            .Ok(f) => f,
+            .Err(why) => fail refuse(why),
+        }
+    }
+    if !(weight is .None) {
+        for q in p {
+            if q[0] <= 0.0 { fail refuse("Weighting needs every amount to be above zero") }
+        }
+    }
+    let powers: [i32; 4] = [0, 0, 0, 0]
+    let k: u64 = 0
+    if curve is .Linear {
+        powers[0] = 0
+        powers[1] = 1
+        k = 2
+    } else if curve is .LinearZero {
+        powers[0] = 1
+        k = 1
+    } else {
+        powers = [0, 1, 2, 3]
+        k = if curve is .Cubic { 4 } else { 3 }
+    }
+    let levels: Vec<f64> = Vec.new()
+    for q in p { levels.push(q[0]) }
+    iso.numbers.support.sort_f64s(mut levels)
+    let unique: Vec<f64> = Vec.new()
+    for x in levels {
+        if unique.len() == 0 || unique[unique.len() - 1] != x { unique.push(x) }
+    }
+    let levels = unique
+    if levels.len() <= k {
+        let hint = if levels.len() == 1 && levels[0] > 0.0 { ". For a single standard, choose one point" } else { "" }
+        fail refuse("This curve needs at least ${k + 1} different amounts$hint")
+    }
+    let top = levels[levels.len() - 1]
+    // A narrow cubic range far from zero otherwise puts every power near one.
+    // Weights still refer to the original amount.
+    let origin = if curve is .Cubic { levels[0] } else { 0.0 }
+    let scale = top - origin
+    let a: [[f64; 5]; 4] = [[0.0; 5]; 4]
+    for q in p {
+        let x = q[0]
+        let y = q[1]
+        let u = (x - origin) / scale
+        let w = weight_of(x, weight)
+        for i in 0..k {
+            for j in 0..k {
+                let power = powers[i] + powers[j]
+                a[i][j] = a[i][j] + w * iso.maths.powi(u, power)
+            }
+            a[i][4] = a[i][4] + w * iso.maths.powi(u, powers[i]) * y
+        }
+    }
+    for i in 0..k {
+        let pivot = i
+        let best = a[i][i].abs()
+        for j in i + 1..k {
+            let v = a[j][i].abs()
+            let ord = iso.numbers.support.total_cmp(v, best)
+            if ord is .Greater || ord is .Equal {
+                pivot = j
+                best = v
+            }
+        }
+        if pivot != i {
+            let tmp = a[i]
+            a[i] = a[pivot]
+            a[pivot] = tmp
+        }
+        if a[i][i].abs() < 1e-300 { fail refuse("These points do not define a curve") }
+        for r in 0..k {
+            if r != i {
+                let f = a[r][i] / a[i][i]
+                let row = a[i]
+                for col in 0..5 {
+                    a[r][col] = a[r][col] - f * row[col]
+                }
+            }
+        }
+    }
+    let c: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..k {
+        let idx = powers[i].to_u64()
+        c[idx] = a[i][4] / a[i][i] / iso.maths.powi(scale, powers[i])
+    }
+    if curve is .Cubic {
+        // Expand the powers of (x - origin) for the public equation and inverse.
+        let shifted = c
+        c[0] = shifted[0] - origin * (shifted[1] - origin * (shifted[2] - origin * shifted[3]))
+        c[1] = shifted[1] - origin * (2.0 * shifted[2] - 3.0 * origin * shifted[3])
+        c[2] = shifted[2] - 3.0 * origin * shifted[3]
+        let span = value(shifted, scale) - shifted[0]
+        for q in p {
+            let x = q[0]
+            let y = value(shifted, x - origin)
+            let back = c[0] + x * (c[1] + x * (c[2] + x * c[3]))
+            let tolerance = 1.0e-6 * span.abs()
+            if !span.is_finite() || !((value(c, x) - y).abs() <= tolerance && (back - y).abs() <= tolerance) {
+                fail refuse("The amounts are too close together to write a reliable cubic equation")
+            }
+        }
+    }
+    let sw: f64 = 0.0
+    for q in p { sw += weight_of(q[0], weight) }
+    let mean: f64 = 0.0
+    for q in p { mean += weight_of(q[0], weight) * q[1] }
+    mean = mean / sw
+    let left: f64 = 0.0
+    for q in p {
+        let d = q[1] - value(c, q[0])
+        left += weight_of(q[0], weight) * iso.maths.powi(d, 2)
+    }
+    let all: f64 = 0.0
+    for q in p {
+        let d = q[1] - mean
+        all += weight_of(q[0], weight) * iso.maths.powi(d, 2)
+    }
+    // The scatter that matters for a limit is the scatter at the lowest level.
+    let low = levels[0]
+    let spread: Option<f64> = if p.len() > k {
+        let denom = (p.len() - k).to_f64()
+        .Some(((left / denom) / weight_of(low, weight)).sqrt())
+    } else { .None }
+    let straight = c[1] > 0.0 && !(curve is .Quadratic || curve is .Cubic)
+    let lod: Option<f64> = if straight {
+        match spread {
+            .Some(s) => .Some(3.3 * s / c[1]),
+            .None => .None,
+        }
+    } else { .None }
+    let loq: Option<f64> = if straight {
+        match spread {
+            .Some(s) => .Some(10.0 * s / c[1]),
+            .None => .None,
+        }
+    } else { .None }
+    if value(c, top) <= value(c, low) { fail refuse("The response does not rise with the amount") }
+    let r2 = if all > 0.0 { 1.0 - left / all } else { 1.0 }
+    let cubic: Option<f64> = if curve is .Cubic {
+        if !iso.curves.rises(c[1], c[2], c[3], low, top) {
+            fail refuse("This curve turns within the range of the standards, so one response could mean two amounts. Use a curve of lower order, or point to point")
+        }
+        .Some(c[3])
+    } else { .None }
+    let named: Option<iso.model.Curve> = if curve is .Cubic { .Some(.Cubic) } else { .None }
+    iso.model.Fit { coefficients: [c[0], c[1], c[2]], r2: .Some(r2), lod, loq, low, high: top, curve: named, cubic, levels: Vec.new(), factor_rsd_percent: .None }
+}
+
+/// The response of a curve at an amount.
+pub fn response(f: iso.model.Fit, x: f64) -> f64 {
+    if f.origin is .Some(p) { return p[0]+(p[1]+f.coefficients[1]*(x-f.low)) }
+    if f.curve is .Some(_) { return iso.curves.response(f, x) }
+    at(f.coefficients, x)
+}
+
+/// The amount that gives this response, on the rising part of the curve. None above its top.
+pub fn amount(f: iso.model.Fit, y: f64) -> Option<f64> {
+    if f.origin is .Some(p) {
+        let curve = iso.calibration.Line { base: p[0], offset: p[1], low: f.low, high: f.high, slope: f.coefficients[1] }
+        return (try iso.calibration.inverse(curve,y)).ok()
+    }
+    if f.curve is .Some(_) { return iso.curves.amount(f, y) }
+    let a = f.coefficients[0]
+    let b = f.coefficients[1]
+    let c = f.coefficients[2]
+    if c == 0.0 {
+        return if b != 0.0 { .Some((y - a) / b) } else { .None }
+    }
+    let d = b * b - 4.0 * c * (a - y)
+    // Both forms are the same root. Each is exact where the other subtracts two near equal numbers.
+    if d >= 0.0 {
+        if b > 0.0 { .Some(2.0 * (y - a) / (b + d.sqrt())) } else { .Some((d.sqrt() - b) / (2.0 * c)) }
+    } else { .None }
+}
+
+/// Whether the curve has its top below the highest standard, or its bottom above the lowest.
+pub fn turns(f: iso.model.Fit) -> bool {
+    match bend(f) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// What is wrong with the shape of the curve, in plain words.
+pub fn bend(f: iso.model.Fit) -> Option<str> {
+    // The newer curves that could turn are refused outright when they do.
+    if f.curve is .Some(_) { return .None }
+    let b = f.coefficients[1]
+    let c = f.coefficients[2]
+    let at = -b / (2.0 * c)
+    if c < 0.0 && at < f.high {
+        .Some("This curve turns down again within the range of the standards. A straight line or fewer standards will serve better")
+    } else if c > 0.0 && at > f.low {
+        .Some("This curve falls before it rises, within the range of the standards. A straight line will serve better")
+    } else {
+        .None
+    }
+}
+
+priv fn plain(x: f64) -> str { iso.numbers.support.shortest(iso.numbers.support.parse_f64_or(iso.numbers.support.fixed(x, 12), x)) }
+
+priv fn term(x: f64, of: str) -> str { if x < 0.0 { " - ${plain(-x)}$of" } else { " + ${plain(x)}$of" } }
+
+/// A newer curve written out, for where the three terms of the older ones would say nothing.
+pub fn in_words(f: iso.model.Fit) -> Option<str> {
+    let .Some(curve) = f.curve else { return .None }
+    let c = f.coefficients
+    match curve {
+        .Power => .Some("response = ${plain(c[0])} × amount^${plain(c[1])}"),
+        .Average => .Some("response = ${plain(c[1])} × amount, the mean of the response factors (RSD ${iso.numbers.support.fixed(f.factor_rsd_percent ?? 0.0, 2)}%)"),
+        .Cubic => .Some("response = ${plain(c[0])}${term(c[1], " × amount")}${term(c[2], " × amount²")}${term(f.cubic ?? 0.0, " × amount³")}"),
+        _ => {
+            let out = "straight lines between (amount, response)"
+            for i in 0..f.levels.len() {
+                out.push("${if i == 0 { " " } else { ", " }}(${plain(f.levels[i][0])}, ${plain(f.levels[i][1])})")
+            }
+            .Some(out)
+        }
+    }
+}

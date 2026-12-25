@@ -1,0 +1,110 @@
+// Entries of the Calculate page: moving from another program.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_MOVING: str = """
+    @ read_cmbx
+    group moving
+    title Read a Chromeleon backup
+    line What stands in a .cmbx file: its injections, processing methods, compounds and levels.
+    needs The file. Nothing leaves this computer.
+    find Thermo Dionex Chromeleon CDS cmbx import migrate injection list
+    f ~file*|File (.cmbx)|file
+    say |{#sequence|n=injection/injections}, {#methods|n=processing method/processing methods}
+    use #methods>0|Bring this over|bring|The next page puts the compounds, levels and injections beside the open runs, to look over
+    warn notes
+    table Injections|sequence|order:Order;name:Name;type:Type;level:Level;vial:Vial;volume_ul:Injected:4:µL;method:Method;signals:Signals;dilution:Dilution;weight:Weight
+    table Methods|methods|name:Method;compounds:Compounds:n=compound/compounds
+    table Peaks|peaks|name:Peak;time:Time:4;area:Area:4;height:Height:4
+    file base64:UEsDBBQAAAAAAAAAIVxGxm5NuAEAALgBAAAKAAAAaGVhZGVyLnhtbDxDaHJvbWVsZW9uSGVhZGVyPjxDaHJvbWVsZW9uRWxlbWVudCBOYW1lPSJDb2ZmZWUiIEl0ZW1UeXBlPSJEYXRhLlNlcXVlbmNlIj48Q2hyb21lbGVvbkVsZW1lbnQgTmFtZT0iU3RkIDEiIEl0ZW1UeXBlPSJEYXRhLkluamVjdGlvbiIgSW5qZWN0aW9uVHlwZT0iU3RhbmRhcmQiPjxDaHJvbWVsZW9uRWxlbWVudCBJdGVtVHlwZT0iRGF0YS5TaWduYWwiIE5hbWU9IlVWX1ZJU18xIiAvPjwvQ2hyb21lbGVvbkVsZW1lbnQ+PENocm9tZWxlb25FbGVtZW50IE5hbWU9IkxvdCA3IiBJdGVtVHlwZT0iRGF0YS5JbmplY3Rpb24iIEluamVjdGlvblR5cGU9IlVua25vd24iPjxDaHJvbWVsZW9uRWxlbWVudCBJdGVtVHlwZT0iRGF0YS5TaWduYWwiIE5hbWU9IlVWX1ZJU18xIiAvPjwvQ2hyb21lbGVvbkVsZW1lbnQ+PC9DaHJvbWVsZW9uRWxlbWVudD48L0Nocm9tZWxlb25IZWFkZXI+UEsDBBQAAAAAAAAAIVwAAAAAAAAAAAAAAAAFAAAAYS5jbWRQSwECFAMUAAAAAAAAACFcRsZuTbgBAAC4AQAACgAAAAAAAAAAAAAAgAEAAAAAaGVhZGVyLnhtbFBLAQIUAxQAAAAAAAAAIVwAAAAAAAAAAAAAAAAFAAAAAAAAAAAAAACAAeABAABhLmNtZFBLBQYAAAAAAgACAGsAAAADAgAAAAA=
+    example {}
+    @ read_vendor
+    group moving
+    title Read results of another program
+    line Peak tables and compounds out of files from ChemStation, Empower, OpenLab, UNICORN or LabSolutions.
+    needs The file, and which program wrote it.
+    find Agilent ChemStation Shimadzu LabSolutions lcd Waters Empower arw Allotrope asm OpenLab Unicorn results
+    f format*|Written by|choice|chemstation=ChemStation (REPORT01.CSV or Result.xml),asm=Allotrope document (Empower or OpenLab or UNICORN),lcd=LabSolutions (.lcd),arw=Waters (.arw)|=chemstation
+    f ~file*|File|file
+    say |{#tables.*.peaks|n=peak/peaks} in {#tables|n=table/tables}
+    warn notes
+    use compounds|Bring this over|bring|The next page puts the compounds, levels and injections beside the open runs, to look over
+    use #tables.*.peaks>0|Put the peaks beside ours|beside|The next page pairs them with the peaks found in an open run
+    table Peaks|tables.*.peaks|^signal:Signal;number:Number;name:Name;time:Time:4;time_unit:Time in;start:From:4;end:To:4;area:Area:4;area_unit:Area in;height:Height:4;height_unit:Height in;width:Width:4;area_percent:Area:.2:%;kind:Type
+    table Injections|sequence|name:Name;type:Type;level:Level;vial:Vial;method:Method
+    table Compounds|compounds|name:Compound;time:Time:4;unit:Unit
+    file 1,1.5,"BV",0.1,3,4,60\\n2,2.1,"VB",0.12,2,2.4,40\\n
+    example {"format":"chemstation"}
+    @ vendor_beside
+    group moving
+    title Another program's peaks beside ours
+    line Every peak of the other program next to the one found here, with the differences in time, area and height.
+    needs An open run, and the peaks the other program reported for it.
+    find compare Chromeleon Empower ChemStation validation migration difference parallel integration
+    f run*|Run|run||
+    f signal|Signal|signal|||<signal
+    f peaks|Peaks of the other program|table objects|time:Time*:number;area:Area:number;height:Height:number;time_unit:Time in:choice::min=min,s=s,mL=mL;area_unit:Area in:text;height_unit:Height in:text;start:Start:number;end:End:number;name:Name:text|Empty takes those that came with the file
+    f tolerance|Pair within|number|min|Empty pairs a peak inside ours
+    part For the search
+    f integration.peak_width_min|Peak width|number|min
+    f integration.widening|Wider peaks later|number
+    say #rows?difference>0|{#rows?difference|n=peak pairs/peaks pair} up
+    say |No peak pairs up
+    also |A difference is ours less theirs. It does not say which of the two is right.
+    fig Peaks of theirs|#rows?theirs
+    fig Peaks of ours|#rows?ours
+    fig Unit of the signal|units
+    fig Axis|axis
+    table Side by side|rows|theirs.name:Name;theirs.time:Their time:4;ours.retention_min:Our time:4;difference.time:Difference:4;theirs.area:Their area:4;ours.area:Our area:4;difference.area:Difference:4;theirs.height:Their height:4;ours.height:Our height:4;difference.height:Difference:4;evidence:Notes:list
+    stage demo
+    example {"run":9,"signal":"DAD 273 nm","peaks":[{"time":8.47,"area":1000,"height":100,"time_unit":"min","area_unit":"mAU.s","height_unit":"mAU"},{"time":4,"area":170,"height":15,"time_unit":"min","area_unit":"mAU.s","height_unit":"mAU"}]}
+    @ propose_import
+    group moving
+    title Bring a method and its levels over
+    line A method and a sequence made out of another program's compounds and levels, to look over before it is used.
+    needs The injections and compounds as the other program had them, and which open run each injection is.
+    find import migrate Chromeleon Empower method transfer sequence levels calibration table
+    f source.sequence*|Injections of the other program, and the open run each is|table beside links|name:Name*:text;^run:Open run:run;^role:Role:choice::standard=Standard,check=Check,unknown=Sample,blank=Blank;level:Level:text;type:Type there:text;method:Method:text;^signal:Signal:signal|The level is the one it has in the table below. A row without an open run is left out|<sequence.rows
+    f source.compounds*|Its compounds|table group levels|^name:Compound*:text;^time:Time*:number:min;^window:Give or take:number:min;^unit:Unit:text;level:Level:text;amount:Amount:number|An empty first cell means the compound above
+    part The calibration
+    f calibration.unit*|Unit|text|||<unit
+    f calibration.curve*|Curve|choice|linear=Straight line,linear_zero=Straight line through zero,quadratic=Quadratic,one_point=One level
+    f confirm|Looked over|text||A code that fits this proposal alone. The button puts it in
+    say batch|✓ Ready to use: {#batch.runs|n=run/runs} with {#batch.method.compounds|n=compound/compounds}
+    say |{#proposal.runs|n=run/runs} with {#proposal.method.compounds|n=compound/compounds} to look over
+    also !batch&confirm_with|Nothing has been changed yet. Look over the compounds, levels, roles and limits below first.
+    also !batch&!confirm_with|It cannot be used yet. What is missing stands below.
+    use !batch&confirm_with|I have looked it over|confirm|A later change here asks for another look
+    use batch|Use it for the open sequence|import|It takes the place of the method, the roles and the levels. Undo brings them back
+    warn unmapped
+    table Compounds|proposal.method.compounds|name:Compound;retention_min:Expected at:4:min;window_min:Give or take:4:min
+    table Runs|proposal.runs|id:Run:run;sample:Sample;role:Role:is=standard/Standard,check/Check,unknown/Sample,blank/Blank;*amounts::4
+    table Calibration|proposal.method.calibration|^:Setting:is=unit/Unit,curve/Curve,weight/Weighting,height/By height,internal/Internal standard,bracketing/Bracketing;.:Value:is=linear/Straight line,linear_zero/Straight line through zero,quadratic/Quadratic,one_point/One level,none/None,true/Yes,false/No
+    table Limits that come with it|proposal.method.limits|^:Limit:is=min_r2/R² at least,max_error_percent/Error at most (%),min_resolution/Resolution at least,max_tailing/Tailing at most,min_tailing/Tailing at least,min_plates/Plates at least,min_signal_to_noise/Signal to noise at least,max_blank_percent/Blank at most (%),max_rsd_percent/Relative spread at most (%),max_drift_percent/Drift at most (%),internal_range_percent/Internal standard within (%);.:Value:4
+    hide source_digest files
+    stage demo
+    example {"source":{"sequence":[{"name":"Std 10","type":"Standard","level":"L1"},{"name":"Filter coffee","type":"Unknown"}],"compounds":[{"name":"Caffeine","time":8.47,"window":0.2,"unit":"mg/L","levels":[{"level":"L1","amount":10}]}]},"calibration":{"unit":"mg/L","curve":"one_point"},"links":[{"run":5},{"run":9}]}
+    @ read_compounds
+    group moving
+    title Read a compound list
+    line Compounds with their times, windows and levels out of a CSV file.
+    needs A file with the headings name, time, window, level, amount and unit, in any order.
+    find CSV import compound table levels amounts semicolon decimal comma
+    f ~file*|File (.csv)|file
+    say |{#compounds|n=compound/compounds} with {#compounds.*.levels|n=level/levels}
+    use compounds|Bring this over|bring|The next page makes a method of them, to look over
+    table Compounds|compounds|name:Compound;time:Time:4:min;window:Give or take:4:min;unit:Unit
+    table Levels|compounds.*.levels|^name:Compound;level:Level;amount:Amount:4
+    file unit;time;name;amount;window;level\\nppm;1,75;"A; B";0,5;0,25;1\\n
+    example {}
+    @ write_compounds
+    group moving
+    title Write a compound list
+    line A CSV file of compounds and levels that this program, and a spreadsheet, can read back.
+    needs At least one compound with its time.
+    find CSV export compound table levels amounts
+    f compounds*|Compounds|table group levels|^name:Compound*:text;^time:Time*:number:min;^window:Give or take:number:min;^unit:Unit:text;level:Level:text;amount:Amount:number|An empty first cell means the compound above
+    say |{#=compounds|n=compound/compounds} written
+    text The file|csv|compounds.csv
+    example {"compounds":[{"name":"A; B","time":1.75,"window":0.25,"unit":"ppm","levels":[{"level":"1","amount":0.5}]}]}
+    """

@@ -1,0 +1,195 @@
+// What runs behind each tool an agent can call. From tools.rs of 1.0.
+namespace iso.cli
+
+/// The longest answer to give in full. Programs that run agents hide longer ones.
+pub const LONG: u64 = 40000
+
+/// Both transports use exactly the tools advertised by tools/list. Start
+/// fresh for each call and never treat a tool's file path as protocol input.
+pub fn invoke(tool: iso.json.Value, args: iso.json.Value, mut s: Session) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let name = word_at(tool, "name")
+    check_call(args, call_schema(tool), name)?
+    s.time_unit = at(args, "time_unit")
+    s.injection = at(args, "injection")
+    let v = run_tool(mut s, name, args)?
+    if !(s.guessed is .Null) && (v is .Object(_)) { set(mut v, "runs_from_names", s.guessed.clone()) }
+    v
+}
+
+/// A session for whoever calls a tool.
+pub fn session_for(move who: Agent) -> Session {
+    let s = session(.Null, .Null)
+    s.agent = .Some(who)
+    s
+}
+
+priv fn run_tool(mut s: Session, name: str, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let file = word_at(a, "file")
+    if name == "read_folder" { return folder_read(mut s, a)? }
+    if name == "read_run" { return s.open(file)? }
+    if name == "find_peaks" { return find_peaks(mut s, a)? }
+    if name == "read_spectra" { return spectra_read(mut s, file, a)? }
+    if name == "read_trace" { return s.sketch(file, a)? }
+    if name == "process_sequence" {
+        let (p, home) = sequence_of(mut s, a)?
+        let v = s.process(p, home)?
+        return answer(v, a, at2(at(p, "method"), "calibration", "unit").as_str() ?? "")?
+    }
+    if name == "try_changes" { return try_changes(mut s, a)? }
+    if name == "look" { return look_tool(mut s, a)? }
+    if name == "export_table" { return export_table(mut s, a)? }
+    if name == "export_report" { return report_save(mut s, a)? }
+    if name == "export_file" {
+        may_write(word_at(a, "save_as"), ["xlsx", "csv", "cdf"])?
+        let (p, home) = sequence_of(mut s, a)?
+        return export_project(mut s, p, home, word_at(a, "save_as"))?
+    }
+    if name == "save_project" {
+        if has(a, "file") { fail no("save_project takes a project or project_file") }
+        let (p, home) = sequence_of(mut s, a)?
+        let kept = object()
+        for k in ["reasons", "review"] { if has(a, k) { set(mut kept, k, at(a, k)) } }
+        return s.save(p, home, word_at(a, "save_as"), a.str_at("for_person"), at(a, "changes"), kept)?
+    }
+    if name == "explain_result" { return explain_tool(mut s, a)? }
+    if name == "compare_runs" { return compare_runs(mut s, a)? }
+    if name == "compare_two_runs" { return two_tool(mut s, a)? }
+    if name == "plan_gradient" { return plan_tool(mut s, a)? }
+    if name == "compare_with_instrument" { return brief_instrument(s.compare(file, a)?) }
+    if name == "read_project" { return read_project(mut s, a)? }
+    if name == "verify_project" { return verify_project(mut s, a)? }
+    if name == "run_demo" {
+        let v = s.process(demo_project()?, ".")?
+        return answer(v, a, "mg/L")?
+    }
+    // The window a person has open in the Mac app. There is no tool that accepts a proposal.
+    if name == "app_status" { return live_ask(mut s, "status", a)? }
+    if name == "app_show" { return live_ask(mut s, "show", a)? }
+    if name == "app_look" { return live_ask(mut s, "look", a)? }
+    if name == "app_propose" {
+        check(at(a, "changes"), changes_schema(listed()), "changes")?
+        return live_ask(mut s, "propose", a)?
+    }
+    if name == "app_proposal" { return live_ask(mut s, "proposal", a)? }
+    // What this version adds.
+    if name == "export_figure" { return figure_tool(mut s, a)? }
+    if name == "print_report" { return print_tool(mut s, a)? }
+    if name == "calculate" {
+        if yes_at(a, "about") { return calculation_described(calculation(word_at(a, "calculation"))?, s.agent is .Some(_)) }
+        return calculated(mut s, word_at(a, "calculation"), if object_is(a, "request") { at(a, "request") } else { object() }, a)?
+    }
+    fail our_mistake()
+}
+
+/// Inspect a sealed project's settings without returning its embedded traces.
+/// A page of run records or audit entries is counted from 1.
+priv fn read_project(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let p = s.project(word_at(a, "project_file"))?
+    check_project(p, "project", listed())?
+    s.sealed(p)?
+    let section = a.str_at("section") ?? "method"
+    let v = j().k("name", at(p, "name")).n("run_count", len_at(p, "runs") ?? 0).n("trail_entries", len_at(p, "trail") ?? 0).done()
+    if section == "method" {
+        if has(a, "start") || has(a, "most") { fail no("start and most go with section runs or trail") }
+        set(mut v, "method", at(p, "method"))
+        return v
+    }
+    let first = as_count(f_or(a, "start", 1.0))
+    let most = as_count(f_or(a, "most", 20.0))
+    let all = list_at(p, section)
+    if first > higher(all.len(), 1) { fail no("$section holds ${all.len()} entries. Start at 1") }
+    if first == 0 { fail our_mistake() }
+    let rows: Vec<iso.json.Value> = Vec.new()
+    for i in (first - 1)..all.len() {
+        if rows.len() >= most { break }
+        if section == "trail" {
+            rows.push(all[i].clone())
+            continue
+        }
+        let row = object()
+        for k in keys(all[i]) {
+            if k == "data" || k == "also" || k == "vendor" || k == "kept" || k == "demo" || k == "data_from" { continue }
+            set(mut row, k, at(all[i], k))
+        }
+        rows.push(row)
+    }
+    set(mut v, "start", .Uint(first))
+    if first + rows.len() <= all.len() { set(mut v, "next", .Uint(first + rows.len())) }
+    set(mut v, section, .Array(rows))
+    v
+}
+
+/// Gives a result as short or as long as asked for.
+priv fn answer(v: iso.json.Value, a: iso.json.Value, unit: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if !is_at(a, "detail", "run") && has(a, "run") { fail no("run goes with detail run") }
+    let detail = word_at(a, "detail")
+    if detail == "run" {
+        no_place(a)?
+        let .Some(n) = f64_at(a, "run") else { fail no("detail run needs \"run\"") }
+        return brief_run(v, as_count(n))?
+    }
+    if detail == "full" { return full(v, a)? }
+    no_place(a)?
+    brief_sequence(v, unit)
+}
+
+priv fn no_place(a: iso.json.Value) fails { Stop } {
+    if has(a, "save_as") { fail no("save_as goes with detail full. To keep a project use save_project, for a table export_table") }
+}
+
+priv fn full(v: iso.json.Value, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let spoken = v.clone()
+    outward(mut spoken)
+    let text = shown_json(spoken)
+    match a.str_at("save_as") {
+        .Some(to) => {
+            write_new(to, ["json"], text)?
+            j().s("saved", to).n("characters", text.len()).s("verdict", verdict(v)).k("failed_checks", at(v, "failed_checks")).done()
+        }
+        .None => {
+            if text.len() > LONG { fail no("in full this is ${text.len()} characters, which is more than most agents are shown. Pass save_as to write it to a new .json file, or use detail summary") }
+            spoken
+        }
+    }
+}
+
+priv fn find_peaks(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let edits = list_at(a, "edits")
+    let schema = edit_schema(listed())
+    for i in 0..edits.len() { check(edits[i], schema, "edits[$i]")? }
+    let v = s.peaks(word_at(a, "file"), a)?
+    if is_at(a, "detail", "full") { return full(v, a)? }
+    no_place(a)?
+    one_file(v)
+}
+
+priv fn export_table(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let what = word_at(a, "what")
+    if a.str_at("save_as") is .Some(to) {
+        if has(a, "start") || has(a, "most") { fail no("save_as writes all rows. Omit start and most") }
+        may_write(to, table_endings())?
+        let (p, v, _ids) = changed(mut s, a)?
+        return table_write(p, v, what, to)?
+    }
+    let (p, v, _ids) = changed(mut s, a)?
+    let rows = table_rows(p, v, what)
+    let start = as_count(f_or(a, "start", 1.0))
+    let most = as_count(f_or(a, "most", 20.0))
+    if rows.len() == 0 { fail our_mistake() }
+    if start > higher(rows.len() - 1, 1) { fail no("${rows.len() - 1} rows. Start at 1") }
+    let end = lower(start + most, rows.len())
+    let page: Vec<iso.json.Value> = Vec.new()
+    for i in start..end { page.push(.Array(rows[i].clone())) }
+    let next: iso.json.Value = if end < rows.len() { .Uint(end) } else { .Null }
+    let response: iso.json.Value = if what == "calibration" { .Str(table_response(p, v)) } else { .Null }
+    j().k("columns", .Array(rows[0].clone())).k("rows", .Array(page)).n("start", start).n("total", rows.len() - 1).k("next", next).s("verdict", verdict(v)).k("amount_unit", at(v, "amount_unit")).k("response", response).done()
+}
+
+/// Writes one table to a new file.
+pub fn table_write(p: iso.json.Value, v: iso.json.Value, what: str, to: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let rows = table_rows(p, v, what)
+    if rows.len() == 0 { fail our_mistake() }
+    let (text, count) = table_bytes(p, v, what, to)
+    write_new(to, table_endings(), text)?
+    j().s("saved", to).n("rows", count).k("columns", .Array(rows[0].clone())).s("verdict", verdict(v)).done()
+}

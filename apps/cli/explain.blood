@@ -1,0 +1,311 @@
+// One result, taken apart: for a person at the terminal and for an agent (the asking half of
+// explain.rs).
+namespace iso.cli
+
+/// Answers the agent tool `explain_result`, in few enough words to read.
+pub fn explain_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let v = explain_answer(mut s, a)?
+    if list_is(v, "runs") { explain_doubtful(v) } else { explain_short(v) }
+}
+
+priv fn explain_answer(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (p, home) = sequence_of(mut s, a)?
+    let batch = s.ready(p, home)?
+    explain_about(mut s, batch, a, a.str_at("compound"), f64_at(a, "at"))?
+}
+
+/// Where a run stands in the sequence, from 1, by the engine's number for it.
+priv fn run_place(runs: [iso.json.Value], id: iso.json.Value) -> iso.json.Value {
+    for k in 0..runs.len() { if same(at(runs[k], "id"), id) { return .Uint(k + 1) } }
+    .Null
+}
+
+priv fn explain_about(mut s: Session, move batch: iso.json.Value, a: iso.json.Value, compound: Option<str>, time: Option<f64>) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    iso.all.ahead(mut s.engine, "process", batch)
+    let out = s.ask("process", batch.clone(), [])?
+    // Known from here on, so the widths are not measured again.
+    set(mut batch, "peak_width_min", at(out, "peak_width_min"))
+    set(mut batch, "widening", at(out, "widening"))
+    let runs = list_at(out, "runs")
+    let named = has(a, "run") || has(a, "sample") || has(a, "run_file")
+    if !named && (compound is .None) && (time is .None) {
+        let v = explain_every(mut s, batch, runs)?
+        set(mut v, "failed", at(out, "failed"))
+        return v
+    }
+    let k = if !named && runs.len() == 1 { 0 } else { explain_which(runs, a)? }
+    set(mut batch, "run", at(runs[k], "id"))
+    if compound is .Some(c) {
+        if time is .Some(_) { fail no("name a compound, or give the time of a peak") }
+        let known: Vec<str> = Vec.new()
+        for x in list_at(runs[k], "amounts") { if x.str_at("compound") is .Some(n) { known.push(n.clone()) } }
+        let found: Option<str> = .None
+        for n in known { if (found is .None) && n == c { found = .Some(n.clone()) } }
+        for n in known { if (found is .None) && std.text.eq_ignore_ascii_case(n, c) { found = .Some(n.clone()) } }
+        set(mut batch, "compound", .Str(found ?? c.clone()))
+    } else if time is .Some(t) {
+        let peaks = list_at(runs[k], "peaks")
+        let best: Option<u64> = .None
+        let nearest_far = 0.0
+        for i in 0..peaks.len() {
+            if !(t >= f_or(peaks[i], "start_min", std.f64.MAX) && t <= f_or(peaks[i], "end_min", std.f64.MIN)) { continue }
+            let far = std.f64.abs(f_or(peaks[i], "retention_min", std.f64.MAX) - t)
+            if (best is .None) || iso.maths.total_cmp(far, nearest_far) is .Less {
+                best = .Some(i)
+                nearest_far = far
+            }
+        }
+        let .Some(i) = best else { fail no("no peak covers ${plain_f64(t)} in ${runs[k].str_at("sample") ?? "this run"}") }
+        set(mut batch, "peak", .Uint(i))
+    } else {
+        fail no("name a compound, or give the time of a peak")
+    }
+    let against = at(at2(batch, "method", "related"), "against")
+    let v = s.ask("explain", batch, [])?
+    set(mut v, "decision", explain_decision(out, runs[k], at(v, "peak"), v.str_at("compound"), against))
+    // Outside the engine, runs and peaks count from 1.
+    set(mut v, "run", .Uint(k + 1))
+    set(mut v, "peak", match at(v, "peak").as_u64() { .Some(n) => .Uint(n + 1), .None => .Null })
+    touch(mut v, "standards")
+    if list_is(v, "standards") {
+        let list = list_at(v, "standards")
+        for i in 0..list.len() { set(mut list[i], "run", run_place(runs, at(list[i], "run"))) }
+        set(mut v, "standards", .Array(list))
+    }
+    // Reaching in with brackets would turn "nothing wrong" into an entry with nothing in it.
+    if list_is(at(v, "label"), "runs") {
+        let places: Vec<iso.json.Value> = Vec.new()
+        for r in list_at(at(v, "label"), "runs") { places.push(run_place(runs, r)) }
+        set2(mut v, "label", "runs", .Array(places))
+    }
+    v
+}
+
+/// Whether a cause speaks about this compound. One that names no compound speaks about all.
+priv fn bears(c: iso.json.Value, compound: Option<str>) -> bool {
+    if !list_is(c, "compounds") { return true }
+    let l = list_at(c, "compounds")
+    if l.len() == 0 { return true }
+    for n in l { if same_word(n, compound) { return true } }
+    false
+}
+
+/// `v.as_str() == word`: a value that is no text is the same as no word.
+priv fn same_word(v: iso.json.Value, word: Option<str>) -> bool {
+    match v {
+        .Str(x) => match word { .Some(y) => x == y, .None => false },
+        _ => word is .None,
+    }
+}
+
+priv fn in_list(list: [iso.json.Value], x: iso.json.Value) -> bool {
+    for y in list { if same(x, y) { return true } }
+    false
+}
+
+/// Whether this result may be used. A steady number does not say that, so the two are told apart.
+/// The engine explains one run beside its standards alone, and so cannot know: this reads the whole
+/// sequence as it was worked through. Here stand the verdict on the sample as far as it bears on
+/// this compound, the checks of other runs that showed it, the checks on this result itself with
+/// the sum behind an impurity, and the checks that could not be made. Runs are named by their place
+/// in the sequence, from 1.
+priv fn explain_decision(now: iso.json.Value, r: iso.json.Value, k: iso.json.Value, compound: Option<str>, against: iso.json.Value) -> iso.json.Value {
+    let runs = list_at(now, "runs")
+    let here: Option<u64> = .None
+    for n in 0..runs.len() { if (here is .None) && same(at(runs[n], "id"), at(r, "id")) { here = .Some(n + 1) } }
+    let causes: Vec<iso.json.Value> = Vec.new()
+    for c in list_at(r, "causes") { if bears(c, compound) { causes.push(c.clone()) } }
+    let shown_by: Vec<iso.json.Value> = Vec.new()
+    for c in causes {
+        let .Some(n) = at(c, "place").as_u64() else { continue }
+        if n == 0 || n > runs.len() { continue }
+        let q = runs[n - 1].clone()
+        let names = list_at(c, "compounds")
+        let all = !list_is(c, "compounds") || names.len() == 0
+        for found in list_at(q, "checks") {
+            if !(no_at(found, "pass") && same(at(found, "check"), at(c, "check")) && (all || in_list(names, at(found, "compound")))) { continue }
+            let x = found.clone()
+            set(mut x, "place", at(c, "place"))
+            set(mut x, "sample", at(q, "sample"))
+            if !in_list(shown_by, x) { shown_by.push(x) }
+        }
+    }
+    let checks: Vec<iso.json.Value> = Vec.new()
+    for c in list_at(r, "checks") { if (compound is .Some(_)) && same_word(at(c, "compound"), compound) { checks.push(c.clone()) } }
+    // The sum behind an impurity, so that one over its limit shows what was compared with what.
+    let table = at(r, "related")
+    for p in list_at(table, "peaks") {
+        if !(same(at(p, "peak"), k) && is_num(at(p, "percent"))) { continue }
+        let corrected: iso.json.Value = .Null
+        if f64_at(p, "response") is .Some(y) { if f64_at(p, "relative_response") is .Some(f) { corrected = iso.json.float(y / f) } }
+        let how = j().k("response", at(p, "response")).k("response_kind", at(table, "response_kind")).k("relative_response", at(p, "relative_response")).k("corrected", corrected).k("compared_with", at(table, "compared_with")).s("against", against.as_str() ?? "total").k("stands_for_percent", at(table, "stands_for_percent")).k("percent", at(p, "percent")).k("rounded", at(p, "rounded")).k("reported", at(p, "reported")).k("limit", at(p, "limit")).k("pass", at(p, "pass")).done()
+        let found = false
+        for i in 0..checks.len() {
+            if !found && is_at(checks[i], "check", "Impurity %") {
+                set(mut checks[i], "how", how.clone())
+                found = true
+            }
+        }
+        if !found && is_num(at(p, "limit")) {
+            let name: iso.json.Value = match compound { .Some(c) => .Str(c.clone()), .None => .Null }
+            checks.push(j().s("check", "Impurity %").k("compound", name).k("value", at(p, "rounded")).k("limit", at(p, "limit")).k("at_least", .Bool(false)).k("pass", at(p, "pass")).k("how", how).done())
+        }
+        break
+    }
+    let not_tested: Vec<iso.json.Value> = Vec.new()
+    for u in list_at(now, "untested") {
+        if same(at(u, "run"), at(r, "id")) && (u.null_at("compound") || same_word(at(u, "compound"), compound)) {
+            not_tested.push(j().k("check", at(u, "check")).k("why", at(u, "why")).done())
+        }
+    }
+    // The samples that this run, as a check or a standard, speaks against.
+    let held: Vec<iso.json.Value> = Vec.new()
+    for n in 0..runs.len() {
+        let speaks = false
+        for c in list_at(runs[n], "causes") {
+            if here is .Some(h) { if at(c, "place").as_u64() == .Some(h) && bears(c, compound) { speaks = true } }
+        }
+        if speaks { held.push(.Uint(n + 1)) }
+    }
+    let hard = false
+    for c in causes { if yes_at(c, "hard") { hard = true } }
+    let failed = false
+    for c in checks { if no_at(c, "pass") { failed = true } }
+    let state = if hard { "not usable" } else if failed { "failed a check" } else if causes.len() > 0 { "look" } else if object_is(r, "verdict") { "usable" } else if checks.len() > 0 { "passed" } else { "not judged" }
+    let reasons: Vec<iso.json.Value> = Vec.new()
+    for c in causes { reasons.push(at(c, "text")) }
+    j().s("state", state).k("verdict", at2(r, "verdict", "state")).k("reasons", .Array(reasons)).k("shown_by", .Array(shown_by)).k("checks", .Array(checks)).k("not_tested", .Array(not_tested)).k("holds", .Array(held)).done()
+}
+
+/// The runs whose name under `key` is this, whatever the case.
+priv fn called(runs: [iso.json.Value], key: str, want: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..runs.len() {
+        if runs[i].str_at(key) is .Some(n) { if std.text.eq_ignore_ascii_case(std.text.trim(n), std.text.trim(want)) { out.push(i) } }
+    }
+    out
+}
+
+priv fn runs_listed(runs: [iso.json.Value], hits: [u64]) -> str {
+    let out: Vec<str> = Vec.new()
+    for k in hits { out.push("run ${k + 1} (sample ${runs[k].str_at("sample") ?? "without a name"}, file ${runs[k].str_at("file") ?? "without a name"})") }
+    std.text.join(out, ", ")
+}
+
+priv fn names_under(runs: [iso.json.Value], key: str) -> str {
+    let out: Vec<str> = Vec.new()
+    for i in 0..lower(runs.len(), 40) { if runs[i].str_at(key) is .Some(n) { out.push(n.clone()) } }
+    std.text.join(out, ", ")
+}
+
+priv fn has_number(list: [u64], k: u64) -> bool {
+    for x in list { if x == k { return true } }
+    false
+}
+
+/// The run that is meant, counted from 0. A number in `run` is a place in the sequence and nothing
+/// else, so a sample called "9" is never taken for run 9. `sample` and `run_file` name a run outright.
+/// Text in `run` is a name, or a place where no run bears that name. Whatever fits two runs is refused.
+priv fn explain_which(runs: [iso.json.Value], a: iso.json.Value) -> u64 fails { Stop } {
+    // What was asked for, in words, with the runs that fit it.
+    let asked: Vec<(str, Vec<u64>)> = Vec.new()
+    match at(a, "run") {
+        .Null => {}
+        .Str(text) => {
+            let t = std.text.trim(text)
+            let all = called(runs, "sample", t)
+            for k in called(runs, "file", t) { all.push(k) }
+            if typed_number(t) is .Some(n) { if n >= 1 && n <= runs.len() { all.push(n - 1) } }
+            all.sort_by { x, y => if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ordering.Equal } }
+            let hits: Vec<u64> = Vec.new()
+            for k in all { if hits.len() == 0 || hits[hits.len() - 1] != k { hits.push(k) } }
+            if hits.len() == 0 { fail no("no run is called \"$t\". There are: ${names_under(runs, "sample")}") }
+            asked.push(("\"$t\"", hits))
+        }
+        v => {
+            let n = v.as_u64() ?? 0
+            if n < 1 { fail no("run is a whole number from 1, or a name, not ${shown_json(v)}") }
+            if n > runs.len() { fail no("there is no run $n. The sequence has ${runs.len()}") }
+            let one: Vec<u64> = Vec.new()
+            one.push(n - 1)
+            asked.push(("run $n", one))
+        }
+    }
+    for round in 0..2 {
+        let option = if round == 0 { "sample" } else { "run_file" }
+        let key = if round == 0 { "sample" } else { "file" }
+        let .Some(t) = a.str_at(option) else { continue }
+        let hits = called(runs, key, t)
+        if hits.len() == 0 { fail no("no run has the $key \"${std.text.trim(t)}\". There are: ${names_under(runs, key)}") }
+        asked.push(("the $key \"${std.text.trim(t)}\"", hits))
+    }
+    if asked.len() == 0 { fail no("which run?") }
+    let both: Vec<u64> = Vec.new()
+    for k in asked[0].1 {
+        let everywhere = true
+        for i in 1..asked.len() { if !has_number(asked[i].1, k) { everywhere = false } }
+        if everywhere { both.push(k) }
+    }
+    let words: Vec<str> = Vec.new()
+    for x in asked { words.push(x.0.clone()) }
+    let what = std.text.join(words, " and ")
+    if both.len() == 1 { return both[0] }
+    if both.len() == 0 {
+        let all: Vec<u64> = Vec.new()
+        for x in asked { for k in x.1 { all.push(k) } }
+        fail no("$what are not the same run: ${runs_listed(runs, all)}. Give one of them")
+    }
+    // Text alone may be a sample, a file or a place, and the runs it fits say which it could be.
+    if asked.len() == 1 && (at(a, "run") is .Str(_)) {
+        fail no("$what fits ${both.len()} runs: ${runs_listed(runs, both)}. Give run as a number for the place in the sequence, or name the run with sample or run_file")
+    }
+    fail no("${both.len()} runs have $what: ${runs_listed(runs, both)}. Give run as a number as well")
+}
+
+/// One word for every result, the doubtful ones first in each run.
+priv fn explain_every(mut s: Session, batch: iso.json.Value, runs: [iso.json.Value]) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let said = s.ask("steady", batch.clone(), [])?
+    let asked = list_at(batch, "runs")
+    let words = list_at(said, "runs")
+    let list: Vec<iso.json.Value> = Vec.new()
+    for n in 0..lower(lower(runs.len(), words.len()), asked.len()) {
+        let r = runs[n].clone()
+        let w = words[n].clone()
+        let axis = s.engine.axis((at(asked[n], "id").as_u64() ?? 0).to_u32(), at(asked[n], "signal"))
+        let found = list_at(r, "peaks")
+        let judged = list_at(w, "peaks")
+        let peaks: Vec<iso.json.Value> = Vec.new()
+        for k in 0..lower(found.len(), judged.len()) {
+            let p = found[k].clone()
+            let q = judged[k].clone()
+            let compound: iso.json.Value = .Null
+            let amount: iso.json.Value = .Null
+            for x in list_at(r, "amounts") {
+                if at(x, "peak").as_u64() == .Some(k) {
+                    compound = at(x, "compound")
+                    amount = at(x, "amount")
+                    break
+                }
+            }
+            peaks.push(j().k("compound", compound).k("retention_min", at(p, "retention_min")).k("amount", amount).k("area", at(p, "area")).k("height", at(p, "height")).k("steady", at(q, "steady")).k("spread_percent", at(q, "spread_percent")).k("low", at(q, "low")).k("high", at(q, "high")).k("why", at(q, "why")).done())
+        }
+        let o = j().n("run", n + 1).k("sample", at(r, "sample")).k("role", at(r, "role")).k("peaks", .Array(peaks)).done()
+        if axis is .Some(unit) { set(mut o, "measured_in", .Str(unit.clone())) }
+        list.push(o)
+    }
+    j().k("runs", .Array(list)).done()
+}
+
+/// `isocratic explain <project or run> [--run place or name] [--sample name] [--run-file name] [--compound name] [--at min]`
+pub fn explain_command(file: str, o: iso.json.Value, as_json: bool) -> str needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let a = o.clone()
+    set(mut a, if is_project(file) { "project_file" } else { "file" }, .Str(file.clone()))
+    // A person who types the name of a project trusts it.
+    set(mut a, "allow_outside", .Bool(true))
+    let s = session(at(a, "time_unit"), at(a, "injection"))
+    let _summary = take(mut a, "summary")
+    let v = if yes_at(o, "summary") { explain_tool(mut s, a)? } else { explain_answer(mut s, a)? }
+    if !as_json && list_is(v, "steps") { return explain_written(v) }
+    in_its_unit(mut v)
+    if as_json { "${shown_json(v)}\n" } else { explain_everything(v) }
+}

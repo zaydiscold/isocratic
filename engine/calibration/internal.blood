@@ -1,0 +1,78 @@
+namespace iso.calibration
+
+priv fn peaks(run: iso.json.Value) -> view Vec<iso.json.Value> from { run } fails { Refused } {
+    let rows = list(run,"peaks",256)?
+    unique(rows[0..rows.len()])?
+    for p in rows[0..rows.len()] { keys(p,["name","area","amount","failed"])? }
+    rows
+}
+
+priv fn response(rows: [iso.json.Value], name: str, internal: str) -> f64 fails { Refused } {
+    let peak = named(rows,name)?
+    usable(peak)?
+    let area = positive(peak,"area")?
+    if internal == "" { return area }
+    if internal == name { fail no("A compound cannot be its own internal standard.") }
+    let ref = named(rows,internal)?
+    usable(ref)?
+    normalise(area,positive(ref,"amount")?,positive(ref,"area")?)?
+}
+
+pub fn normalise(area: f64, spike: f64, marker: f64) -> f64 fails { Refused } {
+    if area <= 0.0 || spike <= 0.0 || marker <= 0.0 { fail no("Give positive areas and marker amount.") }
+    checked(checked(area,"area")? * checked(spike,"amount")? / checked(marker,"marker area")?, "normalised area")?
+}
+
+pub fn corrected(response: f64, factor: f64) -> f64 fails { Refused } {
+    checked(response/factor,"corrected response")?
+}
+
+priv fn measure(mut out: iso.json.Object, method: [iso.json.Value], standards: [iso.json.Value],
+    sample: [iso.json.Value], compound: iso.json.Value) fails { Refused } {
+    let name = word(compound,"name")?
+    let internal = option(compound,"internal","")?
+    let curve = option(compound,"curve",name)?
+    let factor = if curve != name { positive(compound,"factor")? } else { 1.0 }
+    if curve == name && compound.get("factor").is_some() { fail no("Give a factor only for a borrowed curve.") }
+    out.put("curve",.Str(curve.clone()))
+    out.put("factor",.Float(factor))
+    if internal != "" { out.put("internal",.Str(internal.clone())) }
+    let owner = named(method,curve)?
+    if option(owner,"curve",curve)? != curve || option(owner,"internal","")? != internal {
+        fail no("Borrow a direct curve with the same internal standard.")
+    }
+    let y = response(sample,name,internal)?
+    let points: Vec<Point> = []
+    for run in standards {
+        let rows = list(run,"peaks",256)?
+        let x = number(named(rows[0..rows.len()],curve)?,"amount")?
+        if x < 0.0 { fail no("A standard amount cannot be negative.") }
+        points.push(Point { x, y: response(rows[0..rows.len()],curve,internal)? })
+    }
+    ordered(mut points)
+    amount(mut out,line(points)?,corrected(y,factor)?)?
+}
+
+pub fn internal_standards(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(p,["compounds","standards","peaks"])?
+    let method = list(p,"compounds",128)?
+    if method.is_empty() { fail no("Name at least one compound.") }
+    unique(method[0..method.len()])?
+    let standards = list(p,"standards",256)?
+    for run in standards[0..standards.len()] {
+        keys(run,["peaks"])?
+        let _ = peaks(run)?
+    }
+    let sample = peaks(p)?
+    let rows: Vec<iso.json.Value> = []
+    for compound in method[0..method.len()] {
+        keys(compound,["name","curve","internal","factor"])?
+        let o = iso.json.Object.new()
+        o.put("name",.Str(word(compound,"name")?))
+        measure(mut o,method[0..method.len()],standards[0..standards.len()],sample[0..sample.len()],compound) catch {
+            Refused { why } => { o.put("amount",.Null); o.put("why",.Str(why)) }
+        }
+        rows.push(.Object(o))
+    }
+    table("amounts",rows)
+}

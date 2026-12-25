@@ -1,0 +1,131 @@
+// Plays what the stage recorder wrote down through the port and says where the two differ.
+namespace iso.peaks.prove
+
+const HELP: str = """
+    finder1 stages <file> [stage] [first] [how many]   every record of a stage file through the port
+    finder1 stages-loud <file> [stage] [first] [how many]   the same, naming each record before it is played
+    finder1 race <file of doubles> <minutes between points> <result> [times]   the search alone, timed
+    """
+
+/// How the records of one stage came out.
+struct Tally { name: str, same: u64, differs: u64, unknown: u64 }
+
+fn place(mut all: Vec<Tally>, name: str) -> u64 {
+    for i in 0..all.len() {
+        if all[i].name == name { return i }
+    }
+    all.push(Tally { name: name.clone(), same: 0, differs: 0, unknown: 0 })
+    all.len() - 1
+}
+
+/// One record through whichever part of the port it belongs to.
+fn play(name: str, data: [u8], mut r: At, lists: Lists) -> Verdict {
+    let v = noise_stages(name, data, mut r, lists)
+    if !(v is .Unknown) { return v }
+    let v = fit_stages(name, data, mut r)
+    if !(v is .Unknown) { return v }
+    let v = base_stages(name, data, mut r)
+    if !(v is .Unknown) { return v }
+    let v = spectra_stages(name, data, mut r) catch { b => .Differs("the record holds text that does not read: ${b.text()}") }
+    if !(v is .Unknown) { return v }
+    let v = search_stages(name, data, mut r, lists) catch { b => .Differs("the record holds text that does not read: ${b.text()}") }
+    if !(v is .Unknown) { return v }
+    .Unknown
+}
+
+/// Every record of one file. Returns how many differ.
+fn stages(path: str, only: str, first: u64, many: u64, loud: bool) -> u64 needs { std.sys.Host } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let lists = Lists.new()
+    let all: Vec<Tally> = Vec.new()
+    let (at, number, played, shown) = (0u64, 0u64, 0u64, 0u64)
+    while at + 10 <= data.len() {
+        let end = at + 8 + std.bytes.load_u64_le(data, at)
+        if end > data.len() {
+            std.sys.Stdio.eprintln("$path ends in the middle of a record")
+            break
+        }
+        let name_len = std.bytes.load_u16_le(data, at + 8).to_u64()
+        let name = std.text.from_utf8_slice(data[at + 10..at + 10 + name_len]) catch { std.Malformed { .. } => "?" }
+        let r = At { at: at + 10 + name_len, end, bad: false }
+        at = end
+        if name == "values" {
+            let id = u(data, mut r)
+            lists.ids.insert(id, lists.all.len())
+            lists.all.push(fs(data, mut r))
+            continue
+        }
+        number += 1
+        if (only.len() > 0 && name != only) || number <= first { continue }
+        if played >= many { break }
+        played += 1
+        if loud { std.sys.Stdio.eprintln("$number $name") }
+        let verdict = play(name, data, mut r, lists)
+        let k = place(mut all, name)
+        match verdict {
+            .Same => {
+                if r.bad || r.at != r.end {
+                    all[k].differs += 1
+                    std.sys.Stdio.eprintln("record $number, $name: the record was not read to its end")
+                } else {
+                    all[k].same += 1
+                }
+            }
+            .Unknown => { all[k].unknown += 1 }
+            .Differs(why) => {
+                all[k].differs += 1
+                if shown < 40 { std.sys.Stdio.eprintln("record $number, $name: $why") }
+                shown += 1
+            }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("stage             records       same    differs  not played\n")
+    let bad: u64 = 0
+    for t in all {
+        out.push_str(padded(t.name, 16, false))
+        out.push_str(padded("${t.same + t.differs + t.unknown}", 9, true))
+        out.push_str(padded("${t.same}", 11, true))
+        out.push_str(padded("${t.differs}", 11, true))
+        out.push_str(padded("${t.unknown}", 12, true))
+        out.push_byte('\n')
+        bad += t.differs
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    bad
+}
+
+/// A text filled up with spaces to a width, before it or after it.
+fn padded(text: str, width: u64, before: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let fill = if text.len() < width { width - text.len() } else { 0 }
+    if !before { out.push_str(text) }
+    for _ in 0..fill { out.push_byte(' ') }
+    if before { out.push_str(text) }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+fn number(text: str, otherwise: u64) -> u64 {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => otherwise,
+        std.Overflow { .. } => otherwise,
+    }
+}
+
+/// The program `finder1`, started from apps/peaksproof: Blood takes only the `main` of a package
+/// that no other package lists for the start of a program (anomalyco/blood#1180).
+pub fn start(args: [str]) -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    if args.len() >= 2 && (args[0] == "stages" || args[0] == "stages-loud") {
+        let only = if args.len() > 2 { args[2].clone() } else { "" }
+        let first = if args.len() > 3 { number(args[3], 0) } else { 0 }
+        let many = if args.len() > 4 { number(args[4], 0) } else { 0xffffffffffffffff }
+        let bad = stages(args[1], only, first, many, args[0] == "stages-loud")?
+        return if bad == 0 { 0 } else { 1 }
+    }
+    if args.len() >= 4 && args[0] == "race" {
+        race(args[1], args[2], args[3], if args.len() > 4 { number(args[4], 1) } else { 1 })?
+        return 0
+    }
+    std.sys.Stdio.write_out(HELP)?
+    2
+}

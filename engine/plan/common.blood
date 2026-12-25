@@ -1,0 +1,41 @@
+// Small things the whole package leans on.
+namespace iso.plan
+
+/// Why a question was not answered, in words a person can act on.
+pub struct Refused { why: str }
+
+priv fn no(move why: str) -> Refused { Refused { why } }
+
+/// A shape that did not read, with what was being read in front.
+priv fn unread(what: str, b: iso.json.Bad) -> Refused { no("$what: ${b.text()}") }
+
+/// Rust's `total_cmp`: every double has its place, NaN included.
+priv fn total(a: f64, b: f64) -> Ordering {
+    let x = a.to_bits().to_i64()
+    let y = b.to_bits().to_i64()
+    x = x ^ (((x >> 63).to_u64() >> 1).to_i64())
+    y = y ^ (((y >> 63).to_u64() >> 1).to_i64())
+    if x < y { .Less } else if x > y { .Greater } else { .Equal }
+}
+
+priv fn sorted(move xs: Vec<f64>) -> Vec<f64> {
+    iso.maths.stable(mut xs) { a, b => total(a, b) }
+    xs
+}
+
+// Building answers -----------------------------------------------------------
+
+priv fn num(x: f64) -> iso.json.Value { iso.json.float(x) }
+priv fn count(n: u64) -> iso.json.Value { .Uint(n) }
+priv fn text(s: str) -> iso.json.Value { .Str(s.clone()) }
+priv fn flag(b: bool) -> iso.json.Value { .Bool(b) }
+priv fn numbers(xs: [f64]) -> iso.json.Value { iso.json.floats(xs) }
+
+priv fn num_or_null(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => iso.json.float(v),
+        .None => .Null,
+    }
+}
+
+priv fn word_list(xs: [str]) -> iso.json.Value { iso.json.strs(xs) }

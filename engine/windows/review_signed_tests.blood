@@ -1,0 +1,6 @@
+namespace iso.windows
+
+test "review: cancelling residuals preserve the smaller signed area" {
+    let v = iso.json.read(r#"{"times":[0,1,2,3,4],"values":[1e18,0,1,0,-1e18],"fitted":[0,0,0,0,0],"peaks":[],"noise_sd":1}"#)?
+    assert value(residuals(v)?,"signed_area")? == 60.0
+}

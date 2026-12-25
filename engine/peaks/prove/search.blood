@@ -1,0 +1,136 @@
+// The stages of the search itself, played from their records.
+namespace iso.peaks.prove
+
+fn search_stages(name: str, data: [u8], mut r: At, lists: Lists) -> Verdict fails { iso.json.Bad } {
+    if name == "integrate" || name == "groups" {
+        let trace = sig(data, mut r, lists)
+        let set = settings_of(s(data, mut r))?
+        let (width, least) = (f(data, mut r), f(data, mut r))
+        if name == "integrate" {
+            let want = s(data, mut r)
+            return first_of([texts_differ("found", found_text(iso.peaks.integrate(trace, set, width, least)), want)])
+        }
+        let (spans, groups) = (us(data, mut r), us(data, mut r))
+        let (cut_start, cut_end) = (u(data, mut r), u(data, mut r))
+        let inside = iso.peaks.Inside.new()
+        iso.peaks.integrate_showing(trace, set, width, least, mut inside)
+        return first_of([wholes_differ("spans", inside.spans, spans), wholes_differ("groups", inside.groups, groups), flags_differ("cut", [inside.cut_start, inside.cut_end], [cut_start != 0, cut_end != 0])])
+    }
+    if name == "measure" {
+        let trace = sig(data, mut r, lists)
+        let smoothed = fs(data, mut r)
+        let span = us(data, mut r)
+        let line = fs(data, mut r)
+        let kind = s(data, mut r)
+        let want = s(data, mut r)
+        if span.len() != 3 { return .Differs("not one span") }
+        let got = iso.peaks.measure(trace, smoothed, iso.peaks.Span { start: span[0], apex: span[1], end: span[2] }, line, move kind)
+        return first_of([texts_differ("peak", iso.json.write(got.to_json()), want)])
+    }
+    if name == "finish" {
+        let trace = sig(data, mut r, lists)
+        let set = settings_of(s(data, mut r))?
+        let usual = fs(data, mut r)
+        let peaks = peaks_of(s(data, mut r))?
+        let unquiet = pairs(data, mut r)
+        let has_void = u(data, mut r)
+        let void = f(data, mut r)
+        let want = s(data, mut r)
+        if usual.len() != 2 { return .Differs("not two widths") }
+        iso.peaks.finish(trace, set, iso.model.Widths { narrowest: usual[0], widening: usual[1] }, mut peaks, move unquiet, if has_void != 0 { .Some(void) } else { .None })
+        return first_of([texts_differ("peaks", peaks_text(peaks), want)])
+    }
+    if name == "unmerge" {
+        let trace = sig(data, mut r, lists)
+        let set = settings_of(s(data, mut r))?
+        let found = found_of(s(data, mut r))?
+        let want = s(data, mut r)
+        iso.peaks.unmerge(trace, set, mut found)
+        return first_of([texts_differ("found", found_text(found), want)])
+    }
+    if name == "skim" || name == "snug" || name == "ripple" {
+        let trace = sig(data, mut r, lists)
+        let found = found_of(s(data, mut r))?
+        if name == "skim" {
+            iso.peaks.skim(trace, mut found)
+        } else if name == "snug" {
+            let waves = u(data, mut r)
+            iso.peaks.snug(trace, mut found, waves != 0)
+        } else {
+            iso.peaks.ripple(trace, mut found)
+        }
+        let want = s(data, mut r)
+        return first_of([texts_differ("found", found_text(found), want)])
+    }
+    if name == "widths" {
+        let trace = sig(data, mut r, lists)
+        let want = fs(data, mut r)
+        let got = iso.peaks.widths(trace)
+        return first_of([lists_differ("widths", [got.narrowest, got.widening], want)])
+    }
+    if name == "strays" {
+        let trace = sig(data, mut r, lists)
+        let want = us(data, mut r)
+        return first_of([wholes_differ("strays", iso.peaks.strays(trace), want)])
+    }
+    if name == "bridged" {
+        let trace = sig(data, mut r, lists)
+        let odd = us(data, mut r)
+        let want = fs(data, mut r)
+        return first_of([lists_differ("values", iso.peaks.bridged(trace, odd), want)])
+    }
+    if name == "rough" || name == "sift" {
+        let trace = sig(data, mut r, lists)
+        let set = if name == "sift" { settings_of(s(data, mut r))? } else { iso.model.Settings.default() }
+        let w = fs(data, mut r)
+        let found = found_of(s(data, mut r))?
+        let want = s(data, mut r)
+        if w.len() != 2 { return .Differs("not two widths") }
+        let widths = iso.model.Widths { narrowest: w[0], widening: w[1] }
+        if name == "sift" { iso.peaks.sift(trace, set, widths, mut found) } else { iso.peaks.rough(trace, widths, mut found) }
+        return first_of([texts_differ("found", found_text(found), want)])
+    }
+    if name == "find_in" || name == "find" {
+        let trace = sig(data, mut r, lists)
+        let set = settings_of(s(data, mut r))?
+        let want = s(data, mut r)
+        let got = if name == "find" { iso.peaks.find(trace, set) } else { iso.peaks.find_in(trace, set) }
+        return first_of([texts_differ("found", found_text(got), want)])
+    }
+    if name == "apply" {
+        let trace = sig(data, mut r, lists)
+        let w = fs(data, mut r)
+        let peaks = peaks_of(s(data, mut r))?
+        let own = peaks_of(s(data, mut r))?
+        let edit = iso.model.Edit.from_json(iso.json.read_exact(s(data, mut r))?)?
+        let (want, want_done) = (s(data, mut r), s(data, mut r))
+        if w.len() != 2 { return .Differs("not two widths") }
+        let done = iso.peaks.apply(trace, iso.model.Widths { narrowest: w[0], widening: w[1] }, mut peaks, own, edit)
+        return first_of([texts_differ("peaks", peaks_text(peaks), want), texts_differ("done", iso.json.write(done.to_json()), want_done)])
+    }
+    if name == "complete" || name == "analyse" {
+        let trace = sig(data, mut r, lists)
+        let set = settings_of(s(data, mut r))?
+        let found = if name == "complete" { found_of(s(data, mut r))? } else { iso.model.Found.default() }
+        let edits = edits_of(s(data, mut r))?
+        let has_void = u(data, mut r)
+        let void = f(data, mut r)
+        let want = s(data, mut r)
+        let void_min: Option<f64> = if has_void != 0 { .Some(void) } else { .None }
+        let got = if name == "complete" { iso.peaks.complete(trace, set, found, edits, void_min) } else { iso.peaks.complete(trace, set, iso.peaks.find(trace, set), edits, void_min) }
+        return first_of([texts_differ("found", found_text(got), want)])
+    }
+    .Unknown
+}
+
+priv fn edits_of(text: str) -> Vec<iso.model.Edit> fails { iso.json.Bad } {
+    let v = iso.json.read_exact(text)?
+    let out: Vec<iso.model.Edit> = Vec.new()
+    match v {
+        .Array(items) => {
+            for x in items { out.push(iso.model.Edit.from_json(x)?) }
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+    out
+}

@@ -1,0 +1,22 @@
+// What the tests of the new operations share.
+namespace iso.plan
+
+/// The next number of a repeatable source, from 0 up to 1.
+priv fn draw(mut state: u64) -> f64 {
+    state = stirred(state)
+    (state >> 11).to_f64() / 9007199254740992.0
+}
+
+priv fn between(mut state: u64, low: f64, high: f64) -> f64 { low + (high - low) * draw(mut state) }
+
+priv fn answer(op: str, params: str) -> iso.json.Value fails { Refused, iso.json.Bad } {
+    asked(op, iso.json.read(params)?)?
+}
+
+priv fn refused(op: str, params: str) -> str fails { iso.json.Bad } {
+    let v = iso.json.read(params)?
+    try {
+        asked(op, v)?
+        "answered"
+    } catch { r => r.why.clone() }
+}

@@ -1,0 +1,19 @@
+#pragma code_page(65001)
+1 ICON "icon.ico"
+1 24 "windows.manifest"
+1 VERSIONINFO
+FILEVERSION 2,0,0,0
+PRODUCTVERSION 2,0,0,0
+FILEOS 0x40004
+FILETYPE 1
+{
+  BLOCK "StringFileInfo" { BLOCK "040904b0" {
+    VALUE "FileDescription", "Isocratic"
+    VALUE "ProductName", "Isocratic"
+    VALUE "FileVersion", "2.0.0"
+    VALUE "ProductVersion", "2.0.0"
+    VALUE "OriginalFilename", "Isocratic.exe"
+    VALUE "LegalCopyright", "Copyright 2026 Zayd Khan. GPL-3.0-or-later"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

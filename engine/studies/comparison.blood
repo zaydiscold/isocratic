@@ -1,0 +1,186 @@
+namespace iso.studies
+
+priv fn band(v: f64, half: f64) -> iso.json.Value { iso.json.floats([v - half, v + half]) }
+
+priv fn agreement(d: [f64], margin: f64, mut out: iso.json.Object) fails { iso.engine.Refused } {
+    let n = d.len()
+    let df = n - 1
+    let avg = mean(d)
+    let sd = (ss(d, avg) / df.to_f64()).sqrt()
+    let se = sd / n.to_f64().sqrt()
+    let t = critical(0.975, n)?
+    let width = t * sd * (1.0 / n.to_f64() + square(1.96) / (2.0 * df.to_f64())).sqrt()
+    let low = avg - 1.96 * sd
+    let high = avg + 1.96 * sd
+    let ba = iso.json.Object.new()
+    ba.put("difference", .Str("y - x"))
+    ba.put("sd", .Float(sd))
+    ba.put("bias", .Float(avg))
+    ba.put("bias_ci95", band(avg, t * se))
+    ba.put("low", .Float(low))
+    ba.put("high", .Float(high))
+    ba.put("low_ci95", band(low, width))
+    ba.put("high_ci95", band(high, width))
+    ba.put("intervals", .Str("Student for bias, approximate normal-theory intervals for limits of agreement."))
+    out.put("bland_altman", .Object(move ba))
+
+    let lower = (avg + margin) / se
+    let upper = (avg - margin) / se
+    let pl = f_tail(square(lower), 1, df)? / 2.0
+    let pu = f_tail(square(upper), 1, df)? / 2.0
+    let a = if lower >= 0.0 { pl } else { 1.0 - pl }
+    let b = if upper <= 0.0 { pu } else { 1.0 - pu }
+    let tost = iso.json.Object.new()
+    tost.put("margin", .Float(margin))
+    tost.put("df", .Uint(df))
+    tost.put("alpha", .Float(0.05))
+    tost.put("t_lower", .Float(lower))
+    tost.put("t_upper", .Float(upper))
+    tost.put("p_lower", .Float(a))
+    tost.put("p_upper", .Float(b))
+    tost.put("ci90", band(avg, critical(0.95, n)? * se))
+    tost.put("equivalent_mean", .Bool(a < 0.05 && b < 0.05))
+    out.put("tost", .Object(move tost))
+}
+
+priv fn deming(x: [f64], y: [f64], ratio: f64) -> iso.json.Value fails { iso.engine.Refused } {
+    let mx = mean(x)
+    let my = mean(y)
+    let xy = 0.0f64
+    for i in 0..x.len() { xy += (x[i] - mx) * (y[i] - my) }
+    let xx = ss(x, mx)
+    let yy = ss(y, my)
+    if xy <= 1e-12 * xx.sqrt() * yy.sqrt() { fail bad("Method comparison needs a positive association between methods.") }
+    let delta = yy - ratio * xx
+    let root = iso.maths.hypot(delta, 2.0 * ratio.sqrt() * xy)
+    // Rationalize the numerator when its two terms nearly cancel.
+    let b = if delta < 0.0 { 2.0 * ratio * xy / (root - delta) } else { (delta + root) / (2.0 * xy) }
+    let out = iso.json.Object.new()
+    out.put("variance_y_over_x", .Float(ratio))
+    out.put("slope", .Float(b))
+    out.put("intercept", .Float(my - b * mx))
+    .Object(move out)
+}
+
+priv fn intercept(x: [f64], y: [f64], b: f64) -> f64 {
+    let v: Vec<f64> = []
+    for i in 0..x.len() { v.push(y[i] - b * x[i]) }
+    v.sort_by { a, c => iso.maths.total_cmp(a, c) }
+    (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0
+}
+
+priv fn cusum(x: [f64], y: [f64], a: f64, b: f64) -> iso.json.Value fails { iso.engine.Refused } {
+    let points: Vec<[f64; 2]> = []
+    let above = 0.0f64
+    let below = 0.0f64
+    for i in 0..x.len() {
+        let residual = (y[i] - b * x[i]) - a
+        if residual.abs() <= 1e-14 * (y[i].abs() + (b * x[i]).abs() + a.abs()) { continue }
+        if residual > 0.0 { above += 1.0 } else { below += 1.0 }
+        points.push([x[i] + b * y[i], residual])
+    }
+    if above < 2.0 || below < 2.0 { fail bad("Too few residuals on each side of the line for the CUSUM test.") }
+    points.sort_by { l, r => iso.maths.total_cmp(l[0], r[0]) }
+    let sum = 0.0f64
+    let largest = 0.0f64
+    for i in 0..points.len() {
+        sum += if points[i][1] > 0.0 { (below / above).sqrt() } else { -(above / below).sqrt() }
+        if i + 1 == points.len() || points[i][0] != points[i + 1][0] {
+            largest = iso.maths.max(largest, sum.abs())
+        }
+    }
+    let statistic = largest / (below + 1.0).sqrt()
+    let out = iso.json.Object.new()
+    out.put("above", .Float(above))
+    out.put("below", .Float(below))
+    out.put("statistic", .Float(statistic))
+    out.put("critical_5_percent", .Float(1.36))
+    out.put("reject_linearity", .Bool(statistic > 1.36))
+    .Object(move out)
+}
+
+priv fn passing_bablok(x: [f64], y: [f64]) -> iso.json.Value fails { iso.engine.Refused } {
+    let n = x.len()
+    let slopes: Vec<f64> = []
+    let k: u64 = 0
+    let vertical: u64 = 0
+    for i in 0..n {
+        for j in 0..i {
+            let dx = x[i] - x[j]
+            let dy = y[i] - y[j]
+            if dx == 0.0 {
+                if dy != 0.0 { vertical += 1 }
+                continue
+            }
+            let s = dy / dx
+            if s == -1.0 { continue }
+            if s < -1.0 { k += 1 }
+            slopes.push(s)
+        }
+    }
+    let count = slopes.len() + vertical
+    let z = n.to_f64()
+    let c = 1.959963984540054 * (z * (z - 1.0) * (2.0 * z + 5.0) / 18.0).sqrt()
+    if count.to_f64() <= c { fail bad("Too few distinct pairs to estimate a Passing-Bablok interval.") }
+    // One-based ranks. Vertical slopes follow all finite values.
+    let m = ((count.to_f64() - c) / 2.0).ceil().to_u64()
+    let upper = count - m + 1 + k
+    if upper > slopes.len() { fail bad("The upper slope rank is unbounded. Check for ties or poor agreement.") }
+    slopes.sort_by { a, b => iso.maths.total_cmp(a, b) }
+    let b = (slopes[(count - 1) / 2 + k] + slopes[count / 2 + k]) / 2.0
+    if b <= 0.0 { fail bad("Passing-Bablok comparison needs a positive slope.") }
+    let a = intercept(x, y, b)
+    let low = slopes[m + k - 1]
+    let high = slopes[upper - 1]
+    let out = iso.json.Object.new()
+    out.put("shift", .Uint(k))
+    out.put("slope", .Float(b))
+    out.put("slope_ci95", iso.json.floats([low, high]))
+    out.put("intercept", .Float(a))
+    out.put("intercept_ci95", iso.json.floats([intercept(x, y, high), intercept(x, y, low)]))
+    out.put("cusum", cusum(x, y, a, b)?)
+    .Object(move out)
+}
+
+pub fn compare_methods(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    fields(p, ["pairs", "variance_y_over_x", "margin"])?
+    let ratio = num(p, "variance_y_over_x")?
+    let margin = num(p, "margin")?
+    if ratio <= 0.0 || margin <= 0.0 { fail bad("Give a positive error variance ratio and a positive equivalence margin.") }
+    let pairs = list(p, "pairs", 5, 1024)?
+    let names: Vec<str> = []
+    let x: Vec<f64> = []
+    let y: Vec<f64> = []
+    let d: Vec<f64> = []
+    let averages: Vec<f64> = []
+    for pair in pairs {
+        if pair is .Object(_) {
+            fields(pair, ["name","x","y"])?
+            let name = word(pair, "name")?
+            if names.contains(name) { fail bad("Specimen $name is repeated.") }
+            names.push(move name)
+            x.push(num(pair, "x")?)
+            y.push(num(pair, "y")?)
+        } else {
+            let v = values(pair, "pair", 2, 2)?
+            x.push(v[0])
+            y.push(v[1])
+        }
+        let i = x.len() - 1
+        if x[i] < 0.0 { fail bad("Use nonnegative reference amounts for the Passing-Bablok intercept interval.") }
+        d.push(y[i] - x[i])
+        averages.push((x[i] + y[i]) / 2.0)
+    }
+    if names.len() != 0 && names.len() != pairs.len() { fail bad("Name either all specimens or none.") }
+    spread_ok(x, "Method x")?
+    spread_ok(y, "Method y")?
+    spread_ok(d, "Paired differences")?
+    let out = iso.json.Object.new()
+    out.put("n", .Uint(x.len()))
+    out.put("means", iso.json.floats(averages))
+    out.put("differences", iso.json.floats(d))
+    out.put("deming", deming(x, y, ratio)?)
+    out.put("passing_bablok", passing_bablok(x, y)?)
+    agreement(d, margin, mut out)?
+    .Object(move out)
+}

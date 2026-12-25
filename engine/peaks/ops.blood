@@ -1,0 +1,129 @@
+// The operations of this package, as the engine calls them. Ported from spectra.rs (`call`,
+// `ask`, `set_bands`) and steady.rs (`under`) of Isocratic 1.0.
+namespace iso.peaks
+
+/// The parameters without the run and the blank.
+priv fn question(params: iso.json.Value) -> iso.json.Value {
+    match params {
+        .Object(o) => {
+            let rest = o.clone()
+            rest.remove("run")
+            rest.remove("blank")
+            .Object(rest)
+        }
+        _ => params.clone(),
+    }
+}
+
+/// A run that the player took from the tape, because what makes it is not ported yet, comes
+/// without the values of its spectra. A question about those cannot be answered then.
+priv const TAKEN: str = "the spectra of a run that was taken from the tape"
+
+priv fn hollow(s: iso.model.Spectra) -> bool { s.values.len() != s.times * s.wavelengths }
+
+/// Finds the run, and the blank run whose spectra are to be taken away when one is named, and
+/// answers the question.
+priv fn ask(mut e: iso.engine.Engine, op: str, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let at = e.run_of(params, "run")?
+    let .Some(s) = e.runs[at].spectra else { fail iso.engine.Refused { why: "${e.runs[at].file} holds no spectra" } }
+    let blanked = !params.null_at("blank")
+    let blank = if blanked { e.run_of(params, "blank")? } else { at }
+    if hollow(s) { fail e.lacks(TAKEN, "iso.numbers") }
+    if blanked {
+        if e.runs[blank].spectra is .Some(theirs) {
+            if hollow(theirs) { fail e.lacks(TAKEN, "iso.numbers") }
+        }
+    }
+    match asked(op, s, blanked, e.runs[blank], question(params)) {
+        .Ok(v) => v,
+        .Err(why) => fail iso.engine.Refused { why },
+    }
+}
+
+/// `highest`: what the spectra cover, and their highest point.
+pub fn highest(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } { ask(mut e, "highest", params)? }
+
+/// `picture`: the whole run in as many cells as there is room for.
+pub fn picture(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } { ask(mut e, "picture", params)? }
+
+/// `spectrum`: the spectrum at one moment.
+pub fn spectrum(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } { ask(mut e, "spectrum", params)? }
+
+/// `evenness`: whether each peak keeps one spectrum from front to tail.
+pub fn evenness(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } { ask(mut e, "evenness", params)? }
+
+/// `band`: one wavelength out of the spectra as a trace.
+pub fn band_asked(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } { ask(mut e, "band", params)? }
+
+/// `bands`: gives a run exactly these traces out of its spectra, after the ones it was read with.
+pub fn bands(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let wanted: Vec<iso.model.Band> = Vec.new()
+    let read: std.Result<bool, str> = match params.get("bands") {
+        .Some(v) => bands_of(v, mut wanted),
+        .None => bands_of(.Null, mut wanted),
+    }
+    if read is .Err(why) { fail iso.engine.Refused { why } }
+    let at = e.run_of(params, "run")?
+    if wanted.len() > 200 { fail iso.engine.Refused { why: "that is more wavelengths than a run can hold" } }
+    let fresh: Vec<iso.model.Signal> = Vec.with_capacity<iso.model.Signal>(wanted.len())
+    for b in wanted {
+        let .Some(s) = e.runs[at].spectra else { fail iso.engine.Refused { why: "${e.runs[at].file} holds no spectra" } }
+        if hollow(s) { fail e.lacks(TAKEN, "iso.numbers") }
+        match band(s, iso.model.Band { nm: b.nm, width: b.width, auto: false }) {
+            .Ok(signal) => { fresh.push(signal) }
+            .Err(why) => { fail iso.engine.Refused { why } }
+        }
+    }
+    e.runs[at].signals.retain { s => if s.band is .Some(b) { b.auto } else { true } }
+    let (id, first) = (e.runs[at].id, e.runs[at].signals.len())
+    let signals: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(fresh.len())
+    for f in fresh {
+        signals.push(f.to_json())
+        e.runs[at].signals.push(f.clone())
+    }
+    e.forget(id, first)
+    let o = iso.json.Object.new()
+    o.put("first", .Uint(first))
+    o.put("signals", .Array(signals))
+    .Object(o)
+}
+
+/// A list of bands as serde reads it.
+priv fn bands_of(v: iso.json.Value, mut out: Vec<iso.model.Band>) -> std.Result<bool, str> {
+    let .Array(items) = v else { return .Err(iso.json.wrong_type(v, "a sequence").text()) }
+    for item in items {
+        match try iso.model.Band.from_json(item) {
+            .Ok(b) => { out.push(b) }
+            .Err(bad) => { return .Err(bad.text()) }
+        }
+    }
+    .Ok(true)
+}
+
+/// The points under a peak, first and last, as places in the trace. steady.rs `under`.
+pub fn under(s: iso.model.Signal, p: iso.model.Peak) -> (u64, u64) {
+    let (a, b) = (index(s, p.start_min), index(s, p.end_min))
+    (a, most_of_two(b, a))
+}
+
+/// The level of a peak's baseline at any time, as `explain` draws and adds it up: straight
+/// between the points of a bend, and carried on straight beyond its ends. steady.rs `under`.
+pub fn baseline_at(p: iso.model.Peak, t: f64) -> f64 {
+    if p.baseline_curve is .Some(c) {
+        if c.len() > 1 {
+            let at = first_at(c, t)
+            let k = if at < 1 { 1 } else if at > c.len() - 1 { c.len() - 1 } else { at }
+            if c[k][0] <= c[k - 1][0] { return c[k][1] }
+            return c[k - 1][1] + (c[k][1] - c[k - 1][1]) * (t - c[k - 1][0]) / (c[k][0] - c[k - 1][0])
+        }
+    }
+    p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / (p.end_min - p.start_min)
+}
+
+/// The `points` of `explain`: time, value and baseline level for every point under a peak.
+pub fn points(s: iso.model.Signal, p: iso.model.Peak) -> iso.json.Value {
+    let (a, b) = under(s, p)
+    let out: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(b + 1 - a)
+    for i in a..b + 1 { out.push(iso.json.floats([s.time(i), s.values[i], baseline_at(p, s.time(i))])) }
+    .Array(out)
+}

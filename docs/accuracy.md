@@ -12,21 +12,21 @@ The engine was developed on runs with other numbers. In runs 1,000,000 to 1,000,
 
 | Situation | Height over noise | Peaks | Found | Typical area error | 95% within | Bias |
 |---|---|---:|---:|---:|---:|---:|
-| Separate peaks, flat baseline | 10 to 30 | 481 | 100.0% | 0.93% | 3.06% | -0.14% |
-| Separate peaks, flat baseline | 30 to 100 | 706 | 100.0% | 0.32% | 1.12% | -0.05% |
+| Separate peaks, flat baseline | 10 to 30 | 481 | 100.0% | 0.92% | 3.06% | -0.14% |
+| Separate peaks, flat baseline | 30 to 100 | 706 | 100.0% | 0.32% | 1.11% | -0.05% |
 | Separate peaks, flat baseline | 100 to 1000 | 1,358 | 100.0% | 0.06% | 0.35% | -0.01% |
 | Separate peaks, flat baseline | over 1000 | 1,736 | 100.0% | 0.00% | 0.03% | 0.00% |
-| Separate peaks, drifting baseline | 10 to 30 | 673 | 99.9% | 1.33% | 4.82% | -0.25% |
-| Separate peaks, drifting baseline | 30 to 100 | 927 | 100.0% | 0.45% | 1.85% | -0.02% |
+| Separate peaks, drifting baseline | 10 to 30 | 673 | 99.9% | 1.32% | 4.77% | -0.24% |
+| Separate peaks, drifting baseline | 30 to 100 | 927 | 100.0% | 0.45% | 1.84% | -0.02% |
 | Separate peaks, drifting baseline | 100 to 1000 | 1,734 | 100.0% | 0.08% | 0.47% | -0.01% |
 | Separate peaks, drifting baseline | over 1000 | 2,215 | 100.0% | 0.01% | 0.05% | 0.00% |
-| Partly merged, resolution 1.5 to 3 | 10 to 30 | 328 | 97.3% | 1.87% | 11.60% | -0.56% |
+| Partly merged, resolution 1.5 to 3 | 10 to 30 | 328 | 97.3% | 1.88% | 11.60% | -0.56% |
 | Partly merged, resolution 1.5 to 3 | 30 to 100 | 399 | 99.7% | 0.73% | 4.04% | -0.19% |
 | Partly merged, resolution 1.5 to 3 | 100 to 1000 | 858 | 100.0% | 0.18% | 1.68% | -0.03% |
 | Partly merged, resolution 1.5 to 3 | over 1000 | 1,089 | 100.0% | 0.02% | 0.61% | 0.00% |
 | Merged, resolution under 1.5 | 10 to 30 | 451 | 83.4% | 1.60% | 10.19% | -0.60% |
-| Merged, resolution under 1.5 | 30 to 100 | 631 | 95.4% | 0.62% | 6.07% | -0.19% |
-| Merged, resolution under 1.5 | 100 to 1000 | 1,205 | 99.3% | 0.13% | 2.21% | -0.03% |
+| Merged, resolution under 1.5 | 30 to 100 | 631 | 95.4% | 0.62% | 5.81% | -0.19% |
+| Merged, resolution under 1.5 | 100 to 1000 | 1,205 | 99.3% | 0.13% | 2.19% | -0.03% |
 | Merged, resolution under 1.5 | over 1000 | 1,531 | 100.0% | 0.01% | 0.62% | 0.00% |
 
 "Height over noise" is the height divided by the standard deviation of the noise. Multiply by about 0.3 to compare with the signal to noise of the pharmacopoeias, which uses the peak-to-peak noise.
@@ -67,7 +67,7 @@ The paper's runs last six minutes and the peaks fill most of that. Isocratic has
 | 1,280 blanks: flat, climbing, bending, column bleed, slow wander | No false peak in any |
 | A last peak cut off by the end of the run, 30 times the noise and up | 630 of 630 marked, or left out with a note |
 | The same at 10 times the noise | 96 of 210. The rest look like noise and get no word |
-| 1,021 peaks on steep solvent steps | 1,014 found, 965 within 5%. 11 are further off without a warning. 17 false peaks, all with a warning |
+| 1,021 peaks on steep solvent steps | 1,015 found, 966 within 5%. 11 are further off without a warning. 18 false peaks, all with a warning |
 
 **A second peak in the side of a taller one.** 2,279 pairs of the same shape, the smaller one 1% to 50% as tall and at least 10 times the noise. Each cell counts the pairs in which the small peak was measured / only named in a warning / passed over in silence.
 
@@ -110,7 +110,7 @@ Their areas are off by 1.9% in the middle and by 9.7% at the 95th percentile.
 
 ## Against instrument software
 
-`crates/core/tests/fixtures/agilent_hplc.cdf` is a real Agilent run from the public test data of [cheminfo/netcdfjs](https://github.com/cheminfo/netcdfjs), with the peak table the instrument's software stored in it. No setting was tuned on it. `isocratic compare` shows this:
+`agilent_hplc.cdf` is a real Agilent run from the public test data of [cheminfo/netcdfjs](https://github.com/cheminfo/netcdfjs), with the peak table the instrument's software stored in it. No setting was tuned on it. `isocratic compare` shows this:
 
 | Retention (min) | Instrument's area | Ours | Difference | On the instrument's own baseline |
 |---:|---:|---:|---:|---:|
@@ -196,7 +196,7 @@ We set the others up as well as we could from their documentation, but their aut
 ## Do it yourself
 
 ```sh
-cargo build --release
+blood build --release iso.cli.main -o bin/isocratic
 pip install numpy scipy
 python3 scripts/truth.py 1000 --fresh           # the first table
 python3 scripts/truth.py 1000 --fresh --cut     # always cut at the valley

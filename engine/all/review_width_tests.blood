@@ -1,0 +1,7 @@
+namespace iso.all
+
+test "review: an invalid override cannot restore a source window" {
+    let e = engine()
+    let q = r#"{"source":{"compounds":[{"name":"A","time":1,"window":0.5}]},"windows":{"A":"0,1"}}"#
+    assert asked(mut e,"propose_import",q,"").null_at("confirm_with")
+}

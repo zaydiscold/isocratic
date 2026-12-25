@@ -1,0 +1,93 @@
+// Reading and describing a gradient.
+// Part: tools
+namespace page
+
+priv fn plan_round(x: f64, scale: f64) -> f64 {
+    let y = x * scale
+    let base = std.f64.floor(y)
+    (if y - base >= 0.5 { base + 1.0 } else { base }) / scale
+}
+
+priv fn plan_step(t: f64, b: f64) -> J { .List([J.Num(t), J.Num(b)]) }
+
+priv fn plan_ramp(start: f64, end: f64, minutes: f64) -> J {
+    .List([plan_step(0.0, start), plan_step(minutes, end)])
+}
+
+priv fn plan_coord(pair: J, k: u64) -> f64 {
+    if pair is .List(v) { return number_at(v, k) }
+    std.f64.NAN
+}
+
+priv fn plan_words(program: J, steps: bool) -> str {
+    let list = plan_list(program)
+    let out = ""
+    let ramp = !steps && list.len() == 2 && plan_coord(list[0], 0) == 0.0
+    for i in 0..list.len() {
+        let t = plain_number(plan_round(plan_coord(list[i], 0), 100.0))
+        let b = plain_number(plan_round(plan_coord(list[i], 1), 10.0))
+        if ramp {
+            if i == 0 { out.push("$b% to ") } else { out.push("$b% in $t") }
+        } else {
+            if i > 0 { out.push(", ") }
+            out.push(if steps { "$t $b" } else { "$b% at $t" })
+        }
+    }
+    if !steps { out.push(" min") }
+    out
+}
+
+// The old reader takes unsigned decimal groups wherever they occur, including after a minus sign.
+priv fn plan_read(text: str) -> J {
+    let cs = points(text)
+    let steps: Vec<J> = []
+    let i = 0u64
+    let time = -1.0f64
+    let previous = -1.0f64
+    while i < cs.len() {
+        if !digit(cs[i]) { i += 1; continue }
+        let start = i
+        while digit(at(cs, i)) { i += 1 }
+        if (at(cs, i) == '.' || at(cs, i) == ',') && digit(at(cs, i + 1)) {
+            cs[i] = '.'
+            i += 1
+            while digit(at(cs, i)) { i += 1 }
+        }
+        let .Ok(v) = try std.num.parse_f64(spelled(cs[start..i])) else { return .Null }
+        if time < 0.0 {
+            if v <= previous { return .Null }
+            time = v
+        } else {
+            if v > 100.0 || steps.len() >= 50 { return .Null }
+            steps.push(plan_step(time, v))
+            previous = time
+            time = -1.0f64
+        }
+    }
+    if time >= 0.0 || steps.len() == 0 { .Null } else { .List(steps) }
+}
+
+priv fn plan_missing(p: J) -> J {
+    let runs = listed(p, "runs")
+    if runs.len() < 2 { return .Str("Choose two or more runs of the same mixture, each with another gradient.") }
+    for r in runs { if listed(r, "program").len() == 0 { return .Str("Fill in the gradient of every run, as it was set at the pump.") } }
+    if !under(p, "dead_min").truthy() { return .Str("Fill in the dead time: when something that is not held comes out, often the first small dip.") }
+    if under(p, "dwell_min") is .Null { return .Str("Fill in the dwell time: the dwell volume of the instrument divided by the flow. A wrong one shifts every prediction, so it is not guessed.") }
+    if listed(p, "compounds").len() < 2 { return .Str("Say which peak is which in at least two compounds.") }
+    .Null
+}
+
+priv fn plan_chosen(m: J) -> J {
+    for key in ["fastest", "roomiest", "teaches_most"] {
+        let q = under(m, key)
+        if q.truthy() { return under(q, "program") }
+    }
+    let minutes = listed(m, "minutes")
+    plan_ramp(number_at(listed(m, "start"), 0), counted(m, "end"), number_at(minutes, minutes.len() / 2))
+}
+
+test "plan reads pairs, decimal commas and the original unsigned groups" {
+    assert write(plan_read("0 5, 2,5 -10")) == "[[0,5],[2.5,10]]"
+    assert plan_read("0 10, 0 25") is .Null && plan_read("1 101") is .Null
+    assert plan_words(plan_read("0 5, 10 95"), false) == "5% to 95% in 10 min"
+}

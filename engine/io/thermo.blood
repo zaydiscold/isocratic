@@ -1,0 +1,122 @@
+namespace iso.io
+
+priv const THERMO_EXPORT: str = "In Xcalibur Qual Browser, open the .raw file, right-click the chromatogram and choose Export. Paste the time and intensity columns into a text file, save it as .txt and open that"
+priv const TC_EXPORT: str = "This is a run of PerkinElmer TotalChrom (.raw), which this version does not read. In TotalChrom Navigator choose Apps > Convert, then Convert > TC to AIA. Select the matching .rst result, choose OK and open the .cdf file"
+priv const NO_THERMO: str = "This version reads only Thermo v66 Vanquish UV and CAD channels. In Xcalibur Qual Browser, open the .raw file, right-click the chromatogram and choose Export. Paste the time and intensity columns into a text file, save it as .txt and open that"
+
+priv fn finnigan(b: [u8]) -> bool {
+    magic(b,2,[70u8,0,105,0,110,0,110,0,105,0,103,0,97,0,110,0])
+}
+
+// V66 stores two copies of the controller count. The table moves with
+// variable-length fields in the sequence row. Verify every back pointer.
+priv fn controllers(b: [u8]) -> Option<(u64,u64)> {
+    if !magic(b,0,[1u8,161]) || le(b,36,4) != .Some(66) || b.len() < 2200 { return .None }
+    for at in 2152u64..std.num.min(65536u64,b.len()-16) {
+        let n = word(b,at-788)
+        if n < 1 || n > 32 || word(b,at-784) != n || !fits(b,at,n*16) { continue }
+        let valid = true
+        for i in 0..n {
+            let p = at+i*16
+            let h = std.bytes.load_u64_le(b,p+8)
+            if word(b,p) > 5 || word(b,p+4) != i || h <= at || !fits(b,h,7592)
+                || std.bytes.load_u64_le(b,h+7472) != h || word(b,h+7464) != word(b,p) || word(b,h+7468) != i {
+                valid = false
+                break
+            }
+        }
+        if valid { return .Some((at,n)) }
+    }
+    .None
+}
+
+priv fn raw_checksum(b: [u8]) -> bool {
+    let a: u64 = 0
+    let z: u64 = 0
+    for i in 0..std.num.min(b.len(),10485760u64) {
+        if i < 148 || i >= 152 { a += b[i].to_u64() }
+        z += a
+    }
+    (z%65521)*65536+a%65521 == word(b,148)
+}
+
+priv fn raw_name(b: [u8], mut i: u64) -> str fails { ReadError } {
+    let n = le(b,i,4) ?? 0
+    if n == 0 || n > 256 || !fits(b,i+4,2*n) { fail damaged("invalid Thermo controller name. $THERMO_EXPORT") }
+    i += 4+2*n
+    utf16(b[i-2*n..i],false)
+}
+
+priv fn raw_channels(b: [u8], side: bool) -> Vec<Instrument> fails { ReadError } {
+    let .Some((start,count)) = controllers(b) else { fail unsupported("This is a run of Thermo Xcalibur (.raw), which this version does not read. Export its trace as AIA/ANDI (.cdf) or text and open that") }
+    if !raw_checksum(b) { fail damaged("the Thermo header checksum does not match. $THERMO_EXPORT") }
+    let left: u64 = 8388608
+    let traces: Vec<Instrument> = []
+    for i in 0..count {
+        let entry = start+16*i
+        let kind = word(b,entry)
+        if kind != (if side { 2u64 } else { 4u64 }) { continue }
+        let h = std.bytes.load_u64_le(b,entry+8)
+        let at = h+7588
+        let name = raw_name(b,mut at)?
+        let device = raw_name(b,mut at)?
+        if side {
+            let pressure = device == "Thermo.Vanquish.BinaryPump" && one_of(name,["Pump_1_Pressure","Pump_Pressure"])
+            let temperature = device == "Thermo.Vanquish.TCC" && one_of(name,["CC_Temp","PCC_Temp"])
+            if !pressure && !temperature { continue }
+        } else if !(device == "Thermo.Vanquish.DAD" && name.starts_with("UV_VIS_") || device == "Thermo.Vanquish.CAD" && name.starts_with("CAD_")) { continue }
+        // The channel label follows the device model, serial and four empty fields.
+        let _ = raw_name(b,mut at)?
+        let _ = raw_name(b,mut at)?
+        if le(b,at,8) != .Some(0) || le(b,at+8,8) != .Some(0) { fail unsupported(NO_THERMO.clone()) }
+        at += 16
+        let label = raw_name(b,mut at)?
+        let unit = if device.ends_with("TCC") { "°C" } else if side { "bar" }
+            else if device.ends_with("DAD") { "mAU" } else { "pA" }
+        if label != "$name $unit" { fail unsupported(NO_THERMO.clone()) }
+        let n = word(b,h+12)
+        let rows = std.bytes.load_u64_le(b,h+7408)
+        let data = std.bytes.load_u64_le(b,h+7416)
+        let width: u64 = if side { 8 } else { 16 }
+        if n < 2 || n > left || word(b,h+8) != 1 || rows < at || !fits(b,rows,n*72) || !fits(b,data,n*width) || data+n*width != h {
+            fail damaged("invalid Thermo scan index. $THERMO_EXPORT")
+        }
+        left -= n
+        let t = Vec.with_capacity<f64>(n)
+        let y = Vec.with_capacity<f64>(n)
+        for k in 0..n {
+            let row = rows+k*72
+            let point = data+k*width
+            if word(b,row+4) != k+1 || word(b,row+8) != (if side { 13u64 } else { 12u64 }) || word(b,row+16) != 1
+                || std.bytes.load_u64_le(b,row+64) != k*width || le(b,row+56,8) != le(b,point,8)
+                || !side && le(b,row+32,8) != le(b,point+8,8) {
+                fail damaged("the Thermo scan index and data disagree. $THERMO_EXPORT")
+            }
+            t.push(finite_double(b,row+32) ?? std.f64.NAN)
+            y.push(finite_double(b,point) ?? std.f64.NAN)
+        }
+        traces.push(instrument(name,unit,move t,move y)?)
+    }
+    move traces
+}
+
+priv fn thermo(b: [u8]) -> Read fails { ReadError } {
+    let traces = raw_channels(b,false)?
+    if traces.is_empty() { fail unsupported(NO_THERMO.clone()) }
+    let r = Read { format: "Thermo Vanquish", notes: ["Only single-channel Vanquish UV and CAD traces were read."] }
+    for t in traces {
+        let s = drawn(t.times,t.values,1.0)?
+        s.name = t.name.clone()
+        s.units = t.unit.clone()
+        s.source_times = t.times.clone()
+        r.signals.push(move s)
+    }
+    r
+}
+
+test "unsupported RAW files offer a concrete export route" {
+    let .Err(tc) = try open("example.raw","PENX",.None,Choice {}) else { assert false; return }
+    assert tc.message.contains("Select the matching .rst result, choose OK and open the .cdf file")
+    let .Err(x) = try open("example.raw",[1u8,161,70,0,105,0,110,0,110,0,105,0,103,0,97,0,110,0],.None,Choice {}) else { assert false; return }
+    assert x.message.contains("AIA/ANDI (.cdf) or text")
+}

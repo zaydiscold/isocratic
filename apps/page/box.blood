@@ -1,0 +1,278 @@
+// Every step from the trace to the number, to read, copy or print: the box of sums behind a result.
+// It opens on a click, so it arrives with the tools. From steady.js of 1.0.
+// Part: tools
+namespace page
+
+// The sums ----------------------------------------------------------------
+
+/// What the sums are of: a compound or a peak, and the sample it is in.
+pub fn sums_title(v: J) -> str {
+    let c = under(v, "compound")
+    let sample = told(v, "sample")
+    if !(c is .Null) { return "${c.text()} in $sample" }
+    let at = fixed(number_under(v, "retention_min"), 3)
+    let along = under(v, "measured_in")
+    let unit = if along is .Null { "min" } else { along.text() }
+    "Peak at $at $unit in $sample"
+}
+
+priv fn standard_row(q: J) -> Vec<J> {
+    let row: Vec<J> = []
+    put(mut row, under(q, "sample"))
+    row.push(.Str(plain(under(q, "amount"))))
+    row.push(.Str(short(number_under(q, "back"), 4)))
+    let error = under(q, "error_percent")
+    row.push(.Str(if error is .Null { "" } else { "${signed(.Some(to_number(error)), 2)}%" }))
+    row.push(.Str(if under(q, "used").truthy() { "yes" } else { "no, ${told(q, "why_not")}" }))
+    row
+}
+
+priv fn way_row(w: J) -> Vec<J> {
+    let row: Vec<J> = []
+    let value = under(w, "value")
+    put(mut row, under(w, "what"))
+    row.push(.Str(if value is .Null { "not found" } else { short(value.number() ?? std.f64.NAN, 4) }))
+    row.push(.Str(if value is .Null { "" } else { shift_text(under(w, "change_percent")) }))
+    row.push(.Str(if under(w, "counts").truthy() { "" } else { "not in the range, it cuts real area away" }))
+    row
+}
+
+/// A row as one line of text for a spreadsheet: empty cells are left out.
+priv fn row_line(cells: [J]) -> str {
+    let out = ""
+    let some = false
+    for c in 0..cells.len() {
+        if cells[c] is .Str(t) { if t.len() == 0 { continue } }
+        if some { out.push("\t") }
+        some = true
+        out.push(cells[c].said())
+    }
+    out
+}
+
+priv fn head_cells(head: [str]) -> Vec<J> {
+    let out: Vec<J> = []
+    for h in 0..head.len() { out.push(.Str(head[h].clone())) }
+    out
+}
+
+/// A line that is there: nothing and no stand for no line at all.
+priv fn push_line(mut lines: Vec<str>, x: J) {
+    if x is .Null { return }
+    if x is .Bool(b) { if !b { return } }
+    lines.push(x.text())
+}
+
+/// The page of sums as plain text.
+pub fn sums_text(v: J, version: str) -> str {
+    let s = under(v, "steadiness")
+    let lines: Vec<str> = []
+    lines.push(sums_title(v))
+    lines.push("${short(number_under(v, "value"), 9)}${unit_words(v)}")
+    lines.push("${steady_word(told(s, "steady"))}. ${told(s, "why")}")
+    push_line(mut lines, under(v, "limits_of_this"))
+    push_line(mut lines, under(v, "curve_moves"))
+    let label = under(v, "label")
+    if !(label is .Null) { push_line(mut lines, under(label, "text")) }
+    let warnings = listed(v, "warnings")
+    for w in 0..warnings.len() { lines.push("Warning: ${warnings[w].text()}") }
+    lines.push("")
+    let steps = listed(v, "steps")
+    for i in 0..steps.len() {
+        lines.push("${i + 1}. ${told(steps[i], "title")}. ${told(steps[i], "text")}")
+        let sum = under(steps[i], "sum")
+        if sum.truthy() { lines.push("   ${sum.text()}") } else { push_line(mut lines, sum) }
+    }
+    let standards = listed(v, "standards")
+    if standards.len() > 0 {
+        lines.push("")
+        lines.push(row_line(head_cells(["Standard", "Stated", "Found", "Error", "Used"])))
+        for q in 0..standards.len() { lines.push(row_line(standard_row(standards[q]))) }
+    }
+    let ways = listed(under(v, "moves"), "ways")
+    if ways.len() > 0 {
+        lines.push("")
+        lines.push(row_line(head_cells(["Another choice", "Gives", "Change"])))
+        for w in 0..ways.len() { lines.push(row_line(way_row(ways[w]))) }
+    }
+    lines.push("")
+    lines.push("File: ${told(v, "file")}")
+    lines.push("SHA-256: ${told(v, "sha256")}")
+    lines.push("Signal: ${told(v, "signal")}")
+    lines.push("Isocratic $version")
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out.push("\n") }
+        out.push(lines[i])
+    }
+    out
+}
+
+/// A table with its head. The first cells of a row stand left, and so does a column that holds words.
+priv fn sums_table(head: [str], rows: [Vec<J>], left: u64) -> J {
+    let table = bare("table")
+    let top = bare("tr")
+    for h in 0..head.len() {
+        let props: Vec<Pair> = []
+        say(mut props, "className", if h < left || head[h] == "Used" || head[h] == "" { "l" } else { "" })
+        say(mut props, "scope", "col")
+        let th = element("th", move props)
+        th.push(.Str(head[h].clone()))
+        put_list(mut top, move th)
+    }
+    let thead = bare("thead")
+    put_list(mut thead, move top)
+    put_list(mut table, move thead)
+    let body = bare("tbody")
+    for r in 0..rows.len() {
+        let tr = bare("tr")
+        for c in 0..rows[r].len() {
+            let words = c < left || (c < head.len() && (head[c] == "Used" || head[c] == ""))
+            let td = classed("td", if words { "l" } else { "" })
+            td.push(rows[r][c].clone())
+            put_list(mut tr, move td)
+        }
+        put_list(mut body, move tr)
+    }
+    put_list(mut table, move body)
+    .List(table)
+}
+
+/// What stands on the page of sums, one after the other.
+priv fn sums_page(v: J, version: str) -> Vec<J> {
+    let out: Vec<J> = []
+    let s = under(v, "steadiness")
+    let answer = classed("p", "answer")
+    put(mut answer, worded_element("b", "", "${short(number_under(v, "value"), 6)}${unit_words(v)}"))
+    let note = under(v, "note")
+    if note.truthy() { answer.push(worded_element("span", "soft", " ${note.text()}")) }
+    put_list(mut out, move answer)
+    let label = under(v, "label")
+    if label.truthy() { out.push(label_note(label)) }
+    let warnings = listed(v, "warnings")
+    for w in 0..warnings.len() {
+        let p = classed("p", "note")
+        p.push(warnings[w].clone())
+        put_list(mut out, move p)
+    }
+    let steps = listed(v, "steps")
+    let list = classed("ol", "steps")
+    for i in 0..steps.len() {
+        let item = bare("li")
+        let title = bare("h3")
+        put(mut title, under(steps[i], "title"))
+        put_list(mut item, move title)
+        let text = bare("p")
+        put(mut text, under(steps[i], "text"))
+        put_list(mut item, move text)
+        let sum = under(steps[i], "sum")
+        if sum.truthy() {
+            let code = bare("code")
+            code.push(sum.clone())
+            put_list(mut item, move code)
+        }
+        put_list(mut list, move item)
+    }
+    put_list(mut out, move list)
+    let standards = listed(v, "standards")
+    if standards.len() > 0 {
+        let part = bare("section")
+        put(mut part, worded_element("h3", "", "The standards behind the curve"))
+        put(mut part, worded_element("p", "soft", "Found is what the curve makes of the standard’s own response."))
+        let rows: Vec<Vec<J>> = []
+        for q in 0..standards.len() { rows.push(standard_row(standards[q])) }
+        let scroll = classed("div", "scroll")
+        put(mut scroll, sums_table(["Standard", "Stated", "Found", "Error", "Used"], rows, 1))
+        put_list(mut part, move scroll)
+        put_list(mut out, move part)
+    }
+    let word = bare("section")
+    put(mut word, worded_element("h3", "", steady_word(told(s, "steady"))))
+    let why = bare("p")
+    put(mut why, under(s, "why"))
+    let curve = under(v, "curve_moves")
+    if curve.truthy() { put_text(mut why, " ${curve.text()}") }
+    put_list(mut word, move why)
+    let limits = classed("p", "soft")
+    put(mut limits, under(v, "limits_of_this"))
+    put_list(mut word, move limits)
+    put_list(mut out, move word)
+    let ways = listed(under(v, "moves"), "ways")
+    if ways.len() > 0 {
+        let part = bare("section")
+        put(mut part, worded_element("h3", "", "What other choices give"))
+        let rows: Vec<Vec<J>> = []
+        for w in 0..ways.len() { rows.push(way_row(ways[w])) }
+        let scroll = classed("div", "scroll")
+        put(mut scroll, sums_table(["Another choice", "Gives", "Change", ""], rows, 1))
+        put_list(mut part, move scroll)
+        put_list(mut out, move part)
+    }
+    let signal = under(v, "signal")
+    let named = if signal.truthy() { signal.text() } else { "one signal" }
+    put(mut out, worded_element("p", "soft source", "${told(v, "file")}, $named. SHA-256 ${told(v, "sha256")}. Isocratic $version. Not validated for regulated use."))
+    out
+}
+
+/// The sums in a box over the page, with what can be done with them.
+pub fn sums_box(v: J, version: str) -> J {
+    let title = sums_title(v)
+    let props: Vec<Pair> = []
+    say(mut props, "className", "box sums")
+    say(mut props, "role", "dialog")
+    say(mut props, "aria-label", "The sums behind $title")
+    let box = element("div", move props)
+    let head = bare("header")
+    put(mut head, worded_element("h2", "", title))
+    let row = classed("div", "row")
+    let none: Vec<Pair> = []
+    put(mut row, button_element("Copy", "btn", deed("copy"), none))
+    let steps = listed(v, "steps")
+    if steps.len() > 0 {
+        if told(steps[0], "title") == "The points" && under(steps[0], "title") is .Str(_) {
+            let more: Vec<Pair> = []
+            say(mut more, "title", "Time, signal and baseline of every point under the peak")
+            put(mut row, button_element("Copy the points", "btn", deed("copyPoints"), more))
+        }
+    }
+    put(mut row, button_element("Print", "btn", deed("print"), none))
+    put(mut row, button_element("Close", "btn quiet", deed("close"), none))
+    put_list(mut head, move row)
+    put_list(mut box, move head)
+    let body_props: Vec<Pair> = []
+    say(mut body_props, "className", "body")
+    body_props.push(Pair { key: "tabIndex", value: .Num(0.0) })
+    let body = element("div", move body_props)
+    let page = sums_page(v, version)
+    for i in 0..page.len() { body.push(page[i].clone()) }
+    put_list(mut box, move body)
+    .List(box)
+}
+
+/// The sums for paper, with who printed them and when.
+pub fn sums_print(v: J, version: str, printed: str, who: str) -> J {
+    let sheet = classed("div", "sums")
+    put(mut sheet, worded_element("h1", "", sums_title(v)))
+    put(mut sheet, worded_element("p", "soft", "Printed $printed by $who."))
+    let page = sums_page(v, version)
+    for i in 0..page.len() { sheet.push(page[i].clone()) }
+    .List(sheet)
+}
+
+/// Every point under a peak as lines for a spreadsheet.
+pub fn points_text(along: J, points: J) -> str {
+    let out = if along.truthy() { "Volume (${along.text()})" } else { "Time (min)" }
+    out.push("\tSignal\tBaseline\n")
+    if points is .List(rows) {
+        for r in 0..rows.len() {
+            if r > 0 { out.push("\n") }
+            if rows[r] is .List(cells) {
+                for c in 0..cells.len() {
+                    if c > 0 { out.push("\t") }
+                    out.push(cells[c].said())
+                }
+            }
+        }
+    }
+    out
+}

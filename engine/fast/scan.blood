@@ -1,0 +1,767 @@
+// What stands out of the baseline: tops, the spans around them, cuts at valleys and fitted curves.
+namespace iso.fast.find
+
+/// A peak in points of the working trace, before anything that depends on its neighbours.
+struct Cut {
+    from: u64 = 0
+    top: u64 = 0
+    to: u64 = 0
+    apex: f64 = 0.0
+    height: f64 = 0.0
+    area: f64 = 0.0
+    width: f64 = 0.0
+    tail: f64 = 0.0
+    asym: f64 = 0.0
+    kind: str = ""
+    valley: f64 = 0.0
+    hidden: Vec<u64> = []
+    fit: Option<iso.fast.emg.Curve> = .None
+    flat: bool = false
+    warnings: Vec<str> = []
+}
+
+/// Measures one peak between two points of the trace without its baseline.
+fn cut(z: [f64], raw: [f64], a: u64, t: u64, b: u64, kind: str) -> Cut {
+    let x = t.to_f64()
+    let h = z[t]
+    if a < t && t < b {
+        let bend = z[t - 1] - 2.0 * z[t] + z[t + 1]
+        if bend < 0.0 {
+            let d = (z[t - 1] - z[t + 1]) / (2.0 * bend)
+            if d.abs() <= 1.0 {
+                x += d
+                h -= (z[t - 1] - z[t + 1]) * d / 4.0
+            }
+        }
+    }
+    let width = 0.0f64
+    if edge(z, t, a, h * 0.5) is .Some(u) {
+        width = if edge(z, t, b, h * 0.5) is .Some(v) { (x - u) + (v - x) } else { 2.0 * (x - u) }
+    } else if edge(z, t, b, h * 0.5) is .Some(v) {
+        width = 2.0 * (v - x)
+    }
+    let tail = 0.0f64
+    if edge(z, t, a, h * 0.05) is .Some(u) {
+        if edge(z, t, b, h * 0.05) is .Some(v) { if x - u > 0.0 { tail = ((x - u) + (v - x)) / (2.0 * (x - u)) } }
+    }
+    let asym = 0.0f64
+    if edge(z, t, a, h * 0.1) is .Some(u) {
+        if edge(z, t, b, h * 0.1) is .Some(v) { if x - u > 0.0 { asym = (v - x) / (x - u) } }
+    }
+    let area = 0.0f64
+    for i in a..b { area += (raw[i] + raw[i + 1]) / 2.0 }
+    let left = if kind.starts_with("V") { z[a] } else { 0.0 }
+    let right = if kind.ends_with("V") { z[b] } else { 0.0 }
+    Cut { from: a, top: t, to: b, apex: x, height: h, area, width, tail, asym, kind: kind.clone(), valley: std.num.max(left, right) }
+}
+
+/// Places in the side of a peak where the trace bends down a second time: a peak without a top of its own.
+fn bends(z: [f64], a: u64, t: u64, b: u64, h: u64, sigma_s: f64, height: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if b - a < 4 * h + 2 { return out }
+    let limit = 0.0 - std.num.max(6.0 * 6.0f64.sqrt() * sigma_s, 0.004 * height)
+    // Outwards from the top on both sides: past its own cap, then any later cap is a second peak.
+    for back in [true, false] {
+        let end = if back { a + h } else { b - h }
+        let i = std.num.clamp(t, a + h, b - h)
+        let own = true
+        let deep = 0.0f64
+        let at: u64 = 0
+        while i != end {
+            let v = z[i - h] - 2.0 * z[i] + z[i + h]
+            if own {
+                if v >= 0.0 { own = false }
+            } else if v < limit {
+                if v < deep {
+                    deep = v
+                    at = i
+                }
+            } else if v >= 0.0 && at != 0 {
+                out.push(at)
+                deep = 0.0
+                at = 0
+            }
+            if back { i -= 1 } else { i += 1 }
+        }
+        if at != 0 { out.push(at) }
+    }
+    out.sort()
+    out
+}
+
+/// Top and height of a curve.
+fn top_of(q: iso.fast.emg.Curve) -> (f64, f64) {
+    let a = q.centre - q.sigma
+    let b = q.centre + 2.0 * q.sigma + q.tau
+    for k in 0..43u64 {
+        let c = a + (b - a) / 3.0
+        let d = b - (b - a) / 3.0
+        if iso.fast.emg.at(q, c) < iso.fast.emg.at(q, d) { a = c } else { b = d }
+    }
+    let top = (a + b) / 2.0
+    (top, iso.fast.emg.at(q, top))
+}
+
+/// The distance from the top of a curve to a part of its height, before it (`way` -1) or after it.
+fn side(q: iso.fast.emg.Curve, top: f64, h: f64, way: f64, part: f64) -> f64 {
+    let l = 0.0f64
+    let r = 12.0 * (q.sigma + q.tau)
+    for k in 0..36u64 {
+        let m = (l + r) / 2.0
+        if iso.fast.emg.at(q, top + m * way) > part * h { l = m } else { r = m }
+    }
+    l
+}
+
+fn wide(q: iso.fast.emg.Curve) -> f64 {
+    let (top, h) = top_of(q)
+    side(q, top, h, -1.0, 0.5) + side(q, top, h, 1.0, 0.5)
+}
+
+/// The most curves fitted to one group, and the most points they are fitted to.
+const MOST: u64 = 8
+/// How much narrower than its neighbour a peak found only by fitting may be, or the neighbour than it.
+const ALIKE: f64 = 0.75
+/// How many times the noise a peak alone must stand high before a curve is tried on it.
+const ALONE: f64 = 60.0
+
+/// Where a curve starts its search, and whether it stands for a bend and not for a top.
+@derive(Copy)
+struct Start { at: f64, curve: iso.fast.emg.Curve, extra: bool }
+
+/// Whether fitted curves describe the trace: at rest, close to it, in order and alike in width.
+fn good(f: iso.fast.emg.Fit, least: f64, grain: f64) -> bool {
+    if !f.settled || f.left_over > std.num.max(1.3 * grain, 0.03 * least) { return false }
+    let thin = std.f64.MAX
+    let fat = 0.0f64
+    let before = std.f64.MIN
+    for q in f.curves {
+        let w = wide(q)
+        thin = std.num.min(thin, w)
+        fat = std.num.max(fat, w)
+        let top = top_of(q).0
+        if top <= before { return false }
+        before = top
+    }
+    fat < 3.0 * thin
+}
+
+/// The middle between the tops of two curves next to each other, as a point between `a` and `b`.
+fn between_tops(curves: [iso.fast.emg.Curve], j: u64, a: u64, b: u64) -> u64 {
+    std.num.clamp(std.f64.round((top_of(curves[j]).0 + top_of(curves[j + 1]).0) / 2.0).to_u64(), a, b)
+}
+
+/// One group of merged peaks, each on its own curve, where the curves describe the trace.
+/// False leaves the group as it was cut.
+fn fit(mut group: Vec<Cut>, l: Laid, sigma: f64, floor: f64) -> bool {
+    let m = group.len()
+    let a = group[0].from
+    let b = group[m - 1].to
+    // Each bend with the peak it was seen in.
+    let hidden: Vec<(u64, u64)> = []
+    for k in 0..m { for at in group[k].hidden { hidden.push((k, at)) } }
+    if m + hidden.len() > MOST || b - a < 3 * (4 * m + 2) { return false }
+    // About 25 points across the narrowest peak keep what there is to know and make the fit quick.
+    let narrow = l.width
+    for k in 0..m { if group[k].width > 0.0 && group[k].width < narrow { narrow = group[k].width } }
+    let every = std.num.clamp((narrow / 25.0).to_u64(), 1, 1000)
+    let count = (b - a + 1) / every
+    if count < 3 * (4 * m + 2) { return false }
+    let t: Vec<f64> = Vec.with_capacity<f64>(count)
+    let y: Vec<f64> = Vec.with_capacity<f64>(count)
+    for k in 0..count {
+        let from = a + k * every
+        let s = 0.0f64
+        for i in from..from + every { s += l.raw[i] }
+        t.push(from.to_f64() + (every - 1).to_f64() / 2.0)
+        y.push(s / every.to_f64())
+    }
+    let grain = sigma / every.to_f64().sqrt()
+    let first: Vec<Start> = []
+    let only: Vec<iso.fast.emg.Curve> = []
+    let smallest = std.f64.MAX
+    for k in 0..m {
+        let width = group[k].width
+        let s = (if width > 0.0 { std.num.clamp(width, 0.5 * l.width, 6.0 * l.width) } else { l.width }) / 2.6
+        let c = iso.fast.emg.Curve { area: group[k].height * s * 2.6, centre: group[k].apex - 0.35 * s, sigma: s, tau: 0.5 * s }
+        first.push(Start { at: group[k].apex, curve: c, extra: false })
+        only.push(c)
+        if group[k].height < smallest { smallest = group[k].height }
+    }
+    let plain = iso.fast.emg.separate(t, y, only, grain, 0.5 * grain)
+    // The curves of the plain fit, kept even where they do not describe the trace.
+    let tried: Vec<iso.fast.emg.Curve> = []
+    let fine = false
+    let explained = false
+    if plain is .Some(f) {
+        for q in f.curves { tried.push(q) }
+        fine = good(f, smallest, grain)
+        explained = fine && f.left_over <= 1.3 * grain
+    }
+    let best: Option<iso.fast.emg.Fit> = if fine { move plain } else { .None }
+    let extra: Vec<bool> = Vec.filled(m, false)
+    if !explained {
+        // A curve more for every bend, and where there is none, one where the curves miss the trace most.
+        let all = first.clone()
+        if hidden.len() == 0 {
+            let rest = y.clone()
+            for q in tried { for i in 0..count { rest[i] = rest[i] - iso.fast.emg.at(q, t[i]) } }
+            let rest = smooth(rest, std.num.min(std.num.max((narrow / every.to_f64() / 4.0).to_u64(), 1), (count - 1) / 2))
+            let j: u64 = 0
+            for i in 0..count { if rest[i] > rest[j] { j = i } }
+            if rest[j] > 5.0 * grain { hidden.push((0, a + j * every)) }
+        }
+        for h in hidden {
+            let c = first[std.num.min(h.0, m - 1)].curve
+            let here = std.num.min((h.1 - a) / every, count - 1)
+            let area = 0.6 * std.num.max(y[here], 0.0) * c.sigma * 2.6
+            all.push(Start { at: h.1.to_f64(), curve: iso.fast.emg.Curve { area: std.num.max(area, 1e-9), centre: h.1.to_f64(), sigma: c.sigma, tau: c.tau }, extra: true })
+        }
+        if all.len() > m && all.len() <= MOST && count >= 3 * (4 * all.len() + 2) {
+            // In order of time, and those at one time in the order they came.
+            for i in 1..all.len() {
+                let k = i
+                while k > 0 && all[k].at < all[k - 1].at {
+                    all.swap(k, k - 1)
+                    k -= 1
+                }
+            }
+            let guess: Vec<iso.fast.emg.Curve> = []
+            for s in all { guess.push(s.curve) }
+            let more = iso.fast.emg.separate(t, y, guess, grain, 0.5 * grain)
+            let take = false
+            let least = smallest
+            if more is .Some(f) {
+                let stays = true
+                for i in 0..f.curves.len() {
+                    let q = f.curves[i]
+                    let (top, h) = top_of(q)
+                    if h < least { least = h }
+                    if all[i].extra {
+                        let w = wide(q)
+                        if (top - all[i].at).abs() >= 0.6 * w || h <= 5.0 * floor { stays = false }
+                        for o in f.curves { if o.centre != q.centre && (top_of(o).0 - top).abs() <= 0.4 * w { stays = false } }
+                        // Peaks that come out together are as wide as each other. A curve of another
+                        // width, or one that sits inside its neighbour, mends the shape of one peak:
+                        // a slow front or a long tail, and no second substance.
+                        let near = q
+                        let gap = std.f64.MAX
+                        for o in f.curves {
+                            if o.centre != q.centre && (top_of(o).0 - top).abs() < gap {
+                                gap = (top_of(o).0 - top).abs()
+                                near = o
+                            }
+                        }
+                        let beside = wide(near)
+                        if w < ALIKE * beside || beside < ALIKE * w || gap < 0.5 * beside { stays = false }
+                    }
+                }
+                let better = true
+                if best is .Some(p) { better = f.left_over < 0.5 * p.left_over }
+                take = stays && good(f, least, grain) && better
+            }
+            if take {
+                extra.clear()
+                for s in all { extra.push(s.extra) }
+                smallest = least
+                best = move more
+            }
+        }
+    }
+    let .Some(f) = best else { return false }
+    if f.curves.len() == 1 { return true }
+    let doubt = f.left_over > std.num.max(1.3 * grain, 0.01 * smallest)
+    let out: Vec<Cut> = []
+    for i in 0..f.curves.len() {
+        let q = f.curves[i]
+        let (top, h) = top_of(q)
+        let fl = side(q, top, h, -1.0, 0.05)
+        let bl = side(q, top, h, 1.0, 0.05)
+        let from = if i == 0 { a } else { between_tops(f.curves, i - 1, a, b) }
+        let to = if i + 1 == f.curves.len() { b } else { between_tops(f.curves, i, a, b) }
+        let p = Cut { from, top: std.num.clamp(std.f64.round(top).to_u64(), a, b), to, apex: top, height: h, area: q.area, width: side(q, top, h, -1.0, 0.5) + side(q, top, h, 1.0, 0.5), tail: (fl + bl) / (2.0 * fl), asym: side(q, top, h, 1.0, 0.1) / side(q, top, h, -1.0, 0.1), kind: "Fit", fit: .Some(q) }
+        if doubt { p.warnings.push("These peaks have another shape than the fitted curves, which miss the trace by ${fixed(100.0 * f.left_over / smallest, 1)}% of the smallest peak's height. How the area is divided between them may be well off") }
+        if extra[i] { p.warnings.push("Shows only as a shoulder on its neighbour. Its size comes from the fitted curves") }
+        out.push(move p)
+    }
+    group.clear()
+    for p in out { group.push(p.clone()) }
+    true
+}
+
+pub struct Seen { peaks: Vec<Peak>, notes: Vec<str>, clear: f64 }
+
+/// How fast the trace with its baseline climbs at a point, over the reach of the smoothing.
+@inline
+fn climb(l: Laid, z: [f64], sign: f64, i: u64, h: u64) -> f64 {
+    let p = less(i, h)
+    let q = std.num.min(i + h, z.len() - 1)
+    ((z[q] + sign * l.base[q]) - (z[p] + sign * l.base[p])) / (q - p).to_f64()
+}
+
+/// A corner in the baseline only ever turns one way, and the course through it rounds it off, so the
+/// corner stands out like a peak. A peak goes up and comes down again: its sides are steeper than the
+/// trace at both of its feet, one upwards and one downwards. That only needs asking where the baseline
+/// moves under the peak. (The rule is version 1.0's.)
+fn both_ways(l: Laid, z: [f64], sign: f64, a: u64, t: u64, b: u64, sigma_s: f64) -> bool {
+    let deep = std.f64.MAX
+    let high = std.f64.MIN
+    for i in a..=b {
+        deep = std.num.min(deep, l.base[i])
+        high = std.num.max(high, l.base[i])
+    }
+    if high - deep <= 0.25 * (z[t] - std.num.min(z[a], z[b])) { return true }
+    let h = std.num.max(l.half, 1)
+    let before = climb(l, z, sign, a, h)
+    let after = climb(l, z, sign, b, h)
+    let top = std.f64.MIN
+    let low = std.f64.MAX
+    for i in a..=t { top = std.num.max(top, climb(l, z, sign, i, h)) }
+    for i in t..=b { low = std.num.min(low, climb(l, z, sign, i, h)) }
+    let least = std.num.max(0.1 * (top - low), 3.0 * sigma_s / h.to_f64())
+    top > std.num.max(before, after) + least && low < std.num.min(before, after) - least
+}
+
+/// How fast the trace without its baseline climbs at a point, over the reach of the smoothing.
+@inline
+fn rise(z: [f64], i: u64, h: u64) -> f64 {
+    let p = less(i, h)
+    let q = std.num.min(i + h, z.len() - 1)
+    if q > p { (z[q] - z[p]) / (q - p).to_f64() } else { 0.0 }
+}
+
+/// One top with the stretch that belongs to it, and whether it runs into the next one.
+@derive(Copy)
+struct Span { from: u64, top: u64, to: u64, joined: bool }
+
+/// `up` is the slope setting for one point of the working trace, or 0 when none is set.
+fn scan(l: Laid, z: [f64], raw: [f64], clear: f64, up: f64, floor: f64, overlap: Overlap, dip: bool, from_set: bool, to_set: bool, mut out: Vec<Peak>, mut notes: Vec<str>) {
+    let n = z.len()
+    let sigma = l.sigma
+    let sigma_s = sigma * left(l.half)
+    let sign = if dip { -1.0 } else { 1.0 }
+    let tops: Vec<u64> = []
+    for i in swings(z, 2.8 * sigma) {
+        if !(z[i] > clear) { continue }
+        // A detector at its limit gives one reading over and over, and smoothing puts a small horn on
+        // each corner of that flat stretch. Two tops with nothing but a level between them are one.
+        if tops.len() > 0 {
+            let before = tops[tops.len() - 1]
+            let low = std.f64.MAX
+            let high = std.f64.MIN
+            for j in before..=i {
+                low = std.num.min(low, sign * l.work[j])
+                high = std.num.max(high, sign * l.work[j])
+            }
+            if high - low <= std.num.max(0.01 * std.num.min(z[i], z[before]), 5.0 * sigma) {
+                if z[i] > z[before] { tops[tops.len() - 1] = i }
+                continue
+            }
+        }
+        tops.push(i)
+    }
+    // From every top down to the ground on both sides, or to the lowest point before the next top.
+    let spans: Vec<Span> = []
+    for k in 0..tops.len() {
+        let t = tops[k]
+        let far = (6.0 * l.width).to_u64()
+        let own = l.width
+        if edge(z, t, less(t, far), 0.5 * z[t]) is .Some(u) {
+            own = if edge(z, t, std.num.min(t + far, n - 1), 0.5 * z[t]) is .Some(v) { v - u } else { 2.0 * (t.to_f64() - u) }
+        } else if edge(z, t, std.num.min(t + far, n - 1), 0.5 * z[t]) is .Some(v) {
+            own = 2.0 * (v - t.to_f64())
+        }
+        let own = std.num.max(own, l.width)
+        let floor_at = less(t, std.f64.ceil(4.0 * own).to_u64())
+        let roof = std.num.min(t + std.f64.ceil(8.0 * own).to_u64(), n - 1)
+        let joined_before = false
+        let joined_after = false
+        if k > 0 {
+            let v = tops[k - 1]
+            for i in tops[k - 1]..=t { if z[i] < z[v] { v = i } }
+            if v >= floor_at {
+                floor_at = v
+                joined_before = z[v] > 3.0 * sigma_s && z[v] > 0.02 * std.num.min(z[t], z[tops[k - 1]])
+            }
+        }
+        if k + 1 < tops.len() {
+            let v = t
+            for i in t..=tops[k + 1] { if z[i] < z[v] { v = i } }
+            if v <= roof {
+                roof = v
+                joined_after = z[v] > 3.0 * sigma_s && z[v] > 0.02 * std.num.min(z[t], z[tops[k + 1]])
+            }
+        }
+        let from = t
+        while from > floor_at && (joined_before || z[from - 1] > 0.0) { from -= 1 }
+        let to = t
+        while to < roof && (joined_after || z[to + 1] > 0.0) { to += 1 }
+        let joined = joined_after && to == roof
+        // With a slope set, a foot on the ground is where the side climbs or falls a third as fast.
+        // A foot in a valley stays in the valley.
+        if up > 0.0 {
+            let h = std.num.max(l.half, 1)
+            if !(joined_before && from == floor_at) { while from + 1 < t && !(rise(z, from, h) > up / 3.0) { from += 1 } }
+            if !joined { while to > t + 1 && !(rise(z, to, h) < 0.0 - up / 3.0) { to -= 1 } }
+        }
+        spans.push(Span { from, top: t, to, joined })
+    }
+    let k: u64 = 0
+    while k < spans.len() {
+        let last = k
+        while last + 1 < spans.len() && spans[last].joined && spans[last + 1].from == spans[last].to { last += 1 }
+        let group: Vec<Cut> = []
+        let shallow = false
+        for j in k..=last {
+            let s = spans[j]
+            let kind = if j == k { if j == last { "BB" } else { "BV" } } else if j == last { "VB" } else { "VV" }
+            if !(s.from < s.top && s.top < s.to) { continue }
+            if !both_ways(l, z, sign, s.from, s.top, s.to, sigma_s) { continue }
+            // With a slope set, what never climbs that fast is no peak.
+            if up > 0.0 {
+                let steepest = 0.0f64
+                for i in s.from..=s.top { steepest = std.num.max(steepest, rise(z, i, std.num.max(l.half, 1))) }
+                if !(steepest > up) { continue }
+            }
+            let p = cut(z, raw, s.from, s.top, s.to, kind)
+            if p.valley > 0.15 * p.height { shallow = true }
+            // A detector at its limit stays at one reading. That is one peak with its top cut off, not two.
+            p.flat = p.width > 0.0 && flat_top(l.work, sign, s.from, s.to, l.base[s.from], l.base[s.to], s.top, p.width, p.height, sigma, 0.0).is_some()
+            if !p.flat { p.hidden = bends(z, s.from, s.top, s.to, std.num.max(l.half, 1), sigma_s, p.height) }
+            group.push(move p)
+        }
+        // A run that begins or ends on the side of a peak shows only part of it. With the top in the
+        // run and the trace clearly past it, the peak is kept and marked. Else it is left out and said.
+        let slide = 3.0 * (sigma * sigma + sigma_s * sigma_s).sqrt()
+        let cut_off = false
+        let kept: Vec<Cut> = []
+        for g in group {
+            let p = g.clone()
+            let reach = std.num.min(l.half, n - 1)
+            let starts = p.from == 0 && (z[0] > 0.1 * p.height || z[reach] - z[0] > slide)
+            let ends = p.to == n - 1 && (z[n - 1] > 0.1 * p.height || z[n - 1 - reach] - z[n - 1] > slide)
+            if !starts && !ends {
+                kept.push(move p)
+                continue
+            }
+            cut_off = true
+            let t = std.f64.round(p.apex).to_u64()
+            let whole = if starts { t > 2 && z[std.num.min(t, n - 1)] - z[0] > slide } else { t + 3 < n && z[std.num.min(t, n - 1)] - z[n - 1] > slide }
+            if whole {
+                let what = if starts { if from_set { "the chosen time window starts" } else { "the run starts" } } else if to_set { "the chosen time window ends" } else { "the run ends" }
+                p.warnings.push("Cut off: ${what} on this peak, so its area is not complete")
+                kept.push(move p)
+            } else if !dip {
+                if starts {
+                    notes.push("The trace is already falling where it starts, at ${fixed(l.start, 3)} min. If a peak ends there, it is cut off and was left out")
+                } else {
+                    notes.push("The trace is still rising where it ends, at ${fixed(l.start + (n - 1).to_f64() * l.step, 3)} min. If a peak begins there, it is cut off and was left out")
+                }
+            }
+        }
+        if kept.len() > 0 {
+            let flat = false
+            let hidden = false
+            for p in kept {
+                if p.flat { flat = true }
+                if p.hidden.len() > 0 { hidden = true }
+            }
+            let whole = kept.len() == last - k + 1 && !cut_off && !flat
+            // A second peak low in the side of a tall one makes no bend of its own. It shows only in
+            // what one curve leaves over, so a tall peak alone is tried with one curve as well.
+            let alone = kept.len() == 1 && kept[0].height > ALONE * sigma
+            let wanted = overlap != Overlap.Drop && whole && (hidden || alone || kept.len() > 1 && (shallow || overlap == Overlap.Fit))
+            if wanted && !fit(mut kept, l, sigma, floor) {
+                let many = kept.len()
+                for p in kept { many += p.hidden.len() }
+                let why = if many > MOST { "Too many merged peaks in a row to fit curves to" } else { "Fitted curves did not match these merged peaks and their areas may be well off" }
+                if kept.len() > 1 {
+                    for i in 0..kept.len() {
+                        if kept[i].valley > 0.05 * kept[i].height { kept[i].warnings.push("${why}. They were cut at the valley instead") }
+                    }
+                }
+            }
+            for p in kept {
+                if !(p.area > 0.0 && p.height > 0.0) { continue }
+                out.push(peak_of(l, p, dip))
+            }
+        }
+        k = last + 1
+    }
+}
+
+/// What a parabola through the points within `h` of a place makes there of the fourth power of the
+/// distance. It is the first thing such a parabola cannot follow, and so the size of what smoothing
+/// does to the top of a peak.
+fn fourth(h: u64) -> f64 {
+    let s2 = 0.0f64
+    let s4 = 0.0f64
+    let s6 = 0.0f64
+    for k in 1..=h {
+        let x = (k * k).to_f64()
+        s2 += 2.0 * x
+        s4 += 2.0 * x * x
+        s6 += 2.0 * x * x * x
+    }
+    let under = (2 * h + 1).to_f64() * s4 - s2 * s2
+    if under > 0.0 { (s4 * s4 - s2 * s6) / under } else { 0.0 }
+}
+
+/// Height and width at half height of a cut peak as they were before smoothing. Smoothing takes a
+/// little off the top and adds to the width, the more the fewer points the peak is wide. For a bell
+/// curve it is known how much: the top loses three parts where the width gains 4.6. Widths in points.
+fn unsmoothed(height: f64, width: f64, h: u64) -> (f64, f64) {
+    if !(width > 0.0) { return (height, width) }
+    let sigma = width / 2.3548200450309493
+    let part = std.num.clamp(0.0 - fourth(h) / (24.0 * sigma * sigma * sigma * sigma), 0.0, 0.01)
+    (height * (1.0 + 3.0 * part), width * (1.0 - 4.614 * part))
+}
+
+/// A peak in minutes and signal units.
+fn peak_of(l: Laid, p: Cut, dip: bool) -> Peak {
+    let top = l.start + p.apex * l.step
+    let (high, wide) = if p.fit.is_none() { unsmoothed(p.height, p.width, l.half) } else { (p.height, p.width) }
+    let width: Option<f64> = if wide > 0.0 { .Some(wide * l.step) } else { .None }
+    let out = Peak { start: l.start + p.from.to_f64() * l.step, top, end: l.start + p.to.to_f64() * l.step, height: high, area: p.area * l.step * 60.0, width, kind: p.kind.clone(), base_start: l.base[p.from], base_end: l.base[p.to], dip, warnings: p.warnings.clone() }
+    if width is .Some(w) { if top > 0.0 { out.plates = .Some(5.54 * (top / w) * (top / w)) } }
+    if p.tail > 0.0 { out.tailing = .Some(p.tail) }
+    if p.asym > 0.0 { out.asymmetry = .Some(p.asym) }
+    if p.valley > 0.0 { out.peak_to_valley = .Some(p.height / p.valley) }
+    for at in p.hidden { out.shoulders.push(l.start + at.to_f64() * l.step) }
+    // A straight line between the feet and the course that was followed are both fair baselines.
+    // Where the area hangs on which of them is drawn, that has to be said. (The rule is version 1.0's.)
+    if p.to > p.from && p.area > 0.0 {
+        let bow = 0.0f64
+        for i in p.from..=p.to { bow += l.base[i] - (l.base[p.from] + (l.base[p.to] - l.base[p.from]) * (i - p.from).to_f64() / (p.to - p.from).to_f64()) }
+        let differ = bow.abs() / p.area
+        if differ > 0.05 { out.warnings.push("The baseline bends under this peak. Drawn straight or curved, the area differs by ${fixed(100.0 * differ, 0)}%") }
+        // A short run that ends higher or lower than it began was given a slope between its two levels
+        // (ramp). The level may as well have moved all at once, and under a peak the trace does not show
+        // which. Half the rectangle is the most that can cost.
+        let lift = (l.base[p.to] - l.base[p.from]).abs()
+        let moved = lift * (p.to - p.from).to_f64() / 2.0 / p.area
+        if l.stepped && moved > 0.05 { out.warnings.push("The baseline moves by ${short(lift)} under this peak. If it moves in a step and not a slope, the area is off by up to ${fixed(100.0 * moved, 0)}%") }
+    }
+    // The baseline bends, so it is written down at 17 places.
+    let count = std.num.min(16, p.to - p.from)
+    if count > 1 && p.fit.is_none() {
+        for k in 0..=count {
+            let i = p.from + (p.to - p.from) * k / count
+            out.curve.push((l.start + i.to_f64() * l.step, l.base[i]))
+        }
+    }
+    if p.fit is .Some(q) {
+        let l0 = side(q, p.apex, p.height, -1.0, 0.002)
+        let r0 = side(q, p.apex, p.height, 1.0, 0.002)
+        for k in 0..=80u64 {
+            let x = p.apex - l0 + (l0 + r0) * k.to_f64() / 80.0
+            let i = std.num.min(std.num.max(std.f64.round(x), 0.0).to_u64(), l.base.len() - 1)
+            out.outline.push((l.start + x * l.step, l.base[i] + iso.fast.emg.at(q, x)))
+        }
+    }
+    out
+}
+
+/// Peaks in order of their tops, and those at one time in the order they came.
+fn in_order(mut peaks: Vec<Peak>) {
+    for i in 1..peaks.len() {
+        let k = i
+        while k > 0 && peaks[k].top < peaks[k - 1].top {
+            peaks.swap(k, k - 1)
+            k -= 1
+        }
+    }
+}
+
+/// Everything that stands out of the baseline, cut or fitted. Nothing here knows about hand edits.
+/// Pump strokes and mains hum draw a wave through the whole run, and every crest of it looks like a
+/// peak. They are as high and as far apart as each other from the first minute to the last, with no
+/// level ground between them. No mixture does that. (The test is version 1.0's.) Gives the height
+/// of a crest and the time from one to the next, when `peaks` are such a wave with or without real
+/// peaks among them.
+fn wave(l: Laid, peaks: [Peak]) -> Option<(f64, f64)> {
+    let all = peaks.len()
+    if all < 12 { return .None }
+    let heights: Vec<f64> = []
+    for p in peaks { heights.push(p.height) }
+    let usual = median(mut heights)
+    let alike: Vec<u64> = []
+    for i in 0..all { if peaks[i].height > 0.5 * usual && peaks[i].height < 1.8 * usual { alike.push(i) } }
+    if alike.len() < 12 { return .None }
+    let n = l.raw.len()
+    let length = l.step * n.to_f64()
+    let first = peaks[alike[0]].top
+    let last = peaks[alike[alike.len() - 1]].top
+    if first - l.start > 0.1 * length || l.start + (n - 1).to_f64() * l.step - last > 0.1 * length { return .None }
+    let steps: Vec<f64> = []
+    for i in 1..alike.len() { steps.push(peaks[alike[i]].top - peaks[alike[i - 1]].top) }
+    let sorted = steps.clone()
+    let every = median(mut sorted)
+    // A wave never rests. Where the trace lies still for much of the way from top to top, those are
+    // peaks: a ladder of sizes, or fractions.
+    let from = std.num.min(std.num.max(std.f64.round((first - l.start) / l.step), 0.0).to_u64(), n - 1)
+    let to = std.num.min(std.num.max(std.f64.round((last - l.start) / l.step), 0.0).to_u64(), n - 1)
+    let still: u64 = 0
+    let k: u64 = 0
+    for i in from..=to {
+        let t = l.start + i.to_f64() * l.step
+        while k < alike.len() && peaks[alike[k]].end < t { k += 1 }
+        // Between two crests a wave is as far below the baseline as it was above it. That is no rest.
+        let rests = l.raw[i].abs() < 0.1 * usual
+        if k < alike.len() { if t >= peaks[alike[k]].start { rests = l.raw[i] < 0.1 * peaks[alike[k]].height } }
+        if rests { still += 1 }
+    }
+    if 10 * still > 4 * (to - from + 1) { return .None }
+    // A crest or two can be hidden under a peak.
+    let even: u64 = 0
+    for s in steps {
+        let whole = std.num.max(std.f64.round(s / every), 1.0)
+        if (s / every - whole).abs() < 0.2 { even += 1 }
+    }
+    let widths: Vec<f64> = [0.0]
+    for a in alike { if peaks[a].width is .Some(w) { widths.push(w) } }
+    let wide = median(mut widths)
+    if even * 10 < steps.len() * 8 || wide < 0.3 * every || every * alike.len().to_f64() < 0.5 * length { return .None }
+    .Some((usual, every))
+}
+
+/// Leaves the crests of a wave out, says so, and tells what is left how much the wave can add to it.
+fn ripple(r: Ready, l: Laid, from_set: bool, to_set: bool, mut out: Seen) {
+    // A wave that was taken for a wandering baseline has its crests under the least height. They
+    // are looked for once more without it, only to tell a wave from a wander.
+    let found: Option<(f64, f64)> = .None
+    let gone: u64 = 0
+    if l.rough > 0.0 {
+        let crests: Vec<Peak> = []
+        let said: Vec<str> = []
+        scan(l, l.z, l.raw, 9.0 * r.floor, 0.0, r.floor, Overlap.Drop, false, from_set, to_set, mut crests, mut said)
+        found = wave(l, crests)
+        if found is .Some(w) { for p in crests { if p.height < 2.0 * w.0 { gone += 1 } } }
+    } else {
+        found = wave(l, out.peaks)
+        if found is .Some(w) { for p in out.peaks { if p.height < 2.0 * w.0 { gone += 1 } } }
+    }
+    let .Some((usual, every)) = found else { return }
+    let kept: Vec<Peak> = []
+    for p in out.peaks { if p.height >= 2.0 * usual { kept.push(p.clone()) } }
+    // Half a wave more or less inside its ends, and a baseline that starts on a crest or in a trough.
+    for j in 0..kept.len() {
+        let most = (usual * every / 6.283185307179586 + usual / 4.0 * (kept[j].end - kept[j].start)) * 60.0 / kept[j].area
+        if most > 0.02 { kept[j].warnings.push("The ripple of this trace can add up to ${percent(most)} to this area, or take it away") }
+    }
+    out.notes.push("A regular ripple runs through the whole trace: a wave every ${short(every)} min, about ${short(usual / r.scale)} high. ${gone} of its crests were left out. It adds to or takes from every real peak, so do not trust peaks that are not many times higher. Pump strokes or air in the pump do this")
+    out.peaks = move kept
+}
+
+pub fn seen(r: Ready, l: Laid, set: Settings) -> Seen {
+    let clear = if set.min_height is .Some(h) { h * r.scale } else { std.num.max(9.0 * r.floor, 5.0 * l.rough) }
+    let out = Seen { peaks: [], notes: [], clear }
+    let from_set = set.from.is_some()
+    let to_set = set.to.is_some()
+    let n = l.z.len()
+    // With next to nothing set aside as quiet, the noise and the baseline were judged from the peaks.
+    let quiet = n
+    for b in l.busy { quiet -= std.num.min(b.1 + 1 - b.0, quiet) }
+    let up = if set.slope is .Some(v) { std.num.max(v * r.scale * l.step, 0.0) } else { 0.0 }
+    if set.min_height is .None && 5.0 * l.rough > 9.0 * r.floor {
+        out.notes.push("The baseline of this run wanders by about ${short(l.rough / r.scale)}, or peaks fill the whole run and leave no quiet stretch to judge it by. Peaks lower than ${short(clear / r.scale)} may be missing")
+    } else if set.min_height is .None && set.slope is .None && n > 12 * l.half && quiet < std.num.max(6 * l.half, n / 50) {
+        out.notes.push("Peaks fill this whole run, so there is no quiet stretch to judge the baseline by. Peaks lower than ${short(clear / r.scale)} may be missing")
+    }
+    scan(l, l.z, l.raw, clear, up, r.floor, set.overlap, false, from_set, to_set, mut out.peaks, mut out.notes)
+    // Too little of a last peak can be there to call it one, and still too much to say nothing.
+    if n > 4 * l.half + 4 {
+        let near = n - 1 - l.half / 2
+        let reaches = out.peaks.len() > 0 && out.peaks[out.peaks.len() - 1].end >= l.start + (n.to_f64() - 4.0) * l.step
+        let said = false
+        for m in out.notes { if m.starts_with("The trace is still") { said = true } }
+        if l.z[near] >= clear && l.z[near] > 0.0 && !reaches && !said {
+            out.notes.push("The trace is still high above its baseline where it ends, at ${fixed(l.start + (n - 1).to_f64() * l.step, 3)} min. Anything coming out there is cut off and was left out")
+        }
+    }
+    if set.min_height is .None && set.slope is .None { ripple(r, l, from_set, to_set, mut out) }
+    let z: Vec<f64> = Vec.with_capacity<f64>(n)
+    let raw: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        z.push(0.0 - l.z[i])
+        raw.push(0.0 - l.raw[i])
+    }
+    let dips: Vec<Peak> = []
+    scan(l, z, raw, clear, up, r.floor, if set.dips { set.overlap } else { Overlap.Drop }, true, from_set, to_set, mut dips, mut out.notes)
+    if set.dips {
+        let many = dips.len()
+        for d in dips { out.peaks.push(d.clone()) }
+        in_order(mut out.peaks)
+        if many == 1 { out.notes.push("One dip below the baseline is counted as a peak, as the method asks. Height and area are given as positive numbers") }
+        if many > 1 { out.notes.push("${many} dips below the baseline are counted as peaks, as the method asks. Height and area are given as positive numbers") }
+    } else {
+        let tall = 0.0f64
+        for p in out.peaks { tall = std.num.max(tall, p.height) }
+        let at: str = ""
+        let many: u64 = 0
+        let deep = 0.0f64
+        for d in dips {
+            if !(d.height > 0.01 * tall) { continue }
+            if many < 6 {
+                if many > 0 { at.push(", ") }
+                at.push(fixed(d.top, 2))
+            }
+            many += 1
+            deep = std.num.max(deep, d.height)
+        }
+        if many == 1 { out.notes.push("A dip below the baseline at ${at} min, ${fixed(deep / r.scale, 3)} deep, is not measured. If it is a peak, as with refractive index or indirect UV, turn on Count dips under Method") }
+        if many > 1 { out.notes.push("Dips below the baseline at ${at} min, up to ${fixed(deep / r.scale, 3)} deep, are not measured. If they are peaks, as with refractive index or indirect UV, turn on Count dips under Method") }
+    }
+    out
+}
+
+/// How far a reading stands above the straight line between the feet of a peak. `sign` is -1 for a dip.
+@inline
+fn over(y: [f64], sign: f64, a: u64, b: u64, base_a: f64, base_b: f64, i: u64) -> f64 {
+    sign * (y[i] - (base_a + (base_b - base_a) * (i - a).to_f64() / (b - a).to_f64()))
+}
+
+/// The middle of the flat stretch at the top, in points, when there is one. A round top stays near
+/// its highest point only briefly. A detector at its limit stays there. `sign` is -1 for a dip.
+fn flat_top(y: [f64], sign: f64, a: u64, b: u64, base_a: f64, base_b: f64, top: u64, width: f64, height: f64, noise: f64, grain: f64) -> Option<f64> {
+    if !(height > 0.0) || b <= a { return .None }
+    // Noise never gives the same highest reading many times in a row.
+    let most = std.f64.MIN
+    for i in a..=b { if sign * y[i] > most { most = sign * y[i] } }
+    let run: u64 = 0
+    let longest: u64 = 0
+    let at = a
+    for i in a..=b {
+        run = if sign * y[i] == most { run + 1 } else { 0 }
+        if run >= longest {
+            longest = run
+            at = i
+        }
+    }
+    let same = 5.0 + 2.5 * width * (4.0 * grain / height).sqrt()
+    if longest.to_f64() > same { return .Some(at.to_f64() - (longest.to_f64() - 1.0) / 2.0) }
+    let depth = std.num.max(0.01 * height, 5.0 * noise)
+    if depth > 0.2 * height { return .None }
+    let max = std.f64.MIN
+    for i in a..=b {
+        let v = over(y, sign, a, b, base_a, base_b, i)
+        if v > max { max = v }
+    }
+    let top = std.num.clamp(top, a, b)
+    let after: u64 = 0
+    let before: u64 = 0
+    let i = top
+    while i <= b && over(y, sign, a, b, base_a, base_b, i) >= max - depth {
+        after += 1
+        i += 1
+    }
+    let i = top
+    while i > a && over(y, sign, a, b, base_a, base_b, i - 1) >= max - depth {
+        before += 1
+        i -= 1
+    }
+    let long = after + before
+    // For a Gaussian the stretch within `depth` of the top is 1.2 widths times the root of depth over height.
+    let round = 1.2 * width * (depth / height).sqrt()
+    if long >= 5 && long.to_f64() > 1.9 * round { .Some(top.to_f64() + (after.to_f64() - 1.0 - before.to_f64()) / 2.0) } else { .None }
+}

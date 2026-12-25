@@ -1,0 +1,7 @@
+namespace iso.calibration
+
+test "review: a fractional mean still contributes to the sample spread" {
+    let v: Vec<f64> = [10000000000000000.0f64,10000000000000002.0]
+    let rsd = statistic(mut v,"rsd")?
+    assert (rsd/1e-14-2.0f64.sqrt()).abs() < 1e-12
+}

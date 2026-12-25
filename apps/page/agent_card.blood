@@ -1,0 +1,59 @@
+// The person sees both pictures and can leave a note with their answer.
+// Part: tools
+namespace page
+
+priv fn agent_cell(v: J) -> J { if v is .Num(x) { .Str(short(x, 4)) } else { v.clone() } }
+
+priv fn agent_card(args: [J]) -> J {
+    let p = given(args, 0)
+    let inside = under(p, "inside").truthy()
+    let who = if inside { "model" } else { "agent" }
+    let count = number_at(args, 1)
+    let more: J = if count > 1.0 { fill("small($)", [.Str("1 of ${number_text(count)}")]) } else { .Null }
+    let todo = classed("ul", "todo")
+    let said = listed(p, "said")
+    for i in 0..said.len() {
+        if i == 6 { put(mut todo, fill("li($)", [.Str("and ${said.len() - 6} more changes")])); break }
+        put(mut todo, fill("li($)", [said[i].clone()]))
+    }
+    let of = told(p, "of")
+    let caption = if told(p, "kind") == "curve" { "$of, calibration curve" } else { of.clone() }
+    let rows = listed(p, "rows")
+    let table: J = .Null
+    if rows.len() > 0 {
+        let body = bare("tbody")
+        for i in 0..rows.len() {
+            if i == 6 { break }
+            let x = rows[i]
+            let pct = under(x, "percent")
+            let change = if pct is .Null { "" } else { "${signed(pct.number(), 1)}%" }
+            put(mut body, fill("tr(td.l title=$ ($) td.l($) td($) td($) td($))", [under(x, "sample"), under(x, "sample"), under(x, "compound"), agent_cell(under(x, "before")), agent_cell(under(x, "after")), .Str(change)]))
+        }
+        let unit = said_at(args, 4)
+        table = fill("table(thead(tr(th.l scope=col ('Sample') th.l scope=col ('Compound') th scope=col ($) th scope=col ('Suggested') th scope=col ('Change'))) $)", [.Str(if unit == "" { "Now" } else { "Now (${trim(unit)})" }), .List(body)])
+    }
+    let sum: Vec<str> = []
+    let n = counted(p, "count")
+    if n > 6.0 { sum.push("${number_text(n - 6.0)} more amounts change.") }
+    let other = listed(p, "other")
+    if other.len() > 0 {
+        let place = if other.len() == 1 { "run ${other[0].text()}" } else { "${other.len()} runs" }
+        sum.push("Peaks without a name change in $place.")
+    }
+    let was = told(p, "was")
+    let now = told(p, "is")
+    sum.push(if now == was { "Checks: $was, and that stays so." } else { "Checks: $was now, $now then." })
+    let fresh = listed(p, "fresh")
+    let note: J = .Null
+    if fresh.len() > 0 {
+        let list = classed("div", "note")
+        for i in 0..fresh.len() {
+            if i == 4 { put(mut list, fill("div($)", [.Str("and ${fresh.len() - 4} more new warnings")])); break }
+            put(mut list, fill("div($)", [.Str("New: ${fresh[i].text()}")]))
+        }
+        note = .List(list)
+    }
+    let stop: J = if inside { .Null } else { fixed_pattern("button.btn.quiet type=button ('Refuse all and stop')") }
+    fill("section id=suggested data-of=$ data-look=$ role=region aria-label='Suggested change' (header(h2($) $) $ blockquote($ footer($)) div.pair(figure(figcaption('Now') canvas role=img aria-label=$) figure(figcaption('Suggested') canvas role=img aria-label=$)) p.soft.small($) $ p.small($) $ input value=$ placeholder=$ aria-label=$ maxLength=300 div.row(button.btn.solid type=button ('Accept') button.btn type=button ('Refuse') span.grow $))",
+        [under(p, "id"), given(args, 2), .Str("${told(p, "name")} suggests"), more, .List(todo), under(p, "reason"), .Str("The ${who}’s own words"), .Str("Now: $of"), .Str("Suggested: $of"), .Str(caption), table, .Str(joined_texts(sum, " ")), note, given(args, 3), .Str("A note for the $who, if you like"), .Str("Note for the $who"), stop])
+}

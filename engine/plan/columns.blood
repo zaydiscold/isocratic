@@ -1,0 +1,232 @@
+// The same compounds on several columns ("plan_columns"): each column has its own study, and a
+// setting is kept only where every column passes. A column's chemistry is never worked out from
+// another's: what was not measured on it is unknown.
+namespace iso.plan
+
+priv const COLUMNS_KEYS: [str; 4] = ["columns", "axes", "at", "goal"]
+priv const COLUMN_KEYS: [str; 2] = ["name", "study"]
+priv const MOST_COLUMNS: u64 = 20
+
+priv struct Column {
+    name: str,
+    study: Study,
+}
+
+/// 2 passes, 1 fails, 0 cannot be said.
+priv fn verdict_of(resolution: Option<f64>, inside: bool, goal: f64) -> u64 {
+    match resolution {
+        .Some(r) => if !inside { 0 } else if r >= goal { 2 } else { 1 },
+        .None => 0,
+    }
+}
+
+/// A setting passes when every column passes it, fails when any column fails it, and is unknown
+/// otherwise.
+priv fn together(each: [u64]) -> u64 {
+    let all = 2
+    for v in each {
+        if v == 1 { return 1 }
+        if v == 0 { all = 0 }
+    }
+    all
+}
+
+priv fn mark_words(v: u64) -> str {
+    if v == 2 { "pass" } else if v == 1 { "fail" } else { "unknown" }
+}
+
+/// Every setting that no axis moves and `at` does not give must mean the same for every column.
+priv fn same_settings(columns: [Column], axes: [Axis], base: Wanted) fails { Refused } {
+    let first = condition(columns[0].study, base.copied())?
+    let moved: Vec<str> = []
+    for a in axes { moved.push(a.of.clone()) }
+    let other = columns[0].name.clone()
+    for i in 1..columns.len() {
+        let c = condition(columns[i].study, base.copied())?
+        let name = columns[i].name.clone()
+        let numbers_: [f64; 7] = [first.minutes, first.start, first.end, first.factor[0], first.factor[1], first.factor[2], first.flow ?? 0.0]
+        let theirs: [f64; 7] = [c.minutes, c.start, c.end, c.factor[0], c.factor[1], c.factor[2], c.flow ?? 0.0]
+        let called: [str; 7] = ["gradient_min", "start", "end", "temp_c", "blend_pct", "ph", "flow_ml_min"]
+        for k in 0..7 {
+            if (numbers_[k] - theirs[k]).abs() <= 1e-9 { continue }
+            let fixed_ = if called[k] == "gradient_min" { base.minutes is .Some(_) || base.program is .Some(_) }
+                else if called[k] == "start" { base.start is .Some(_) || base.program is .Some(_) }
+                else if called[k] == "end" { base.end is .Some(_) || base.program is .Some(_) }
+                else if called[k] == "temp_c" { base.factor[0] is .Some(_) }
+                else if called[k] == "blend_pct" { base.factor[1] is .Some(_) }
+                else if called[k] == "ph" { base.factor[2] is .Some(_) }
+                else { base.flow is .Some(_) }
+            if fixed_ { continue }
+            let on_axis = false
+            for m in moved {
+                if m == called[k] { on_axis = true }
+            }
+            if on_axis { continue }
+            fail no("Left alone, ${called[k]} would be ${in_words(numbers_[k])} on $other and ${in_words(theirs[k])} on $name. Give it in \"at\" or make it an axis, so the columns are compared at the same setting")
+        }
+    }
+}
+
+priv fn columns_(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the question", COLUMNS_KEYS)?
+    let given = list_of(top, "columns", "the question")?
+    if given.len() < 2 || given.len() > MOST_COLUMNS { fail no("Comparing takes from 2 to $MOST_COLUMNS columns") }
+    let columns: Vec<Column> = []
+    for i in 0..given.len() {
+        let c = object_of(given[i], "column ${i + 1}", COLUMN_KEYS)?
+        let name = name_of(c, "name", "column ${i + 1}")?
+        for other in columns {
+            if other.name == name { fail no("Two columns are called $name") }
+        }
+        let study = try {
+            read_study(part_of(c, "study"))?
+        } catch { r => { fail no("$name: ${r.why}") } }
+        columns.push(Column { name, study })
+    }
+    let goal = maybe_number(top, "goal", "the question")? ?? 0.0
+    if goal == 0.0 {
+        for c in columns { goal = iso.maths.max(goal, c.study.goal) }
+    }
+    if !(goal > 0.0 && goal < 100.0) { fail no("The resolution to reach must be above 0") }
+    let axes = read_axes(list_of(top, "axes", "the question")?)?
+    let base = read_wanted(part_of(top, "at"))?
+    let total_: u64 = 1
+    for a in axes { total_ = total_ * a.values.len() }
+    if total_ * columns.len() > MOST_CELLS { fail no("The map would take more than $MOST_CELLS predictions. Ask for fewer steps") }
+    same_settings(columns, axes, wanted_at(base, axes, 0))?
+
+    // Every column at every setting.
+    let marks: Vec<Vec<u64>> = []
+    let found: Vec<Vec<iso.json.Value>> = []
+    let pairs: Vec<Vec<iso.json.Value>> = []
+    let least: Vec<Option<f64>> = []
+    for c in columns {
+        let mine: Vec<u64> = Vec.with_capacity(total_)
+        let values: Vec<iso.json.Value> = Vec.with_capacity(total_)
+        let pair: Vec<iso.json.Value> = Vec.with_capacity(total_)
+        for i in 0..total_ {
+            let at = condition(c.study, wanted_at(base, axes, i))?
+            let low: Option<f64> = .None
+            let inside = false
+            match cell_of(c.study, at) {
+                .Some(x) => {
+                    low = .Some(x.low)
+                    inside = x.inside
+                    values.push(num(x.low))
+                    pair.push(.Array([text(c.study.kept[x.first].name), text(c.study.kept[x.second].name)]))
+                },
+                .None => {
+                    values.push(.Null)
+                    pair.push(.Null)
+                },
+            }
+            mine.push(verdict_of(low, inside, goal))
+            if marks.len() == 0 {
+                least.push(low)
+            } else {
+                least[i] = match least[i] {
+                    .Some(a) => match low {
+                        .Some(b) => .Some(iso.maths.min(a, b)),
+                        .None => .None,
+                    },
+                    .None => .None,
+                }
+            }
+        }
+        marks.push(mine)
+        found.push(values)
+        pairs.push(pair)
+    }
+
+    let words: Vec<str> = []
+    let resolution: Vec<iso.json.Value> = []
+    let best: Option<u64> = .None
+    let passing: u64 = 0
+    for i in 0..total_ {
+        let each: Vec<u64> = []
+        for m in marks { each.push(m[i]) }
+        let all = together(each)
+        words.push(mark_words(all))
+        resolution.push(match least[i] {
+            .Some(r) => num(r),
+            .None => .Null,
+        })
+        if all == 2 {
+            passing += 1
+            let higher = match best {
+                .Some(b) => (least[i] ?? 0.0) > (least[b] ?? 0.0),
+                .None => true,
+            }
+            if higher { best = .Some(i) }
+        }
+    }
+
+    let notes: Vec<str> = []
+    for c in columns {
+        for k in c.study.kept {
+            let lacking: Vec<str> = []
+            for other in columns {
+                let has_ = false
+                for x in other.study.kept {
+                    if x.name == k.name { has_ = true }
+                }
+                if !has_ { lacking.push(other.name.clone()) }
+            }
+            if lacking.len() > 0 {
+                let where_ = std.text.join(lacking, " and ")
+                let note = "${k.name} is not in the study of $where_, so passing there says nothing about it"
+                if !listed(notes, note) { notes.push(note) }
+            }
+        }
+    }
+    if passing == 0 { notes.push("No setting on this map is known to pass on every column") }
+    notes.push("Each column is predicted from its own runs. Make a run on every column at the chosen setting before relying on it")
+
+    let shown_columns: Vec<iso.json.Value> = []
+    for n in 0..columns.len() {
+        let said_: Vec<str> = []
+        for v in marks[n] { said_.push(mark_words(v)) }
+        let o = iso.json.Object.new()
+        o.put("compounds", .Array(columns[n].study.said.clone()))
+        o.put("name", text(columns[n].name))
+        o.put("notes", word_list(columns[n].study.notes))
+        o.put("pair", .Array(pairs[n].clone()))
+        o.put("resolution", .Array(found[n].clone()))
+        o.put("words", word_list(said_))
+        shown_columns.push(.Object(o))
+    }
+    let choice: iso.json.Value = .Null
+    if best is .Some(i) {
+        let settings = iso.json.Object.new()
+        let rest = i
+        for a in axes {
+            settings.put(a.of.clone(), num(a.values[rest % a.values.len()]))
+            rest = rest / a.values.len()
+        }
+        let each: Vec<iso.json.Value> = []
+        for c in columns {
+            let at = condition(c.study, wanted_at(base, axes, i))?
+            if study_look(c.study, at) is .Some(v) {
+                let o = iso.json.Object.new()
+                o.put("name", text(c.name))
+                o.put("prediction", v.clone())
+                each.push(.Object(o))
+            }
+        }
+        let o = iso.json.Object.new()
+        o.put("columns", .Array(each))
+        o.put("resolution", num(least[i] ?? 0.0))
+        o.put("settings", .Object(settings))
+        choice = .Object(o)
+    }
+    let o = iso.json.Object.new()
+    o.put("axes", axes_value(axes))
+    o.put("best", choice)
+    o.put("columns", .Array(shown_columns))
+    o.put("goal", num(goal))
+    o.put("notes", word_list(notes))
+    o.put("passing", count(passing))
+    o.put("resolution", .Array(resolution))
+    o.put("words", word_list(words))
+    .Object(o)
+}

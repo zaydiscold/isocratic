@@ -1,0 +1,129 @@
+namespace iso.moving
+
+priv fn tagged(s: str, key: str) -> Option<view str> from { s } {
+    let .Ok(i) = try s.find("<$key>") else { return .None }
+    let start = i+key.len()+2
+    let .Ok(j) = try s.find_from("</$key>",start) else { return .None }
+    if j-start > 1024 { return .None }
+    .Some(s[start..j])
+}
+
+priv fn sto(s: str, key: str) -> Option<str> {
+    let text = tagged(s,key)?
+    if !text.starts_with("@StoX@") { return .None }
+    let .Ok(b) = try std.enc.hex_decode_vec(text[6..text.len()]) else { return .None }
+    for c in b { if c > 127 { return .None } }
+    .Some(iso.io.decode(b))
+}
+
+priv fn fto(s: str, key: str) -> Option<f64> {
+    let text = tagged(s,key)?
+    if !text.starts_with("@FtoX@") || text.len() <= 6 || text.len() > 14 { return .None }
+    if text == "@FtoX@1" { return .Some(1.0) }
+    let bits: u32 = 0
+    for i in 6..text.len() { bits = (bits << 4) | std.enc.hex_nibble(text.byte(i))?.to_u32() }
+    let v = std.f32.from_bits(bits).to_f64()
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn sample(s: str) -> Option<iso.json.Value> {
+    let row = iso.json.Object.new()
+    row.put("name",.Str(sto(s,"smpl_name")?))
+    row.put("type",.Str(sto(s,"smpl_type")?))
+    row.put("vial",.Str(sto(s,"vial_num")?))
+    row.put("level",.Str(tagged(s,"level")?.to_owned()))
+    row.put("volume",.Float(fto(s,"inj_vol")?))
+    row.put("dilution",.Float(fto(s,"dil_factor")?))
+    .Some(.Object(move row))
+}
+
+priv fn lcd_compounds(x: str) -> Option<Vec<iso.json.Value>> {
+    let rows: Vec<iso.json.Value> = []
+    let expected = std.num.parse_u64(tagged(x,"id_max")?) ?? 65536
+    if expected > 512 || !x.contains("</CompoundTable>") { return .None }
+    let pos: u64 = 0
+    while (try x.find_from("<COMPTBL ",pos)) is .Ok(start) {
+        let .Ok(end) = try x.find_from("</COMPTBL>",start) else { return .None }
+        pos = end+10
+        let s = x[start..end]
+        let id = std.num.parse_u64(tagged(s,"id_n")?) ?? 0
+        if id != rows.len()+1 || id > expected { return .None }
+        let ms = std.num.parse_u64(tagged(s,"rt")?) ?? std.u64.MAX
+        if ms > 4294967295 { return .None }
+        let row = iso.json.Object.new()
+        row.put("id",.Uint(id))
+        row.put("name",.Str(sto(s,"name")?))
+        row.put("unit",.Str(sto(s,"unit")?))
+        row.put("time",.Float(ms.to_f64()/60000.0))
+        row.put("curve_code",.Str(tagged(s,"fnc")?.to_owned()))
+        let slots: Vec<f64> = []
+        for j in 1u64..65 { slots.push(fto(s,"c$j")?) }
+        row.put("amount_slots",iso.json.floats(slots))
+        rows.push(.Object(move row))
+    }
+    if rows.len() != expected { return .None }
+    .Some(move rows)
+}
+
+priv fn lcd_peaks(b: [u8], compounds: [iso.json.Value], pda: bool) -> Option<Vec<iso.json.Value>> {
+    if b.len() < 20 || b[0..4] != std.bytes.of_str("VER1") { return .None }
+    let n = std.bytes.load_u32_le(b,4).to_u64()
+    let stride = if pda { 1056u64 } else { 792u64 }
+    if n > 10000 || b.len() != 20+n*stride { return .None }
+    let rows: Vec<iso.json.Value> = []
+    for i in 0..n {
+        let at = 20+i*stride
+        let start = std.bytes.load_u32_le(b,at+56)
+        let end = std.bytes.load_u32_le(b,at+60)
+        let apex = std.bytes.load_u32_le(b,at+4)
+        let area = std.f64.from_bits(std.bytes.load_u64_le(b,at+8))
+        let height = std.f64.from_bits(std.bytes.load_u64_le(b,at+24))
+        if start > apex || apex > end || !area.is_finite() || !height.is_finite() { return .None }
+        let row = iso.json.Object.new()
+        minute_units(mut row)
+        row.put("time",.Float(apex.to_f64()/60000.0))
+        row.put("start",.Float(start.to_f64()/60000.0))
+        row.put("end",.Float(end.to_f64()/60000.0))
+        row.put("area",.Float(area))
+        row.put("height",.Float(height))
+        row.put("flags",.Uint(std.bytes.load_u32_le(b,at).to_u64()))
+        row.put("name",.Null)
+        if !pda {
+            let id = std.bytes.load_u16_le(b,at+184).to_u64()
+            row.put("id",.Uint(id))
+            if id > 0 && id <= compounds.len() { row.put("name",get(compounds[id-1],"name")) }
+        }
+        rows.push(.Object(move row))
+    }
+    .Some(move rows)
+}
+
+priv fn lcd(b: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let file = iso.io.ole(b) catch { e => fail refuse(e.message) }
+    let samples: Vec<iso.json.Value> = []
+    let tables: Vec<iso.json.Value> = []
+    let compounds: Vec<iso.json.Value> = []
+    if file.size(["File Property"]) <= 1048576 && file.find(["File Property"]).is_some() {
+        let v = file.stream(b,["File Property"]) catch { e => fail refuse(e.message) }
+        if sample(iso.io.decode(v)) is .Some(row) { samples.push(move row) }
+    }
+    let root = "LSS Data Processing"
+    let path = [root.clone(),"CT-LC.1.1.DET.2"]
+    if file.find(path).is_some() {
+        if file.size(path) > 2097152 { fail refuse("The LCD compound table is too large.") }
+        let v = file.stream(b,path) catch { e => fail refuse(e.message) }
+        let .Some(rows) = lcd_compounds(iso.io.decode(v)) else { fail refuse("The detector 2 compound table is incomplete or unsupported.") }
+        compounds = move rows
+    }
+    for key in ["PT-LC.1.1.DET.1.CH#1","PT-LC.1.1.DET.1.CH#2","PT-LC.1.1.DET.2.CH#1","PT-PDA.1.1.PDA.1.0","PT-PDA.1.1.PDA.1.1"] {
+        let stream = [root.clone(),key.clone()]
+        if file.find(stream).is_none() { continue }
+        if file.size(stream) > 10560020 { fail refuse("The LCD peak table is too large.") }
+        let v = file.stream(b,stream) catch { e => fail refuse(e.message) }
+        let names: [iso.json.Value] = if key.contains("DET.2.") { compounds.view_of() } else { compounds[0..0] }
+        let .Some(rows) = lcd_peaks(v,names,key.starts_with("PT-PDA")) else { fail refuse("The layout or lengths of $key are inconsistent.") }
+        tables.push(table(key,move rows))
+    }
+    if tables.is_empty() { fail refuse("No supported LabSolutions VER1 peak table was found.") }
+    result(move tables,move samples,move compounds,"Current LC 1 channels 1 and 2, LC 2 channel 1 and PDA 0 and 1 only. Times in minutes. Detector 2 compounds only. @FtoX@1 is interpreted as one, including in dilution and amount slots. Active levels, curve codes, time windows, baseline flags, weight and response units are unresolved. An empty sequence means unsupported sample fields.")
+}

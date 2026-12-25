@@ -1,0 +1,118 @@
+// A stop names a tab, a target with an optional fallback, a heading and what to say.
+// Part: tools
+namespace page
+
+priv fn tour_stops() -> J {
+    let stops: Vec<J> = []
+    stops.push(.List([J.Str("Review"), J.Str("#chart"), J.Str(""), J.Str("The chart"), J.Str("Drag across the chart to zoom in on a stretch, and drag the round handle at a peak’s edge to change where that peak starts or ends.")]))
+    stops.push(.List([J.Str("Review"), J.Str(".table"), J.Str(""), J.Str("Peak table"), J.Str("Every peak has a row here with its retention time, amount, area and quality, and clicking a row selects that peak.")]))
+    stops.push(.List([J.Str("Review"), J.Str(".info > section:first-child"), J.Str(""), J.Str("Amount and verdict"), J.Str("The amount for the selected peak and the verdict on the run sit here, with the reason below and a link to the check that failed.")]))
+    stops.push(.List([J.Str("Calibration"), J.Str(".main .cards .card canvas"), J.Str(".main .cards .card"), J.Str("Calibration"), J.Str("Each compound has its calibration curve and standards here, and clicking a standard leaves it out or brings it back.")]))
+    stops.push(.List([J.Str("Method"), J.Str(".main .cards .card"), J.Str(""), J.Str("Method"), J.Str("Method holds how peaks are found, the limits that standards and checks must meet, and the compounds Isocratic looks for.")]))
+    stops.push(.List([J.Str("Compare"), J.Str("#two"), J.Str(""), J.Str("Compare and Together"), J.Str("Compare sets two runs against each other, peak by peak, and Together lays many runs out side by side.")]))
+    stops.push(.List([J.Str("Results"), J.Str(".top .btn.solid"), J.Str(""), J.Str("Report, Excel and commands"), J.Str("Print the Report here, export an Excel workbook from Export on Results, and press Ctrl or Cmd K for the command list.")]))
+    .List(stops)
+}
+
+priv fn tour_layer() -> J {
+    fill("div.tour-layer(div.tour-ring aria-hidden=true div.tour-card role=dialog aria-modal=true aria-labelledby=tour-title aria-describedby=tour-text tabindex='-1'(div.tour-top(span.tour-count button type=button class=tour-skip onclick=$ ('Skip')) h2 id=tour-title p id=tour-text div.tour-row(button type=button class='btn tour-back' onclick=$ ('Back') button type=button class='btn solid tour-next' onclick=$ ('Next'))))",
+        [J.List(deed("close")), .List([J.Str("step"), .Num(-1.0)]), .List([J.Str("step"), .Num(1.0)])])
+}
+
+priv fn tour_show(args: [J]) -> J {
+    let i = place_at(args, 0) ?? 0
+    let count = "${i + 1} of ${said_at(args, 1)}"
+    let title = said_at(args, 2)
+    let text = said_at(args, 3)
+    let label = "Tour, $count: $title"
+    .List([J.Str(count), .Str(label.clone()), .Str("$label. $text"), .Bool(i == 0)])
+}
+
+priv fn tour_key(key: str, button: bool) -> J {
+    match key {
+        "Escape" => .Str("close"),
+        "ArrowRight" | "ArrowDown" => .Num(1.0),
+        "ArrowLeft" | "ArrowUp" => .Num(-1.0),
+        "Enter" => if button { .Null } else { .Num(1.0) },
+        "Tab" => .Str("focus"),
+        _ => .Null,
+    }
+}
+
+// After a stop disappears, try its neighbour in the same direction, staying inside the shorter list.
+priv fn tour_next(i: f64, dir: f64, n: f64, removed: bool) -> J {
+    if n <= 0.0 { return .Str("close") }
+    if removed { return .Num(if dir > 0.0 { smaller(i, n - 1.0) } else { larger(0.0, i - 1.0) }) }
+    if i + dir < 0.0 { return .Null }
+    if i + dir >= n { return .Str("close") }
+    .Num(i + dir)
+}
+
+priv fn tour_focus(at: f64, n: f64, back: bool) -> J {
+    if n <= 0.0 { return .Null }
+    if at < 0.0 { return .Num(if back { n - 1.0 } else { 0.0 }) }
+    if back { return .Num(if at == 0.0 { n - 1.0 } else { at - 1.0 }) }
+    .Num(if at + 1.0 == n { 0.0 } else { at + 1.0 })
+}
+
+priv fn tour_px(v: f64) -> J { .Str("${number_text(v)}px") }
+
+priv fn tour_layout(args: [J]) -> J {
+    let vw = number_at(args, 0)
+    let vh = number_at(args, 1)
+    let w = number_at(args, 2)
+    let h = number_at(args, 3)
+    let l = number_at(args, 4)
+    let t = number_at(args, 5)
+    let r = number_at(args, 6)
+    let b = number_at(args, 7)
+    let left = larger(2.0, l - 6.0)
+    let top = larger(2.0, t - 6.0)
+    let width = larger(0.0, smaller(vw - 2.0, r + 6.0) - left)
+    let height = larger(0.0, smaller(vh - 2.0, b + 6.0) - top)
+    let ring = J.List([tour_px(left), tour_px(top), tour_px(width), tour_px(height)])
+    if vw <= 560.0 {
+        let limit = number_at(args, 8) - 10.0
+        return .List([ring, .Str(""), .Str(""), .Num(if b > limit { b - limit } else { 0.0 })])
+    }
+    let max_x = larger(10.0, vw - 10.0 - w)
+    let max_y = larger(10.0, vh - 10.0 - h)
+    let xs = [r + 14.0, r + 14.0, l - 14.0 - w, l - 14.0 - w, l, r - w, l, r - w]
+    let ys = [t, b - h, t, b - h, b + 14.0, b + 14.0, t - 14.0 - h, t - 14.0 - h]
+    let x = larger(10.0, smaller(max_x, l))
+    let y = larger(10.0, smaller(max_y, b + 14.0))
+    let found = false
+    for i in 0..xs.len() {
+        let a = larger(10.0, smaller(max_x, xs[i]))
+        let d = larger(10.0, smaller(max_y, ys[i]))
+        if a + w <= l - 6.0 || a >= r + 6.0 || d + h <= t - 6.0 || d >= b + 6.0 {
+            let fits = a + w <= vw - 10.0 && d + h <= vh - 10.0
+            if !found || fits { x = a; y = d; found = true }
+            if fits { break }
+        }
+    }
+    .List([ring, tour_px(x), tour_px(y), .Num(0.0)])
+}
+
+pub fn tour_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "tourStops" { return .Some(tour_stops()) }
+    if name == "tourLayer" { return .Some(tour_layer()) }
+    if name == "tourShow" { return .Some(tour_show(args)) }
+    if name == "tourKey" { return .Some(tour_key(said_at(args, 0), given(args, 1).truthy())) }
+    if name == "tourNext" { return .Some(tour_next(number_at(args, 0), number_at(args, 1), number_at(args, 2), given(args, 3).truthy())) }
+    if name == "tourFocus" { return .Some(tour_focus(number_at(args, 0), number_at(args, 1), given(args, 2).truthy())) }
+    if name == "tourLayout" { return .Some(tour_layout(args)) }
+    if name == "tourStart" { return .Some(.Bool(seen.runs.len() > 0)) }
+    .None
+}
+
+pub fn tour_do(mut seen: Seen, name: str, args: [J], value: J) -> Option<J> fails { Refused } { .None }
+pub fn tour_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+test "tour stops and focus wrap only where intended" {
+    assert tour_next(6.0, 1.0, 7.0, false).said() == "close"
+    assert tour_next(0.0, -1.0, 7.0, false) is .Null
+    assert tour_next(3.0, 1.0, 3.0, true).said() == "2"
+    assert tour_focus(0.0, 2.0, true).said() == "1"
+    assert tour_key("Enter", true) is .Null && tour_key("Enter", false).said() == "1"
+}

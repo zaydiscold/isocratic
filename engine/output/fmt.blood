@@ -1,0 +1,450 @@
+// How 1.0 writes numbers: Rust's Display and LowerExp for f64, and serde_json's pretty JSON.
+namespace iso.output
+
+priv fn split_shortest(x: f64) -> (bool, str, i64) {
+    let raw = ""
+    raw.push_f64_shortest(x)
+    let sign = false
+    let body = raw.clone()
+    if body.len() > 0 && body.byte(0) == 45 {
+        sign = true
+        body = body[1..body.len()].clone()
+    }
+    let epos = body.len()
+    for i in 0..body.len() {
+        if body.byte(i) == 'e' || body.byte(i) == 'E' { epos = i; break }
+    }
+    let exp: i64 = 0
+    if epos < body.len() {
+        let neg = false
+        let p = epos + 1
+        if p < body.len() && body.byte(p) == '-' { neg = true; p += 1 }
+        else if p < body.len() && body.byte(p) == '+' { p += 1 }
+        let val: i64 = 0
+        for i in p..body.len() {
+            val = val * 10 + (body.byte(i).to_i64() - 48)
+        }
+        exp = if neg { -val } else { val }
+    }
+    let digits = ""
+    let int_digits: i64 = 0
+    let seen_dot = false
+    for i in 0..epos {
+        let c = body.byte(i)
+        if c == '.' { seen_dot = true }
+        else {
+            digits.push(body[i..i + 1])
+            if !seen_dot { int_digits += 1 }
+        }
+    }
+    let frac_len = digits.len().to_i64() - int_digits
+    let scale = exp - frac_len
+    let first: u64 = 0
+    while first < digits.len() && digits.byte(first) == '0' { first += 1 }
+    if first == digits.len() { return (sign, "", 0) }
+    digits = digits[first..digits.len()].clone()
+    let sc = scale
+    while digits.len() > 1 && digits.byte(digits.len() - 1) == '0' {
+        digits = digits[0..digits.len() - 1].clone()
+        sc += 1
+    }
+    let e10 = sc + digits.len().to_i64() - 1
+    (sign, digits, e10)
+}
+
+
+priv struct Big { limbs: Vec<u64> }
+
+priv fn Big.from_u64(v: u64) -> Big {
+    let b = Big { limbs: Vec.new() }
+    let x = v
+    while x > 0 {
+        b.limbs.push(x % 1000000000)
+        x = x / 1000000000
+    }
+    if b.limbs.is_empty() { b.limbs.push(0) }
+    b
+}
+
+priv fn Big.mul_small(mut b: Big, k: u64) {
+    let carry: u64 = 0
+    for i in 0..b.limbs.len() {
+        let v = b.limbs[i] * k + carry
+        b.limbs[i] = v % 1000000000
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        b.limbs.push(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+priv fn Big.same(a: Big, b: Big) -> bool {
+    if a.limbs.len() != b.limbs.len() { return false }
+    for i in 0..a.limbs.len() {
+        if a.limbs[i] != b.limbs[i] { return false }
+    }
+    true
+}
+
+priv fn tie_up(x: f64, digits: str, e10: i64) -> (str, i64) {
+    if digits.is_empty() { return (digits.clone(), e10) }
+    let d: u64 = 0
+    for i in 0..digits.len() {
+        d = d * 10 + (digits.byte(i).to_u64() - 48)
+    }
+    let k = e10 - digits.len().to_i64() + 1
+    let odd = d * 2 + 1
+    let bits = std.f64.to_bits(x) & 0x7fffffffffffffff
+    let expfield = bits >> 52
+    let frac = bits & 0xfffffffffffff
+    let m: u64 = if expfield == 0 { frac } else { frac | 0x10000000000000 }
+    let e: i64 = if expfield == 0 { -1074 } else { expfield.to_i64() - 1075 }
+    let lhs = Big.from_u64(m)
+    let rhs = Big.from_u64(odd)
+    let d2: i64 = e - k + 1
+    if k >= 0 {
+        let kk = k.to_u64()
+        for _ in 0..kk { rhs.mul_small(5) }
+        if d2 >= 0 {
+            for _ in 0..d2.to_u64() { lhs.mul_small(2) }
+        } else {
+            for _ in 0..(-d2).to_u64() { rhs.mul_small(2) }
+        }
+    } else {
+        let b = (-k).to_u64()
+        for _ in 0..b { lhs.mul_small(5) }
+        if d2 >= 0 {
+            for _ in 0..d2.to_u64() { lhs.mul_small(2) }
+        } else {
+            for _ in 0..(-d2).to_u64() { rhs.mul_small(2) }
+        }
+    }
+    if !Big.same(lhs, rhs) { return (digits.clone(), e10) }
+    let next = d + 1
+    let text = std.text.show(next)
+    // Trim trailing zeros of the decimal digits, raising the unit exponent.
+    let mut_len = text.len()
+    let mut_k = k
+    while mut_len > 1 && text.byte(mut_len - 1) == '0' {
+        mut_len -= 1
+        mut_k += 1
+    }
+    let new_digits = text[0..mut_len].clone()
+    let new_e10 = mut_k + mut_len.to_i64() - 1
+    (new_digits, new_e10)
+}
+
+/// A double as Rust's `{}` writes it.
+pub fn rust_display(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x == std.f64.INFINITY { return "inf" }
+    if x == -std.f64.INFINITY { return "-inf" }
+    let (sign, raw_digits, raw_e10) = split_shortest(x)
+    let (digits, e10) = tie_up(x, raw_digits, raw_e10)
+    let s = if sign { "-" } else { "" }
+    if digits.is_empty() { s.push("0"); return s }
+    if e10 >= 0 {
+        let whole = e10 + 1
+        let n = digits.len().to_i64()
+        if whole >= n {
+            s.push(digits)
+            let k: i64 = 0
+            while k < whole - n { s.push("0"); k += 1 }
+        } else {
+            let cut = whole.to_u64()
+            s.push(digits[0..cut])
+            s.push(".")
+            s.push(digits[cut..digits.len()])
+        }
+    } else {
+        s.push("0.")
+        let k: i64 = 0
+        while k < -e10 - 1 { s.push("0"); k += 1 }
+        s.push(digits)
+    }
+    s
+}
+
+/// A double as Rust's `{:e}` writes it.
+pub fn rust_lower_exp(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x == std.f64.INFINITY { return "inf" }
+    if x == -std.f64.INFINITY { return "-inf" }
+    let (sign, raw_digits, raw_e10) = split_shortest(x)
+    let (digits, e10) = tie_up(x, raw_digits, raw_e10)
+    let s = if sign { "-" } else { "" }
+    if digits.is_empty() {
+        s.push("0e0")
+        return s
+    }
+    s.push(digits[0..1])
+    if digits.len() > 1 {
+        s.push(".")
+        s.push(digits[1..digits.len()])
+    }
+    s.push("e")
+    s.push(std.text.show(e10))
+    s
+}
+
+/// A number as a spreadsheet formula takes it, with every digit it has.
+pub fn exact(v: f64) -> str {
+    if v == 0.0 || (v.abs() >= 1e-9 && v.abs() < 1e15) { rust_display(v) } else { rust_lower_exp(v) }
+}
+
+/// JSON text with two spaces of indentation, as serde_json's to_string_pretty writes it.
+pub fn pretty(v: iso.json.Value) -> str {
+    let out = std.bytes.Bytes.new()
+    pretty_into(mut out, v, 0)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+priv fn pretty_into(mut out: std.bytes.Bytes, v: iso.json.Value, depth: u64) {
+    match v {
+        .Array(items) => {
+            if items.is_empty() { out.push_str("[]"); return }
+            out.push_str("[\n")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",\n") }
+                indent(mut out, depth + 1)
+                pretty_into(mut out, items[i].clone(), depth + 1)
+            }
+            out.push_str("\n")
+            indent(mut out, depth)
+            out.push_str("]")
+        },
+        .Object(o) => {
+            if o.members.is_empty() { out.push_str("{}"); return }
+            out.push_str("{\n")
+            for i in 0..o.members.len() {
+                if i > 0 { out.push_str(",\n") }
+                indent(mut out, depth + 1)
+                iso.json.push_str(mut out, o.members[i].key)
+                out.push_str(": ")
+                pretty_into(mut out, o.members[i].value.clone(), depth + 1)
+            }
+            out.push_str("\n")
+            indent(mut out, depth)
+            out.push_str("}")
+        },
+        _ => iso.json.push(mut out, v),
+    }
+}
+
+// ---- Ordered pretty JSON for the Method sheet, as serde writes a struct in field order ----
+
+priv enum ONode {
+    Scalar(iso.json.Value)
+    Arr(Vec<ONode>)
+    Obj(Vec<(str, ONode)>)
+}
+
+priv fn o_get(v: iso.json.Value, key: str) -> Option<iso.json.Value> {
+    match v {
+        .Object(o) => match o.get(key) {
+            .Some(x) => .Some(x.to_owned()),
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn o_leaf(v: iso.json.Value) -> ONode {
+    match v {
+        .Array(a) => {
+            let items: Vec<ONode> = []
+            for x in a { items.push(o_leaf(x)) }
+            ONode.Arr(items)
+        },
+        _ => ONode.Scalar(v.clone()),
+    }
+}
+
+priv fn o_build(v: iso.json.Value, order: [str], simple: [str]) -> ONode {
+    let fields: Vec<(str, ONode)> = []
+    for k in order {
+        match o_get(v, k) {
+            .Some(x) => {
+                let tv = o_leaf(x)
+                fields.push((k.clone(), tv))
+            },
+            .None => {}
+        }
+    }
+    ONode.Obj(fields)
+}
+
+priv fn o_settings(v: iso.json.Value) -> ONode {
+    o_build(v, ["peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "dips"], [])
+}
+
+priv fn o_compound(v: iso.json.Value) -> ONode {
+    o_build(v, ["name", "retention_min", "window_min", "relative_response", "limit_percent"], [])
+}
+
+priv fn o_calibration(v: iso.json.Value) -> ONode {
+    o_build(v, ["curve", "weight", "height", "unit", "internal", "bracketing"], [])
+}
+
+priv fn o_limits(v: iso.json.Value) -> ONode {
+    o_build(v, ["min_resolution", "min_tailing", "max_tailing", "min_plates", "min_signal_to_noise", "min_r2", "max_error_percent", "max_rsd_percent", "max_drift_percent", "internal_range_percent", "max_blank_percent"], [])
+}
+
+priv fn o_reference(v: iso.json.Value) -> ONode {
+    o_build(v, ["sample", "percent"], [])
+}
+
+priv fn o_related(v: iso.json.Value) -> ONode {
+    let fields: Vec<(str, ONode)> = []
+    let order = ["main", "against", "reference", "threshold_percent", "round_first", "decimals", "ignore_before_min", "limit_percent", "limit_total_percent"]
+    for k in order {
+        match o_get(v, k) {
+            .Some(x) => {
+                let child = if k == "reference" {
+                    match x {
+                        .Object(_) => o_reference(x),
+                        _ => o_leaf(x),
+                    }
+                } else { o_leaf(x) }
+                fields.push((k.clone(), child))
+            },
+            .None => {}
+        }
+    }
+    ONode.Obj(fields)
+}
+
+priv fn o_uniformity(v: iso.json.Value) -> ONode {
+    o_build(v, ["compound", "target_percent"], [])
+}
+
+priv fn o_scout(v: iso.json.Value) -> ONode {
+    o_build(v, ["name", "from", "program"], [])
+}
+
+priv fn o_seen(v: iso.json.Value) -> ONode {
+    o_build(v, ["name", "at_min", "width_half_min"], [])
+}
+
+priv fn o_plan(v: iso.json.Value) -> ONode {
+    let fields: Vec<(str, ONode)> = []
+    let order = ["dead_min", "dwell_min", "goal", "runs", "compounds", "try"]
+    for k in order {
+        match o_get(v, k) {
+            .Some(x) => {
+                let child = if k == "runs" {
+                    match x {
+                        .Array(a) => {
+                            let items: Vec<ONode> = []
+                            for item in a { items.push(o_scout(item)) }
+                            ONode.Arr(items)
+                        },
+                        _ => o_leaf(x),
+                    }
+                } else if k == "compounds" {
+                    match x {
+                        .Array(a) => {
+                            let items: Vec<ONode> = []
+                            for item in a { items.push(o_seen(item)) }
+                            ONode.Arr(items)
+                        },
+                        _ => o_leaf(x),
+                    }
+                } else { o_leaf(x) }
+                fields.push((k.clone(), child))
+            },
+            .None => {}
+        }
+    }
+    ONode.Obj(fields)
+}
+
+priv fn o_method(v: iso.json.Value) -> ONode {
+    let fields: Vec<(str, ONode)> = []
+    let order = ["integration", "compounds", "fixed_windows", "calibration", "void_min", "limits", "related", "uniformity", "plan"]
+    for k in order {
+        match o_get(v, k) {
+            .Some(x) => {
+                let child = if k == "integration" {
+                    o_settings(x)
+                } else if k == "compounds" {
+                    match x {
+                        .Array(a) => {
+                            let items: Vec<ONode> = []
+                            for item in a { items.push(o_compound(item)) }
+                            ONode.Arr(items)
+                        },
+                        _ => o_leaf(x),
+                    }
+                } else if k == "calibration" {
+                    o_calibration(x)
+                } else if k == "limits" {
+                    o_limits(x)
+                } else if k == "related" {
+                    match x {
+                        .Object(_) => o_related(x),
+                        _ => o_leaf(x),
+                    }
+                } else if k == "uniformity" {
+                    match x {
+                        .Object(_) => o_uniformity(x),
+                        _ => o_leaf(x),
+                    }
+                } else if k == "plan" {
+                    match x {
+                        .Object(_) => o_plan(x),
+                        _ => o_leaf(x),
+                    }
+                } else { o_leaf(x) }
+                fields.push((k.clone(), child))
+            },
+            .None => {}
+        }
+    }
+    ONode.Obj(fields)
+}
+
+priv fn pretty_node(mut out: std.bytes.Bytes, node: ONode, depth: u64) {
+    match node {
+        ONode.Scalar(v) => iso.json.push(mut out, v),
+        ONode.Arr(items) => {
+            if items.is_empty() { out.push_str("[]"); return }
+            out.push_str("[\n")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",\n") }
+                indent(mut out, depth + 1)
+                pretty_node(mut out, items[i].clone(), depth + 1)
+            }
+            out.push_str("\n")
+            indent(mut out, depth)
+            out.push_str("]")
+        },
+        ONode.Obj(fields) => {
+            if fields.is_empty() { out.push_str("{}"); return }
+            out.push_str("{\n")
+            for i in 0..fields.len() {
+                if i > 0 { out.push_str(",\n") }
+                indent(mut out, depth + 1)
+                iso.json.push_str(mut out, fields[i].0.clone())
+                out.push_str(": ")
+                pretty_node(mut out, fields[i].1.clone(), depth + 1)
+            }
+            out.push_str("\n")
+            indent(mut out, depth)
+            out.push_str("}")
+        },
+    }
+}
+
+/// The method as the About sheet shows it: serde_json's pretty output in Rust field order.
+pub fn method_pretty(m: iso.model.Method) -> str {
+    let out = std.bytes.Bytes.new()
+    let node = o_method(iso.model.Method.to_json(m))
+    pretty_node(mut out, node, 0)
+    std.bytes.Bytes.into_str_lossy(move out)
+}

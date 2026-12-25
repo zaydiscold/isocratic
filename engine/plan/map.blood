@@ -1,0 +1,269 @@
+// A map of the critical resolution over one, two or three settings ("plan_map"): gradient time by
+// temperature, blends, pH, or three of them at once. Every cell is its own prediction. Nothing is
+// smoothed, so where two compounds change places the resolution goes to nought.
+namespace iso.plan
+
+priv const MAP_KEYS: [str; 3] = ["study", "axes", "at"]
+priv const AXIS_KEYS: [str; 5] = ["of", "from", "to", "steps", "values"]
+priv const AXES: [str; 7] = ["gradient_min", "start", "end", "temp_c", "blend_pct", "ph", "flow_ml_min"]
+priv const MOST_CELLS: u64 = 100000
+
+priv struct Axis {
+    of: str,
+    values: Vec<f64>,
+}
+
+priv fn read_axes(given: [iso.json.Value]) -> Vec<Axis> fails { Refused } {
+    if given.len() < 1 || given.len() > 3 { fail no("A map takes from 1 to 3 axes") }
+    let out: Vec<Axis> = []
+    let cells: u64 = 1
+    for v in given {
+        let o = object_of(v, "an axis", AXIS_KEYS)?
+        let of = name_of(o, "of", "an axis")?
+        if !listed(AXES, of) {
+            let all = std.text.join(names_of(AXES), ", ")
+            fail no("An axis is one of $all, not \"$of\"")
+        }
+        for a in out {
+            if a.of == of { fail no("$of is on two axes") }
+        }
+        let values: Vec<f64> = []
+        let listed_ = list_of(o, "values", of)?
+        if listed_.len() > 0 {
+            for x in listed_ {
+                match x.as_f64() {
+                    .Some(x) => values.push(x),
+                    .None => { fail no("$of: values must be numbers") },
+                }
+            }
+        } else {
+            let low = number_of(o, "from", of)?
+            let high = number_of(o, "to", of)?
+            let steps = number_of(o, "steps", of)?
+            if !(steps >= 2.0 && steps <= 500.0 && steps.floor() == steps) { fail no("$of: steps must be a whole number from 2 to 500") }
+            if !(high > low) { fail no("$of: to must be above from") }
+            let n = steps.to_u64()
+            for i in 0..n { values.push(low + (high - low) * i.to_f64() / (n - 1).to_f64()) }
+        }
+        for i in 1..values.len() {
+            if !(values[i] > values[i - 1]) { fail no("$of: the values must rise") }
+        }
+        if values.len() > 500 { fail no("$of has more than 500 values") }
+        cells = cells * values.len()
+        out.push(Axis { of, values })
+    }
+    if cells > MOST_CELLS { fail no("The map would have more than $MOST_CELLS cells. Ask for fewer steps") }
+    out
+}
+
+/// The axes as the reply gives them back.
+priv fn axes_value(axes: [Axis]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = []
+    for a in axes {
+        let o = iso.json.Object.new()
+        o.put("of", text(a.of))
+        o.put("values", numbers(a.values))
+        out.push(.Object(o))
+    }
+    .Array(out)
+}
+
+/// Puts one setting of an axis into the condition asked.
+priv fn put_on(mut w: Wanted, of: str, v: f64) {
+    if of == "gradient_min" { w.minutes = .Some(v) }
+    else if of == "start" { w.start = .Some(v) }
+    else if of == "end" { w.end = .Some(v) }
+    else if of == "temp_c" { w.factor[0] = .Some(v) }
+    else if of == "blend_pct" { w.factor[1] = .Some(v) }
+    else if of == "ph" { w.factor[2] = .Some(v) }
+    else if of == "flow_ml_min" { w.flow = .Some(v) }
+    else if of == "dwell_min" { w.dwell = .Some(v) }
+}
+
+/// The condition of cell `i`: the first axis moves fastest.
+priv fn wanted_at(base: Wanted, axes: [Axis], i: u64) -> Wanted {
+    let w = base.copied()
+    let rest = i
+    for a in axes {
+        put_on(mut w, a.of, a.values[rest % a.values.len()])
+        rest = rest / a.values.len()
+    }
+    w
+}
+
+@derive(Copy)
+priv struct Spot1 {
+    low: f64,
+    high: f64,
+    last: f64,
+    inside: bool,
+    first: u64,
+    second: u64,
+}
+
+priv struct Field3 {
+    cells: Vec<Option<Spot1>>,
+    sizes: Vec<u64>,
+    goal: f64,
+    doubtful: bool,
+}
+
+priv fn passes(f: Field3, i: u64) -> bool {
+    f.cells[i] is .Some(c) && c.low >= f.goal && c.inside
+}
+
+/// Good here and in every cell next to it: a setting is never exact.
+priv fn roomy(f: Field3, i: u64) -> bool {
+    if f.doubtful || !passes(f, i) { return false }
+    let sizes = f.sizes.view_of()
+    let around: u64 = 1
+    for _ in sizes { around = around * 3 }
+    for n in 0..around {
+        let code = n
+        let rest = i
+        let stride: u64 = 1
+        let j: u64 = 0
+        let off_map = false
+        for size in sizes {
+            let at = rest % size
+            rest = rest / size
+            let d = code % 3
+            code = code / 3
+            if (d == 0 && at == 0) || (d == 2 && at + 1 == size) {
+                off_map = true
+            } else {
+                j += (at + d - 1) * stride
+            }
+            stride = stride * size
+        }
+        if !off_map && !passes(f, j) { return false }
+    }
+    true
+}
+
+priv fn spot(f: Field3, i: u64) -> Spot1 {
+    f.cells[i] ?? Spot1 { low: 0.0, high: 0.0, last: std.f64.from_bits(0x7fefffffffffffff), inside: false, first: 0, second: 0 }
+}
+
+/// One cell of the map.
+priv fn cell_of(s: Study, c: Condition) -> Option<Spot1> {
+    let q = parts(c.percent)
+    let a = foretold(s, c, 0, q)
+    let b = foretold(s, c, 1, q)
+    if a is .Some(a) && b is .Some(b) {
+        if worst(a) is .Some(wa) && worst(b) is .Some(wb) {
+            let low = if wa.resolution <= wb.resolution { wa } else { wb }
+            return .Some(Spot1 {
+                low: low.resolution,
+                high: iso.maths.max(wa.resolution, wb.resolution),
+                last: iso.maths.max(a[a.len() - 1].at, b[b.len() - 1].at),
+                inside: beyond(s, c).len() == 0,
+                first: low.first,
+                second: low.second,
+            })
+        }
+    }
+    .None
+}
+
+/// The first of the best cells by `better`, among those that pass `keep`.
+priv fn best_of(f: Field3, words: [str], least: f64, quickest: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..f.cells.len() {
+        if !(words[i] == "safe" && spot(f, i).low >= least) { continue }
+        if best is .Some(b) {
+            let better = if quickest { spot(f, i).last < spot(f, b).last } else { spot(f, i).low > spot(f, b).low }
+            if better { best = .Some(i) }
+        } else {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn look_cell(s: Study, base: Wanted, axes: [Axis], at: Option<u64>) -> iso.json.Value fails { Refused } {
+    if at is .Some(i) {
+        let c = condition(s, wanted_at(base, axes, i))?
+        if study_look(s, c) is .Some(v) { return v.clone() }
+    }
+    .Null
+}
+
+priv fn study_map(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the question", MAP_KEYS)?
+    let s = read_study(part_of(top, "study"))?
+    let axes = read_axes(list_of(top, "axes", "the question")?)?
+    let base = read_wanted(part_of(top, "at"))?
+    let total_: u64 = 1
+    let sizes: Vec<u64> = []
+    for a in axes {
+        total_ = total_ * a.values.len()
+        sizes.push(a.values.len())
+    }
+    let cells: Vec<Option<Spot1>> = Vec.with_capacity(total_)
+    for i in 0..total_ {
+        let c = condition(s, wanted_at(base, axes, i))?
+        cells.push(cell_of(s, c))
+    }
+    let f = Field3 { cells, sizes, goal: s.goal, doubtful: s.doubtful }
+
+    let words: Vec<str> = Vec.with_capacity(total_)
+    let resolution: Vec<iso.json.Value> = Vec.with_capacity(total_)
+    let last: Vec<iso.json.Value> = Vec.with_capacity(total_)
+    let pair: Vec<iso.json.Value> = Vec.with_capacity(total_)
+    let outside_cells = false
+    for i in 0..total_ {
+        match f.cells[i] {
+            .None => {
+                words.push("none")
+                resolution.push(.Null)
+                last.push(.Null)
+                pair.push(.Null)
+            },
+            .Some(c) => {
+                if !c.inside { outside_cells = true }
+                words.push(if !c.inside { "beyond" } else if roomy(f, i) { "safe" } else if c.high >= s.goal { "maybe" } else { "no" })
+                resolution.push(num(c.low))
+                last.push(num(c.last))
+                pair.push(.Array([count(c.first), count(c.second)]))
+            },
+        }
+    }
+
+    // Where the two models disagree the most, a run teaches the most.
+    let ask: Option<u64> = .None
+    let widest = 0.1
+    for i in 0..total_ {
+        if f.cells[i] is .Some(c) && c.inside {
+            let apart_ = iso.maths.min(c.high, 2.0 * s.goal) - iso.maths.min(c.low, 2.0 * s.goal)
+            if apart_ > widest {
+                widest = apart_
+                ask = .Some(i)
+            }
+        }
+    }
+    let fastest = best_of(f, words, s.goal * 1.1, true)
+    if fastest is .None { fastest = best_of(f, words, s.goal, true) }
+
+    let notes = s.notes.clone()
+    if outside_cells {
+        notes.push("The cells marked beyond lie outside the runs the models were fitted on. What they say is a guess")
+    }
+    let names: Vec<str> = []
+    for k in s.kept { names.push(k.name.clone()) }
+    let o = iso.json.Object.new()
+    o.put("axes", axes_value(axes))
+    o.put("best", look_cell(s, base, axes, best_of(f, words, s.goal, false))?)
+    o.put("compounds", .Array(s.said.clone()))
+    o.put("fastest", look_cell(s, base, axes, fastest)?)
+    o.put("goal", num(s.goal))
+    o.put("last_min", .Array(last))
+    o.put("model", text(model_name(s)))
+    o.put("names", word_list(names))
+    o.put("notes", word_list(notes))
+    o.put("pair", .Array(pair))
+    o.put("resolution", .Array(resolution))
+    o.put("teaches_most", look_cell(s, base, axes, ask)?)
+    o.put("words", word_list(words))
+    .Object(o)
+}

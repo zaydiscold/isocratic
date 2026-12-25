@@ -1,0 +1,111 @@
+namespace iso.studies
+
+@derive(Copy)
+priv struct Chart {
+    center: f64
+    sigma: f64
+    size: u64
+    mr: f64
+    last: f64
+}
+
+priv fn freeze(kind: str, baseline: [iso.json.Value]) -> Chart fails { iso.engine.Refused } {
+    let means: Vec<f64> = []
+    let sizes: Vec<f64> = []
+    let n: u64 = 1
+    if kind == "individuals" {
+        for v in baseline { means.push(number(v, "baseline")?) }
+        spread_ok(means, "The baseline")?
+        for i in 1..means.len() { sizes.push((means[i] - means[i - 1]).abs()) }
+        let mr = mean(sizes)
+        return Chart { center: mean(means), sigma: mr / 1.128, size: 1, mr, last: means[means.len() - 1] }
+    }
+    if kind != "xbar" { fail bad("Choose individuals or xbar for the chart.") }
+    let scale = 0.0f64
+    for group in baseline {
+        let xs = values(group, "baseline subgroup", 2, 128)?
+        if n != 1 && xs.len() != n { fail bad("Use one subgroup size throughout an Xbar chart.") }
+        n = xs.len()
+        let avg = mean(xs)
+        scale = iso.maths.max(scale, avg.abs())
+        means.push(avg)
+        sizes.push((ss(xs, avg) / (n - 1).to_f64()).sqrt())
+    }
+    let df = (n - 1).to_f64()
+    let c4 = (2.0 / df).sqrt() * iso.maths.exp(log_gamma(n.to_f64() / 2.0) - log_gamma(df / 2.0))
+    let sigma = mean(sizes) / (c4 * n.to_f64().sqrt())
+    if sigma <= 1e-12 * scale { fail bad("The baseline needs measurable variation within subgroups.") }
+    Chart { center: mean(means), sigma, size: n, mr: 0.0, last: 0.0 }
+}
+
+priv fn limits(c: Chart) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    out.put("center", .Float(c.center))
+    out.put("sigma", .Float(c.sigma))
+    out.put("size", .Uint(c.size))
+    out.put("one_sigma", band(c.center, c.sigma))
+    out.put("two_sigma", band(c.center, 2.0 * c.sigma))
+    out.put("three_sigma", band(c.center, 3.0 * c.sigma))
+    if c.size == 1 {
+        out.put("mr_center", .Float(c.mr))
+        out.put("mr_limits", iso.json.floats([0.0, 3.267 * c.mr]))
+    }
+    .Object(move out)
+}
+
+priv fn outside(xs: [f64], c: Chart, length: u64, count: u64, width: f64) -> bool {
+    if xs.len() < length { return false }
+    let up: u64 = 0
+    let down: u64 = 0
+    for i in xs.len() - length..xs.len() {
+        if xs[i] > c.center + width * c.sigma { up += 1 }
+        if xs[i] < c.center - width * c.sigma { down += 1 }
+    }
+    up >= count || down >= count
+}
+
+priv fn rules(xs: [f64], c: Chart) -> Vec<iso.json.Value> {
+    let flags: Vec<iso.json.Value> = []
+    if outside(xs, c, 1, 1, 3.0) { flags.push(.Str("WE1: one beyond three sigma")) }
+    if outside(xs, c, 3, 2, 2.0) { flags.push(.Str("WE2: two of three beyond two sigma on one side")) }
+    if outside(xs, c, 5, 4, 1.0) { flags.push(.Str("WE3: four of five beyond one sigma on one side")) }
+    if outside(xs, c, 8, 8, 0.0) { flags.push(.Str("WE4: eight on one side of the center")) }
+    flags
+}
+
+priv fn chart(c: Chart, results: [iso.json.Value]) -> Vec<iso.json.Value> fails { iso.engine.Refused } {
+    let rows: Vec<iso.json.Value> = []
+    let xs: Vec<f64> = []
+    let last = c.last
+    for v in results {
+        let row = iso.json.Object.new()
+        let value = if c.size == 1 { number(v, "result")? } else { mean(values(v, "subgroup", c.size, c.size)?) }
+        xs.push(value)
+        let flags = rules(xs, c)
+        row.put("index", .Uint(xs.len()))
+        row.put("value", .Float(value))
+        if c.size == 1 {
+            let mr = (value - last).abs()
+            row.put("moving_range", .Float(mr))
+            if mr > 3.267 * c.mr { flags.push(.Str("MR: moving range above the upper limit")) }
+            last = value
+        }
+        row.put("rules", .Array(move flags))
+        rows.push(.Object(move row))
+    }
+    rows
+}
+
+pub fn trends(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    fields(p, ["chart","baseline","results"])?
+    let kind = word(p, "chart")?
+    let baseline = list(p, "baseline", 2, 10000)?
+    let c = freeze(kind, baseline)?
+    let results = list(p, "results", 0, 100000)?
+    let out = iso.json.Object.new()
+    out.put("chart", .Str(move kind))
+    out.put("baseline", iso.numbers.support.jget(p, "baseline"))
+    out.put("limits", limits(c))
+    out.put("points", .Array(chart(c, results)?))
+    .Object(move out)
+}

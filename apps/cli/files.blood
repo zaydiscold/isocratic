@@ -1,0 +1,144 @@
+// Reading files for the commands and the agent tools (the first part of session.rs of 1.0).
+namespace iso.cli
+
+/// Larger files than this are not chromatograms, and would fill the memory.
+const LARGEST: u64 = 500000000
+
+/// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
+pub fn runs_endings() -> [str; 15] { ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "prm", "mzml", "csv", "tsv", "txt", "asc", "arw", "zip"] }
+
+/// What the system said, in words that help. Never a bare error number.
+/// 1.0 tells the Mac's "operation not permitted" from "permission denied". The system layer here
+/// gives both as one, so both get the words about permissions.
+pub fn trouble(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "there is no such file or folder",
+        .Denied => "you may not read or write here. Check the permissions of the file and its folder",
+        .Exists => "File exists",
+        .NotDir => "Not a directory",
+        .IsDir => "Is a directory",
+        .Invalid => "Invalid argument",
+        .NotEmpty => "Directory not empty",
+        .TimedOut => "Operation timed out",
+        .BrokenPipe => "Broken pipe",
+        .UnexpectedEof => "failed to fill whole buffer",
+        .WouldBlock => "Resource temporarily unavailable",
+        .Other { code } => if code == 28 { "the disk is full" } else if code == 63 || code == 36 { "File name too long" } else if code == 62 || code == 40 { "Too many levels of symbolic links" } else if code == 24 { "Too many open files" } else if code == 5 { "Input/output error" } else if code == 30 { "Read-only file system" } else { "the system refused, with its error $code" },
+    }
+}
+
+priv fn relative(path: str) -> bool { !path.starts_with("/") }
+
+/// Why a file is not there, and what may have been meant.
+priv fn missing(path: str) -> str needs { std.sys.Host } {
+    let folder = match parent(path) {
+        .Some(p) => if p == "" { "." } else { p },
+        .None => ".",
+    }
+    if !is_dir(folder) { return "there is no folder $folder" }
+    let wanted = file_name(path) ?? ""
+    let there: Vec<str> = Vec.new()
+    let listed = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => Vec.new() }
+    for e in listed {
+        if there.len() >= 5000 { break }
+        if !e.name.starts_with(".") { there.push(e.name.clone()) }
+    }
+    there.sort()
+    // The ending left off is the slip people make most.
+    let near = ""
+    for n in there {
+        if file_stem(n) is .Some(s) {
+            if std.text.eq_ignore_ascii_case(s, wanted) {
+                near = " Did you mean \"$n\"?"
+                break
+            }
+        }
+    }
+    if near == "" { near = meant(wanted, there) }
+    if relative(path) && near == "" {
+        if (try std.sys.Fs.resolve(".")) is .Ok(here) { return "there is no such file. It was looked for in $here" }
+    }
+    let said = "there is no such file.$near"
+    said[..std.text.rskip_bytes(said, said.len(), { b => b == '.' })].clone()
+}
+
+/// What to say about a name from a project file that leads out of the folder of that file.
+pub fn leads_out(name: str) -> str { "this project names a file outside its own folder: ${tidy(name)}. If you trust it, pass allow_outside: true" }
+
+/// Whether a path lies in a folder, part by part.
+pub fn within(real: str, home: str) -> bool {
+    let h = home[..std.text.rskip_bytes(home, home.len(), { b => b == '/' })]
+    h == "" || real == h || real.starts_with("$h/")
+}
+
+/// A file that a project names may be a link, and so may any folder on the way to it. Where it
+/// really lies decides. A file that is not there lies nowhere, and opening it says so.
+pub fn kept_in(path: str, fence: Option<str>) needs { std.sys.Host } fails { Stop } {
+    let .Some(home) = fence else { return }
+    if (try std.sys.Fs.resolve(path)) is .Ok(real) {
+        if !within(real, home) { fail no(leads_out(path)) }
+    }
+}
+
+priv fn sorry(path: str, e: std.sys.IoError) -> Stop needs { std.sys.Host } {
+    no("$path: ${if e.kind == std.sys.IoKind.NotFound { missing(path) } else { trouble(e) }}")
+}
+
+priv fn large(path: str, size: u64) -> Stop { no("$path: at ${size / 1000000} MB this is too large. The most is ${LARGEST / 1000000} MB") }
+
+/// Reads one file. It is held to the fence.
+pub fn load_file(path: str, fence: Option<str>) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    kept_in(path, fence)?
+    // Asked before opening: a pipe or a device could keep us waiting for ever.
+    let about = stat_of(path) catch { e => fail sorry(path, e) }
+    if about.kind != std.sys.FileKind.File { fail no("$path: this is not a file") }
+    if about.len > LARGEST { fail large(path, about.len) }
+    let bytes = std.sys.Fs.read(path) catch { e => fail sorry(path, e) }
+    if bytes.len() > LARGEST { fail large(path, bytes.len()) }
+    bytes
+}
+
+/// Everything that comes in on standard input.
+pub fn stdin_bytes() -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut all) catch { e => fail no("standard input: ${trouble(e)}") }
+        if n == 0 || all.len() > LARGEST { break }
+    }
+    if all.len() == 0 { fail no("standard input: nothing came in. Pipe one file to the command or give its path") }
+    if all.len() > LARGEST { fail no("standard input: more than ${LARGEST / 1000000} MB") }
+    all.view_range(0, all.len()).to_vec()
+}
+
+/// A project or a plan. Both are JSON written by a person or a program. A dash is standard input,
+/// but not for an agent, which has none.
+pub fn json_from(file: str, what: str, agent: bool) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if file == "-" && !agent {
+        let bytes = stdin_bytes()?
+        return iso.json.read(bytes) catch { b => fail no("standard input: expected JSON for $what: ${b.text()}") }
+    }
+    let run = ends_in(file, runs_endings()) || ends_in(file, run_folders())
+    if is_dir(file) || (run && exists(file)) {
+        fail no("$file: this is ${if run { "one run" } else { "a folder" }}, not a $what. A $what is a .json file, and isocratic help $what shows one")
+    }
+    // Named in the call itself, so it may lie anywhere.
+    let bytes = load_file(file, .None)?
+    iso.json.read(bytes) catch { b => fail no("$file: this is not a $what, because it is not JSON: ${b.text()}") }
+}
+
+test "a path is held to its folder part by part" {
+    assert within("/a/b/c", "/a/b") && within("/a/b", "/a/b/") && !within("/a/bc", "/a/b") && within("/x", "/")
+}
+
+test "a file that is not there is named with what may have been meant" {
+    provide { std.sys.Host } {
+        let here = std.sys.Fs.resolve(".") ?? ""
+        assert (try load_file("apps/cli/package.bloo", .None)) is .Err(s) && s.why == "apps/cli/package.bloo: there is no such file. Did you mean \"package.blood\"?"
+        assert (try load_file("apps/cli/package", .None)) is .Err(s) && s.why == "apps/cli/package: there is no such file. Did you mean \"package.blood\"?"
+        assert (try load_file("apps/nothing/x.json", .None)) is .Err(s) && s.why == "apps/nothing/x.json: there is no folder apps/nothing"
+        assert (try load_file("apps/cli/zzzzzzzzzzzz", .None)) is .Err(s) && s.why == "apps/cli/zzzzzzzzzzzz: there is no such file. It was looked for in $here"
+        assert (try load_file("apps/cli", .None)) is .Err(s) && s.why == "apps/cli: this is not a file"
+        assert (try kept_in("apps/cli/package.blood", .Some("$here/engine"))) is .Err(s) && s.why.starts_with("this project names a file outside its own folder: apps/cli/package.blood.")
+        assert (try kept_in("apps/cli/package.blood", .Some(here))) is .Ok(_)
+    }
+}

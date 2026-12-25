@@ -1,0 +1,381 @@
+// The third choice: the fast finder where it has earned it, and 1.0's finder everywhere else.
+//
+// `auto(mut e)` or `auto_engine()` turns it on. For every trace the fast finder searches first, with
+// the peak width it sees itself, and `rule` looks at what came of it: how long the run is, how finely
+// it is sampled, what the baseline does, how many peaks run into each other. One sign against it and the
+// trace is searched with 1.0's finder, as if the fast one had never been there. The rule is stated
+// in plain words in docs/inside/fast.md, with the runs it was drawn from.
+//
+// The answer says which finder made it: the first note is FAST_NOTE, or the last begins with
+// SLOW_NOTE and gives the reason.
+namespace iso.all
+
+/// Begins the note that a result of 1.0's finder carries when `auto` chose it.
+pub const SLOW_NOTE: str = "Peaks found by the finder of Isocratic 1.0, because "
+
+/// Fewer points than this and nobody waits for 1.0's finder, so nothing is gained.
+pub const FEW: u64 = 20000
+/// A run shorter than this many peak widths shows too little baseline to the fast finder.
+pub const SHORT: f64 = 80.0
+/// Fewer points than this across a peak was never judged on a long run, so it is not taken.
+pub const COARSE: f64 = 12.0
+/// A baseline that moves under a peak by more than this part of the peak's height is a step in the
+/// baseline as often as a peak.
+pub const MOVED: f64 = 0.3
+/// More than this part of the peaks cut at a valley, with no fit that held: the fast finder's areas
+/// in such a crowd are worse than 1.0's.
+pub const JOINED: f64 = 0.05
+
+/// What the rule looks at. All of it comes out of one search by the fast finder.
+pub struct Signs {
+    /// Points inside the window that is searched.
+    points: u64 = 0
+    gaps: u64 = 0
+    slope: bool = false
+    /// The fast finder would not look at the trace at all.
+    refused: bool = false
+    /// It found a peak width to work with.
+    laid: bool = false
+    width_min: f64 = 0.0
+    widening: f64 = 0.0
+    /// The length of the run in peak widths, and the points across one peak width.
+    widths: f64 = 0.0
+    across: f64 = 0.0
+    /// A change of level was taken out of the baseline before it was laid.
+    stepped: bool = false
+    /// How far the baseline wanders by itself, in noise heights. 0 when fast noise explains it.
+    rough: f64 = 0.0
+    /// The baseline at the end less the baseline at the start: in noise heights, and as a part of
+    /// the tallest peak.
+    lift: f64 = 0.0
+    lift_height: f64 = 0.0
+    /// The part of the run that stands out of the baseline.
+    busy: f64 = 0.0
+    peaks: u64 = 0
+    /// Peaks that were fitted with curves, cut at a valley, or carry a shoulder.
+    fitted: u64 = 0
+    valleys: u64 = 0
+    shouldered: u64 = 0
+    /// Peaks the fast finder itself calls hardly separated, a shoulder, or of another shape than its curves.
+    close: u64 = 0
+    /// Peaks whose baseline it doubts, and peaks or notes that say the run starts or ends on a peak.
+    doubted: u64 = 0
+    ends: u64 = 0
+    warned: u64 = 0
+    /// The tallest peak and the lowest, in noise heights. 0 where no peak could be set against noise.
+    tall: f64 = 0.0
+    faint: f64 = 0.0
+    /// The most the baseline moves from one foot of a peak to the other, as a part of its height.
+    /// A step in the baseline that was taken for a peak shows here.
+    moved: f64 = 0.0
+    /// The fast finder says a regular ripple runs through the trace.
+    waved: bool = false
+}
+
+priv fn number(x: f64) -> str { if x.is_finite() { "${x}" } else { "null" } }
+
+/// The signs as one line of JSON, for the judging program (apps/fastproof).
+pub fn Signs.text(s: Signs) -> str {
+    "{\"points\":${s.points},\"gaps\":${s.gaps},\"slope\":${s.slope},\"refused\":${s.refused},\"laid\":${s.laid},\"width_min\":${number(s.width_min)},\"widening\":${number(s.widening)},\"widths\":${number(s.widths)},\"across\":${number(s.across)},\"stepped\":${s.stepped},\"rough\":${number(s.rough)},\"lift\":${number(s.lift)},\"lift_height\":${number(s.lift_height)},\"busy\":${number(s.busy)},\"peaks\":${s.peaks},\"fitted\":${s.fitted},\"valleys\":${s.valleys},\"shouldered\":${s.shouldered},\"close\":${s.close},\"doubted\":${s.doubted},\"ends\":${s.ends},\"warned\":${s.warned},\"tall\":${number(s.tall)},\"faint\":${number(s.faint)},\"moved\":${number(s.moved)},\"waved\":${s.waved}}"
+}
+
+priv fn begins(list: [str], with: str) -> bool {
+    for w in list { if w.starts_with(with) { return true } }
+    false
+}
+
+priv struct Tried { signs: Signs, found: iso.model.Found }
+
+/// One search by the fast finder with the settings as they stand, and the signs it showed.
+priv fn tried(sig: iso.model.Signal, set: iso.model.Settings, edits: [iso.model.Edit], void_min: Option<f64>) -> Tried {
+    let signs = Signs { points: sig.values.len(), gaps: sig.gaps.len(), slope: set.slope.is_some() }
+    let out = iso.model.Found.default()
+    out.notes.push(FAST_NOTE.clone())
+    let mine = fast_settings(set)
+    match iso.fast.find.ready(sig.values, sig.start_min, sig.step_min, set.from_min, set.to_min) {
+        .Err(why) => {
+            signs.refused = true
+            out.notes.push(why.clone())
+        }
+        .Ok(r) => {
+            signs.points = r.y.len()
+            if iso.fast.find.laid(r, set.peak_width_min, set.widening) is .Some(l) {
+                let m = l.work.len()
+                signs.laid = true
+                signs.width_min = l.width_min
+                signs.widening = l.widening
+                signs.widths = r.y.len().to_f64() * r.step / l.width_min
+                signs.across = l.width_min / r.step
+                signs.stepped = l.stepped
+                let lift = l.base[m - 1] - l.base[0]
+                if l.sigma > 0.0 {
+                    signs.rough = l.rough / l.sigma
+                    signs.lift = lift / l.sigma
+                }
+                let busy: u64 = 0
+                for b in l.busy { busy += b.1 + 1 - b.0 }
+                signs.busy = busy.to_f64() / m.to_f64()
+                let f = iso.fast.find.complete(r, l, iso.fast.find.seen(r, l, mine), mine, fast_edits(edits), void_min)
+                let tallest = 0.0f64
+                for p in f.peaks {
+                    signs.peaks += 1
+                    tallest = std.num.max(tallest, p.height)
+                    if p.height > 0.0 { signs.moved = std.num.max(signs.moved, (p.base_end - p.base_start).abs() / p.height) }
+                    if p.kind == "Fit" { signs.fitted += 1 } else if p.kind != "BB" && p.kind != "MM" { signs.valleys += 1 }
+                    if p.shoulders.len() > 0 { signs.shouldered += 1 }
+                    if p.warnings.len() > 0 { signs.warned += 1 }
+                    if begins(p.warnings, "Hardly separated") || begins(p.warnings, "Shows only as a shoulder") || begins(p.warnings, "These peaks have another shape") || begins(p.warnings, "There is a shoulder") || begins(p.warnings, "There are shoulders") { signs.close += 1 }
+                    if begins(p.warnings, "The baseline moves") || begins(p.warnings, "The baseline bends") || begins(p.warnings, "Baseline starts or ends inside") || begins(p.warnings, "Nothing above the baseline") { signs.doubted += 1 }
+                    if begins(p.warnings, "Cut off") { signs.ends += 1 }
+                    if p.signal_to_noise is .Some(over) {
+                        signs.tall = std.num.max(signs.tall, over)
+                        signs.faint = if signs.faint > 0.0 { std.num.min(signs.faint, over) } else { over }
+                    }
+                }
+                for n in f.notes {
+                    if n.contains("cut off") { signs.ends += 1 }
+                    if n.starts_with("A regular ripple") { signs.waved = true }
+                }
+                if tallest > 0.0 { signs.lift_height = lift / r.scale / tallest }
+                carry(sig, f, mut out)
+            } else if iso.fast.find.peaks(sig.values, sig.start_min, sig.step_min, mine, fast_edits(edits), void_min) is .Ok(f) {
+                carry(sig, f, mut out)
+            }
+        }
+    }
+    Tried { signs: move signs, found: move out }
+}
+
+/// What can be told before any search. The reason, when the trace goes to 1.0's finder.
+priv fn before(sig: iso.model.Signal, set: iso.model.Settings) -> Option<str> {
+    if set.slope.is_some() { return .Some("a slope is set, and the two finders do not read it alike") }
+    if sig.gaps.len() > 0 { return .Some("points are missing in this trace") }
+    if sig.values.len() < FEW { return .Some("the trace has ${sig.values.len()} points, and the fast finder is taken from ${FEW}") }
+    .None
+}
+
+/// The rule. The reason, when what the fast finder showed sends the trace to 1.0's finder.
+pub fn rule(s: Signs) -> Option<str> {
+    if s.slope { return .Some("a slope is set, and the two finders do not read it alike") }
+    if s.gaps > 0 { return .Some("points are missing in this trace") }
+    if s.refused || !s.laid { return .Some("the fast finder could not read this trace") }
+    if s.points < FEW { return .Some("the trace has ${s.points} points, and the fast finder is taken from ${FEW}") }
+    if s.widths < SHORT { return .Some("the run is only ${iso.fast.find.fixed(s.widths, 0)} peak widths long") }
+    if s.across < COARSE { return .Some("there are only ${iso.fast.find.fixed(s.across, 0)} points across a peak") }
+    if s.rough > 0.0 { return .Some("the baseline wanders, or peaks fill the whole run") }
+    if s.stepped { return .Some("the baseline changes its level") }
+    if s.waved { return .Some("a regular ripple runs through the trace") }
+    if s.ends > 0 { return .Some("the run starts or ends on a peak") }
+    if s.moved > MOVED { return .Some("the baseline moves under a peak by ${iso.fast.find.fixed(100.0 * s.moved, 0)}% of its height, as at a step") }
+    if s.valleys.to_f64() > JOINED * s.peaks.to_f64() { return .Some("${s.valleys} of ${s.peaks} peaks run into a neighbour and no fitted curves held") }
+    .None
+}
+
+priv fn unset(set: iso.model.Settings) -> iso.model.Settings {
+    let s = set.clone()
+    s.peak_width_min = .None
+    s.widening = .None
+    s
+}
+
+/// The signs the choice is made from: those of a search with the peak width the fast finder sees
+/// itself, whatever width is set. So the same trace gets the same choice each time it is asked.
+pub fn signs(sig: iso.model.Signal, set: iso.model.Settings) -> Signs {
+    tried(sig, unset(set), [], .None).signs
+}
+
+/// 1.0's finder, with the reason it was taken as the last note.
+priv fn slow(sig: iso.model.Signal, set: iso.model.Settings, why: str) -> iso.model.Found {
+    let f = iso.peaks.find(sig, set).clone()
+    f.notes.push("${SLOW_NOTE}${why}")
+    f
+}
+
+priv fn auto_widths(sig: iso.model.Signal, set: iso.model.Settings) -> iso.model.Widths {
+    if before(sig, set) is .Some(_) { return iso.peaks.widths_for(sig, set) }
+    if rule(signs(sig, set)) is .Some(_) { return iso.peaks.widths_for(sig, set) }
+    fast_widths(sig, set)
+}
+
+priv fn auto_find(sig: iso.model.Signal, set: iso.model.Settings, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    if before(sig, set) is .Some(why) { return slow(sig, set, why) }
+    let own = tried(sig, unset(set), [], .None)
+    if rule(own.signs) is .Some(why) { return slow(sig, set, why) }
+    // The width that is set is the one the fast finder saw: what it found is the answer.
+    if set.peak_width_min == .Some(own.signs.width_min) && set.widening == .Some(own.signs.widening) { return own.found }
+    // Another width is set, by hand or from the other runs of the sequence. The search with it has
+    // to pass the rule as well.
+    let given = tried(sig, set, [], .None)
+    if rule(given.signs) is .Some(why) { return slow(sig, set, why) }
+    given.found
+}
+
+/// What 1.0's finder found is completed by 1.0. What the fast finder found stands as it is, and
+/// is searched again for a dead time. Hand edits are 1.0's work: the trace is searched with its
+/// finder and the edits are applied to that.
+priv fn auto_complete(sig: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    if !(found.notes.len() > 0 && found.notes[0] == FAST_NOTE) { return iso.peaks.complete(sig, set, found, edits, void_min).clone() }
+    if edits.len() > 0 { return iso.peaks.complete(sig, set, slow(sig, set, "its peaks were edited by hand"), edits, void_min).clone() }
+    if void_min is .None { return found.clone() }
+    let again = tried(sig, set, [], void_min)
+    if rule(again.signs) is .Some(why) { return iso.peaks.complete(sig, set, slow(sig, set, why), edits, void_min).clone() }
+    again.found
+}
+
+/// Turns an engine over to the choice between the two finders. What was found before is forgotten.
+pub fn auto(mut e: iso.engine.Engine) {
+    e.parts.widths_for = .Some(auto_widths)
+    e.parts.scan = .None
+    e.parts.ruled = .None
+    e.parts.find = .Some(auto_find)
+    e.parts.complete = .Some(auto_complete)
+    forget(mut e)
+}
+
+/// An engine like `engine()`, which chooses the finder for every trace.
+pub fn auto_engine() -> iso.engine.Engine {
+    let e = engine()
+    auto(mut e)
+    e
+}
+
+/// Three bells with the areas of SAMPLE on a level line with a little noise: twice as many points as
+/// the fast finder is taken from, over twenty minutes.
+priv fn long_run(mut e: iso.engine.Engine, name: str, scale: f64, gap: bool) { long_with(mut e, name, scale, gap, 0.0) }
+
+/// The same, and at 13 minutes the level goes up by `step` within a few seconds and stays there.
+priv fn long_with(mut e: iso.engine.Engine, name: str, scale: f64, gap: bool, step: f64) {
+    let s = iso.model.Signal.default()
+    s.name = "Signal"
+    s.units = "mAU"
+    let n = 2 * FEW
+    s.step_min = 20.0 / n.to_f64()
+    let seed: u64 = 12345
+    for i in 0..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let y = 1.0 + 0.002 * (seed.to_f64() / 2147483648.0 - 0.5) + step / (1.0 + iso.maths.exp(-(s.time(i) - 13.0) / 0.02))
+        for p in SAMPLE {
+            let z = (s.time(i) - 2.0 * p[0]) / 0.05
+            y += scale * p[1] / (0.05 * 6.283185307179586f64.sqrt() * 60.0) * iso.maths.exp(-0.5 * z * z)
+        }
+        s.values.push(y)
+    }
+    if gap { s.gaps.push([15.0, 15.2]) }
+    let r = iso.model.Run.default()
+    r.file = "$name.csv"
+    r.sample = name.clone()
+    r.sha256 = "${e.runs.len()}"
+    r.signals.push(move s)
+    let _ = e.add(move r)
+}
+
+priv fn times(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "auto gives a short run to 1.0's finder: the same answer to the letter, and the reason" {
+    let old = engine()
+    noisy(mut old, "right", SAMPLE)
+    let plain = answer(mut old, "process", ONE_RUN)
+    let e = auto_engine()
+    noisy(mut e, "right", SAMPLE)
+    let out = answer(mut e, "process", ONE_RUN)
+    let note = "${SLOW_NOTE}the trace has 2001 points, and the fast finder is taken from ${FEW}"
+    assert !out.contains(FAST_NOTE) && times(out, note) == 1
+    let parts = out.split("\"$note\"")
+    assert parts.len() == 2 && "${parts[0]}${parts[1]}" == plain
+}
+
+test "auto gives a long, plain run to the fast finder, and says so" {
+    let e = auto_engine()
+    long_run(mut e, "long", 1.0, false)
+    let out = answer(mut e, "process", ONE_RUN)
+    let got = areas(out)
+    assert got.len() == 3
+    for k in 0..3 { assert (got[k] - SAMPLE[k][1]).abs() < 0.005 * SAMPLE[k][1] }
+    assert out.contains("\"notes\":[\"$FAST_NOTE\"]") && !out.contains(SLOW_NOTE)
+    // Asked again, nothing is searched again and the answer is the same.
+    assert e.found.len() == 1 && answer(mut e, "process", ONE_RUN) == out
+}
+
+test "a sign sends a long run to 1.0's finder: a gap, a slope setting, a hand edit" {
+    let old = engine()
+    long_run(mut old, "holed", 1.0, true)
+    let e = auto_engine()
+    long_run(mut e, "holed", 1.0, true)
+    let holed = answer(mut e, "process", ONE_RUN)
+    assert times(holed, "${SLOW_NOTE}points are missing in this trace") == 1 && !holed.contains(FAST_NOTE)
+    assert areas(holed) == areas(answer(mut old, "process", ONE_RUN))
+    let whole = auto_engine()
+    long_run(mut whole, "long", 1.0, false)
+    let sloped = answer(mut whole, "process", "{\"method\":{\"integration\":{\"slope\":5}},\"runs\":[{\"id\":1}]}")
+    assert times(sloped, "${SLOW_NOTE}a slope is set") == 1 && !sloped.contains(FAST_NOTE)
+    // A hand edit on what the fast finder found: 1.0's finder searches, and its edit is applied.
+    assert answer(mut whole, "process", ONE_RUN).contains(FAST_NOTE)
+    let cut = answer(mut whole, "process", "{\"method\":{},\"runs\":[{\"id\":1,\"edits\":[{\"kind\":\"remove\",\"start_min\":5.6,\"end_min\":6.4}]}]}")
+    assert areas(cut).len() == 2 && times(cut, "${SLOW_NOTE}its peaks were edited by hand") == 1 && !cut.contains(FAST_NOTE)
+    // The dead time alone is no reason to leave the fast finder.
+    let timed = answer(mut whole, "process", "{\"method\":{\"void_min\":2},\"runs\":[{\"id\":1}]}")
+    assert timed.contains(FAST_NOTE) && (timed.contains("\"retention_factor\":1.0") || timed.contains("\"retention_factor\":0.99999"))
+}
+
+test "a step in the baseline of a long run sends it to 1.0's finder, which makes no peak of it" {
+    let e = auto_engine()
+    long_with(mut e, "stepped", 1.0, false, 2.0)
+    let out = answer(mut e, "process", ONE_RUN)
+    assert times(out, SLOW_NOTE) == 1 && !out.contains(FAST_NOTE)
+    assert out.contains("${SLOW_NOTE}the baseline changes its level") || out.contains("${SLOW_NOTE}the baseline moves under a peak") || out.contains("${SLOW_NOTE}the baseline wanders")
+    let got = areas(out)
+    assert got.len() == 3
+    for k in 0..3 { assert (got[k] - SAMPLE[k][1]).abs() < 0.05 * SAMPLE[k][1] }
+}
+
+test "in a sequence every run gets its own choice, and each answer says which" {
+    let e = auto_engine()
+    long_run(mut e, "first", 1.0, false)
+    noisy(mut e, "short", SAMPLE)
+    long_run(mut e, "second", 0.5, false)
+    long_run(mut e, "holed", 1.0, true)
+    let out = answer(mut e, "process", "{\"method\":{},\"runs\":[{\"id\":1},{\"id\":2},{\"id\":3},{\"id\":4}]}")
+    assert times(out, FAST_NOTE) == 2 && times(out, SLOW_NOTE) == 2
+    let got = areas(out)
+    assert got.len() == 12
+    for k in 0..3 {
+        assert (got[k] - SAMPLE[k][1]).abs() < 0.005 * SAMPLE[k][1]
+        assert (got[6 + k] - 0.5 * SAMPLE[k][1]).abs() < 0.005 * SAMPLE[k][1]
+        assert (got[9 + k] - SAMPLE[k][1]).abs() < 0.01 * SAMPLE[k][1]
+    }
+}
+
+test "turning auto on and off forgets what was found, and off is 1.0's finder again" {
+    let e = engine()
+    long_run(mut e, "long", 1.0, false)
+    let plain = answer(mut e, "process", ONE_RUN)
+    auto(mut e)
+    assert e.found.len() == 0 && answer(mut e, "process", ONE_RUN).contains(FAST_NOTE)
+    faithful(mut e)
+    assert e.found.len() == 0 && answer(mut e, "process", ONE_RUN) == plain
+}
+
+test "hand integration uses standard measures on fast peaks and sends auto back to 1.0" {
+    let e = fast_engine()
+    long_run(mut e, "long", 1.0, false)
+    let cut = "{\"runs\":[{\"id\":1,\"edits\":[{\"kind\":\"integrate\",\"method\":\"drop\",\"start_min\":5.8,\"end_min\":6.2}]}]}"
+    let skim = "{\"runs\":[{\"id\":1,\"edits\":[{\"kind\":\"integrate\",\"method\":\"tangent\",\"start_min\":5.8,\"end_min\":6.2}]}]}"
+    let refused = answer(mut e, "process", skim)
+    assert refused.contains("\"changed\":false") && refused.contains("A skim needs a valley")
+    let out = answer(mut e, "process", cut)
+    assert out.contains(FAST_NOTE) && out.contains("Hand integration used the standard measures")
+    assert out.contains("\"changed\":true") && areas(out).len() == 3
+    auto(mut e)
+    assert answer(mut e, "process", ONE_RUN).contains(FAST_NOTE)
+    let held = answer(mut e, "process", skim)
+    assert held.contains("\"changed\":false") && held.contains("A skim needs a valley")
+    let again = answer(mut e, "process", cut)
+    assert again.contains("its peaks were edited by hand") && !again.contains(FAST_NOTE)
+    assert again.contains("\"changed\":true")
+    faithful(mut e)
+    let plain = answer(mut e, "process", cut)
+    // The other peaks can have different limits because the first search set the width.
+    assert areas(plain).len() == 3 && areas(again).len() == 3
+    assert areas(again)[1] == areas(plain)[1] && areas(out)[1] == areas(plain)[1]
+    assert (areas(plain)[1] - 20.0).abs() < 0.1
+}

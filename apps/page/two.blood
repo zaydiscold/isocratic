@@ -1,0 +1,555 @@
+// Two runs compared (two.js): the reference above the line, the other run below it, and one row for
+// every peak.
+//
+// What is looked at (`TwoLook`) changes no result. As with the spectra, the page holds it, sends it
+// along with every question and gets it back changed. The engine's answer stays where it stands
+// (kept.blood), so a trace of thousands of numbers never travels to be drawn. What only the page as a
+// whole needs, the question the answer belongs to and how two time axes lie on each other, comes
+// along when the page is built (`memo`), not with every move of the pointer.
+//
+// two_page.blood builds the elements, two_draw.blood the picture.
+// Part: tools
+namespace page
+
+/// A stretch of the picture being drawn with the pointer: the time where it began, the place on the canvas, and the time where it is.
+pub struct TwoDrag { a: f64, px: f64, b: Option<f64> }
+
+pub struct TwoLook {
+    a: J, b: J, over: f64, lined: bool, sized: bool, way: str, high: str, x: Option<(f64, f64)>, at: Option<f64>, hover: Option<f64>,
+    drag: Option<TwoDrag>, problem: J, all: bool, pair: str,
+}
+
+priv fn two_look(v: J) -> TwoLook {
+    let d = under(v, "drag")
+    let drag: Option<TwoDrag> = .None
+    if d.truthy() { drag = .Some(TwoDrag { a: counted(d, "a"), px: counted(d, "px"), b: under(d, "b").number() }) }
+    TwoLook {
+        a: under(v, "a"), b: under(v, "b"), over: counted(v, "over"), lined: under(v, "lined").truthy(), sized: under(v, "sized").truthy(), way: told(v, "way"), high: under(v, "high").said(),
+        x: stretch(under(v, "x")), at: under(v, "at").number(), hover: under(v, "hover").number(), drag, problem: under(v, "problem"), all: under(v, "all").truthy(), pair: told(v, "pair"),
+    }
+}
+
+priv fn two_look_value(l: TwoLook) -> J {
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "a", l.a.clone())
+    spectra_put(mut out, "b", l.b.clone())
+    spectra_put(mut out, "over", .Num(l.over))
+    spectra_put(mut out, "lined", .Bool(l.lined))
+    spectra_put(mut out, "sized", .Bool(l.sized))
+    spectra_put(mut out, "way", .Str(l.way.clone()))
+    spectra_put(mut out, "high", if l.high == "" { .Null } else { .Str(l.high.clone()) })
+    spectra_put(mut out, "x", stretch_value(l.x))
+    spectra_put(mut out, "at", maybe(l.at))
+    spectra_put(mut out, "hover", maybe(l.hover))
+    let drag: J = .Null
+    if l.drag is .Some(d) {
+        let o: Vec<Pair> = []
+        spectra_put(mut o, "a", .Num(d.a))
+        spectra_put(mut o, "px", .Num(d.px))
+        spectra_put(mut o, "b", maybe(d.b))
+        drag = .Map(o)
+    }
+    spectra_put(mut out, "drag", drag)
+    spectra_put(mut out, "problem", l.problem.clone())
+    spectra_put(mut out, "all", .Bool(l.all))
+    spectra_put(mut out, "pair", .Str(l.pair.clone()))
+    .Map(out)
+}
+
+// Which two, and what the engine is asked -----------------------------------
+
+/// The place of a run by its number.
+priv fn two_place(shown: [J], id: J) -> Option<u64> {
+    for i in 0..shown.len() { if alike(under(shown[i], "id"), id) { return .Some(i) } }
+    .None
+}
+
+/// Settles which two runs stand against each other: two samples by default, and never a standard
+/// beside a sample while there are two of one kind to show.
+priv fn two_choose(seen: Seen, mut l: TwoLook, shown: [J], runs: [J]) {
+    let list: Vec<u64> = []
+    for i in 0..shown.len() { if told(shown[i], "role") != "blank" { list.push(i) } }
+    if list.len() < 2 {
+        list = []
+        for i in 0..shown.len() { list.push(i) }
+    }
+    let samples: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in list { if told(shown[i], "role") == "unknown" { samples.push(i) } else { others.push(i) } }
+    let two_alike = samples.len() >= 2 || others.len() >= 2
+    let a = two_place(shown, l.a)
+    let b = two_place(shown, l.b)
+    let stands = false
+    if a is .Some(i) { if b is .Some(j) { if i != j && list.contains(i) && list.contains(j) {
+        let one = told(shown[i], "role")
+        let other = told(shown[j], "role")
+        stands = !(one != "blank" && other != "blank" && (one == "unknown") != (other == "unknown") && two_alike)
+    } } }
+    if stands { return }
+    let preferred = if samples.len() >= 2 { samples } else if others.len() >= 2 { others } else { list.clone() }
+    let first = preferred[0]
+    for i in preferred { if under(runs[i], "reference") is .Bool(yes) { if yes {
+        first = i
+        break
+    } } }
+    let on = under(seen.view, "at")
+    let second: Option<u64> = .None
+    for i in preferred { if i != first && second is .None && alike(under(shown[i], "id"), on) { second = .Some(i) } }
+    for from in [preferred, list] { for i in from { if i != first && second is .None { second = .Some(i) } } }
+    l.a = under(shown[first], "id")
+    l.b = if second is .Some(i) { under(shown[i], "id") } else { .Null }
+}
+
+/// A run as the engine is told of it.
+pub fn compared_run(shown: J, run: J, role: bool) -> J {
+    let one: Vec<Pair> = []
+    spectra_put(mut one, "id", under(shown, "id"))
+    spectra_put(mut one, "signal", under(run, "trace"))
+    if role { spectra_put(mut one, "role", under(shown, "role")) }
+    spectra_put(mut one, "sample", under(shown, "name"))
+    spectra_put(mut one, "edits", under(run, "edits"))
+    .Map(one)
+}
+
+/// What the engine is asked with for two runs.
+priv fn two_params(seen: Seen, l: TwoLook, shown: [J], runs: [J], a: u64, b: u64, move compounds: Vec<J>, traces: bool) -> J {
+    let method: Vec<Pair> = []
+    spectra_put(mut method, "integration", under(under(seen.shown, "method"), "integration"))
+    spectra_put(mut method, "compounds", .List(compounds))
+    let both: Vec<J> = []
+    both.push(compared_run(shown[a], runs[a], false))
+    both.push(compared_run(shown[b], runs[b], false))
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "method", .Map(method))
+    spectra_put(mut out, "runs", .List(both))
+    spectra_put(mut out, "over_percent", .Num(l.over))
+    spectra_put(mut out, "line_up", .Bool(l.lined))
+    spectra_put(mut out, "same_size", .Bool(l.sized))
+    if traces { spectra_put(mut out, "traces", .Bool(true)) }
+    .Map(out)
+}
+
+/// What the engine said against this very question, if it refused it.
+pub fn compared_refused(memo: J, asked: J) -> Option<str> {
+    let text = write(asked)
+    for f in listed(memo, "failed") { if f is .List(two) { if two.len() == 2 { if write(two[0]) == text { return .Some(two[1].text()) } } } }
+    .None
+}
+
+/// How the time of one run lies on that of another: `at + by * t`.
+priv fn two_axis(mut axis: Vec<Pair>, from: J, to: J, at: f64, by: f64) {
+    for way in [true, false] {
+        let key = if way { "${from.text()}>${to.text()}" } else { "${to.text()}>${from.text()}" }
+        let m: Vec<Pair> = []
+        spectra_put(mut m, "at", .Num(if way { at } else { -at / by }))
+        spectra_put(mut m, "by", .Num(if way { by } else { 1.0 / by }))
+        let place = axis.len()
+        for i in 0..axis.len() { if axis[i].key == key { place = i } }
+        if place < axis.len() { axis[place] = Pair { key, value: .Map(m) } } else { axis.push(Pair { key, value: .Map(m) }) }
+    }
+}
+
+/// Compares only when something changed that the answer depends on, and builds the page. Where the
+/// engine has to be asked first, the answer names that and the memo to come back with.
+priv fn two_answer(seen: Seen, mut l: TwoLook, memo: J) -> J {
+    let shown = listed(seen.shown, "runs")
+    let runs = spectra_runs(seen)
+    two_choose(seen, mut l, shown, runs)
+    let a = two_place(shown, l.a) ?? 0
+    let b = two_place(shown, l.b) ?? 0
+    let axis: Vec<Pair> = if under(memo, "axis") is .Map(all) { all.clone() } else { [] }
+    let compounds = listed(under(seen.shown, "method"), "compounds")
+    let wants: Vec<J> = []
+    // Compound times belong to the first run. Move them into the reference run's time before naming.
+    if compounds.len() > 0 && a != 0 {
+        let key = "${under(shown[0], "id").text()}>${l.a.text()}"
+        let has = false
+        for p in axis { if p.key == key { has = true } }
+        if !has {
+            let probe = two_params(seen, l, shown, runs, a, 0, [], false)
+            if compared_refused(memo, probe) is .None {
+                need(mut wants, seen, "two", probe)
+                if kept_at(seen, "two", probe) is .Some(i) { two_axis(mut axis, under(shown[0], "id"), l.a, number_of_key(seen.kept[i].answer, "at"), number_of_key(seen.kept[i].answer, "by")) }
+            }
+        }
+        for p in axis { if p.key == key { for i in 0..compounds.len() {
+            let moved: Vec<Pair> = []
+            if compounds[i] is .Map(pairs) { for q in pairs { if q.key != "retention_min" { moved.push(Pair { key: q.key.clone(), value: q.value.clone() }) } } }
+            spectra_put(mut moved, "retention_min", .Num(counted(p.value, "at") + counted(p.value, "by") * to_number(under(compounds[i], "retention_min"))))
+            compounds[i] = .Map(moved)
+        } } }
+    }
+    let params = two_params(seen, l, shown, runs, a, b, compounds, true)
+    let key = write(params)
+    let fresh = key != told(memo, "key")
+    if wants.len() == 0 {
+        if fresh || !l.problem.truthy() {
+            if compared_refused(memo, params) is .Some(why) { l.problem = .Str(why) } else {
+                need(mut wants, seen, "two", params)
+                l.problem = .Null
+            }
+        }
+        if wants.len() == 0 && fresh {
+            let pair = "${l.a.text()} ${l.b.text()}"
+            if pair != l.pair {
+                l.pair = pair
+                l.x = .None
+                l.at = .None
+                l.high = ""
+            }
+            l.hover = .None
+        }
+    }
+    let i = kept_at(seen, "two", params)
+    if fresh { if i is .Some(k) {
+        let at = number_of_key(seen.kept[k].answer, "at")
+        let by = number_of_key(seen.kept[k].answer, "by")
+        if std.f64.is_finite(at) && std.f64.is_finite(by) && by != 0.0 { two_axis(mut axis, l.b, l.a, at, by) }
+    } }
+    let keep: Vec<Pair> = []
+    spectra_put(mut keep, "axis", .Map(axis))
+    if wants.len() == 0 { spectra_put(mut keep, "key", .Str(key)) } else { spectra_put(mut keep, "key", under(memo, "key")) }
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "memo", .Map(keep))
+    if wants.len() > 0 { spectra_put(mut out, "needs", .List(wants)) } else {
+        spectra_put(mut out, "tree", two_page(seen, l, if l.problem.truthy() { .None } else { i }))
+        spectra_put(mut out, "look", two_look_value(l))
+    }
+    .Map(out)
+}
+
+/// The place of the answer that belongs to what is looked at, for the pointer and the pen.
+priv fn two_held(seen: Seen, l: TwoLook) -> Option<u64> {
+    for i in 0..seen.kept.len() {
+        if seen.kept[i].op != "two" { continue }
+        let q = whole_of(seen.kept[i].asked)
+        let both = listed(q, "runs")
+        if both.len() == 2 && alike(under(both[0], "id"), l.a) && alike(under(both[1], "id"), l.b) && under(q, "traces").truthy() && counted(q, "over_percent") == l.over && under(q, "line_up").truthy() == l.lined && under(q, "same_size").truthy() == l.sized { return .Some(i) }
+    }
+    .None
+}
+
+// The peaks -----------------------------------------------------------------
+
+/// A peak in one of the two runs.
+pub struct TwoSide { at: f64, start: f64, end: f64, area: f64, height: f64, share: f64 }
+
+/// A row of the comparison. `more` and `less` say that the peak tells the two runs apart, and which way.
+pub struct TwoPeak { name: str, at: f64, kind: str, word: str, class: str, tells: bool, more: bool, change: Option<f64>, sized: Option<f64>, reference: Option<TwoSide>, run: Option<TwoSide>, why: str }
+
+priv fn two_side(p: iso.json.Value, key: str) -> Option<TwoSide> {
+    let .Some(s) = p.get(key) else { return .None }
+    if s is .Null { return .None }
+    .Some(TwoSide { at: number_of_key(s, "at_min"), start: number_of_key(s, "start_min"), end: number_of_key(s, "end_min"), area: number_of_key(s, "area"), height: number_of_key(s, "height"), share: number_of_key(s, "share_percent") })
+}
+
+/// How each kind of difference is called, and how it is marked.
+priv fn two_kind(kind: str) -> (str, str) {
+    if kind == "new" { ("New", "up") } else if kind == "more" { ("Larger", "up") } else if kind == "gone" { ("Gone", "down") } else if kind == "less" { ("Smaller", "down") } else if kind == "uncertain" { ("Not sure", "unsure") } else { ("Same", "even") }
+}
+
+/// What the runs are measured along.
+priv fn compared_along(o: iso.json.Value) -> str { if kept(o, "measured_in") is .Str(s) { s.clone() } else { "min" } }
+
+pub fn two_peaks(o: iso.json.Value) -> Vec<TwoPeak> {
+    let out: Vec<TwoPeak> = []
+    let along = compared_along(o)
+    if o.get("peaks") is .Some(x) { if x is .Array(all) { for p in all {
+        let kind = word_of(p, "kind")
+        let (word, class) = two_kind(kind)
+        let at = number_of_key(p, "at_min")
+        out.push(TwoPeak {
+            name: if kept(p, "name") is .Str(s) { s.clone() } else { "${fixed(at, 2)} $along" }, at, kind, word, tells: class == "up" || class == "down", more: class == "up", class,
+            change: kept(p, "change_percent").number(), sized: kept(p, "sized_percent").number(), reference: two_side(p, "reference"), run: two_side(p, "run"), why: word_of(p, "why"),
+        })
+    } } }
+    out
+}
+
+/// One of the two traces, no number where the run has none.
+priv fn two_trace(o: iso.json.Value, which: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if o.get("trace") is .Some(x) { if x is .Array(two) { if which < two.len() { if two[which] is .Array(all) { for v in all { out.push(v.as_f64() ?? std.f64.NAN) } } } } }
+    out
+}
+
+/// The full height, and the lower one where it is small peaks that differ: they fill the picture then, and the rest may run out of it.
+priv fn two_heights(o: iso.json.Value, peaks: [TwoPeak]) -> (f64, Option<f64>) {
+    let most = 1e-12
+    for which in 0..2 { if o.get("trace") is .Some(x) { if x is .Array(two) { if two[which] is .Array(all) { for v in all { most = larger(most, v.as_f64() ?? 0.0) } } } } }
+    let size = number_of_key(o, "size")
+    let tall = 0.0
+    for p in peaks {
+        if !p.tells && p.kind != "uncertain" { continue }
+        if p.reference is .Some(s) { tall = larger(tall, s.height) }
+        if p.run is .Some(s) { tall = larger(tall, s.height / size) }
+    }
+    (most, if tall > 0.0 && tall < most / 6.0 { .Some(tall * 1.7) } else { .None })
+}
+
+/// Whether the picture is as high as the small peaks.
+priv fn two_small(l: TwoLook, low: Option<f64>) -> bool { low is .Some(_) && l.high != "Full" }
+
+/// Where a peak begins and ends, in the time of the reference.
+priv fn two_reach(o: iso.json.Value, p: TwoPeak) -> (f64, f64) {
+    if p.reference is .Some(s) { return (s.start, s.end) }
+    let .Some(s) = p.run else { return (std.f64.NAN, std.f64.NAN) }
+    two_moved(o, s)
+}
+
+priv fn two_moved(o: iso.json.Value, s: TwoSide) -> (f64, f64) {
+    let at = number_of_key(o, "at")
+    let by = number_of_key(o, "by")
+    (at + by * s.start, at + by * s.end)
+}
+
+// What pointer, keys, boxes and buttons do ------------------------------------
+
+/// Brings one peak into the middle of the picture.
+priv fn two_look_at(o: iso.json.Value, mut l: TwoLook, mut out: Vec<Pair>, peaks: [TwoPeak], i: u64) {
+    let p = peaks[i]
+    let wide = if p.reference is .Some(s) { s.end - s.start } else if p.run is .Some(s) { s.end - s.start } else { std.f64.NAN }
+    let from = number_of_key(o, "from_min")
+    let to = number_of_key(o, "to_min")
+    let half = larger(4.0 * wide, (to - from) / 14.0)
+    l.at = .Some(i.to_f64())
+    l.x = .Some((larger(from, p.at - half), smaller(to, p.at + half)))
+    two_says(mut out, p)
+}
+
+priv fn two_says(mut out: Vec<Pair>, p: TwoPeak) { spectra_put(mut out, "say", .Str("${p.name}. ${p.word}. ${p.why}")) }
+
+/// Answers one use of the page: what is looked at afterwards, and what the page does then (`render`,
+/// `later`, `say`, `at`, `save`, `copy`, `stop`). `shape` is where the picture put things. Nothing where there is nothing to do.
+priv fn two_use(seen: Seen, mut l: TwoLook, name: str, args: [J]) -> J {
+    let out: Vec<Pair> = []
+    let shape = spectra_numbers(given(args, 0))
+    let what = given(args, 1)
+    let render = true
+    if name == "twoRun" || name == "twoOther" {
+        let shown = listed(seen.shown, "runs")
+        let id: J = .Null
+        for r in shown { if told(r, "id") == what.said() { id = under(r, "id") } }
+        if name == "twoRun" {
+            if alike(id, l.b) { l.b = l.a.clone() }
+            l.a = id
+        } else {
+            if alike(id, l.a) { l.a = l.b.clone() }
+            l.b = id.clone()
+            spectra_put(mut out, "at", id)
+        }
+    } else if name == "twoSwap" {
+        let a = l.a.clone()
+        l.a = l.b.clone()
+        l.b = a
+    } else if name == "twoWay" {
+        if l.way == what.said() { return .Null }
+        l.way = what.said()
+    } else if name == "twoAll" {
+        l.x = .None
+        l.at = .None
+    } else if name == "twoLined" { l.lined = what.truthy() }
+    else if name == "twoSized" { l.sized = what.truthy() }
+    else if name == "twoOver" { l.over = to_number(what) }
+    else if name == "twoEvery" { l.all = !l.all }
+    else if name == "twoOut" {
+        // The pointer left, or the browser took it away.
+        if what.truthy() { l.drag = .None } else if l.drag is .Some(_) { return .Null } else { l.hover = .None }
+        render = false
+    } else if name == "twoDown" || name == "twoMove" {
+        if shape.len() < 4 { return .Null }
+        let px = to_number(what)
+        let t = two_time(shape, px)
+        if name == "twoDown" { l.drag = .Some(TwoDrag { a: t, px, b: .None }) } else {
+            if l.drag is .Some(d) { if std.f64.abs(px - d.px) > 6.0 { l.drag = .Some(TwoDrag { a: d.a, px: d.px, b: .Some(t) }) } }
+            l.hover = .Some(t)
+        }
+        render = false
+    } else {
+        // From here on the comparison itself is needed.
+        if l.problem.truthy() { return .Null }
+        let .Some(k) = two_held(seen, l) else { return compared_again() }
+        let peaks = two_peaks(seen.kept[k].answer)
+        if name == "twoHigh" {
+            let (_, low) = two_heights(seen.kept[k].answer, peaks)
+            if two_small(l, low) == (what.said() == "Small") { return .Null }
+            l.high = what.said()
+        } else if name == "twoRow" {
+            let .Some(i) = place_at(args, 1) else { return .Null }
+            if i >= peaks.len() { return .Null }
+            two_look_at(seen.kept[k].answer, mut l, mut out, peaks, i)
+        } else if name == "twoSave" || name == "twoCopy" {
+            render = false
+            spectra_put(mut out, if name == "twoSave" { "save" } else { "copy" }, two_rows(seen.kept[k].answer, l, peaks))
+        } else if name == "twoUp" {
+            if shape.len() < 4 { return .Null }
+            let t = two_time(shape, to_number(what))
+            let dragged: Option<(f64, f64)> = .None
+            if l.drag is .Some(d) { if d.b is .Some(b) { dragged = .Some((smaller(d.a, b), larger(d.a, b))) } }
+            l.drag = .None
+            if dragged is .Some(two) {
+                if two.1 - two.0 > 4.0 * spectra_number_in(seen.kept[k].answer, "grid", "step_min") { l.x = dragged }
+                l.hover = .None
+            } else if given(args, 2).truthy() { render = false } else {
+                l.at = .None
+                for i in 0..peaks.len() {
+                    let (from, to) = two_reach(seen.kept[k].answer, peaks[i])
+                    if t >= from && t <= to {
+                        l.at = .Some(i.to_f64())
+                        two_says(mut out, peaks[i])
+                        break
+                    }
+                }
+            }
+        } else if name == "twoKey" {
+            if what.said() == "Escape" {
+                if l.x is .None && l.at is .None { return .Null }
+                l.x = .None
+                l.at = .None
+            } else {
+                let (side, up) = spectra_arrow(what.said())
+                let way = side - up
+                let list: Vec<u64> = []
+                for i in 0..peaks.len() { if peaks[i].kind != "same" { list.push(i) } }
+                if way == 0.0 || list.len() == 0 { return .Null }
+                spectra_on(mut out, "stop")
+                let next = if way > 0.0 { 0 } else { list.len() - 1 }
+                for j in 0..list.len() { if l.at == .Some(list[j].to_f64()) { next = if way > 0.0 { (j + 1) % list.len() } else { (j + list.len() - 1) % list.len() } } }
+                two_look_at(seen.kept[k].answer, mut l, mut out, peaks, list[next])
+            }
+        } else { return .Null }
+    }
+    if name == "twoMove" || name == "twoOut" { spectra_on(mut out, "later") }
+    if render { spectra_on(mut out, "render") }
+    spectra_put(mut out, "look", two_look_value(l))
+    .Map(out)
+}
+
+/// The time under a place on the canvas: `shape` is left, right, and the times there.
+priv fn two_time(shape: [f64], px: f64) -> f64 { shape[2] + ((spectra_within(px, shape[0], shape[1]) - shape[0]) / (shape[1] - shape[0])) * (shape[3] - shape[2]) }
+
+/// The engine was started anew since the page was built: the page asks for the comparison once more and comes back.
+pub fn compared_again() -> J {
+    let one: Vec<J> = []
+    put_text(mut one, "page")
+    let wants: Vec<J> = []
+    put_list(mut wants, move one)
+    needs(move wants)
+}
+
+// Questions ----------------------------------------------------------------
+
+/// Whether the runs were shown as they stand under this mark.
+pub fn compared_shown(seen: Seen, mark: J) -> bool { if runs_note(seen) is .Some(i) { seen.known && spectra_same(under(seen.notes[i].value, "mark"), mark) } else { false } }
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn two_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("two") { return .None }
+    if !compared_shown(seen, given(args, 0)) { return .Some(needs(spectra_wait("", .Null).list.clone())) }
+    let l = two_look(given(args, 1))
+    if name == "twoPage" { return .Some(two_answer(seen, mut l, given(args, 2))) }
+    .Some(two_use(seen, mut l, name, args[2..]))
+}
+
+/// An element was used: the page comes back with what is looked at, which an element does not know.
+pub fn compared_do(act: str, name: str, args: [J], given: J) -> J {
+    let one: Vec<J> = []
+    put_text(mut one, act)
+    put_text(mut one, name)
+    for a in args { put(mut one, a.clone()) }
+    put(mut one, given.clone())
+    let acts: Vec<J> = []
+    put_list(mut acts, move one)
+    .List(acts)
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn two_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name.starts_with("two") { .Some(compared_do("two", name[3..], args, given)) } else { .None }
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn two_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name != "twoPicture" { return .None }
+    if !compared_shown(seen, given(args, 0)) { return .Some(needs(spectra_wait("", .Null).list.clone())) }
+    let l = two_look(given(args, 1))
+    let .Some(k) = two_held(seen, l) else { return .Some(compared_again()) }
+    .Some(two_picture(mut pen, seen, seen.kept[k].answer, l, number_at(args, 2), number_at(args, 3), compared_inks(given(args, 4))))
+}
+
+// Tests --------------------------------------------------------------------
+
+priv fn two_read(text: str) -> J { read(text) catch { BadWire { .. } => .Null } }
+priv fn two_told(text: str) -> iso.json.Value { iso.json.read(text) catch { iso.json.Bad { .. } => .Null } }
+
+const TWO_SAID: str = "{\"at\":1,\"by\":2,\"size\":2,\"from_min\":0,\"to_min\":14,\"trace\":[[0,100,null],[0,3]],\"peaks\":[{\"at_min\":5,\"kind\":\"same\",\"why\":\"\",\"reference\":{\"start_min\":4,\"end_min\":6,\"height\":100,\"area\":9}},{\"at_min\":7,\"name\":\"Rutin\",\"kind\":\"new\",\"why\":\"Not there before\",\"change_percent\":12,\"run\":{\"start_min\":3,\"end_min\":3.5,\"height\":4,\"area\":2}}]}"
+
+test "two samples stand against each other, and a standard only where nothing else can" {
+    let seen = Seen.none()
+    for (roles, was, a, b) in [("standard unknown unknown blank", (0i64, 1i64), 2i64, 3i64), ("standard unknown unknown blank", (3, 2), 3, 2), ("standard standard unknown", (0, 0), 1, 2), ("blank standard unknown", (0, 0), 2, 3), ("blank blank", (0, 0), 1, 2)] {
+        let shown: Vec<J> = []
+        let runs: Vec<J> = []
+        let id = 0i64
+        for role in std.text.split(roles, " ") {
+            id += 1
+            shown.push(two_read("{\"id\":$id,\"role\":\"$role\"}"))
+            runs.push(two_read("{}"))
+        }
+        let l = two_look(two_read("{\"a\":${was.0},\"b\":${was.1}}"))
+        two_choose(seen, mut l, shown, runs)
+        assert to_number(l.a) == a.to_f64() && to_number(l.b) == b.to_f64()
+    }
+}
+
+test "how two times lie on each other is known both ways" {
+    let axis: Vec<Pair> = []
+    two_axis(mut axis, .Num(1.0), .Num(2.0), 0.5, 2.0)
+    assert axis.len() == 2 && axis[0].key == "1>2" && axis[1].key == "2>1"
+    let there = counted(axis[0].value, "at") + counted(axis[0].value, "by") * 3.0
+    assert there == 6.5 && counted(axis[1].value, "at") + counted(axis[1].value, "by") * there == 3.0
+    two_axis(mut axis, .Num(1.0), .Num(2.0), 0.0, 1.0)
+    assert axis.len() == 2 && counted(axis[0].value, "at") == 0.0
+}
+
+test "small peaks that differ fill the picture until the full height is asked for" {
+    let o = two_told(TWO_SAID)
+    let peaks = two_peaks(o)
+    assert peaks.len() == 2 && peaks[0].name == "5.00 min" && peaks[0].word == "Same" && !peaks[0].tells
+    assert peaks[1].name == "Rutin" && peaks[1].word == "New" && peaks[1].more
+    let (most, low) = two_heights(o, peaks)
+    assert most == 100.0 && low == .Some(3.4)
+    let l = two_look(two_read("{}"))
+    assert two_small(l, low) && !two_small(l, .None)
+    l.high = "Full"
+    assert !two_small(l, low)
+}
+
+test "a peak only the other run has is shown at its place in the time of the reference" {
+    let o = two_told(TWO_SAID)
+    let peaks = two_peaks(o)
+    assert two_reach(o, peaks[0]) == (4.0, 6.0) && two_reach(o, peaks[1]) == (7.0, 8.0)
+    let l = two_look(two_read("{}"))
+    let out: Vec<Pair> = []
+    two_look_at(o, mut l, mut out, peaks, 1)
+    assert l.at == .Some(1.0) && l.x == .Some((5.0, 9.0)) && out[0].value.text() == "Rutin. New. Not there before"
+}
+
+test "a refusal belongs to the question that was refused and to no other" {
+    let memo = two_read("{\"failed\":[[{\"a\":1},\"too short\"]]}")
+    assert compared_refused(memo, two_read("{\"a\":1}")) == .Some("too short") && compared_refused(memo, two_read("{\"a\":2}")) is .None
+}
+
+test "what is looked at comes back as it was sent" {
+    let text = "{\"a\":1,\"b\":2,\"over\":5,\"lined\":true,\"sized\":false,\"way\":\"Mirrored\",\"high\":null,\"x\":[1,2.5],\"at\":3,\"hover\":null,\"drag\":{\"a\":1,\"px\":60,\"b\":null},\"problem\":null,\"all\":true,\"pair\":\"1 2\"}"
+    assert write(two_look_value(two_look(two_read(text)))) == text
+}
+
+test "a peak that is not sure is never marked, coloured or counted as new or gone" {
+    let o = two_told("{\"size\":1,\"peaks\":[{\"at_min\":3,\"name\":\"Fragment 1-13\",\"kind\":\"uncertain\",\"why\":\"It could be hidden under the main peak\",\"reference\":null,\"run\":{\"start_min\":2.9,\"end_min\":3.1,\"height\":4,\"area\":2,\"share_percent\":0.66}}]}")
+    let peaks = two_peaks(o)
+    assert peaks[0].word == "Not sure" && peaks[0].class == "unsure" && !peaks[0].tells && !peaks[0].more
+    let l = two_look(two_read("{\"all\":true}"))
+    let table = write(two_table(o, l, peaks))
+    assert table.contains("tw-kind unsure") && table.contains("Not sure") && !table.contains("New") && !table.contains("Gone")
+    assert write(two_rows(o, l, peaks)).contains("[\"Fragment 1-13\",\"Not sure\",")
+}

@@ -1,0 +1,7 @@
+namespace iso.moving
+
+test "review: an amount below precision is not a blank" {
+    let h = "name,time,window,level,amount,unit\nA,1,0.2,L1,"
+    assert (try read_csv("${h}1e-400,ppm")).is_err()
+    assert (try read_csv("${h}0e-400,ppm")).is_ok()
+}

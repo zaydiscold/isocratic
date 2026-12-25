@@ -1,0 +1,280 @@
+// The rules a method holds for every run, through the whole engine (docs/inside/rules.md).
+namespace iso.all
+
+priv fn key(v: iso.json.Value, name: str) -> iso.json.Value { iso.numbers.support.jget(v, name) }
+priv fn nth(v: iso.json.Value, i: u64) -> iso.json.Value { iso.numbers.support.jidx(v, i) }
+priv fn count(v: iso.json.Value) -> u64 { iso.numbers.support.jlen(v) }
+priv fn value(v: iso.json.Value) -> f64 { iso.numbers.support.jnum(v) ?? -1e9 }
+
+priv fn near(a: f64, b: f64, within: f64) needs { std.test.Asserts } {
+    if !((a - b).abs() <= within) { std.test.fail_msg("$a is not $b") }
+}
+
+/// A run with triangles 0.2 min wide of these heights at minutes 1, 2, 3 and so on, on a baseline
+/// that rises `drift` mAU a minute. A triangle of height h holds 6h mAU s.
+priv fn triangles(heights: [f64], drift: f64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    let n = (heights.len() + 1) * 200 + 1
+    for i in 0..n {
+        let t = i.to_f64() / 200.0
+        let y = drift * t
+        for k in 0..heights.len() {
+            let away = (t - (k + 1).to_f64()).abs()
+            if away < 0.1 { y += heights[k] * (1.0 - away / 0.1) }
+        }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(y))
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+priv fn said(mut e: iso.engine.Engine, op: str, params: str, data: [u8]) -> iso.json.Value {
+    let v = iso.json.read(params) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    match try call(mut e, op, v, data) {
+        .Ok(r) => r,
+        .Err(r) => iso.engine.one("error", .Str(r.why)),
+    }
+}
+
+priv fn opened(mut e: iso.engine.Engine, heights: [f64], drift: f64) {
+    let _ = said(mut e, "open", "{\"name\":\"made.csv\",\"time_unit\":\"min\"}", triangles(heights, drift))
+}
+
+priv fn run_with(mut e: iso.engine.Engine, rules: str) -> iso.json.Value {
+    said(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.1,\"widening\":0,\"min_height\":0.02},\"rules\":[$rules]},\"runs\":[{\"id\":1}]}", "")
+}
+
+priv fn peaks(reply: iso.json.Value) -> iso.json.Value { key(nth(key(reply, "runs"), 0), "peaks") }
+
+test "rules: the smallest area and the smallest share" {
+    let e = engine()
+    // Areas 0.5, 0.7, 600 and 60: the floor of Thermo's technical note 70698 for a noise of
+    // 0.05 mAU and a width of 0.1 min is 0.6 mAU s.
+    opened(mut e, [0.08333333333333333, 0.11666666666666667, 100.0, 10.0], 0.0)
+    let plain = run_with(mut e, "")
+    assert count(peaks(plain)) == 4 && key(plain, "rules") is .Null
+    let floor = run_with(mut e, "{\"kind\":\"smallest_area\",\"area\":0.6}")
+    assert count(peaks(floor)) == 3
+    near(value(key(nth(peaks(floor), 0), "area")), 0.7, 0.02)
+    let gone = nth(key(nth(key(nth(key(key(floor, "rules"), "runs"), 0), "rules"), 0), "removed"), 0)
+    near(value(key(gone, "area")), 0.5, 0.02)
+    near(value(key(gone, "retention_min")), 1.0, 0.01)
+    assert key(key(floor, "rules"), "in_words").as_str() == .Some("1 rule of the method left out 1 peak and held the baseline of 0 flat, in 1 of 1 run")
+    assert iso.json.write(key(nth(key(floor, "runs"), 0), "notes")).contains("The rules of the method left out one peak")
+    // What stays is measured as before, and shares add up over what stays.
+    near(value(key(nth(peaks(floor), 1), "area")), value(key(nth(peaks(plain), 2), "area")), 0.0)
+    near(value(key(nth(peaks(floor), 1), "area_percent")), 100.0 * 600.0 / 660.7, 0.01)
+    // A tenth and a half of the largest, 600: 60 is a tenth.
+    assert count(peaks(run_with(mut e, "{\"kind\":\"smallest_share\",\"percent\":9.9}"))) == 2
+    assert count(peaks(run_with(mut e, "{\"kind\":\"smallest_share\",\"percent\":10.1}"))) == 1
+    assert count(peaks(run_with(mut e, "{\"kind\":\"smallest_share\",\"percent\":100}"))) == 1
+    assert count(peaks(run_with(mut e, "{\"kind\":\"smallest_area\",\"area\":1000}"))) == 0
+    // The largest is the largest of what is left once stretches are left out.
+    // The example of docs/inside/rules.md.
+    let example = run_with(mut e, "{\"kind\":\"leave_out\",\"stretches\":[[0,1.5]]},{\"kind\":\"smallest_share\",\"percent\":10.1}")
+    assert count(peaks(example)) == 1
+    near(value(key(nth(peaks(example), 0), "area")), 600.0, 1.0)
+    let without = run_with(mut e, "{\"kind\":\"leave_out\",\"stretches\":[[2.5,3.5],[0,1.5]]},{\"kind\":\"smallest_share\",\"percent\":10.1}")
+    assert count(peaks(without)) == 1
+    near(value(key(nth(peaks(without), 0), "area")), 60.0, 0.5)
+}
+
+test "rules: several stretches left out, and a peak made by hand left alone" {
+    let e = engine()
+    opened(mut e, [10.0, 20.0, 30.0, 40.0, 50.0], 0.0)
+    let got = run_with(mut e, "{\"kind\":\"leave_out\",\"stretches\":[[0.5,1.5],[2.9,3.1]]},{\"kind\":\"leave_out\",\"stretches\":[[4.5,9]]}")
+    assert count(peaks(got)) == 2
+    near(value(key(nth(peaks(got), 0), "retention_min")), 2.0, 0.01)
+    near(value(key(nth(peaks(got), 1), "retention_min")), 4.0, 0.01)
+    let rules = key(nth(key(key(got, "rules"), "runs"), 0), "rules")
+    assert count(key(nth(rules, 0), "removed")) == 2 && count(key(nth(rules, 1), "removed")) == 1
+    // A baseline drawn by hand stands, whatever the rules say, and the record says so.
+    let hand = said(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.1,\"widening\":0},\"rules\":[{\"kind\":\"smallest_area\",\"area\":1000},{\"kind\":\"flat\"}]},\"runs\":[{\"id\":1,\"edits\":[{\"kind\":\"set\",\"start_min\":1.85,\"end_min\":2.15}]}]}", "")
+    assert count(peaks(hand)) == 1 && key(nth(peaks(hand), 0), "manual") is .Bool(true)
+    assert count(key(nth(key(nth(key(key(hand, "rules"), "runs"), 0), "rules"), 0), "kept_by_hand")) == 1
+    // Only the hand edit stands in the list of changes made by hand.
+    assert count(key(nth(key(hand, "runs"), 0), "edits")) == 1
+}
+
+test "rules: a baseline held flat on a drifting trace" {
+    let e = engine()
+    opened(mut e, [150.0], 2.0)
+    // The straight baseline under the drift gives the triangle: 900 mAU s.
+    let plain = run_with(mut e, "")
+    let p = nth(peaks(plain), 0)
+    near(value(key(p, "area")), 900.0, 1.0)
+    let (from, to) = (value(key(p, "start_min")), value(key(p, "end_min")))
+    // Held at the level of its start, the drift above that level counts too: the integral of
+    // 2 (t - from) over the peak, in mAU min, times 60. Held at the end, it is taken away.
+    let under = 60.0 * (to - from) * (to - from)
+    for (rule, level, area) in [("{\"kind\":\"flat\"}", 2.0 * from, 900.0 + under), ("{\"kind\":\"flat\",\"level\":\"end\"}", 2.0 * to, 900.0 - under)] {
+        let got = run_with(mut e, rule)
+        let q = nth(peaks(got), 0)
+        near(value(nth(key(q, "baseline"), 0)), level, 0.02)
+        near(value(nth(key(q, "baseline"), 1)), value(nth(key(q, "baseline"), 0)), 0.0)
+        near(value(key(q, "area")), area, 1.0)
+        assert iso.json.write(key(q, "warnings")).contains("A rule of the method holds the baseline of this peak flat at ")
+        let done = nth(key(nth(key(nth(key(key(got, "rules"), "runs"), 0), "rules"), 0), "flattened"), 0)
+        near(value(key(done, "area_before")), value(key(p, "area")), 0.0)
+        near(value(key(done, "area_after")), value(key(q, "area")), 0.0)
+    }
+    // Outside its stretch a flat rule does nothing.
+    let aside = run_with(mut e, "{\"kind\":\"flat\",\"start_min\":1.5,\"end_min\":2}")
+    near(value(key(nth(peaks(aside), 0), "area")), value(key(p, "area")), 0.0)
+}
+
+test "rules: what a method cannot say" {
+    let e = engine()
+    opened(mut e, [10.0], 0.0)
+    for (rule, why) in [
+        ("{\"kind\":\"widest\"}", "there is no rule called \"widest\". Use leave_out, smallest_area, smallest_share or flat"),
+        ("{}", "there is no rule called \"\". Use leave_out, smallest_area, smallest_share or flat"),
+        ("3", "a rule is a kind and its settings"),
+        ("{\"kind\":\"smallest_area\"}", "smallest_area needs area, zero or more"),
+        ("{\"kind\":\"smallest_area\",\"area\":-1}", "smallest_area needs area, zero or more"),
+        ("{\"kind\":\"smallest_area\",\"area\":1,\"percent\":1}", "a smallest_area rule has no setting called \"percent\""),
+        ("{\"kind\":\"smallest_share\",\"percent\":101}", "smallest_share needs percent, from 0 to 100"),
+        ("{\"kind\":\"leave_out\"}", "leave_out needs stretches, each a start and a later end in minutes"),
+        ("{\"kind\":\"leave_out\",\"stretches\":[]}", "leave_out takes from 1 to 256 stretches"),
+        ("{\"kind\":\"leave_out\",\"stretches\":[[2,1]]}", "leave_out needs stretches, each a start and a later end in minutes"),
+        ("{\"kind\":\"leave_out\",\"stretches\":[[1,1]]}", "leave_out needs stretches, each a start and a later end in minutes"),
+        ("{\"kind\":\"flat\",\"start_min\":2,\"end_min\":1}", "the end of a flat baseline must be later than its start"),
+        ("{\"kind\":\"flat\",\"level\":\"middle\"}", "the level of a flat baseline is taken from the start or the end"),
+    ] {
+        let reply = run_with(mut e, rule)
+        let got = iso.json.write(key(reply, "error"))
+        let want = iso.json.write(.Str("rule 1 of the method: $why"))
+        assert got == want
+    }
+}
+
+test "rules: the preview makes plain edits of 1.0 that processing agrees with" {
+    let e = engine()
+    opened(mut e, [0.08333333333333333, 100.0, 10.0, 20.0], 0.0)
+    let plain = run_with(mut e, "")
+    let times: Vec<iso.json.Value> = Vec.new()
+    let values: Vec<iso.json.Value> = Vec.new()
+    for i in 0..e.runs[0].signals[0].values.len() {
+        times.push(iso.json.float(e.runs[0].signals[0].time(i)))
+        values.push(iso.json.float(e.runs[0].signals[0].values[i]))
+    }
+    let run = iso.json.Object.new()
+    run.put("name", .Str("made"))
+    run.put("times", .Array(move times))
+    run.put("values", .Array(move values))
+    run.put("peaks", peaks(plain))
+    let list: Vec<iso.json.Value> = Vec.new()
+    list.push(.Object(move run))
+    let params = iso.json.Object.new()
+    let rules = "[{\"kind\":\"smallest_area\",\"area\":0.6},{\"kind\":\"leave_out\",\"stretches\":[[3.5,9]]},{\"kind\":\"smallest_share\",\"percent\":11},{\"kind\":\"flat\"}]"
+    params.put("rules", iso.json.read(rules) catch { iso.json.Bad { .. } => iso.json.Value.Null })
+    params.put("runs", .Array(move list))
+    let got = match try call(mut e, "apply_rules", .Object(params.clone()), "") {
+        .Ok(r) => r,
+        .Err(r) => iso.engine.one("error", .Str(r.why)),
+    }
+    let out = nth(key(got, "runs"), 0)
+    assert iso.json.write(key(out, "by")) == "[1,2,3]"
+    assert got.str_at("in_words") == .Some("4 rules made 3 edits in 1 of 1 run")
+    assert iso.json.write(key(out, "changes")).contains("It acts when this rule stands under rules in the method")
+    // The edits, on the run without any rule, leave what the rules leave.
+    let by_edit = said(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.1,\"widening\":0,\"min_height\":0.02}},\"runs\":[{\"id\":1,\"edits\":${iso.json.write(key(out, "edits"))}}]}", "")
+    let by_rule = run_with(mut e, "{\"kind\":\"smallest_area\",\"area\":0.6},{\"kind\":\"leave_out\",\"stretches\":[[3.5,9]]},{\"kind\":\"smallest_share\",\"percent\":11}")
+    assert count(peaks(by_edit)) == 1
+    assert iso.json.write(peaks(by_edit)) == iso.json.write(peaks(by_rule))
+    // A flat rule alone makes no edit at all.
+    params.put("rules", iso.json.read("[{\"kind\":\"flat\",\"start_min\":1.5,\"end_min\":2.5}]") catch { iso.json.Bad { .. } => iso.json.Value.Null })
+    let alone = match try call(mut e, "apply_rules", .Object(move params), "") {
+        .Ok(r) => r,
+        .Err(r) => iso.engine.one("error", .Str(r.why)),
+    }
+    let only = nth(key(alone, "runs"), 0)
+    assert count(key(only, "edits")) == 0 && count(key(nth(key(only, "changes"), 0), "hits")) == 1
+    assert alone.str_at("in_words") == .Some("1 rule made 0 edits in 0 of 1 run")
+}
+
+test "rules: touching peaks share one flat level" {
+    let e = engine()
+    // Triangles at 1 and 1.15 min, each 0.2 min wide, on a drift of 2 mAU a minute.
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    for i in 0..601u64 {
+        let t = i.to_f64() / 200.0
+        let y = 2.0 * t
+        for (top, h) in [(1.0f64, 100.0f64), (1.15, 60.0)] {
+            let away = (t - top).abs()
+            if away < 0.1 { y += h * (1.0 - away / 0.1) }
+        }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(y))
+        out.push_byte('\n')
+    }
+    let _ = said(mut e, "open", "{\"name\":\"twin.csv\",\"time_unit\":\"min\"}", out.into_vec())
+    let plain = run_with(mut e, "")
+    assert count(peaks(plain)) == 2
+    let (a, b) = (nth(peaks(plain), 0), nth(peaks(plain), 1))
+    assert iso.json.write(key(a, "end_min")) == iso.json.write(key(b, "start_min"))
+    for (rule, level) in [("{\"kind\":\"flat\"}", value(nth(key(a, "baseline"), 0))), ("{\"kind\":\"flat\",\"level\":\"end\"}", value(nth(key(b, "baseline"), 1)))] {
+        let got = run_with(mut e, rule)
+        for i in 0..2u64 {
+            near(value(nth(key(nth(peaks(got), i), "baseline"), 0)), level, 1e-12)
+            near(value(nth(key(nth(peaks(got), i), "baseline"), 1)), level, 1e-12)
+        }
+    }
+    // Only the second is asked for: its own start, on the line under both, gives the level.
+    let second = run_with(mut e, "{\"kind\":\"flat\",\"start_min\":1.1,\"end_min\":2}")
+    near(value(nth(key(nth(peaks(second), 0), "baseline"), 0)), value(nth(key(a, "baseline"), 0)), 0.0)
+    near(value(nth(key(nth(peaks(second), 1), "baseline"), 0)), 2.0 * value(key(b, "start_min")), 0.05)
+}
+
+test "rules: a run with no peaks, and no rules at all" {
+    let e = engine()
+    opened(mut e, [0.0], 0.0)
+    let got = run_with(mut e, "{\"kind\":\"smallest_share\",\"percent\":50},{\"kind\":\"flat\"},{\"kind\":\"leave_out\",\"stretches\":[[0,9]]}")
+    assert count(peaks(got)) == 0 && key(got, "error") is .Null
+    assert key(key(got, "rules"), "in_words").as_str() == .Some("3 rules of the method left out 0 peaks and held the baseline of 0 flat, in 0 of 1 run")
+    // An empty list is no rules: the answer is as it was.
+    assert iso.json.write(run_with(mut e, "")) == iso.json.write(said(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.1,\"widening\":0,\"min_height\":0.02}},\"runs\":[{\"id\":1}]}", ""))
+}
+
+test "rules: a flat baseline leaves fitted curves as they are, and says how to have it" {
+    let e = engine()
+    // Two bells close enough that the engine fits a curve to each.
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    for i in 0..601u64 {
+        let t = i.to_f64() / 200.0
+        let y = 2.0 * t
+        for (top, h) in [(1.2f64, 100.0f64), (1.35, 40.0)] {
+            let z = (t - top) / 0.04
+            y += h * (-0.5 * z * z).exp()
+        }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(y))
+        out.push_byte('\n')
+    }
+    let _ = said(mut e, "open", "{\"name\":\"bells.csv\",\"time_unit\":\"min\"}", out.into_vec())
+    let plain = run_with(mut e, "")
+    assert count(peaks(plain)) == 2 && key(nth(peaks(plain), 0), "kind").as_str() == .Some("Fit")
+    let held = run_with(mut e, "{\"kind\":\"flat\"}")
+    for i in 0..2u64 {
+        let (p, q) = (nth(peaks(plain), i), nth(peaks(held), i))
+        near(value(key(q, "area")), value(key(p, "area")), 0.0)
+        assert iso.json.write(key(q, "warnings")).contains("Set overlap to drop in the method")
+    }
+    assert count(key(nth(key(nth(key(key(held, "rules"), "runs"), 0), "rules"), 0), "flattened")) == 0
+    // With cuts asked for, the flat line is drawn, and each top stays where it was.
+    let cut = "{\"method\":{\"integration\":{\"peak_width_min\":0.1,\"widening\":0,\"min_height\":0.02,\"overlap\":\"drop\"},\"rules\":[RULES]},\"runs\":[{\"id\":1}]}"
+    let before = said(mut e, "process", cut.replace("RULES", ""), "")
+    let after = said(mut e, "process", cut.replace("RULES", "{\"kind\":\"flat\"}"), "")
+    for i in 0..2u64 {
+        let (p, q) = (nth(peaks(before), i), nth(peaks(after), i))
+        near(value(key(q, "retention_min")), value(key(p, "retention_min")), 0.0)
+        near(value(nth(key(q, "baseline"), 0)), value(nth(key(q, "baseline"), 1)), 0.0)
+    }
+}

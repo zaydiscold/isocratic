@@ -1,0 +1,14 @@
+// The operations of the other separations, one shape for every caller: a name and a JSON value in,
+// a JSON value out, or a refusal in words. docs/inside/separations.md gives each shape with an example.
+namespace iso.sep
+
+/// Answers `op`, or nothing when the operation is not one of these.
+pub fn call(op: str, params: iso.json.Value) -> Option<iso.json.Value> fails { Refused } {
+    if op == "sep_calibration" { return .Some(calibration_asked(params)?) }
+    if op == "sep_sec" { return .Some(sec_asked(params)?) }
+    if op == "sep_distillation" { return .Some(distil_asked(params)?) }
+    if op == "sep_index" { return .Some(index_asked(params)?) }
+    if op == "sep_fractions" { return .Some(fractions_asked(params)?) }
+    if op == "sep_pool" { return .Some(pool_asked(params)?) }
+    .None
+}

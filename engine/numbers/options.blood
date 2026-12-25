@@ -1,0 +1,60 @@
+namespace iso.numbers.sums
+
+@inline(never)
+priv fn check_units(m: iso.model.Method, rows: [Row]) fails { iso.numbers.support.Fault } {
+    let signal = ""
+    let units = ""
+    let source = m.calibration.source
+    if source is .Some(s) {
+        signal = s.str_at("signal") ?? ""
+        units = s.str_at("units") ?? ""
+    } else if !rows.is_empty() {
+        signal = trace_of(rows[0])
+        units = rows[0].run.signals[rows[0].signal].units.clone()
+    }
+    for row in rows {
+        if source.is_some() && row.role == "standard" { fail refuse("Do not mix source standards and standards in this sequence") }
+        let s = row.run.signals[row.signal]
+        if s.axis.is_some() { fail refuse("These method settings require a time axis in minutes") }
+        if s.name != signal || s.units != units { fail refuse("Check signal and units against $signal ($units) in row ${row.item.id}") }
+    }
+}
+
+priv fn source_points(s: iso.json.Value, name: str) -> Vec<Point> fails { iso.numbers.support.Fault } {
+    let points: Vec<Point> = []
+    for p in iso.numbers.support.jvals(iso.numbers.support.jget(s,"standards")) {
+        if (p.str_at("compound") ?? "") != name { continue }
+        let x = iso.numbers.support.jget(p,"amount").as_f64() ?? 0.0
+        let area = iso.numbers.support.jget(p,"area").as_f64() ?? 0.0
+        let y = area
+        if iso.numbers.support.jget(p,"total_area").as_f64() is .Some(total) {
+            y = iso.calibration.relative(area,total) catch { iso.calibration.Refused { why } => fail refuse(why) }
+        }
+        points.push(Point { row: points.len(), amount: x, response: y, skipped: false, zero: false })
+    }
+    points
+}
+
+priv fn fit_options(points: [Point], a: iso.model.Calibration, mut info: iso.json.Object) -> Curved {
+    let data: Vec<iso.calibration.Point> = []
+    for p in points {
+        if p.used() { data.push(iso.calibration.Point { x: p.amount, y: p.response }) }
+    }
+    let result = iso.calibration.fit_points(move data,a.spread ?? "none",a.replicates ?? "injections") catch {
+        iso.calibration.Refused { why } => return Curved { fit: .None, problem: .Some(why) }
+    }
+    let f = result.fit
+    info.put("df",.Uint(result.df))
+    info.put("df_means",.Uint(result.df_means))
+    info.put("df_injections",.Uint(result.df_injections))
+    let intercept = (f.base-f.low*f.slope)+f.offset
+    let fit = iso.model.Fit { coefficients: [intercept,f.slope,0.0], origin: .Some([f.base,f.offset]),
+        r2: .Some(result.r2), lod: .None, loq: .None, low: f.low, high: f.high,
+        curve: .None, cubic: .None, levels: [], factor_rsd_percent: .None }
+    Curved { fit: .Some(fit), problem: .None }
+}
+
+priv fn origin(a: iso.model.Calibration) -> str {
+    if a.source is .Some(s) { return s.str_at("sequence") ?? "" }
+    "This sequence"
+}

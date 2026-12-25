@@ -1,0 +1,376 @@
+// The frame around every page: the tabs, the list of runs with what is special about each, what stands at the foot,
+// the keys, and which runs are held side by side (app.js of 1.0). Review itself is in app_review.blood, and what
+// only the command palette needs in app_more.blood.
+//
+// What the page is asked for by a button, a key or the palette is one and the same thing, a deed: its name first
+// and what it needs after it. app.js does it, or hands it back to Blood.
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn app_first_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !seen.known { return .None }
+    let what = app_which("appFrame|appRuns|appReview|appKey|appChoose", name)
+    if what == 5 { return .None }
+    let first = given(args, 0)
+    .Some(if what == 0 { app_frame(seen, first) } else if what == 1 { app_runs(seen, texts_at(args, 0), given(args, 1)) } else if what == 2 { app_review(seen, first) } else if what == 3 { app_key(seen, args) } else { app_choose(seen, args) })
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn app_first_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    app_review_do(seen, name, args, given)?
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn app_first_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+// Pieces ----------------------------------------------------------------------
+
+// Long lists whose rows are alike are not sent element by element. A page then answers with its tree, in which an
+// empty element says which rows it waits for, and with the rows: the shape of one, and what goes into it row by row.
+// A list with a number first is a hole in the shape (fillRows in view.js).
+
+/// What goes in here is the thing at a place of the row.
+priv fn app_hole(at: u64) -> J { .List([J.Num(at.to_f64())]) }
+
+/// What goes in here is the place of the row, counted from `first`, between two texts.
+priv fn app_counted(first: f64, before: str, after: str) -> J { .List([J.Num(first), .Str(before.clone()), .Str(after.clone())]) }
+
+/// The way to something the page keeps of a run.
+priv fn app_way(ri: u64, key: str) -> Vec<J> {
+    let out = deed("runs")
+    put(mut out, .Num(ri.to_f64()))
+    put_text(mut out, key)
+    out
+}
+
+/// Choices from one text: what each stands for, an equals sign and how it reads, a line between two.
+priv fn app_choices(text: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for pair in std.text.split(text, "|") {
+        let two = std.text.split(pair, "=")
+        out.push(choice(two[0], two[1]))
+    }
+    out
+}
+
+const APP_ROLES: str = "standard=Standard|unknown=Sample|check=Check|blank=Blank"
+
+/// The sort of a run as it is read.
+priv fn app_role(role: str) -> str {
+    for r in app_choices(APP_ROLES) { if r.value == role { return r.text.clone() } }
+    "undefined"
+}
+
+/// A deed that changes what is on screen and nothing of the work itself. `then` is "home" where the chart shall
+/// show the whole run again.
+priv fn app_see(move now: Vec<Pair>, then: str) -> J {
+    let out = deed("see")
+    put(mut out, .Map(now))
+    put_text(mut out, then)
+    .List(out)
+}
+
+/// Takes up a tool of the chart, or puts it down where it is in hand. It needs one run on the chart.
+@inline(never)
+priv fn app_use(seen: Seen, tool: str, want: str) -> J {
+    let now: Vec<Pair> = []
+    say(mut now, "tab", "Review")
+    say(mut now, "mode", "One")
+    tell(mut now, "tool", if tool == want { .Null } else { .Str(want.clone()) })
+    app_see(move now, if told(seen.view, "mode") == "One" { "" } else { "home" })
+}
+
+// The frame --------------------------------------------------------------------
+
+/// Every page in the order of the tabs. The letters after a name say what is special about it: `f` starts a group
+/// (looking at runs, getting amounts, and whether to trust them), `r` has the list of runs beside it, `s` something
+/// on its other side, `c` counts what failed, and `u` the changes by hand without a reason.
+const APP_PAGES: str = "Review=rs|Spectra=rs|Compare=|Together=|Plan=|Sequence=f|Calibration=r|Results=r|Checks=rfc|Calculate=|Method=|Audit trail=u"
+
+/// Some pages only make sense for some runs.
+priv fn app_has(seen: Seen, name: str, spectra: bool) -> bool {
+    let n = seen.runs.len()
+    let what = app_which("Spectra|Compare|Together|Plan", name)
+    if what == 0 { return spectra }
+    if what == 1 { return n > 1 }
+    if what == 2 { return n > 2 }
+    what != 3 || under(seen.method, "plan").truthy() || (n > 1 && chart_method_axis(seen) == "min")
+}
+
+/// What stands around a page: `page` is the one that is shown, `names` all there are, `list` and `side` what stands
+/// beside it, and then the elements and texts. Asked with `spectra`, `name`, `dirty`, `chosen`, `axis` and `unreasoned`.
+priv fn app_frame(seen: Seen, facts: J) -> J {
+    let bag = app_start(seen, facts)
+    for key in ["failed", "passed"] { tell(mut bag, key, out_of(seen, key)) }
+    app_num(mut bag, "runs", seen.runs.len().to_f64())
+    app_num(mut bag, "n", trouble_count(seen).to_f64())
+    let spectra = under(facts, "spectra").truthy()
+    let tab = told(seen.view, "tab")
+    let shown = "Review"
+    let marks = "rs"
+    let names: Vec<J> = []
+    let all: Vec<J> = []
+    for p in app_choices(APP_PAGES) {
+        if !app_has(seen, p.value, spectra) { continue }
+        put_text(mut names, p.value)
+        let one: Vec<Pair> = []
+        say(mut one, "page", p.value)
+        say(mut one, "marks", p.text)
+        put(mut all, .Map(one))
+        if p.value == tab {
+            shown = p.value.clone()
+            marks = p.text.clone()
+        }
+    }
+    tell(mut bag, "tabs", .List(all))
+    say(mut bag, "marks", marks)
+    let out: Vec<Pair> = []
+    say(mut out, "page", shown)
+    tell(mut out, "names", .List(names))
+    for part in std.text.split("look|list|side|tabs|find|keep|head|foot", "|") { tell(mut out, part, app_eval(app_line("the $part"), bag)) }
+    if marks.contains("s") { say(mut out, "said", app_spoken(seen, move bag)) }
+    .Map(out)
+}
+
+/// A bag with what the page handed over, what is on screen as `view`, the run that is looked at as `run`, and the unit
+/// of the amounts.
+@inline(never)
+priv fn app_start(seen: Seen, facts: J) -> Vec<Pair> {
+    let bag = app_bag(facts)
+    tell(mut bag, "view", seen.view.clone())
+    tell(mut bag, "run", app_shown(seen, app_now(seen)))
+    say(mut bag, "unit", app_unit(seen))
+    bag
+}
+
+/// Puts a peak of a run into a bag: the peak itself as `p`, its number, and as `a` the amount of its compound.
+priv fn app_about(mut bag: Vec<Pair>, seen: Seen, ri: u64, k: J) -> bool {
+    let .Num(x) = k else { return false }
+    let .Some(res) = app_res(seen, ri) else { return false }
+    if x < 0.0 { return false }
+    let .Some(p) = app_item(res, "peaks", x.to_u64()) else { return false }
+    tell(mut bag, "p", whole_of(p))
+    tell(mut bag, "k", k.clone())
+    app_num(mut bag, "nr", x + 1.0)
+    app_num(mut bag, "million", 2e6)
+    say(mut bag, "unit", app_unit(seen))
+    if app_item(res, "amounts", app_compound(seen, ri, k)) is .Some(a) { tell(mut bag, "a", whole_of(a)) }
+    true
+}
+
+/// What a screen reader hears about the peak that was just chosen.
+priv fn app_spoken(seen: Seen, move bag: Vec<Pair>) -> str {
+    let ri = app_now(seen)
+    let k = under_k(seen.view, .peak)
+    if !app_about(mut bag, seen, ri, k) { return "" }
+    app_on(mut bag, "doubt", doubts(seen, ri, k).len() > 0)
+    app_tells("spoken", bag)
+}
+
+// The list of runs ---------------------------------------------------------------
+
+/// What a run holds, in a few words.
+priv fn app_holds(seen: Seen, ri: u64) -> str {
+    let shown = app_shown(seen, ri)
+    let bag = app_bag(shown)
+    let role = seen.runs[ri].role.clone()
+    if role == "blank" || role == "unknown" { return if number_under(shown, "dilution") == 1.0 { "" } else { app_tells("diluted", bag) } }
+    let own: f64 = 0.0
+    if app_find(bag, "amounts") is .Some(v) { if v is .Map(all) { own = all.len().to_f64() } }
+    app_num(mut bag, "own", own)
+    if !(app_stated(seen, ri) is .Null) { say(mut bag, "stated", "${app_stated_text(seen, ri)}${app_unit(seen)}") }
+    app_tells("holds", bag)
+}
+
+/// The dot of a run, and in words what it says. It has a colour for what is special about its run: what most runs
+/// share stands once above the list. `bad` says that this run misses a limit that is not shared, or that the engine has
+/// a problem with it.
+priv fn app_dot(seen: Seen, ri: u64, bad: bool) -> (str, str) {
+    if said_against(seen, ri, "") is .Some(causes) {
+        let v = run_part_k(seen, ri, .verdict)
+        let state = told_k(v, .state)
+        let look = state == "partly usable"
+        let why = verdict_words(v)
+        for i in 0..causes.len() {
+            why.push(if i == 0 { ": " } else { ". " })
+            why.push(causes[i].text)
+            if causes[i].fault is .Some(f) { if !seen.faults[f].shared { look = true } } else { look = true }
+        }
+        return (if bad || state == "not usable" { "bad" } else if look { "look" } else { "" }, why)
+    }
+    if bad { return ("bad", "A check failed") }
+    if seen.runs[ri].checks.len() == 0 { return ("", "Not tested") }
+    for c in seen.runs[ri].checks { if !c.pass { return ("", "Misses a limit that most runs miss") } }
+    ("good", "All checks pass")
+}
+
+/// The list of runs: what most of them miss, and the rows. The page marks the one that is looked at itself.
+priv fn app_runs(seen: Seen, files: [str], edits: J) -> J {
+    let bad: Vec<bool> = []
+    for _ in seen.runs { bad.push(false) }
+    for f in seen.faults { if !f.shared { for a in f.list { bad[a.run] = true } } }
+    if out_of(seen, "problems") is .List(all) { for x in all {
+        let id = under_k(x, .run)
+        for i in 0..seen.runs.len() { if alike(seen.runs[i].id, id) { bad[i] = true } }
+    } }
+    let parts: Vec<str> = []
+    let shape = app_shape("run", mut parts)
+    let rows: Vec<J> = []
+    for i in 0..seen.runs.len() {
+        let (dot, says) = app_dot(seen, i, bad[i])
+        let bag: Vec<Pair> = []
+        say(mut bag, "file", if i < files.len() { files[i] } else { "" })
+        say(mut bag, "nl", "\n")
+        say(mut bag, "name", seen.runs[i].name)
+        say(mut bag, "dot", dot)
+        say(mut bag, "says", says)
+        say(mut bag, "role", app_role(seen.runs[i].role))
+        say(mut bag, "holds", app_holds(seen, i))
+        if edits is .List(all) { tell(mut bag, "hand", given(all, i)) }
+        put_list(mut rows, app_filled(parts, bag))
+    }
+    .List([for_everybody(seen), .List([shape, .List(rows)])])
+}
+
+/// What a click on a run does: a plain one opens it. With ⌘, Ctrl or Shift it joins the ones that are compared, and
+/// takes the run looked at along. Asked with its place, the numbers of the chosen runs, and whether each key was down.
+priv fn app_choose(seen: Seen, args: [J]) -> J {
+    let i = place_at(args, 0) ?? 0
+    let far = given(args, 3).truthy()
+    if i >= seen.runs.len() || !(given(args, 2).truthy() || far) { return .List([J.Str("pickRun"), given(args, 0)]) }
+    let now = app_now(seen)
+    let on: Vec<bool> = []
+    let some = false
+    for r in 0..seen.runs.len() {
+        let is = place_of_value(given(args, 1), seen.runs[r].id)
+        if is { some = true }
+        on.push(is)
+    }
+    if !some { on[now] = true }
+    if far { for r in 0..on.len() { if (r >= now && r <= i) || (r <= now && r >= i) { on[r] = true } } } else { on[i] = !on[i] || i == now }
+    let chosen: Vec<J> = []
+    for r in 0..on.len() { if on[r] { put(mut chosen, seen.runs[r].id.clone()) } }
+    let out = deed("chooseRuns")
+    put(mut out, .List(chosen))
+    let mode = told(seen.view, "mode")
+    put_text(mut out, if mode == "One" { "Overlay" } else { mode })
+    .List(out)
+}
+
+/// Whether a value stands in a list.
+priv fn place_of_value(all: J, one: J) -> bool {
+    if all is .List(some) { for x in some { if alike(x, one) { return true } } }
+    false
+}
+
+// Keys --------------------------------------------------------------------------
+
+/// The deed that goes with a letter in a text like "undo=z|redo=Z".
+priv fn app_by_key(all: str, key: str) -> J {
+    for c in app_choices(all) { if c.text == key { return .List(deed(c.value)) } }
+    .Null
+}
+
+/// The deed of a key, null where it is none of the page's, and an empty one where it has nothing to do. Asked with
+/// the key, whether Shift, ⌘ or Ctrl, and Alt are down, whether the table of peaks has the focus, the tool in hand
+/// and whether a baseline is being drawn.
+priv fn app_key(seen: Seen, args: [J]) -> J {
+    let key = said_at(args, 0)
+    if given(args, 2).truthy() { return app_by_key(if given(args, 1).truthy() { "redo=z|report=p|saveAs=s" } else { "undo=z|report=p|save=s" }, lower(key)) }
+    if given(args, 3).truthy() || told(seen.view, "tab") != "Review" || seen.runs.len() == 0 { return .Null }
+    let which = app_which("ArrowUp|ArrowDown|ArrowLeft|ArrowRight|i|s|z|f|Escape", key)
+    if which == 9 { return app_by_key("removePeak=Delete|removePeak=Backspace", key) }
+    if which < 4 {
+        let on = which % 2 == 1
+        if which > 1 || given(args, 4).truthy() { return app_step(seen, on) }
+        let to = app_now(seen).to_f64() + (if on { 1.0 } else { -1.0 })
+        return if to < 0.0 || to >= seen.runs.len().to_f64() { .List([]) } else { .List([J.Str("pickRun"), .Num(to)]) }
+    }
+    let tool = said_at(args, 5)
+    if which < 6 { return app_use(seen, tool, if which == 4 { "Draw" } else { "Split" }) }
+    if which == 6 { return app_near(seen) }
+    let now: Vec<Pair> = []
+    if which == 8 {
+        let busy = tool != "" || given(args, 6).truthy()
+        tell(mut now, if busy { "tool" } else { "peak" }, .Null)
+        if busy { tell(mut now, "draft", .Null) }
+    }
+    app_see(move now, if which == 7 { "home" } else { "" })
+}
+
+/// Shows the chosen peak alone, where there is one and one run is on the chart.
+priv fn app_near(seen: Seen) -> J {
+    if told(seen.view, "mode") != "One" || under_k(seen.view, .peak) is .Null { return .List([]) }
+    .List(deed("zoomPeak"))
+}
+
+/// The next peak of the run, or the one before, round and round.
+priv fn app_step(seen: Seen, on: bool) -> J {
+    let ri = app_now(seen)
+    let n = if app_res(seen, ri) is .Some(res) { length(res, "peaks").to_f64() } else { 0.0 }
+    if n == 0.0 { return .List([]) }
+    let at = under_k(seen.view, .peak).number() ?? (if on { -1.0 } else { n })
+    let to = at + (if on { 1.0 } else { -1.0 }) + n
+    .List([J.Str("pickPeak"), .Num(to - std.f64.floor(to / n) * n)])
+}
+
+// Four runs: a standard that misses a limit alone, a check that passes, a sample and a blank.
+const APP_SHOWN: str = "{\"compounds\":1,\"method\":{\"integration\":{},\"calibration\":{\"unit\":\"mg/L\"},\"limits\":{\"max_tailing\":2},\"compounds\":[{\"name\":\"Tea\"}]},\"runs\":[{\"id\":\"a\",\"role\":\"standard\",\"name\":\"Std\",\"amount\":5},{\"id\":\"b\",\"role\":\"check\",\"name\":\"QC\"},{\"id\":\"c\",\"role\":\"unknown\",\"name\":\"Cup\",\"dilution\":10},{\"id\":\"d\",\"role\":\"blank\",\"name\":\"Water\",\"dilution\":1}]}"
+const APP_SAID: str = "{\"failed\":1,\"passed\":1,\"problems\":[{\"run\":\"d\",\"problem\":\"no signal\"}],\"runs\":[{\"id\":\"a\",\"noise\":0.012,\"peaks\":[{\"start_min\":1,\"end_min\":2,\"retention_min\":1.5,\"area\":100,\"area_percent\":20,\"height\":10,\"width_half_min\":null,\"kind\":\"BV\",\"warnings\":[]},{\"start_min\":2,\"end_min\":3,\"retention_min\":2.5,\"area\":400,\"area_percent\":80,\"height\":40,\"width_half_min\":0.1,\"tailing\":2.5,\"plates\":3000000,\"resolution\":4,\"kind\":\"VB\",\"noise_widths\":4,\"warnings\":[]}],\"amounts\":[{\"compound\":\"Tea\",\"peak\":1,\"amount\":5.25,\"flags\":[]}],\"checks\":[{\"check\":\"Tailing\",\"compound\":\"Tea\",\"pass\":false,\"at_least\":false,\"limit\":2,\"value\":2.5}]},{\"id\":\"b\",\"peaks\":[],\"amounts\":[],\"checks\":[{\"check\":\"Tailing\",\"compound\":\"Tea\",\"pass\":true,\"at_least\":false,\"limit\":2,\"value\":1}]},{\"id\":\"c\",\"peaks\":[],\"amounts\":[],\"checks\":[]},{\"id\":\"d\",\"peaks\":[],\"amounts\":[],\"checks\":[]}]}"
+
+/// The page with those runs, looking at one of them.
+priv fn app_page(view: str) -> Seen {
+    let seen = shown_state(APP_SHOWN, APP_SAID)
+    assert answer(mut seen, "[\"look\",$view]") == "true"
+    seen
+}
+
+test "only the pages that make sense for these runs have a tab" {
+    let seen = app_page("{\"tab\":\"Results\",\"at\":\"a\"}")
+    let said = answer(mut seen, "[\"appFrame\",{\"spectra\":false,\"name\":\"Batch\",\"dirty\":true,\"chosen\":2}]")
+    assert said.starts_with("{\"page\":\"Results\",\"names\":[\"Review\",\"Compare\",\"Together\",") && !said.contains("Spectra")
+    assert said.contains("\"look\":\"no-side\"") && said.contains("\"Batch, not saved\"") && said.contains("2 chosen, clear") && said.contains("1 failed check\"") && said.contains("1 checks passed, 1 failed")
+    // A page that these runs do not have falls back to Review, which has something on its other side.
+    let other = app_page("{\"tab\":\"Spectra\",\"at\":\"a\",\"peak\":1}")
+    let review = answer(mut other, "[\"appFrame\",{\"spectra\":false,\"name\":\"Batch\",\"chosen\":0}]")
+    assert review.starts_with("{\"page\":\"Review\"") && review.contains("\"look\":\"\"") && review.contains("\"said\":\"Tea, 5.250 mg/L, 2.50 minutes")
+    assert answer(mut other, "[\"appFrame\",{\"spectra\":true}]").starts_with("{\"page\":\"Spectra\"")
+    let one = shown_state("{\"runs\":[{\"id\":1,\"role\":\"unknown\",\"name\":\"A\"}],\"method\":{\"plan\":null}}", "{\"runs\":[{\"id\":1,\"peaks\":[]}]}")
+    let alone = answer(mut one, "[\"appFrame\",{}]")
+    assert alone.contains("\"names\":[\"Review\",\"Sequence\",") && alone.contains("Nothing tested yet")
+}
+
+test "a run says in the list what it holds and whether something is wrong with it" {
+    let seen = app_page("{\"tab\":\"Review\",\"at\":\"a\"}")
+    let said = write(app_runs(seen, ["std.csv", "qc.csv", "cup.csv"], read("[1,0,2,0]") ?? .Null))
+    assert said.contains("\"Standard, 5 mg/L, 1 hand edit\"") && said.contains("\"Check, no amount yet\"") && said.contains("\"Sample, diluted 10×, 2 hand edits\"") && said.contains("\"Blank\"")
+    assert said.contains("\"dot bad\"") && said.contains("\"dot good\",\"All checks pass\"") && said.contains("\"dot \",\"Not tested\"")
+    let (dot, says) = app_dot(seen, 3, true)
+    assert dot == "bad" && says == "A check failed"
+}
+
+test "a click opens a run, and with a key held it joins the ones that are compared" {
+    let seen = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"b\"}")
+    assert answer(mut seen, "[\"appChoose\",2,[],false,false]") == "[\"pickRun\",2]" && answer(mut seen, "[\"appChoose\",9,[],true,false]") == "[\"pickRun\",9]"
+    assert answer(mut seen, "[\"appChoose\",3,[],true,false]") == "[\"chooseRuns\",[\"b\",\"d\"],\"Overlay\"]" && answer(mut seen, "[\"appChoose\",3,[\"b\",\"d\"],true,false]") == "[\"chooseRuns\",[\"b\"],\"Overlay\"]"
+    // The run that is looked at stays chosen, and Shift takes everything between.
+    assert answer(mut seen, "[\"appChoose\",1,[\"b\",\"d\"],true,false]") == "[\"chooseRuns\",[\"b\",\"d\"],\"Overlay\"]" && answer(mut seen, "[\"appChoose\",3,[],false,true]") == "[\"chooseRuns\",[\"b\",\"c\",\"d\"],\"Overlay\"]" && answer(mut seen, "[\"appChoose\",0,[],false,true]") == "[\"chooseRuns\",[\"a\",\"b\"],\"Overlay\"]"
+}
+
+test "what a key does" {
+    let seen = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"a\",\"peak\":1}")
+    for (key, deed) in [
+        ("\"z\",false,true", "[\"undo\"]"), ("\"Z\",true,true", "[\"redo\"]"), ("\"s\",false,true", "[\"save\"]"), ("\"S\",true,true", "[\"saveAs\"]"), ("\"p\",false,true", "[\"report\"]"), ("\"x\",false,true", "null"),
+        ("\"ArrowDown\",false,false", "[\"pickRun\",1]"), ("\"ArrowUp\",false,false", "[]"), ("\"ArrowDown\",false,false,true", "null"),
+        // In the table the same keys go through the peaks, round and round.
+        ("\"ArrowDown\",false,false,false,true", "[\"pickPeak\",0]"), ("\"ArrowRight\",false,false", "[\"pickPeak\",0]"), ("\"ArrowLeft\",false,false", "[\"pickPeak\",0]"),
+        ("\"Delete\",false,false", "[\"removePeak\"]"), ("\"Backspace\",false,false", "[\"removePeak\"]"), ("\"z\",false,false", "[\"zoomPeak\"]"), ("\"q\",false,false", "null"),
+        ("\"f\",false,false", "[\"see\",{},\"home\"]"), ("\"i\",false,false,false,false,null", "[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":\"Draw\"},\"\"]"), ("\"i\",false,false,false,false,\"Draw\"", "[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":null},\"\"]"),
+        // Escape puts down the tool first, and then lets go of the peak.
+        ("\"Escape\",false,false,false,false,\"Split\"", "[\"see\",{\"tool\":null,\"draft\":null},\"\"]"), ("\"Escape\",false,false,false,false,null,false", "[\"see\",{\"peak\":null},\"\"]"),
+    ] { assert answer(mut seen, "[\"appKey\",$key]") == deed }
+    let other = app_page("{\"tab\":\"Method\",\"mode\":\"One\",\"at\":\"a\"}")
+    assert answer(mut other, "[\"appKey\",\"i\",false,false]") == "null" && answer(mut other, "[\"appKey\",\"s\",false,true]") == "[\"save\"]"
+    let many = app_page("{\"tab\":\"Review\",\"mode\":\"Overlay\",\"at\":\"d\"}")
+    assert answer(mut many, "[\"appKey\",\"s\",false,false]") == "[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":\"Split\"},\"home\"]" && answer(mut many, "[\"appKey\",\"z\",false,false]") == "[]" && answer(mut many, "[\"appKey\",\"ArrowDown\",false,false]") == "[]" && answer(mut many, "[\"appKey\",\"ArrowRight\",false,false]") == "[]"
+}

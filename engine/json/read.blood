@@ -1,0 +1,535 @@
+// Text to a value, the way serde_json 1.0.157 reads it: the same values, the same refusals, the same
+// words and place for each refusal.
+//
+// Two things about numbers are the reference's and are kept on purpose:
+// - A number with a point or an exponent is worked out in the quick way serde_json uses when it is
+//   built without its float_roundtrip feature: the digits as a whole number, then one multiply or
+//   divide by a power of ten. For long numbers that can land one step away from the nearest double.
+//   `read` does exactly that, because it is what the reference does with the text it is given.
+// - `read_exact` gives the nearest double instead. It is for text that the reference itself wrote
+//   from a number it held, where the nearest double is the number it held.
+namespace iso.json
+
+/// Why some text is not JSON, and where: the line counts from 1, the column is in bytes. Also why a
+/// value does not fit a type, and then there is no place: line 0.
+pub struct Bad { why: str, line: u64, column: u64 }
+
+/// The words serde_json shows for this. A refusal that is not about a place in the text has line 0
+/// and is the words alone.
+pub fn Bad.text(b: Bad) -> str {
+    if b.line == 0 { return b.why.clone() }
+    "${b.why} at line ${b.line} column ${b.column}"
+}
+
+/// Where the reader is, how much deeper it may go, whether numbers are read to the nearest double,
+/// and whether the number just read still needs that done.
+@derive(Copy)
+priv struct Reader { at: u64, depth: u64, exact: bool, again: bool }
+
+/// Brackets and braces may nest 127 deep; the 128th is refused.
+priv const DEPTH: u64 = 128
+
+priv fn place(src: [u8], i: u64, move why: str) -> Bad {
+    let start = i
+    while start > 0 && src[start - 1] != '\n' { start -= 1 }
+    let line: u64 = 1
+    for k in 0..start {
+        if src[k] == '\n' { line += 1 }
+    }
+    Bad { why, line, column: i - start }
+}
+
+/// A refusal about the byte just taken.
+priv fn here(src: [u8], r: Reader, move why: str) -> Bad { place(src, r.at, move why) }
+
+/// A refusal about the byte not yet taken.
+priv fn ahead(src: [u8], r: Reader, move why: str) -> Bad {
+    place(src, if r.at + 1 < src.len() { r.at + 1 } else { src.len() }, move why)
+}
+
+@inline
+priv fn blank(src: [u8], mut r: Reader) {
+    while r.at < src.len() {
+        let c = src[r.at]
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' { return }
+        r.at += 1
+    }
+}
+
+/// The next byte without taking it, or 0 at the end.
+@inline
+priv fn peek(src: [u8], r: Reader) -> u8 {
+    if r.at < src.len() { src[r.at] } else { 0 }
+}
+
+@inline
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn word(src: [u8], mut r: Reader, rest: [u8]) fails { Bad } {
+    for want in rest {
+        if r.at >= src.len() { fail here(src, r, "EOF while parsing a value") }
+        let c = src[r.at]
+        r.at += 1
+        if c != want { fail here(src, r, "expected ident") }
+    }
+}
+
+priv fn value(src: [u8], mut r: Reader) -> Value fails { Bad } {
+    blank(src, mut r)
+    if r.at >= src.len() { fail ahead(src, r, "EOF while parsing a value") }
+    let c = src[r.at]
+    if c == '"' {
+        r.at += 1
+        return .Str(string(src, mut r)?)
+    }
+    if c == '-' {
+        r.at += 1
+        return number(src, mut r, false)?
+    }
+    if digit(c) { return number(src, mut r, true)? }
+    if c == '[' {
+        r.depth -= 1
+        if r.depth == 0 { fail ahead(src, r, "recursion limit exceeded") }
+        r.at += 1
+        let items: Vec<Value> = Vec.new()
+        let first = true
+        loop {
+            blank(src, mut r)
+            if r.at >= src.len() { fail ahead(src, r, "EOF while parsing a list") }
+            let next = src[r.at]
+            if next == ']' { break }
+            if first {
+                first = false
+            } else if next == ',' {
+                r.at += 1
+                blank(src, mut r)
+                if r.at >= src.len() { fail ahead(src, r, "EOF while parsing a value") }
+                if src[r.at] == ']' { fail ahead(src, r, "trailing comma") }
+            } else {
+                fail ahead(src, r, "expected `,` or `]`")
+            }
+            items.push(value(src, mut r)?)
+        }
+        r.depth += 1
+        r.at += 1
+        return .Array(items)
+    }
+    if c == '{' {
+        r.depth -= 1
+        if r.depth == 0 { fail ahead(src, r, "recursion limit exceeded") }
+        r.at += 1
+        let o = Object.new()
+        let first = true
+        loop {
+            blank(src, mut r)
+            if r.at >= src.len() { fail ahead(src, r, "EOF while parsing an object") }
+            let next = src[r.at]
+            if next == '}' { break }
+            if first {
+                first = false
+                if next != '"' { fail ahead(src, r, "key must be a string") }
+            } else if next == ',' {
+                r.at += 1
+                blank(src, mut r)
+                if r.at >= src.len() { fail ahead(src, r, "EOF while parsing a value") }
+                let after = src[r.at]
+                if after == '}' { fail ahead(src, r, "trailing comma") }
+                if after != '"' { fail ahead(src, r, "key must be a string") }
+            } else {
+                fail ahead(src, r, "expected `,` or `}`")
+            }
+            r.at += 1
+            let key = string(src, mut r)?
+            blank(src, mut r)
+            if r.at >= src.len() { fail ahead(src, r, "EOF while parsing an object") }
+            if src[r.at] != ':' { fail ahead(src, r, "expected `:`") }
+            r.at += 1
+            let v = value(src, mut r)?
+            o.add(move key, move v)
+        }
+        o.settle()
+        r.depth += 1
+        r.at += 1
+        return .Object(o)
+    }
+    if c == 'n' {
+        r.at += 1
+        word(src, mut r, b"ull")?
+        return .Null
+    }
+    if c == 't' {
+        r.at += 1
+        word(src, mut r, b"rue")?
+        return .Bool(true)
+    }
+    if c == 'f' {
+        r.at += 1
+        word(src, mut r, b"alse")?
+        return .Bool(false)
+    }
+    fail ahead(src, r, "expected value")
+}
+
+/// A number, its sign already taken. Whole numbers stay whole while they fit; the rest are doubles.
+priv fn number(src: [u8], mut r: Reader, positive: bool) -> Value fails { Bad } {
+    let start = r.at
+    r.again = false
+    let v = integer(src, mut r, positive)?
+    if r.again {
+        let x = std.num.parse_f64_bytes(src[start..r.at]) catch { std.Malformed { .. } => std.f64.from_bits(0x7ff0000000000000) }
+        if !x.is_finite() { fail here(src, r, "number out of range") }
+        return .Float(if positive { x } else { -x })
+    }
+    v
+}
+
+@overflow(wrap)
+priv fn integer(src: [u8], mut r: Reader, positive: bool) -> Value fails { Bad } {
+    if r.at >= src.len() { fail here(src, r, "EOF while parsing a value") }
+    let c = src[r.at]
+    r.at += 1
+    if c == '0' {
+        // There can be only one leading nought.
+        if digit(peek(src, r)) { fail ahead(src, r, "invalid number") }
+        return after_digits(src, mut r, positive, 0)?
+    }
+    if !digit(c) { fail here(src, r, "invalid number") }
+    let sig = (c - '0').to_u64()
+    loop {
+        let next = peek(src, r)
+        if !digit(next) { break }
+        let d = (next - '0').to_u64()
+        // Past what a u64 holds, the rest is read as a double.
+        if sig >= 1844674407370955161 && (sig > 1844674407370955161 || d > 5) {
+            let exponent: i64 = 0
+            loop {
+                let more = peek(src, r)
+                if digit(more) {
+                    r.at += 1
+                    exponent += 1
+                } else if more == '.' {
+                    return .Float(decimal(src, mut r, positive, sig, exponent)?)
+                } else if more == 'e' || more == 'E' {
+                    return .Float(exponent_part(src, mut r, positive, sig, exponent)?)
+                } else {
+                    return .Float(from_parts(src, mut r, positive, sig, exponent)?)
+                }
+            }
+        }
+        r.at += 1
+        sig = sig * 10 + d
+    }
+    after_digits(src, mut r, positive, sig)?
+}
+
+@overflow(wrap)
+priv fn after_digits(src: [u8], mut r: Reader, positive: bool, sig: u64) -> Value fails { Bad } {
+    let c = peek(src, r)
+    if c == '.' { return .Float(decimal(src, mut r, positive, sig, 0)?) }
+    if c == 'e' || c == 'E' { return .Float(exponent_part(src, mut r, positive, sig, 0)?) }
+    if positive { return .Uint(sig) }
+    let neg = 0 - sig.to_i64()
+    // Minus nought, and anything below what an i64 holds, become doubles.
+    if neg >= 0 { .Float(-(sig.to_f64())) } else { .Int(neg) }
+}
+
+@overflow(wrap)
+priv fn decimal(src: [u8], mut r: Reader, positive: bool, start: u64, before: i64) -> f64 fails { Bad } {
+    r.at += 1
+    let sig = start
+    let after: i64 = 0
+    loop {
+        let c = peek(src, r)
+        if !digit(c) { break }
+        let d = (c - '0').to_u64()
+        if sig >= 1844674407370955161 && (sig > 1844674407370955161 || d > 5) {
+            // The next digit would not fit, so the rest of the digits are dropped.
+            while digit(peek(src, r)) { r.at += 1 }
+            let next = peek(src, r)
+            if next == 'e' || next == 'E' { return exponent_part(src, mut r, positive, sig, before + after)? }
+            return from_parts(src, mut r, positive, sig, before + after)?
+        }
+        r.at += 1
+        sig = sig * 10 + d
+        after -= 1
+    }
+    // There must be a digit after the point.
+    if after == 0 {
+        if r.at < src.len() { fail ahead(src, r, "invalid number") }
+        fail ahead(src, r, "EOF while parsing a value")
+    }
+    let c = peek(src, r)
+    if c == 'e' || c == 'E' { return exponent_part(src, mut r, positive, sig, before + after)? }
+    from_parts(src, mut r, positive, sig, before + after)?
+}
+
+@overflow(wrap)
+priv fn exponent_part(src: [u8], mut r: Reader, positive: bool, sig: u64, starting: i64) -> f64 fails { Bad } {
+    r.at += 1
+    let up = true
+    let sign = peek(src, r)
+    if sign == '+' {
+        r.at += 1
+    } else if sign == '-' {
+        r.at += 1
+        up = false
+    }
+    if r.at >= src.len() { fail here(src, r, "EOF while parsing a value") }
+    let first = src[r.at]
+    r.at += 1
+    if !digit(first) { fail here(src, r, "invalid number") }
+    let exp = (first - '0').to_i64()
+    loop {
+        let c = peek(src, r)
+        if !digit(c) { break }
+        r.at += 1
+        let d = (c - '0').to_i64()
+        if exp >= 214748364 && (exp > 214748364 || d > 7) {
+            // An exponent too big to hold: far too large is refused, far too small is nought.
+            if sig != 0 && up { fail here(src, r, "number out of range") }
+            while digit(peek(src, r)) { r.at += 1 }
+            return if positive { 0.0 } else { -0.0 }
+        }
+        exp = exp * 10 + d
+    }
+    let last = if up { starting + exp } else { starting - exp }
+    if last > 2147483647 { last = 2147483647 }
+    if last < -2147483648 { last = -2147483648 }
+    from_parts(src, mut r, positive, sig, last)?
+}
+
+/// The digits as a double, times or divided by a power of ten. One rounding for the digits and one
+/// for the power, which is why this is quick and not always the nearest double.
+priv fn from_parts(src: [u8], mut r: Reader, positive: bool, sig: u64, exponent: i64) -> f64 fails { Bad } {
+    // The quick way is already the nearest double when the digits fit a double exactly and so does
+    // the power of ten: then there is one rounding, not two. Otherwise start again from the text.
+    if r.exact && (sig > 9007199254740992 || exponent > 22 || exponent < -22) {
+        r.again = true
+        return 0.0
+    }
+    let f = sig.to_f64()
+    let e = exponent
+    loop {
+        let size = if e < 0 { -e } else { e }
+        if size < 309 {
+            if e >= 0 {
+                f *= TENS[size.to_u64()]
+                if f.is_infinite() { fail here(src, r, "number out of range") }
+            } else {
+                f /= TENS[size.to_u64()]
+            }
+            break
+        }
+        if f == 0.0 { break }
+        if e >= 0 { fail here(src, r, "number out of range") }
+        f /= TENS[308]
+        e += 308
+    }
+    if positive { f } else { -f }
+}
+
+/// How many bytes from the start are good UTF-8, by the rules Rust checks a str with.
+priv fn good_utf8(b: [u8]) -> u64 {
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c < 0x80 {
+            i += 1
+            continue
+        }
+        if c >= 0xc2 && c <= 0xdf {
+            if i + 1 >= n || (b[i + 1] & 0xc0) != 0x80 { return i }
+            i += 2
+            continue
+        }
+        if c >= 0xe0 && c <= 0xef {
+            if i + 1 >= n { return i }
+            let d = b[i + 1]
+            let ok = if c == 0xe0 { d >= 0xa0 && d <= 0xbf } else if c == 0xed { d >= 0x80 && d <= 0x9f } else { d >= 0x80 && d <= 0xbf }
+            if !ok { return i }
+            if i + 2 >= n || (b[i + 2] & 0xc0) != 0x80 { return i }
+            i += 3
+            continue
+        }
+        if c >= 0xf0 && c <= 0xf4 {
+            if i + 1 >= n { return i }
+            let d = b[i + 1]
+            let ok = if c == 0xf0 { d >= 0x90 && d <= 0xbf } else if c == 0xf4 { d >= 0x80 && d <= 0x8f } else { d >= 0x80 && d <= 0xbf }
+            if !ok { return i }
+            if i + 2 >= n || (b[i + 2] & 0xc0) != 0x80 { return i }
+            if i + 3 >= n || (b[i + 3] & 0xc0) != 0x80 { return i }
+            i += 4
+            continue
+        }
+        return i
+    }
+    n
+}
+
+/// The bytes of a finished string as text. The reader stands just past the closing quote.
+priv fn text(src: [u8], r: Reader, b: [u8]) -> str fails { Bad } {
+    std.text.from_utf8_slice(b) catch {
+        _ => {
+            let at = place(src, r.at, "invalid unicode code point")
+            let back = b.len() - good_utf8(b)
+            fail Bad { why: at.why, line: at.line, column: if at.column > back { at.column - back } else { 0 } }
+        }
+    }
+}
+
+/// A string, its opening quote already taken.
+priv fn string(src: [u8], mut r: Reader) -> str fails { Bad } {
+    let n = src.len()
+    let start = r.at
+    let scratch = std.bytes.Bytes.new()
+    let copied = false
+    loop {
+        while r.at < n {
+            let c = src[r.at]
+            if c == '"' || c == '\\' || c < 0x20 { break }
+            r.at += 1
+        }
+        if r.at >= n { fail here(src, r, "EOF while parsing a string") }
+        let c = src[r.at]
+        if c == '"' {
+            let end = r.at
+            r.at += 1
+            if !copied { return text(src, r, src[start..end])? }
+            scratch.push_bytes(src[start..end])
+            return text(src, r, scratch)?
+        }
+        if c != '\\' {
+            r.at += 1
+            fail here(src, r, "control character (\\u0000-\\u001F) found while parsing a string")
+        }
+        copied = true
+        scratch.push_bytes(src[start..r.at])
+        r.at += 1
+        escape(src, mut r, mut scratch)?
+        start = r.at
+    }
+}
+
+priv fn escape(src: [u8], mut r: Reader, mut out: std.bytes.Bytes) fails { Bad } {
+    if r.at >= src.len() { fail here(src, r, "EOF while parsing a string") }
+    let c = src[r.at]
+    r.at += 1
+    if c == '"' { out.push_byte('"') }
+    else if c == '\\' { out.push_byte('\\') }
+    else if c == '/' { out.push_byte('/') }
+    else if c == 'b' { out.push_byte(0x08) }
+    else if c == 'f' { out.push_byte(0x0c) }
+    else if c == 'n' { out.push_byte('\n') }
+    else if c == 'r' { out.push_byte('\r') }
+    else if c == 't' { out.push_byte('\t') }
+    else if c == 'u' { unicode(src, mut r, mut out)? }
+    else { fail here(src, r, "invalid escape") }
+}
+
+/// Four hex digits, either case.
+priv fn hex4(src: [u8], mut r: Reader) -> u32 fails { Bad } {
+    if r.at + 4 > src.len() {
+        r.at = src.len()
+        fail here(src, r, "EOF while parsing a string")
+    }
+    let from = r.at
+    r.at += 4
+    let n: u32 = 0
+    for k in 0..4 {
+        let c = src[from + k]
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else { fail here(src, r, "invalid escape") }
+        n = (n << 4) | d.to_u32()
+    }
+    n
+}
+
+/// A \u escape, the `\u` already taken. Characters past U+FFFF come as two escapes, and half of
+/// such a pair on its own is refused. The words for that are serde_json's, odd as they are.
+priv fn unicode(src: [u8], mut r: Reader, mut out: std.bytes.Bytes) fails { Bad } {
+    let n1 = hex4(src, mut r)?
+    if n1 >= 0xdc00 && n1 <= 0xdfff { fail here(src, r, "lone leading surrogate in hex escape") }
+    let cp = n1
+    if n1 >= 0xd800 && n1 <= 0xdbff {
+        if r.at >= src.len() { fail here(src, r, "EOF while parsing a string") }
+        r.at += 1
+        if src[r.at - 1] != '\\' { fail here(src, r, "unexpected end of hex escape") }
+        if r.at >= src.len() { fail here(src, r, "EOF while parsing a string") }
+        r.at += 1
+        if src[r.at - 1] != 'u' { fail here(src, r, "unexpected end of hex escape") }
+        let n2 = hex4(src, mut r)?
+        if n2 < 0xdc00 || n2 > 0xdfff { fail here(src, r, "lone leading surrogate in hex escape") }
+        cp = (((n1 - 0xd800) << 10) | (n2 - 0xdc00)) + 0x10000
+    }
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    }
+}
+
+priv fn parse(src: [u8], exact: bool) -> Value fails { Bad } {
+    let r = Reader { at: 0, depth: DEPTH, exact, again: false }
+    let v = value(src, mut r)?
+    blank(src, mut r)
+    if r.at < src.len() { fail ahead(src, r, "trailing characters") }
+    v
+}
+
+/// Reads one JSON value from the whole of `text`, as the reference reads what it is given.
+pub fn read(text: [u8]) -> Value fails { Bad } { parse(text, false)? }
+
+/// The same, with every number that has a point or an exponent read to the nearest double.
+pub fn read_exact(text: [u8]) -> Value fails { Bad } { parse(text, true)? }
+
+priv fn refusal(text: [u8]) -> str {
+    read(text) catch { b => { return b.text() } }
+    "read"
+}
+
+test "reads what it writes" {
+    let src = "{\"b\":[1,-2,3.0,null,false,\"x\\u00e9\\ud83d\\ude00\\n\"],\"a\":{\"k\":1e-7,\"z\":-0}}"
+    assert write(read(src)?) == "{\"a\":{\"k\":1e-7,\"z\":-0.0},\"b\":[1,-2,3.0,null,false,\"xé😀\\n\"]}"
+    assert write(read(" [ 18446744073709551615 , 18446744073709551616 , -9223372036854775808 , -9223372036854775809 ] ")?) == "[18446744073709551615,1.8446744073709552e+19,-9223372036854775808,-9.223372036854776e+18]"
+    assert write(read("{\"a\":1,\"a\":2}")?) == "{\"a\":2}"
+}
+
+test "refuses in serde_json's words" {
+    assert refusal("") == "EOF while parsing a value at line 1 column 0"
+    assert refusal("[1,]") == "trailing comma at line 1 column 4"
+    assert refusal("[1 2]") == "expected `,` or `]` at line 1 column 4"
+    assert refusal("{\"a\" 1}") == "expected `:` at line 1 column 6"
+    assert refusal("{a:1}") == "key must be a string at line 1 column 2"
+    assert refusal("01") == "invalid number at line 1 column 2"
+    assert refusal("1.") == "EOF while parsing a value at line 1 column 2"
+    assert refusal("1e400") == "number out of range at line 1 column 5"
+    assert refusal("nul") == "EOF while parsing a value at line 1 column 3"
+    assert refusal("tru3") == "expected ident at line 1 column 4"
+    assert refusal("\"a\nb\"") == "control character (\\u0000-\\u001F) found while parsing a string at line 2 column 0"
+    assert refusal("\"\\ud800\"") == "unexpected end of hex escape at line 1 column 8"
+    assert refusal("1 2") == "trailing characters at line 1 column 3"
+    assert refusal("\n\n  ?") == "expected value at line 3 column 3"
+}
+
+test "nests 127 deep and no deeper" {
+    let deep = std.bytes.Bytes.new()
+    for k in 0..127 { deep.push_byte('[') }
+    for k in 0..127 { deep.push_byte(']') }
+    assert refusal(deep) == "read"
+    let deeper = std.bytes.Bytes.new()
+    for k in 0..128 { deeper.push_byte('[') }
+    assert refusal(deeper) == "recursion limit exceeded at line 1 column 128"
+}

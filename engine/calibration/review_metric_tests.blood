@@ -1,0 +1,8 @@
+namespace iso.calibration
+
+test "review: impossible percentages and amounts cannot earn a pass" {
+    let v = iso.json.read(r#"{"runs":[{"name":"r","peaks":[{"name":"A","area_percent":130,"amount":-1}]}],"tests":[{"name":"purity","metric":"area_percent","min":98,"peak":"A","runs":["r"],"statistic":"value"},{"name":"amount","metric":"amount","max":1,"peak":"A","runs":["r"],"statistic":"value"}]}"#)?
+    let out = suitability_tests(v)?
+    let rows = list(out,"tests",2)?
+    for i in 0..2 { assert rows[i].null_at("pass") && !rows[i].null_at("why") }
+}

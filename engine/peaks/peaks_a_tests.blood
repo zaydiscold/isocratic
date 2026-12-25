@@ -1,0 +1,198 @@
+// The tests of tests/peaks.rs of Isocratic 1.0, with the same expected values: runs with known
+// answers for the cases that peak finders usually get wrong. This file holds what they share and
+// the first eleven. The test curves use iso.maths where the Rust tests use the system's exp.
+namespace iso.peaks
+
+/// A run of `minutes` at 5 points a second with noise of `sigma`, plus whatever `f` adds.
+fn made(minutes: f64, sigma: f64, f: f64 -> f64) -> iso.model.Signal {
+    let r: u64 = 11
+    let n = (minutes * 300.0).to_u64()
+    let values: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let level = f(i.to_f64() / 300.0)
+        // Twelve even numbers add up to something close to a bell curve.
+        let sum = NEG_ZERO
+        for k in 0..12u64 {
+            r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            sum += (r >> 33).to_f64() / 2147483648.0
+        }
+        values.push(level + sigma * (sum - 6.0))
+    }
+    let s = iso.model.Signal.default()
+    s.name = "run"
+    s.units = "mAU"
+    s.step_min = 1.0 / 300.0
+    s.values = values
+    s
+}
+
+/// Height `h` at time `c`, with a standard deviation of `s` minutes.
+fn bell(t: f64, c: f64, h: f64, s: f64) -> f64 {
+    let z = (t - c) / s
+    h * iso.maths.exp(-0.5 * (z * z))
+}
+
+fn bell_area(h: f64, s: f64) -> f64 { h * s * 60.0 * (2.0 * PI).sqrt() }
+
+/// Found and measured with these settings and no edits.
+fn with_set(sig: iso.model.Signal, set: iso.model.Settings) -> iso.model.Found {
+    let none: Vec<iso.model.Edit> = []
+    complete(sig, set, find(sig, set), none, .None)
+}
+
+fn auto(sig: iso.model.Signal) -> iso.model.Found { with_set(sig, iso.model.Settings.default()) }
+
+fn near(p: iso.model.Peak, want: f64, part: f64) -> bool { (p.area / want - 1.0).abs() < part }
+
+/// Where the peak at this time is in the list, or the length of the list.
+fn place_of(f: iso.model.Found, t: f64) -> u64 {
+    for i in 0..f.peaks.len() {
+        if (f.peaks[i].retention_min - t).abs() < 0.05 { return i }
+    }
+    f.peaks.len()
+}
+
+/// The peak at this time. A test that asks for one that is not there stops.
+fn at_time(f: iso.model.Found, t: f64) -> iso.model.Peak {
+    let k = place_of(f, t)
+    assert k < f.peaks.len()
+    f.peaks[k].clone()
+}
+
+fn says(p: iso.model.Peak, what: str) -> bool {
+    for w in p.warnings {
+        if w.contains(what) { return true }
+    }
+    false
+}
+
+fn noted(f: iso.model.Found, what: str) -> bool {
+    for n in f.notes {
+        if n.contains(what) { return true }
+    }
+    false
+}
+
+test "times counted from long ago change no area" {
+    let here = auto(made(4.0, 0.001) { t => bell(t, 1.5, 1.0, 0.02) + bell(t, 1.5525, 1.0, 0.02) })
+    let late = made(4.0, 0.001) { t => bell(t, 1.5, 1.0, 0.02) + bell(t, 1.5525, 1.0, 0.02) }
+    late.start_min = 29600000.0
+    let there = auto(late)
+    assert here.peaks.len() == 2 && there.peaks.len() == 2
+    for i in 0..2u64 {
+        let a = here.peaks[i]
+        let b = there.peaks[i]
+        assert (b.area / a.area - 1.0).abs() < 1e-3 && (b.retention_min - 29600000.0 - a.retention_min).abs() < 1e-6
+    }
+}
+
+test "a crowded run keeps all its peaks" {
+    for n in [3u64, 10, 20, 30] {
+        let sig = made(20.0, 0.05) { t =>
+            let sum = NEG_ZERO
+            for k in 0..n { sum += bell(t, 1.0 + k.to_f64() * 18.0 / n.to_f64(), 100.0, 0.05) }
+            sum
+        }
+        let f = auto(sig)
+        assert f.peaks.len() == n
+        for p in f.peaks { assert near(p, bell_area(100.0, 0.05), 0.02) }
+    }
+}
+
+test "the length of the run and the window do not matter" {
+    for minutes in [6.0f64, 20.0, 60.0] {
+        let f = auto(made(minutes, 0.05) { t => bell(t, 3.0, 50.0, 0.05) + bell(t, 4.0, 5.0, 0.05) })
+        assert f.peaks.len() == 2
+        assert near(at_time(f, 4.0), bell_area(5.0, 0.05), 0.04)
+    }
+    let sig = made(60.0, 0.05) { t => bell(t, 3.0, 50.0, 0.05) + bell(t, 4.0, 5.0, 0.05) }
+    let set = iso.model.Settings.default()
+    set.from_min = .Some(2.0)
+    set.to_min = .Some(5.0)
+    let found = find(sig, set)
+    assert found.peaks.len() == 2
+    assert near(found.peaks[0], bell_area(50.0, 0.05), 0.01)
+}
+
+// Under a constant solvent the plate count is the same for all peaks, so late ones are broad.
+test "late broad peaks are found beside early narrow ones" {
+    let times = [1.0f64, 1.4, 2.1, 3.2, 5.0, 8.0, 12.0, 18.0]
+    let sig = made(22.0, 0.05) { t =>
+        let sum = NEG_ZERO
+        for c in times { sum += bell(t, c, 40.0 / c, c / 100.0) }
+        sum
+    }
+    let f = auto(sig)
+    assert f.peaks.len() == times.len()
+    assert f.widening > 0.01 && f.peak_width_min < 0.04
+    for i in 0..times.len() {
+        let c = times[i]
+        assert near(f.peaks[i], bell_area(40.0 / c, c / 100.0), 0.04)
+    }
+}
+
+test "a solvent gradient does not count as a peak" {
+    let sig = made(30.0, 0.03) { t =>
+        let sum = NEG_ZERO
+        for k in 1..14u64 { sum += bell(t, 2.0 * k.to_f64(), 8.0, 0.06) }
+        let z = (t - 9.0) / 3.0
+        40.0 / (1.0 + iso.maths.exp(-(t - 18.0) / 3.0)) + 6.0 * iso.maths.exp(-0.5 * (z * z)) + sum
+    }
+    let f = auto(sig)
+    assert f.peaks.len() == 13
+    for p in f.peaks { assert near(p, bell_area(8.0, 0.06), 0.05) }
+}
+
+test "a small peak on a long tail is seen" {
+    let big = Curve { area: 25.0, centre: 5.0, sigma: 0.05, tau: 0.2 }
+    let small = Curve { area: 0.25, centre: 5.8, sigma: 0.04, tau: 0.01 }
+    let f = auto(made(12.0, 0.02) { t => big.at(t) + small.at(t) })
+    let p = at_time(f, 5.8)
+    assert p.kind == "Fit" || p.warnings.len() > 0
+    assert near(p, small.area * 60.0, 0.1)
+}
+
+test "a peak on a hump does not take the hump" {
+    let f = auto(made(6.0, 0.02) { t => bell(t, 3.0, 20.0, 0.6) + bell(t, 3.2, 50.0, 0.04) })
+    assert near(at_time(f, 3.2), bell_area(50.0, 0.04), 0.05)
+}
+
+test "a dip does not drag the baseline down" {
+    let f = auto(made(12.0, 0.03) { t => bell(t, 5.0, 30.0, 0.05) - bell(t, 4.8, 20.0, 0.03) })
+    let p = at_time(f, 5.0)
+    assert p.baseline[0].abs() < 1.0 && p.baseline[1].abs() < 1.0
+}
+
+test "a shoulder is brought out or named" {
+    let a = Curve { area: 5.0, centre: 5.0, sigma: 0.05, tau: 0.005 }
+    let b = Curve { area: 1.5, centre: 5.13, sigma: 0.05, tau: 0.005 }
+    let sig = made(12.0, 0.03) { t => a.at(t) + b.at(t) }
+    let f = auto(sig)
+    assert near(at_time(f, 5.13), b.area * 60.0, 0.1)
+    let set = iso.model.Settings.default()
+    set.overlap = .Drop
+    let cut = with_set(sig, set)
+    assert cut.peaks.len() == 1
+    assert says(cut.peaks[0], "shoulder")
+}
+
+test "what cannot be measured is said" {
+    // The detector stops at 60.
+    let f = auto(made(12.0, 0.03) { t => iso.maths.min(bell(t, 5.0, 100.0, 0.08), 60.0) })
+    assert says(at_time(f, 5.0), "Flat top")
+    // The run ends on a peak, and another starts on one.
+    let f = auto(made(6.0, 0.03) { t => bell(t, 5.96, 50.0, 0.05) })
+    assert says(at_time(f, 5.96), "Cut off")
+    let f = auto(made(6.0, 0.03) { t => bell(t, 0.0, 50.0, 0.05) + bell(t, 3.0, 50.0, 0.05) })
+    assert f.peaks.len() == 1
+    // A window that cuts through a peak.
+    let sig = made(12.0, 0.03) { t => bell(t, 5.0, 50.0, 0.08) }
+    let set = iso.model.Settings.default()
+    set.to_min = .Some(5.05)
+    assert says(with_set(sig, set).peaks[0], "Cut off")
+}
+
+test "a large peak after a drifting start is kept" {
+    let f = auto(made(20.0, 0.02) { t => 0.6 * t + bell(t, 1.5, 33.0, 0.035) })
+    assert near(at_time(f, 1.5), bell_area(33.0, 0.035), 0.02)
+}

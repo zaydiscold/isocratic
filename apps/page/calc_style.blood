@@ -1,0 +1,47 @@
+// The styles of the Calculate page. They travel with the tools and stand in the page itself, so the
+// first download knows nothing of them.
+// Part: tools
+namespace page
+
+pub const CALC_STYLE: str = """
+    .calc { display: contents; }
+    .ca { display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); gap: 20px 44px; align-items: start; }
+    .ca-find:not([type="checkbox"]) { width: 340px; max-width: 100%; margin-left: 8px; }
+    .ca-jobs { columns: 330px 3; column-gap: 36px; } .ca-job { break-inside: avoid; padding-bottom: 22px; }
+    .ca-job h2 { font-size: 14px; font-weight: 600; padding-bottom: 5px; border-bottom: 1px solid var(--line); }
+    .ca-rest { max-width: 78ch; padding-top: 4px; } .ca-rest h2 { font-size: 14px; font-weight: 600; } .ca-rest p { padding-top: 7px; } .ca-rest b { font-weight: 550; } .ca-rest span { display: block; color: var(--soft); font-size: 12px; line-height: 1.4; } .ca-rest code { font-size: 12px; overflow-wrap: anywhere; }
+    .ca-entry { display: block; width: calc(100% + 16px); margin: 0 -8px; padding: 7px 8px; border-radius: 6px; text-align: left; }
+    .ca-entry:hover { background: var(--wash); } .ca-entry b { font-weight: 550; } .ca-entry span { display: block; color: var(--soft); font-size: 12px; line-height: 1.4; }
+    .ca-dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--focus); vertical-align: 2px; }
+    .ca-form, .ca-answer { min-width: 0; } .ca-line { font-size: 14px; line-height: 1.4; margin-bottom: 4px; text-wrap: pretty; }
+    .ca-said { margin: 10px 0 4px; padding-left: 10px; border-left: 3px solid var(--focus); color: var(--soft); font-size: 12px; } .ca-form > .small { margin-bottom: 10px; }
+    .ca-field { display: grid; grid-template-columns: minmax(0, 1fr) 178px; gap: 0 12px; align-items: center; padding: 4px 0; } .ca-field > label { color: var(--soft); }
+    .ca .ca-part { margin: 14px 0 2px; } .ca-set { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 18px; align-items: start; } .ca-set .ca-field { grid-template-columns: minmax(0, 1fr); } .ca-set .ca-field > label { font-size: 12px; margin-bottom: 2px; } .ca-set .ca-in input { min-width: 0; width: 100%; }
+    .ca-in { display: flex; align-items: center; gap: 7px; } .ca-in span { flex: none; font-size: 12px; } .ca-field > input[type="checkbox"] { justify-self: start; }
+    .ca-says { grid-column: 1 / -1; font-size: 11.5px; line-height: 1.4; color: var(--faint); margin-top: 2px; } .ca-says .no, .ca-says.no { color: var(--bad); } .ca-says .care, .ca-says.care { color: var(--warn); }
+    .ca input[aria-invalid="true"], .ca .grid input[aria-invalid="true"]:not([type="checkbox"]) { border-color: var(--bad); background: var(--bad-wash); }
+    .calc .bar > .btn:first-child { margin-left: -11px; }
+    .ca-grid { margin: 12px 0 14px; } .ca-grid.slim { display: inline-block; width: calc(50% - 8px); vertical-align: top; } .ca-grid.slim + .slim { margin-left: 16px; }  .ca-top { display: flex; align-items: baseline; justify-content: space-between; } .ca h3 { font-size: 13px; font-weight: 600; }
+    .ca-wide { overflow: auto; max-height: 420px; margin: 4px 0; background: linear-gradient(var(--card), var(--card)) right / 14px 100% no-repeat local, linear-gradient(to left, var(--line), transparent) right / 14px 100% no-repeat scroll; } .ca-table .ca-wide { max-height: none; } .ca-grid .grid { border: 1px solid var(--line); border-radius: 6px; } .ca-grid .grid th { top: 0; height: 30px; } .ca-grid .grid tr:last-child td { border-bottom: 0; }
+    .ca-grid .grid input:not([type="checkbox"]) { width: 104px; } .ca-grid .grid td.l input:not([type="checkbox"]) { width: 128px; min-width: 0; } .ca-grid .grid .ca-head:not([type="checkbox"]) { width: 104px; color: var(--soft); font-weight: 500; border-color: var(--line); }
+    .ca-grid .grid select { width: auto; max-width: 210px; }
+    .calc .ca-add { width: auto; max-width: 100%; margin: 4px 0 2px; color: var(--focus); border-color: transparent; padding-left: 0; }
+    .ca-runs { border: 0; margin: 8px 0; padding: 0; max-height: 230px; overflow: auto; } .ca-runs legend { color: var(--soft); padding: 0 0 3px; } .ca-runs .tick { padding: 3px 0; }
+    .ca-answer { position: sticky; top: 0; } .ca-answer h2 { font-size: 25px; font-weight: 640; letter-spacing: -.022em; line-height: 1.18; text-wrap: balance; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .ca-tag { display: inline-block; margin-bottom: 8px; padding: 1px 8px; border-radius: 9px; background: var(--focus-wash); color: var(--focus); font-size: 11.5px; font-weight: 600; }
+    .ca-also { max-width: 66ch; margin-top: 6px; color: var(--soft); } .ca-answer .note { max-width: 78ch; } .ca-wait { max-width: 52ch; padding: 6px 0 12px; font-size: 15px; color: var(--soft); }
+    .ca-no { max-width: 78ch; padding: 12px 14px; border-radius: 8px; background: var(--bad-wash); color: var(--bad); } .ca-no p { margin-top: 3px; overflow-wrap: anywhere; }
+    .ca-answer .note p + p { margin-top: 4px; }
+    .ca-use { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 14px 0 0; } .ca-use .ca-says { margin: 0; max-width: 60ch; }
+    .ca-figs { display: flex; flex-wrap: wrap; gap: 12px 30px; margin: 18px 0 4px; } .ca-figs dt { color: var(--soft); font-size: 12px; } .ca-figs dd { margin: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; } .ca-figs small { color: var(--soft); font-size: 12px; font-weight: 500; }
+    .ca-chart { margin: 18px 0 0; } .ca-chart > div { position: relative; } .ca-chart canvas { display: block; width: 100%; height: 300px; } .ca-chart .control { height: 400px; } .ca-chart .map { height: 340px; }
+    .ca-tip { position: absolute; transform: translate(-50%, -100%); padding: 4px 9px; border-radius: 6px; background: var(--ink); color: var(--card); font-size: 12px; font-weight: 500; max-width: 260px; pointer-events: none; }
+    .ca-key { display: flex; flex-wrap: wrap; gap: 3px 16px; margin: 4px 0 0 4px; font-size: 12px; color: var(--soft); } .ca-key span { display: inline-flex; align-items: center; gap: 6px; }
+    .ca-key i { --c: var(--focus); width: 14px; height: 2px; background: var(--c); } .ca-key .ca-dots, .ca-key .ca-mark, .ca-key .ca-hollow { width: 9px; height: 9px; border-radius: 50%; } .ca-key .ca-mark { background: var(--focus); } .ca-key .ca-bars { width: 10px; height: 10px; border-radius: 2px; }
+    .ca-key .ca-hollow { background: none; border: 1.5px solid var(--plain); } .ca-key .ca-caught { width: 9px; height: 9px; background: var(--bad); rotate: 45deg; } .ca-key .ca-level, .ca-key .ca-upright { height: 0; background: none; border-top: 1.5px dashed var(--ink); }
+    .ca-key .ca-span, .ca-key .ca-band { height: 10px; opacity: .25; background: var(--focus); } .ca-key .ca-sweep { height: 10px; background: linear-gradient(color-mix(in srgb, var(--c) 22%, transparent) 4px, var(--c) 4px 6px, color-mix(in srgb, var(--c) 22%, transparent) 6px); }
+    .ca-table { margin-top: 20px; } @media (min-width: 1081px) { .ca-table:not(.ca-line-of) { display: inline-block; vertical-align: top; max-width: 100%; margin-right: 44px; } } .ca-table th, .ca-table td { padding-left: 14px; padding-right: 14px; } .ca-table :is(th, td):first-child { padding-left: 2px; } .ca-table .long { min-width: 220px; max-width: 420px; }
+    .ca-foot { margin: 22px 0 0; padding-top: 14px; border-top: 1px solid var(--grid); } .ca-line-of { margin-top: 12px; } .ca-line-of summary { cursor: pointer; color: var(--soft); } .ca-line-of pre { margin: 8px 0; padding: 10px 12px; border-radius: 6px; background: var(--wash); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 190px; overflow: auto; }
+    @media (max-width: 1080px) { .ca { grid-template-columns: minmax(0, 1fr); } .ca-answer { position: static; padding-top: 18px; border-top: 1px solid var(--line); } }
+    @media (max-width: 720px) { .ca-table .long { min-width: 150px; } .ca-table th, .ca-table td { padding-left: 9px; padding-right: 7px; } .ca-find:not([type="checkbox"]) { width: 100%; margin: 0; } .ca-answer h2 { font-size: 21px; } .ca-field { grid-template-columns: minmax(0, 1fr) 150px; } .ca-chart canvas { height: 250px; } }
+    """

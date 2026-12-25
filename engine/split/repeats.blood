@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+pub struct RepeatRanges {
+    pub shares: Vec<Share> = []
+    pub warning: str = ""
+}
+
+// Intersect endpoint intervals on a common spectral axis. Fractions can
+// differ between injections. The two spectra must stay the same.
+@derive(Copy)
+priv struct Endpoints {
+    early_low: f64 = -1.0e30
+    early_high: f64 = 1.0e30
+    late_low: f64 = -1.0e30
+    late_high: f64 = 1.0e30
+}
+
+priv fn constrain(mut ends: Endpoints, p: Plane, axis: [f64], base: [f64]) -> Option<f64> {
+    let align = iso.matrix.dot(p.axis, axis)
+    if align < 0.995 || p.rank_error > 0.04 { return .None }
+    let diff = Vec.from_fn(axis.len()) { i => p.spectrum[i] - base[i] }
+    let x = iso.matrix.dot(diff, axis)
+    for i in 0..diff.len() { diff[i] -= x * axis[i] }
+    let sd = integrated_sd(p.mean, p.pad) / p.total
+    let scatter = (0.01 + 3.0 * sd) * norm(p.spectrum)
+    if norm(diff) > scatter { return .None }
+    let a = rotation(p, 1.0)?
+    let b = rotation(p, -1.0)?
+    if a.mode >= b.mode || a.loss + b.loss > 0.2 { return .None }
+    if b.low > 0.0 { ends.early_low = std.num.max(ends.early_low, x - align / b.low - scatter) }
+    ends.early_high = std.num.min(ends.early_high, x - align / b.high + scatter)
+    ends.late_low = std.num.max(ends.late_low, x + align / a.high - scatter)
+    if a.low > 0.0 { ends.late_high = std.num.min(ends.late_high, x + align / a.low + scatter) }
+    .Some(x)
+}
+
+/// Same grid and elution order, two compounds present in every shot.
+/// These conditional ranges do not release any warning on a single shot.
+pub fn shared_ranges(times: [f64], wavelengths: [f64], shots: Vec<Vec<f64>>, settings: Settings) -> RepeatRanges {
+    let n = times.len()
+    let m = wavelengths.len()
+    if shots.len() < 2 || n > 512 || m < 3 || m > 128 || settings.max_peaks < 2 ||
+        settings.baseline_degree != 1 || settings.drift_cycles != 0.0 || !settings.offsets.is_empty() {
+        return RepeatRanges { warning: "Use two or more aligned windows with quiet ends and a common wavelength grid." }
+    }
+    let ends = Endpoints {}
+    let axis: Vec<f64> = []
+    let base: Vec<f64> = []
+    let means: Vec<f64> = []
+    for shot in shots {
+        let .Some(w) = prepare(times, wavelengths, shot, [], settings) else {
+            return RepeatRanges { warning: "Check the injection grids, clipping and noise." }
+        }
+        if w.masked > 0 { return RepeatRanges { warning: "A repeat clipped. Dilute and repeat." } }
+        let .Some(p) = plane(shot, n, m, n / 5) else {
+            return RepeatRanges { warning: "A repeat lacks two independent spectra. Use a different ratio or a standard." }
+        }
+        if axis.is_empty() {
+            axis = p.axis.clone()
+            base = p.spectrum.clone()
+        }
+        let .Some(x) = constrain(mut ends, p, axis, base) else {
+            return RepeatRanges { warning: "The shots do not support a common pair. Check alignment, purity and elution order." }
+        }
+        means.push(x)
+    }
+    let result = RepeatRanges {}
+    for x in means {
+        if ends.early_low > ends.early_high || ends.late_low > ends.late_high ||
+            ends.early_high >= x || ends.late_low <= x {
+            return RepeatRanges { warning: "The spectral ranges conflict or fail to bracket a repeat. Check a standard." }
+        }
+        let low = (ends.late_low - x) / (ends.late_low - ends.early_low)
+        let high = (ends.late_high - x) / (ends.late_high - ends.early_high)
+        result.shares.push(Share { low, high })
+    }
+    move result
+}

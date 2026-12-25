@@ -1,0 +1,237 @@
+// The words and protocol of each provider. No credentials are kept here.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn wire_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "wireFault" { return .Some(wire_fault(args)) }
+    if name == "wireBuild" { return .Some(wire_build(said_at(args, 0), said_at(args, 1), given(args, 2))) }
+    if name == "wireEvent" { return .Some(wire_event(args)) }
+    if name == "wireFinish" { return .Some(wire_finish(args)) }
+    if name == "wireData" { return .Some(wire_data(given(args, 0))) }
+    if name == "wireModels" { return .Some(wire_models(args)) }
+    if name == "wirePath" {
+        let id = said_at(args, 0)
+        return .Some(.Str(if given(args, 1).truthy() { "/v1/models" } else if id == "anthropic" { "/models?limit=100" } else if id == "openrouter" { "/models?supported_parameters=tools" } else { "/models" }))
+    }
+    if name == "wireAbout" {
+        let d = given(args, 0)
+        if !d.truthy() { return .Some(d) }
+        let tools: J = .Null
+        if under(d, "capabilities") is .List(all) {
+            tools = .Bool(false)
+            for t in all { if alike(t, .Str("tools")) { tools = .Bool(true) } }
+        }
+        return .Some(.Map([agent_pair("tools", tools), agent_pair("away", .Bool(under(d, "remote_host").truthy() || under(d, "remote_model").truthy()))]))
+    }
+    if name == "wireRoom" {
+        for m in listed(given(args, 0), "models") {
+            if alike(under(m, "name"), given(args, 1)) || alike(under(m, "model"), given(args, 1)) {
+                let n = number_under(m, "context_length")
+                if std.f64.is_finite(n) { return .Some(.Num(n)) }
+                break
+            }
+        }
+        return .Some(.Null)
+    }
+    if name == "wireConnection" { return .Some(wire_connection(args)) }
+    if name == "wireStopped" {
+        let why = said_at(args, 0)
+        if why == "person" { return .Some(wire_error("stopped", "Stopped.")) }
+        if why == "quiet" { return .Some(wire_error("cut", "${said_at(args, 1)} sent nothing for ${number_text(number_at(args, 2) / 60000.0)} minutes, so the question was dropped.")) }
+        if why == "large" { return .Some(wire_error("cut", "The answer became too long and was stopped.")) }
+        if why == "bytes" { return .Some(wire_error("cut", "The answer was far too large and was stopped.")) }
+        if why == "json" { return .Some(wire_error("cut", "The answer came damaged and could not be read to its end.")) }
+        return .Some(wire_error("cut", "The answer broke off before its end. What came is not complete."))
+    }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn wire_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn wire_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+priv fn wire_has(text: str, choices: str) -> bool {
+    for phrase in std.text.split(choices, "|") { if std.text.contains(text, phrase) { return true } }
+    false
+}
+
+priv fn wire_error(kind: str, text: str) -> J { .List([.Str(kind.clone()), .Str(text.clone())]) }
+
+priv fn wire_fault(args: [J]) -> J {
+    let h = given(args, 0)
+    let name = told(h, "name")
+    let local = under(h, "local").truthy()
+    let status = number_at(args, 1)
+    let words = said_at(args, 2)
+    let code = lower(said_at(args, 3))
+    let model = said_at(args, 4)
+    let wait = to_number(given(args, 5))
+    let message = lower(words)
+    let any = "$code $message"
+    let said = if words == "" { "" } else { " It says: “$words”" }
+    if std.text.contains(any, "cors requests are not allowed") { return wire_error("key", "The key may be fine, but the organisation behind it does not let a page or an app like this one talk to Anthropic directly, and no setting changes that. Use a key of another organisation, or a model on this computer.") }
+    if wire_has(any, "does not support tools|requires --jinja|tool use is not supported|no endpoints found that support tool") {
+        let who = if model == "" { "This model" } else { model.clone() }
+        return wire_error("tools", "$who cannot use tools, and without them it cannot see your results. Choose another model.")
+    }
+    if status == 413.0 || wire_has(any, "context_length|context length|context window|context size|prompt is too long|exceeds the available context|context_window") {
+        let more = if local { ", or give the model more context where it is loaded" } else { "" }
+        return wire_error("long", "This conversation has become too long for the model. Start a new one$more.")
+    }
+    if status == 401.0 || wire_has(code, "authentication|invalid_api_key") {
+        return wire_error("key", if local { "$name asks for a key. Enter the one you set there." } else { "$name does not accept this key. Check that all of it was pasted and that it was not deleted or expired." })
+    }
+    if status == 402.0 || wire_has(code, "insufficient_quota|credit_balance|billing|spend_limit|usage_limit|payment") || wire_has(message, "credit balance|spend limit|insufficient credits|out of credits|more credits") {
+        return wire_error("money", "$name will not answer: the credit is used up, or a spending limit was reached. Add credit or raise the limit at ${told(h, "site")}, then ask again.")
+    }
+    if status == 429.0 || wire_has(code, "rate_limit|slow_down") {
+        let delay = if !(wait > 0.0) { "a minute" } else if wait < 90.0 { "${number_text(std.f64.ceil(wait))} seconds" } else { "${number_text(std.f64.ceil(wait / 60.0))} minutes" }
+        return wire_error("wait", "Too many questions in a short time for this key. Wait $delay and ask again.")
+    }
+    if status == 404.0 || std.text.contains(code, "model_not_found") {
+        let which = if model == "" { "you chose" } else { model.clone() }
+        return wire_error("model", "$name does not have the model $which, or this key may not use it. Choose another.")
+    }
+    if status == 403.0 { return wire_error("refused", if local { "$name runs, but it refuses this page." } else { "$name refuses this, because of the key, the country or its rules.$said" }) }
+    if status >= 500.0 || status == 408.0 || wire_has(code, "overloaded|server_error|unavailable|api_error|timeout") {
+        let suffix = if local { said.clone() } else { " Try again in a few minutes." }
+        return wire_error("busy", "$name has a fault or is overloaded.$suffix")
+    }
+    let suffix = if given(args, 1).truthy() { " (${text_at(args, 1)})" } else { "" }
+    wire_error("other", "$name could not answer$suffix.$said")
+}
+
+test "a spending limit takes precedence over the retry header" {
+    let result = wire_fault([.Map([]), .Num(429.0), .Str(""), .Str("spend_limit"), .Str(""), .Num(1.0)])
+    assert agent_at(result, 0).text() == "money"
+}
+
+priv fn wire_role(role: str, move content: J) -> J { .Map([agent_pair("role", .Str(role.clone())), agent_pair("content", content)]) }
+
+priv fn wire_build(format: str, part: str, value: J) -> J {
+    let messages = format == "messages"
+    let chat = format == "chat"
+    let responses = format == "responses"
+    let items: Vec<J> = []
+    if part == "said" {
+        let content: J = if messages { .List([.Map([agent_pair("type", .Str("text")), agent_pair("text", value.clone())])]) } else { value.clone() }
+        return .List([wire_role("assistant", content)])
+    }
+    if part == "question" || part == "results" {
+        if value is .List(all) {
+            if part == "question" && chat { return .List([wire_role("user", .Str(joined(all, "\n\n")))]) }
+            for x in all {
+                let item: Vec<Pair> = []
+                if part == "question" {
+                    say(mut item, "type", if messages { "text" } else { "input_text" })
+                    item.push(agent_pair("text", x.clone()))
+                } else {
+                    if chat { say(mut item, "role", "tool") } else { say(mut item, "type", if messages { "tool_result" } else { "function_call_output" }) }
+                    item.push(agent_pair(if chat { "tool_call_id" } else if messages { "tool_use_id" } else { "call_id" }, under(x, "id")))
+                    item.push(agent_pair(if responses { "output" } else { "content" }, under(x, "text")))
+                    if messages && under(x, "failed").truthy() { item.push(agent_pair("is_error", .Bool(true))) }
+                }
+                items.push(.Map(item))
+            }
+        }
+        if messages || part == "question" { return .List([wire_role("user", .List(items))]) }
+        return .List(items)
+    }
+    let out: Vec<Pair> = []
+    out.push(agent_pair("model", under(value, "model")))
+    let history: Vec<J> = []
+    if messages {
+        out.push(agent_pair("max_tokens", .Num(8000.0)))
+        out.push(agent_pair("stream", .Bool(true)))
+        out.push(agent_pair("cache_control", .Map([agent_pair("type", .Str("ephemeral"))])))
+        out.push(agent_pair("system", under(value, "system")))
+    } else if responses {
+        out.push(agent_pair("instructions", under(value, "system")))
+        out.push(agent_pair("input", under(value, "history")))
+    } else {
+        history.push(wire_role("system", under(value, "system")))
+        for h in listed(value, "history") { history.push(h.clone()) }
+        out.push(agent_pair("messages", .List(history)))
+    }
+    for t in listed(value, "tools") {
+        let fields: Vec<Pair> = []
+        if responses { say(mut fields, "type", "function") }
+        fields.push(agent_pair("name", under(t, "name")))
+        fields.push(agent_pair("description", under(t, "about")))
+        fields.push(agent_pair(if messages { "input_schema" } else { "parameters" }, under(t, "takes")))
+        if responses { fields.push(agent_pair("strict", .Bool(false))) }
+        if chat { items.push(.Map([agent_pair("type", .Str("function")), agent_pair("function", .Map(fields))])) }
+        else { items.push(.Map(fields)) }
+    }
+    out.push(agent_pair("tools", .List(items)))
+    if messages { out.push(agent_pair("messages", under(value, "history"))) }
+    else {
+        out.push(agent_pair(if chat { "max_tokens" } else { "max_output_tokens" }, .Num(8000.0)))
+        if responses { out.push(agent_pair("store", .Bool(false))) }
+        out.push(agent_pair("stream", .Bool(true)))
+        if chat { out.push(agent_pair("stream_options", .Map([agent_pair("include_usage", .Bool(true))]))) }
+    }
+    .Map(out)
+}
+
+test "chat joins the two pieces of a question with a blank line" {
+    let q = wire_build("chat", "question", .List([.Str("here"), .Str("why")]))
+    assert told(agent_at(q, 0), "content") == "here\n\nwhy"
+}
+
+priv fn wire_models(args: [J]) -> J {
+    let id = said_at(args, 0)
+    let h = given(args, 1)
+    let local = under(h, "local").truthy()
+    let .List(all) = given(args, 2) else {
+        if local { return .List([]) }
+        return .Str("${told(h, "name")} sent a list of models that cannot be read.")
+    }
+    let far: Vec<str> = []
+    if given(args, 3) is .List(tags) {
+        for tag in tags {
+            if under(tag, "remote_host").truthy() || under(tag, "remote_model").truthy() {
+                for k in ["name", "model"] { if under(tag, k) is .Str(s) { far.push(s.clone()) } }
+            }
+        }
+    }
+    let out: Vec<J> = []
+    let dates: Vec<f64> = []
+    for model in all {
+        let key = told(model, "id")
+        let word = lower(key)
+        if local && std.text.contains(word, "embed") { continue }
+        if id == "openai" && wire_has(word, "embed|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|sora|babbage|davinci|instruct|translate") { continue }
+        let fields: Vec<Pair> = []
+        say(mut fields, "id", key)
+        say(mut fields, "name", told(model, "name"))
+        if local { fields.push(agent_pair("away", .Bool(agent_in(far, key) || word.ends_with(":cloud") || word.ends_with("-cloud")))) }
+        out.push(.Map(fields))
+        if id == "openai" {
+            let date = counted(model, "made")
+            dates.push(date)
+            let at = dates.len() - 1
+            while at > 0 && dates[at - 1] < date {
+                dates.swap(at - 1, at)
+                out.swap(at - 1, at)
+                at -= 1
+            }
+        }
+    }
+    .List(out)
+}
+
+priv fn wire_connection(args: [J]) -> J {
+    let name = said_at(args, 0)
+    let why = said_at(args, 1)
+    let address = said_at(args, 2)
+    if why == "offline" { return wire_error("offline", "This computer is offline, so $name cannot be reached.") }
+    if why == "network" { return wire_error("offline", "$name cannot be reached. Check the connection. A company network may also block $address.") }
+    if why == "origin" { return wire_error("origin", "$name runs, but it refuses this page.") }
+    if why == "denied" { return wire_error("blocked", "This browser was told not to let the page reach programs on this computer. Allow it in the settings of this site, beside the address, and try again.") }
+    if why == "safari" { return wire_error("blocked", "Safari does not let a page from the web reach a program on this computer. Use the Mac app, or open this page in Chrome or Firefox.") }
+    wire_error("silent", "Nothing answers at $address. Is $name running?")
+}

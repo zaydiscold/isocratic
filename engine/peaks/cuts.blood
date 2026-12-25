@@ -1,0 +1,78 @@
+// The rules of a method carried out on the peaks of one run, after the hand edits and before the
+// measures that depend on neighbours.
+namespace iso.peaks
+
+const NOT_FLATTENED: str = "No flat baseline is drawn under a fitted curve, or under a peak that rides on another or carries one. Set overlap to drop in the method to have such peaks cut instead"
+
+/// Carries out the rules on peaks in order of time: stretches left out, then flat baselines, then
+/// the sizes that do not count. A peak made by hand is left alone. No flat baseline is drawn under a
+/// fitted curve, or under a peak that rides on another or carries one, since their shared line is not
+/// the floor. A new line under a peak does not move where it came out, so the retention time stays.
+fn apply_cuts(sig: iso.model.Signal, w: iso.model.Widths, mut peaks: Vec<iso.model.Peak>, cuts: [iso.model.Cut], mut said: Vec<iso.model.Trim>) {
+    let gone: Vec<bool> = Vec.with_capacity(peaks.len())
+    for p in peaks {
+        let by = iso.model.holding(cuts, .LeaveOut, p.retention_min)
+        if by is .Some(rule) {
+            said.push(iso.model.Trim { rule, retention_min: p.retention_min, area: p.area, after: .None, level: .None, by_hand: p.manual })
+        }
+        gone.push(by is .Some(_) && !p.manual)
+    }
+    // Levels are read from the baselines as they were found, before any of them is moved.
+    let chosen: Vec<bool> = Vec.with_capacity(peaks.len())
+    for i in 0..peaks.len() {
+        let asked = !gone[i] && !peaks[i].manual && iso.model.holding(cuts, .Flat, peaks[i].retention_min) is .Some(_)
+        let tied = peaks[i].kind == "Fit" || peaks[i].kind == RIDER || peaks[i].riders > 0.0
+        if asked && tied { peaks[i].warnings.push(NOT_FLATTENED.clone()) }
+        chosen.push(asked && !tied)
+    }
+    let levels: Vec<(u64, u64, f64)> = Vec.new()
+    for i in 0..peaks.len() {
+        if !chosen[i] { continue }
+        let .Some(rule) = iso.model.holding(cuts, .Flat, peaks[i].retention_min) else { continue }
+        let q = peaks[iso.model.anchor(peaks, chosen, i, cuts[rule].at_end)]
+        levels.push((i, rule, drawn(q, if cuts[rule].at_end { q.end_min } else { q.start_min })))
+    }
+    for (i, rule, level) in levels {
+        let p = peaks[i].clone()
+        let (a, b) = (index(sig, p.start_min), index(sig, p.end_min))
+        if b <= a { continue }
+        let (s, _) = smooth(sig.values, half_window(sig, w.at(p.retention_min)))
+        let line: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+        for _ in a..b + 1 { line.push(level) }
+        let flat = measure(sig, s, Span { start: a, apex: a, end: b }, line, p.kind.clone())
+        flat.retention_min = p.retention_min
+        if flat.width_half_min is .Some(width) { flat.plates = plates(p.retention_min, width) }
+        // What was said about the signal still holds. What was said about the old line does not.
+        flat.shoulders = p.shoulders.clone()
+        for before in p.warnings {
+            if !before.starts_with("The baseline bends") { flat.warnings.push(before.clone()) }
+        }
+        let (at, along) = (fixed(level, 3), sig.along())
+        flat.warnings.push("A rule of the method holds the baseline of this peak flat at $at ${sig.units}, between ${fixed(p.start_min, 3)} and ${fixed(p.end_min, 3)} $along")
+        said.push(iso.model.Trim { rule, retention_min: p.retention_min, area: p.area, after: .Some(flat.area), level: .Some(level), by_hand: false })
+        peaks[i] = flat
+    }
+    let left: Vec<u64> = Vec.new()
+    let areas: Vec<f64> = Vec.new()
+    for i in 0..peaks.len() {
+        if gone[i] { continue }
+        left.push(i)
+        areas.push(peaks[i].area)
+    }
+    let small = iso.model.too_small(cuts, areas)
+    for k in 0..left.len() {
+        let i = left[k]
+        let .Some(rule) = small[k] else { continue }
+        said.push(iso.model.Trim { rule, retention_min: peaks[i].retention_min, area: peaks[i].area, after: .None, level: .None, by_hand: peaks[i].manual })
+        if !peaks[i].manual { gone[i] = true }
+    }
+    let n = peaks.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        if !gone[i] { continue }
+        match try peaks.remove(i) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+}

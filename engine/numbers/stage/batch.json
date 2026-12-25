@@ -1,0 +1,123 @@
+{
+ "source": "isocratic.main.89392.0.jsonl",
+ "calibration": null,
+ "reply": {
+  "curves": [
+   {
+    "compound": "A",
+    "detection_note": "This detection limit is a rough estimate, because even the lowest standard lies far above it",
+    "fit": {
+     "coefficients": [
+      -7.747270761423611e-10,
+      99.99999571616878,
+      0.0
+     ],
+     "high": 4.0,
+     "lod": 1.3590079722197884e-11,
+     "loq": 4.118205976423602e-11,
+     "low": 1.0,
+     "r2": 1.0
+    },
+    "notes": [],
+    "pass": true,
+    "points": [
+     {
+      "amount": 1.0,
+      "back": 0.9999999999983844,
+      "error_percent": -1.6155965454345278e-10,
+      "response": 99.99999571523249,
+      "run": 1,
+      "skipped": false,
+      "zero": false
+     },
+     {
+      "amount": 2.0,
+      "back": 2.000000000004846,
+      "error_percent": 2.4229507289419416e-10,
+      "response": 199.99999143204744,
+      "run": 2,
+      "skipped": false,
+      "zero": false
+     },
+     {
+      "amount": 4.0,
+      "back": 3.99999999999677,
+      "error_percent": -8.074652058098764e-11,
+      "response": 399.99998286357743,
+      "run": 3,
+      "skipped": false,
+      "zero": false
+     }
+    ],
+    "problem": null
+   }
+  ],
+  "runs": [
+   {
+    "id": 1,
+    "role": "standard",
+    "amounts": [
+     {
+      "amount": 0.9999999999983844,
+      "compound": "A",
+      "error_percent": -1.6155965454345278e-10,
+      "flags": [],
+      "manual": false,
+      "note": null,
+      "peak": 0,
+      "stated": 1.0
+     }
+    ]
+   },
+   {
+    "id": 2,
+    "role": "standard",
+    "amounts": [
+     {
+      "amount": 2.000000000004846,
+      "compound": "A",
+      "error_percent": 2.4229507289419416e-10,
+      "flags": [],
+      "manual": false,
+      "note": null,
+      "peak": 0,
+      "stated": 2.0
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "role": "standard",
+    "amounts": [
+     {
+      "amount": 3.99999999999677,
+      "compound": "A",
+      "error_percent": -8.074652058098764e-11,
+      "flags": [],
+      "manual": false,
+      "note": null,
+      "peak": 0,
+      "stated": 4.0
+     }
+    ]
+   },
+   {
+    "id": 4,
+    "role": "unknown",
+    "dilution": 10.0,
+    "amounts": [
+     {
+      "amount": 20.00000000004846,
+      "compound": "A",
+      "error_percent": null,
+      "flags": [],
+      "manual": false,
+      "note": null,
+      "peak": 0,
+      "stated": null
+     }
+    ]
+   }
+  ]
+ }
+}

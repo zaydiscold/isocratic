@@ -1,0 +1,323 @@
+// Tables sent by the read-only tools. Optional fields keep their order when present.
+// Part: tools
+namespace page
+
+priv fn assistant_fields(keys: str, values: [J]) -> J {
+    let names = std.text.split(keys, "|")
+    let out: Vec<Pair> = []
+    for i in 0..names.len() {
+        let k = names[i]
+        let x = given(values, i)
+        if k.starts_with("?") {
+            if !(x is .Null) { out.push(agent_pair(k[1..].clone(), x)) }
+        } else { out.push(agent_pair(k, x)) }
+    }
+    .Map(out)
+}
+
+priv fn assistant_grid(headers: str, move rows: Vec<J>, limit: u64) -> J {
+    if rows.len() == 0 { return .Null }
+    let n = rows.len()
+    if n > limit { rows.truncate(limit) }
+    let table = agent_table(headers, move rows, 0)
+    if n > limit { wire_set(mut table, "not_listed", .Num((n - limit).to_f64())) }
+    table
+}
+
+priv fn assistant_unit(seen: Seen) -> J {
+    let u = under(under(seen.method, "calibration"), "unit")
+    if u.truthy() { u } else { .Str("no unit") }
+}
+
+priv fn assistant_overview(seen: Seen, args: [J]) -> J {
+    let out: Vec<Pair> = []
+    if given(args, 1) is .Map(fields) {
+        for p in fields {
+            if !agent_in(["project", "saved", "state", "suggestions_waiting", "runs", "compounds"], p.key) { out.push(p.clone()) }
+        }
+    }
+    let n = seen.runs.len()
+    out.push(agent_pair("runs_open", .Num(n.to_f64())))
+    out.push(agent_pair("times_in", given(args, 2)))
+    out.push(agent_pair("amounts_in", assistant_unit(seen)))
+    let names = agent_names(seen)
+    let most = larger(10.0, smaller(60.0, std.f64.floor(500.0 / larger(1.0, names.len().to_f64()))))
+    let start = number_at(args, 0) - 1.0
+    let end = start + most
+    let rows: Vec<J> = []
+    let issues: Vec<J> = []
+    for i in 0..n {
+        let r = seen.runs[i]
+        let v = run_part(seen, i, "verdict")
+        if v.truthy() && told(v, "state") != "usable" { issues.push(.List([.Num((i + 1).to_f64()), .Str(r.name.clone()), under(v, "state"), .Str(joined(listed(v, "reasons"), ". "))])) }
+        if i.to_f64() < start || i.to_f64() >= end { continue }
+        let row: Vec<J> = [.Num((i + 1).to_f64()), .Str(r.name.clone()), .Str(r.role.clone())]
+        let amounts = run_part(seen, i, "amounts")
+        for name in names {
+            let value: J = .Null
+            if amounts is .List(all) {
+                for a in all { if alike(under(a, "compound"), name) { value = agent_word(under(a, "amount"), under(a, "note")); break } }
+            }
+            row.push(value)
+        }
+        row.push(agent_at(given(args, 3), i))
+        rows.push(.List(row))
+    }
+    if rows.len() > 0 {
+        let labels: Vec<J> = [.Str("run"), .Str("sample"), .Str("type")]
+        for name in names { labels.push(name.clone()) }
+        labels.push(.Str("hand edits"))
+        out.push(agent_pair("amounts", .Map([agent_pair("columns", .List(labels)), agent_pair("rows", .List(rows))])))
+    }
+    if n.to_f64() > end { out.push(agent_pair("runs_after_these", .Num(n.to_f64() - end))) }
+    if issues.len() > 0 { out.push(agent_pair("samples_to_look_at", assistant_grid("run|sample|verdict|why", move issues, 20))) }
+    let compounds: Vec<J> = []
+    for c in listed(seen.method, "compounds") { compounds.push(.List([under(c, "name"), under(c, "retention_min"), under(c, "window_min")])) }
+    if compounds.len() > 0 { out.push(agent_pair("compounds", assistant_grid("compound|looked for at|window", move compounds, 60))) }
+    let cal = under(seen.method, "calibration")
+    out.push(agent_pair("settings", assistant_fields("overlap|curve|weight|heights_in_place_of_areas", [under(under(seen.method, "integration"), "overlap"), under(cal, "curve"), under(cal, "weight"), .Bool(under(cal, "height").truthy())])))
+    .Map(out)
+}
+
+priv fn assistant_side(c: u32) -> str {
+    if c == 'B' { "baseline" } else if c == 'V' { "valley" } else if c == 'T' { "the tail of a larger peak" } else if c > 0x10ffff { "undefined" } else { spelled([c]) }
+}
+
+priv fn assistant_measured(p: J) -> str {
+    let kind = told(p, "kind")
+    if kind == "MM" { return "baseline drawn by hand" }
+    let cs = points(kind)
+    let result = if kind == "Fit" { "separated with fitted curves" } else { "${assistant_side(at(cs, 0))} to ${assistant_side(at(cs, 1))}" }
+    if under(p, "manual").truthy() { result.push(", by hand") }
+    result
+}
+
+priv fn assistant_run(seen: Seen, run: J) -> u64 fails { Refused } {
+    let n = seen.runs.len()
+    let i = place_at([.Num(to_number(run) - 1.0)], 0) ?? n
+    if i >= n { fail Refused { why: "there is no run ${run.text()}. $n are open" } }
+    i
+}
+
+priv fn assistant_nonempty(v: J) -> J {
+    if v is .List(items) { if items.len() > 0 { return v.clone() } }
+    .Null
+}
+
+priv fn assistant_read_run(seen: Seen, args: [J]) -> J fails { Refused } {
+    let i = assistant_run(seen, given(args, 0))?
+    let r = seen.runs[i]
+    let notes: Vec<J> = []
+    if given(args, 9) is .List(all) { for note in all { notes.push(note.clone()) } }
+    if run_part(seen, i, "notes") is .List(all) { for note in all { notes.push(note.clone()) } }
+    let v = run_part(seen, i, "verdict")
+    let verdict: J = if v.truthy() { assistant_fields("is|why", [under(v, "state"), under(v, "reasons")]) } else { .Null }
+    let peaks: Vec<J> = []
+    let missing: Vec<J> = []
+    let amounts = run_part(seen, i, "amounts")
+    if amounts is .List(all) { for a in all { if under(a, "peak") is .Null { missing.push(under(a, "compound")) } } }
+    if run_part(seen, i, "peaks") is .List(all) {
+        for k in 0..all.len() {
+            let p = all[k]
+            let amount: J = .Null
+            let compound: J = .Null
+            let warnings = listed(p, "warnings")
+            if amounts is .List(items) {
+                for x in items {
+                    if number_under(x, "peak") == k.to_f64() {
+                        compound = under(x, "compound")
+                        amount = agent_word(under(x, "amount"), under(x, "note"))
+                        if under(x, "flags") is .List(_) { warnings = listed(x, "flags") }
+                        break
+                    }
+                }
+            }
+            peaks.push(.List([.Num((k + 1).to_f64()), compound, under(p, "retention_min"), under(p, "start_min"), under(p, "end_min"), under(p, "height"), under(p, "area"), amount, under(p, "resolution"), under(p, "tailing"), under(p, "plates"), under(p, "signal_to_noise"), .Str(assistant_measured(p)), .Str(joined(warnings, ". "))]))
+        }
+    }
+    let grid = assistant_grid("peak|compound|retention|start|end|height|area|amount|resolution|tailing|plates|signal to noise|measured|warnings", move peaks, 60)
+    let end = number_at(args, 6) + number_at(args, 7) * (number_at(args, 8) - 1.0)
+    assistant_fields("run|sample|type|?stated_amount|?dilution|detector|signal_in|amounts_in|times_in|from|to|noise|?verdict|notes|?hand_edits|?left_out_of_the_curves_of|?peaks|not_found",
+        [given(args, 0), .Str(r.name.clone()), .Str(r.role.clone()), given(args, 1), given(args, 2), given(args, 3), given(args, 4), assistant_unit(seen), given(args, 5), given(args, 6), .Num(end), run_part(seen, i, "noise"), verdict, .List(notes), assistant_nonempty(given(args, 10)), assistant_nonempty(given(args, 11)), grid, .List(missing)])
+}
+
+priv fn assistant_spelled(seen: Seen, name: str) -> str fails { Refused } {
+    let names = agent_names(seen)
+    for x in names { if x.text() == name && name != "" { return name.clone() } }
+    let word = lower(trim(name))
+    for x in names { if lower(x.text()) == word && word != "" { return x.text() } }
+    let all = joined(names, ", ")
+    fail Refused { why: "there is no compound $name. The method has: ${if all == "" { "none" } else { all }}" }
+}
+
+priv fn assistant_curve(seen: Seen, name: str) -> J fails { Refused } {
+    if out_of(seen, "curves") is .List(curves) {
+        if curves.len() > 0 {
+            let compound = assistant_spelled(seen, name)?
+            for c in curves {
+                if told(c, "compound") != compound { continue }
+                let cal = under(seen.method, "calibration")
+                let f = under(c, "fit")
+                let out: Vec<Pair> = [agent_pair("compound", .Str(compound.clone())), agent_pair("curve", under(cal, "curve")), agent_pair("weight", under(cal, "weight")), agent_pair("amounts_in", under(cal, "unit"))]
+                if f.truthy() {
+                    say(mut out, "equation", fit_words(f))
+                    out.push(agent_pair("from", under(f, "low")))
+                    out.push(agent_pair("to", under(f, "high")))
+                    out.push(agent_pair("r_squared", under(f, "r2")))
+                    out.push(agent_pair("detection_limit", under(f, "lod")))
+                    out.push(agent_pair("quantitation_limit", under(f, "loq")))
+                }
+                if c.get("detection_note") is .Some(x) { out.push(agent_pair("about_these_limits", x.to_owned())) }
+                if !(under(c, "problem") is .Null) { out.push(agent_pair("problem", under(c, "problem"))) }
+                out.push(agent_pair("notes", under(c, "notes")))
+                out.push(agent_pair("passes_its_limit", under(c, "pass")))
+                let rows: Vec<J> = []
+                for p in listed(c, "points") {
+                    let i = agent_index(seen, under(p, "run"))
+                    if i >= seen.runs.len() { continue }
+                    rows.push(.List([.Num((i + 1).to_f64()), .Str(seen.runs[i].name.clone()), under(p, "amount"), under(p, "back"), under(p, "error_percent"), under(p, "response"), .Str(if under(p, "skipped").truthy() { "no, left out by hand" } else { "yes" })]))
+                }
+                if rows.len() > 0 { out.push(agent_pair("standards", assistant_grid("run|sample|stated|found by the curve|error %|response|used", move rows, 60))) }
+                return .Map(out)
+            }
+        }
+    }
+    fail Refused { why: "there is no curve for $name" }
+}
+
+priv fn assistant_number(seen: Seen, id: J) -> J {
+    let i = agent_index(seen, id)
+    .Num(if i < seen.runs.len() { (i + 1).to_f64() } else { 0.0 })
+}
+
+priv fn assistant_checks(seen: Seen, run: J) -> J fails { Refused } {
+    let n = seen.runs.len()
+    let at = if run.truthy() { assistant_run(seen, run)? } else { n }
+    let failed: Vec<J> = []
+    let rows: Vec<J> = []
+    for i in 0..n {
+        let r = seen.runs[i]
+        let any = false
+        for c in r.checks {
+            if !c.pass { any = true }
+            if i != at && (at < n || c.pass) { continue }
+            let word = if c.pass { "passed" } else if c.check == "Found" { "not found" } else if c.value is .None { "could not be measured" } else { "failed" }
+            let limit = if c.low { "at least" } else { "at most" }
+            let compound: J = if c.compound.kind == 2 { .Str(c.compound.text.clone()) } else { .Null }
+            rows.push(.List([.Num((i + 1).to_f64()), .Str(r.name.clone()), compound, .Str(c.check.clone()), maybe(c.value), .Str("$limit ${agent_six(c.limit).text()}"), .Str(word)]))
+        }
+        if any && failed.len() < 50 { failed.push(.Num((i + 1).to_f64())) }
+    }
+    let checks = assistant_grid("run|sample|compound|check|value|limit|result", move rows, 60)
+    let pass = out_of(seen, "passed")
+    let fail_count = out_of(seen, "failed")
+    if at < n {
+        let hint: J = if fail_count.truthy() { .Str("call checks without a run") } else { .Null }
+        let all = assistant_fields("passed|failed|failed_in_runs|?to_see_them", [pass, fail_count, .List(failed), hint])
+        if checks is .Null { checks = .Str("nothing is tested in this run") }
+        return assistant_fields("run|sample|type|checks|in_the_whole_sequence", [run.clone(), .Str(seen.runs[at].name.clone()), .Str(seen.runs[at].role.clone()), checks, all])
+    }
+    let curves: Vec<J> = []
+    if out_of(seen, "curves") is .List(all) { for c in all { if alike(under(c, "pass"), .Bool(false)) { curves.push(under(c, "compound")) } } }
+    let problems: Vec<J> = []
+    if out_of(seen, "problems") is .List(all) {
+        for x in all { problems.push(assistant_fields("run|problem", [assistant_number(seen, under(x, "run")), under(x, "problem")])) }
+    }
+    let repeats: Vec<J> = []
+    if out_of(seen, "repeats") is .List(all) {
+        for g in all {
+            let ids: Vec<J> = []
+            for id in listed(g, "runs") { ids.push(assistant_number(seen, id)) }
+            let ok = under(g, "pass")
+            let word = if ok is .Null { "no limit set" } else if ok.truthy() { "passed" } else { "failed" }
+            repeats.push(.List([under(g, "compound"), .Str(joined(ids, ", ")), under(g, "response_rsd_percent"), under(g, "amount_rsd_percent"), .Str(word), .Str(joined(listed(g, "notes"), ". "))]))
+        }
+    }
+    let untested: J = .Str("everything with a limit was tested")
+    if out_of(seen, "not_tested").truthy() {
+        let keys: Vec<str> = []
+        let counts: Vec<u64> = []
+        if out_of(seen, "untested") is .List(all) {
+            for x in all {
+                let key = "${told(x, "check")}: ${told(x, "why")}"
+                let i = place_of(keys, key)
+                if i < keys.len() { counts[i] += 1 }
+                else if keys.len() < 30 { keys.push(key); counts.push(1) }
+            }
+        }
+        let reasons: Vec<J> = []
+        for i in 0..keys.len() { reasons.push(.Str("${keys[i]} (${counts[i]} times)")) }
+        untested = .List(reasons)
+    }
+    let table = assistant_grid("compound|runs|spread % of the responses|spread % of the amounts|result|notes", move repeats, 30)
+    assistant_fields("passed|failed|?failed_checks|curves_that_fail|problems|?repeats|not_tested|limits", [pass, fail_count, checks, .List(curves), .List(problems), table, untested, under(seen.method, "limits")])
+}
+
+priv fn assistant_peak(seen: Seen, args: [J]) -> J fails { Refused } {
+    let i = assistant_run(seen, given(args, 0))?
+    let n = seen.runs[i].peaks.len()
+    let run = said_at(args, 0)
+    let compound = given(args, 1)
+    let k: J = .Null
+    if !(compound is .Null) && seen.compounds > 0 {
+        let name = assistant_spelled(seen, compound.text())?
+        let names = agent_names(seen)
+        for j in 0..names.len() { if names[j].text() == name && j < seen.runs[i].amounts.len() { k = seen.runs[i].amounts[j].peak.clone(); break } }
+    }
+    if !(given(args, 2) is .Null) {
+        let index = number_at(args, 2) - 1.0
+        if !(index >= 0.0 && index < n.to_f64()) { fail Refused { why: "run $run has $n peaks" } }
+        return .Num(index)
+    }
+    if compound is .Null { fail Refused { why: "explain needs a compound or a peak" } }
+    if k is .Null { fail Refused { why: "${compound.text()} was not found in run $run" } }
+    k
+}
+
+priv fn assistant_explanation(seen: Seen, args: [J]) -> J fails { Refused } {
+    let i = assistant_run(seen, given(args, 0))?
+    let k = place_at(args, 1) ?? 0
+    let p = agent_at(run_part(seen, i, "peaks"), k)
+    let v = given(args, 2)
+    let base = under(p, "baseline")
+    let baseline = assistant_fields("from|to|?level_at_start|?level_at_end|measured", [under(p, "start_min"), under(p, "end_min"), agent_at(base, 0), agent_at(base, 1), .Str(assistant_measured(p))])
+    let s = under(v, "steadiness")
+    let state = told(s, "steady")
+    let how = if state == "steady" { "steady" } else if state == "moves" { "moves a little" } else { "hangs on choices" }
+    let steady = assistant_fields("is|why|what_this_means", [.Str(how), under(s, "why"), under(v, "limits_of_this")])
+    let moves = under(v, "moves")
+    let ways: Vec<J> = []
+    for w in listed(moves, "ways") { ways.push(.List([under(w, "what"), under(w, "value"), under(w, "change_percent"), .Str(if under(w, "counts").truthy() { "yes" } else { "no, it cuts real area away" })])) }
+    let range: J = if ways.len() > 0 { .List([under(moves, "low"), under(moves, "high")]) } else { .Null }
+    let table = assistant_grid("another way to measure|gives|change %|counted in the range", move ways, 10)
+    let steps: Vec<J> = []
+    for x in listed(v, "steps") {
+        let sum = if under(x, "sum").truthy() { " ${told(x, "sum")}" } else { "" }
+        steps.push(.Str("${told(x, "title")}: ${told(x, "text")}$sum"))
+    }
+    let unit: J = if told(v, "of") == "amount" { under(under(seen.method, "calibration"), "unit") } else { .Null }
+    assistant_fields("run|sample|compound|peak|retention|value|value_is|?unit|?note|baseline|height|steadiness|?other_ways|?range_of_other_ways|steps|?a_standard_may_be_mislabelled|?about_the_curve|warnings",
+        [given(args, 0), under(v, "sample"), under(v, "compound"), .Num((k + 1).to_f64()), under(v, "retention_min"), under(v, "value"), under(v, "of"), unit, under(v, "note"), baseline, under(p, "height"), steady, table, range, .List(steps), under(under(v, "label"), "text"), under(v, "curve_moves"), under(v, "warnings")])
+}
+
+priv fn assistant_compared(seen: Seen, o: J) -> J {
+    let refs: Vec<J> = []
+    for id in listed(o, "reference") {
+        let n = assistant_number(seen, id)
+        refs.push(if n.truthy() { n } else { id.clone() })
+    }
+    let rows: Vec<J> = []
+    for r in listed(o, "runs") {
+        let number = assistant_number(seen, under(r, "id"))
+        for note in listed(r, "notes") {
+            let from = under(note, "from_min")
+            if from is .Null { from = under(note, "at_min") }
+            rows.push(.List([number.clone(), under(r, "name"), under(note, "text"), under(note, "why"), from, under(note, "to_min")]))
+        }
+    }
+    let drift: Vec<J> = []
+    for d in listed(o, "drift") { drift.push(under(d, "text")) }
+    let judged = if under(o, "judged").truthy() { "yes" } else { "no, there are too few reference runs to say what is usual" }
+    let choice = if under(o, "reference_chosen").truthy() { "chosen by the person" } else { "not chosen, so the samples and checks that line up are used" }
+    assistant_fields("in_words|judged|compared_with_runs|reference_was|?stand_out|as_usual|drift", [under(o, "verdict"), .Str(judged), .List(refs), .Str(choice), assistant_grid("run|sample|what|why|from|to", move rows, 40), under(o, "agree"), .List(drift)])
+}

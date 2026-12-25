@@ -1,0 +1,98 @@
+namespace iso.looks
+
+priv struct Concern {
+    rank: u64 = 0
+    reasons: Vec<str> = []
+}
+
+priv fn add(mut c: Concern, rank: u64, text: str) {
+    if rank > c.rank {
+        c.rank = rank
+        if c.reasons.len() == 20 && !c.reasons.contains(text) { c.reasons.truncate(19) }
+    }
+    if c.reasons.len() < 20 && !c.reasons.contains(text) { c.reasons.push(text.clone()) }
+}
+
+priv fn collect(mut c: Concern, p: iso.json.Value, key: str, rank: u64, prefix: str) fails { iso.engine.Refused } {
+    for entry in list(p, key)? {
+        let .Some(s) = entry.as_str() else { fail iso.engine.Refused { why: "A review message is missing" } }
+        add(mut c, rank, "$prefix$s")
+    }
+}
+
+priv fn concerns(run: iso.json.Value) -> Concern fails { iso.engine.Refused } {
+    let c = Concern {}
+    if run.get("verdict") is .Some(v) {
+        let state = v.str_at("state") ?? ""
+        let rank = if state == "not usable" { 5u64 } else if state == "partly usable" { 4u64 } else if state == "look" { 2u64 } else { 0u64 }
+        if rank == 0 && state != "usable" { fail iso.engine.Refused { why: "Unknown sample verdict" } }
+        collect(mut c, v, "reasons", rank, "")?
+        if rank > 0 && c.reasons.len() == 0 { add(mut c, rank, state) }
+    }
+    for check in list(run, "checks")? {
+        let .Some(.Bool(pass)) = check.get("pass") else { fail iso.engine.Refused { why: "A check has no pass or fail result" } }
+        if !pass {
+            let compound = check.str_at("compound") ?? ""
+            let title = check.str_at("check") ?? "Check"
+            add(mut c, 3, "$compound $title failed")
+        }
+    }
+    let peaks = list(run, "peaks")?
+    if peaks.len() == 0 && (run.str_at("role") ?? "") != "blank" { add(mut c, 2, "No peaks found") }
+    for i in 0..peaks.len() { collect(mut c, peaks[i], "warnings", 1, "Peak ${i + 1}  ")? }
+    if !run.null_at("amounts") {
+        for a in list(run, "amounts")? {
+            let name = a.str_at("compound") ?? ""
+            collect(mut c, a, "flags", 2, "$name  ")?
+        }
+    }
+    if !run.null_at("edits") {
+        for edit in list(run, "edits")? {
+            if edit.get("changed") is .Some(.Bool(false)) { add(mut c, 2, edit.str_at("text") ?? "An edit did nothing") }
+        }
+    }
+    c
+}
+
+pub fn review(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let rows = list(p, "runs")?
+    let problems = list(p, "problems")?
+    let untested = list(p, "untested")?
+    if rows.len() > 10000 || problems.len() + untested.len() > 10000 { fail iso.engine.Refused { why: "Review a smaller batch" } }
+    let buckets: Vec<Vec<iso.json.Value>> = Vec.from_fn(6) { _ => Vec.new<iso.json.Value>() }
+    for i in 0..rows.len() {
+        let run = rows[i]
+        let .Some(id) = run.u64_at("id") else { fail iso.engine.Refused { why: "Supply the result of process" } }
+        let c = concerns(run)?
+        for problem in problems {
+            if problem.u64_at("run") == .Some(id) { add(mut c, 3, problem.str_at("problem") ?? "Run problem") }
+        }
+        for entry in untested {
+            if entry.u64_at("run") == .Some(id) {
+                let title = entry.str_at("check") ?? "Check"
+                let reason = entry.str_at("why") ?? "No result"
+                add(mut c, 2, "$title untested. $reason")
+            }
+        }
+        if c.rank == 0 { continue }
+        let o = iso.json.Object.new()
+        o.put("id", .Uint(id))
+        o.put("row", .Uint(i))
+        o.put("sample", .Str(run.str_at("sample") ?? ""))
+        o.put("priority", .Uint(c.rank))
+        o.put("reasons", iso.json.strs(c.reasons))
+        buckets[c.rank].push(.Object(move o))
+    }
+    let queue: Vec<iso.json.Value> = Vec.new()
+    for k in 0..5u64 {
+        for row in buckets[5 - k] { queue.push(row.clone()) }
+    }
+    iso.engine.one("queue", .Array(move queue))
+}
+
+test "look: reasons do not repeat or hide a worse verdict" {
+    let c = Concern {}
+    add(mut c, 1, "Check the baseline")
+    add(mut c, 5, "Check the baseline")
+    assert c.reasons.len() == 1 && c.rank == 5
+}

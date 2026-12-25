@@ -1,0 +1,211 @@
+namespace iso.all
+
+priv fn answer_at(result: iso.json.Value, n: u64, c: u64) -> iso.json.Value {
+    item(part(item(part(result,"runs"),n),"amounts"),c)
+}
+
+test "method: the same ratio as qualify, failure keeps the peak" {
+    let e = engine()
+    for h in [15.0f64,12.0,18.0,0.0] {
+        let _ = asked(mut e,"open","{\"name\":\"pair.csv\",\"time_unit\":\"min\"}",paired_trace(h))
+    }
+    let p = "{\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"calibration\":{\"curve\":\"one_point\"},\"compounds\":[{\"name\":\"X\",\"retention_min\":1.5,\"qualifiers\":[{\"signal\":\"B\",\"relative_percent\":25}]}]},\"runs\":[{\"id\":2,\"role\":\"standard\",\"amount\":2},{\"id\":3,\"role\":\"standard\",\"amount\":2},{\"id\":1},{\"id\":4}]}"
+    let got = asked(mut e,"process",p,"")
+    if part(answer_at(got,2,0),"amount").as_f64().is_none() { std.test.fail_msg(iso.json.write(got)) }
+    let direct = asked(mut e,"qualify","{\"run\":1,\"compound\":\"X\",\"main\":\"A\",\"retention_min\":1.5,\"window_min\":0.15,\"integration\":{\"peak_width_min\":0.3,\"widening\":0},\"standards\":[2,3],\"qualifiers\":[{\"signal\":\"B\",\"relative_percent\":25}]}","")
+    let check = item(part(direct,"checks"),0)
+    let detail = part(item(part(part(got,"method_record"),"runs"),2),"detail")
+    for key in ["ratio","expected","bounds","standard_ratios","within"] {
+        assert iso.json.write(part(check,key)) == iso.json.write(part(detail,key))
+    }
+    assert part(answer_at(got,3,0),"amount").is_null()
+    assert (answer_at(got,3,0).str_at("note") ?? "").contains("no peak")
+    let peak = item(part(item(part(got,"runs"),3),"peaks"),0)
+    assert ((part(peak,"area").as_f64() ?? 0.0)-900.0).abs() < 1e-7
+    let wrong = asked(mut e,"process",p.replace("relative_percent","relative_percen"),"")
+    assert (wrong.str_at("error") ?? "").contains("relative_percen")
+    assert iso.json.write(asked(mut e,"process",p,"")) == iso.json.write(got)
+}
+
+priv fn method_triangles(heights: [f64]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),A (mAU)\n")
+    for i in 0..(heights.len()*400+201) {
+        let t = i.to_f64()/200.0
+        let y = 0.0
+        for k in 0..heights.len() {
+            let d = (t-1.5-2.0*k.to_f64()).abs()
+            if d < 0.5 { y += heights[k]*(1.0-2.0*d) }
+        }
+        out.push_str("${iso.numbers.support.shortest(t)},${iso.numbers.support.shortest(y)}\n")
+    }
+    out.into_vec()
+}
+
+priv fn inject(mut e: iso.engine.Engine, heights: [f64]) needs { std.test.Asserts } {
+    let got = asked(mut e,"open",r#"{"name":"peaks.csv","time_unit":"min"}"#,method_triangles(heights))
+    if got.get("id").is_none() { std.test.fail_msg(iso.json.write(got)) }
+}
+
+test "method: each marker controls only its own amounts" {
+    let e = engine()
+    for x in [1.0f64,2.0,3.0] { inject(mut e,[2.0*x,6.0*x,0.0,1.0,2.0]) }
+    inject(mut e,[12.0,18.0,12.0,3.0,2.0])
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"calibration":{"weight":"none"},
+        "compounds":[{"name":"C","retention_min":5.5,"internal":"I","curve":"A","factor":2},
+        {"name":"B","retention_min":3.5,"internal":"J"},{"name":"A","retention_min":1.5,"internal":"I"},
+        {"name":"I","retention_min":7.5},{"name":"J","retention_min":9.5}]},
+        "runs":[{"id":1,"role":"standard","amounts":{"A":1,"B":1,"I":1,"J":1}},
+        {"id":2,"role":"standard","amounts":{"A":2,"B":2,"I":1,"J":1}},
+        {"id":3,"role":"standard","amounts":{"A":3,"B":3,"I":1,"J":1}},
+        {"id":4,"amounts":{"I":1,"J":1}}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    for i in 0..3 {
+        let expected = [1.0f64,3.0,2.0]
+        let a = answer_at(got,3,i)
+        if ((part(a,"amount").as_f64() ?? 0.0)-expected[i]).abs() > 1e-7 { std.test.fail_msg(iso.json.write(a)) }
+    }
+    let bad = asked(mut e,"process",p.replace(r#""id":4,"amounts":{"I":1,"#,r#""id":4,"amounts":{"#),"")
+    assert answer_at(bad,3,0).null_at("amount") && answer_at(bad,3,2).null_at("amount")
+    assert !answer_at(bad,3,1).null_at("amount")
+    assert ask(mut e,"process",p.replace(r#""curve":"A""#,r#""curve":"B""#),"") is .Err(_)
+}
+
+test "method: source, means, relative area and measured spread" {
+    let e = engine()
+    inject(mut e,[50.0,150.0])
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"compounds":[{"name":"X","retention_min":1.5}],
+        "limits":{"min_r2":null},"calibration":{"unit":"mg/L","basis":"relative_area","replicates":"means","weight":"inverse_variance",
+        "source":{"sequence":"May","signal":"A","units":"mAU","unit":"mg/L","standards":[
+        {"compound":"X","amount":1,"area":9,"total_area":100},{"compound":"X","amount":1,"area":22,"total_area":200},
+        {"compound":"X","amount":2,"area":18,"total_area":100},{"compound":"X","amount":2,"area":20,"total_area":100},
+        {"compound":"X","amount":2,"area":22,"total_area":100},{"compound":"X","amount":3,"area":29,"total_area":100},
+        {"compound":"X","amount":3,"area":35,"total_area":100}]}}},"runs":[{"id":1}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    let a = answer_at(got,0,0)
+    if ((part(a,"amount").as_f64() ?? 0.0)-2.4439834024896263).abs() > 1e-7 { std.test.fail_msg(iso.json.write(got)) }
+    assert a.str_at("sequence") == .Some("May")
+    assert item(part(got,"curves"),0).u64_at("df") == .Some(1)
+    assert ask(mut e,"process",p.replace("mAU","AU"),"") is .Err(_)
+    let flat = asked(mut e,"process",p.replace(r#""area":9"#,r#""area":11"#),"")
+    assert answer_at(flat,0,0).null_at("amount") && iso.json.write(flat).contains("zero spread")
+}
+
+test "method: a group shares edges and a name without taking a peak twice" {
+    let e = engine()
+    for x in [1.0f64,2.0,3.0,2.0] { inject(mut e,[x,2.0*x]) }
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"calibration":{"weight":"none"},
+        "compounds":[{"name":"All","group":{"members":["X"],"windows":[{"start_min":1,"end_min":3.5},{"start_min":3.5,"end_min":4}]}},
+        {"name":"X","retention_min":1.5},{"name":"Borrow","curve":"X","factor":3,"group":{"windows":[{"start_min":1,"end_min":4}]}}]},
+        "runs":[{"id":1,"role":"standard","amount":1},{"id":2,"role":"standard","amount":2},
+        {"id":3,"role":"standard","amount":3},{"id":4}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    let a = answer_at(got,3,0)
+    if a.u64_at("overlaps") != .Some(2) { std.test.fail_msg(iso.json.write(got)) }
+    assert a.null_at("peak") && count(part(a,"peaks")) == 2
+    near(value(part(a,"area")),180.0,1e-7)
+    near(value(part(a,"amount")),2.0,1e-7)
+    near(value(part(answer_at(got,3,2),"amount")),2.0,1e-7)
+    assert count(part(item(part(got,"runs"),3),"peaks")) == 2
+    assert ask(mut e,"process",p.replace("[\"X\"]","[\"All\"]"),"") is .Err(_)
+}
+
+test "method: calculated columns and suitability enter checks and release" {
+    let e = engine()
+    inject(mut e,[10.0])
+    inject(mut e,[20.0])
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"compounds":[{"name":"X","retention_min":1.5}],
+        "columns":[{"name":"Adjusted","formula":"peak.X.area / run.dilution","max":400}],
+        "tests":[{"name":"Shift","metric":"area","peak":"X","runs":["first","last"],"statistic":"difference","max":299}]},
+        "runs":[{"id":1,"sample":"first"},{"id":2,"sample":"last","dilution":2}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    if got.u64_at("failed") != .Some(1) { std.test.fail_msg(iso.json.write(got)) }
+    for r in iso.numbers.support.jvals(part(got,"runs")) {
+        near(value(part(item(part(r,"columns"),0),"value")),300.0,1e-7)
+        assert part(r,"verdict").str_at("state") == .Some("not usable")
+    }
+    assert ask(mut e,"process",p.replace("peak.X.area","peak.X.areas"),"") is .Err(_)
+    assert ask(mut e,"process",p.replace("last","first"),"") is .Err(_)
+    let missing = asked(mut e,"process",p.replace("run.dilution","run.weight"),"")
+    assert missing.u64_at("not_tested") == .Some(2)
+}
+
+test "method: spectrum screens the assigned peak and keeps a run with no scans" {
+    let e = engine()
+    for _ in 0..4 { inject(mut e,[10.0]) }
+    for i in 0..3 {
+        let s = iso.model.Spectra { units: "mAU", start_min: 0.0, step_min: 0.005, times: 601,
+            start_nm: 210.0, step_nm: 10.0, wavelengths: 3, values: [], nms: [], at: [] }
+        let shape = if i == 0 { [1.0f64,2.0,4.0] } else { [4.0f64,2.0,1.0] }
+        for j in 0..601 {
+            let v = iso.maths.max(0.0,1.0-(j.to_f64()-300.0).abs()/80.0)
+            for k in 0..3 { s.values.push(if i == 2 { 0.0f32 } else { (shape[k]*v).to_f32() }) }
+        }
+        e.runs[i].spectra = .Some(s)
+    }
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"calibration":{"curve":"one_point"},
+        "compounds":[{"name":"X","retention_min":1.5,"reference_spectrum":{"name":"X","nm":[210,220,230],"values":[1,2,4],"noise":0}}]},
+        "runs":[{"id":1,"role":"standard","amount":1},{"id":2},{"id":3},{"id":4}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    if answer_at(got,0,0).null_at("amount") { std.test.fail_msg(iso.json.write(got)) }
+    assert answer_at(got,1,0).null_at("peak") && answer_at(got,1,0).null_at("amount")
+    assert (answer_at(got,1,0).str_at("note") ?? "").contains("does not match")
+    assert (answer_at(got,2,0).str_at("note") ?? "").contains("Cannot tell")
+    assert !answer_at(got,3,0).null_at("amount")
+    assert iso.json.write(item(part(got,"runs"),3)).contains("No spectrum")
+    let direct = asked(mut e,"spectrum_match",r#"{"run":1,"start_min":0.8,"end_min":2.2,"apex_min":1.5,"references":[{"name":"X","nm":[210,220,230],"values":[1,2,4],"noise":0}]}"#,"")
+    let decision = item(part(part(got,"method_record"),"runs"),0)
+    assert iso.json.write(part(decision,"detail")) == iso.json.write(direct)
+    assert ask(mut e,"process",p.replace("[210,220,230]","[210,210,230]"),"") is .Err(_)
+    assert iso.json.write(asked(mut e,"process",p,"")) == iso.json.write(got)
+}
+
+test "saved method: a rejected spectrum cannot return through a group window" {
+    let e = engine()
+    for _ in 0..2 { inject(mut e,[10.0,5.0]) }
+    let scan = iso.model.Spectra { units: "mAU", start_min: 0.0, step_min: 0.005, times: 1001,
+        start_nm: 210.0, step_nm: 10.0, wavelengths: 3, values: [], nms: [], at: [] }
+    for j in 0..1001 {
+        let y = iso.maths.max(0.0,1.0-(j.to_f64()-300.0).abs()/80.0)
+        for h in [4.0f64,2.0,1.0] { scan.values.push((h*y).to_f32()) }
+    }
+    e.runs[1].spectra = .Some(scan)
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"calibration":{"curve":"one_point"},
+        "compounds":[{"name":"X","retention_min":1.5,"reference_spectrum":{"name":"X","nm":[210,220,230],"values":[1,2,4],"noise":0}},
+        {"name":"Both","group":{"windows":[{"start_min":1,"end_min":4}]}},
+        {"name":"Other","group":{"windows":[{"start_min":3,"end_min":4}]}}]},
+        "runs":[{"id":1,"role":"standard","amount":1},{"id":2}]}
+        """
+    let got = asked(mut e,"process",p,"")
+    assert (answer_at(got,1,0).str_at("note") ?? "").contains("does not match")
+    near(value(part(answer_at(got,1,2),"amount")),1.0,1e-8)
+    if !answer_at(got,1,1).null_at("amount") { std.test.fail_msg(iso.json.write(answer_at(got,1,1))) }
+}
+
+test "saved method: a rejected shared line holds its owner and borrower" {
+    let e = engine()
+    for h in [1.0f64,2.0,6.0,3.0] { inject(mut e,[h,2.0*h]) }
+    let p = """
+        {"method":{"integration":{"peak_width_min":0.3,"widening":0},"calibration":{"weight":"none"},
+        "limits":{"min_r2":0.99},"compounds":[{"name":"X","retention_min":1.5},
+        {"name":"Y","retention_min":3.5,"curve":"X","factor":2}]},
+        "runs":[{"id":1,"role":"standard","amount":1},{"id":2,"role":"standard","amount":2},
+        {"id":3,"role":"standard","amount":3},{"id":4,"dilution":4}]}
+        """
+    let control = asked(mut e,"process",p.replace("0.99","0.8"),"")
+    for c in 0..2 { near(value(part(answer_at(control,3,c),"amount")),8.0,1e-8) }
+    let got = asked(mut e,"process",p,"")
+    assert answer_at(got,3,1).null_at("amount")
+    if !answer_at(got,3,0).null_at("amount") { std.test.fail_msg(iso.json.write(answer_at(got,3,0))) }
+}

@@ -1,0 +1,389 @@
+// What a peak is next to its neighbours: its share, its noise, its warnings. Ported from
+// integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// Signal to noise from which something counts as detected (ICH Q2 names 3 to 1).
+const DETECTED: f64 = 3.0
+
+/// Valleys up to this part of the smaller peak's height are cut. The area a cut misplaces there is small.
+const DEEP_VALLEY: f64 = 0.05
+/// Valleys up to this part are not worth a fit when the choice is ours.
+const FIT_VALLEY: f64 = 0.15
+
+/// Peak-to-peak noise in the nearest quiet stretch, after removing its slope, and where that is.
+fn quiet_noise(sig: iso.model.Signal, spans: [(f64, f64)], at: f64, len_min: f64, reach_min: f64) -> Option<(f64, [f64; 2])> {
+    let n = sig.values.len()
+    if n < 60 { return .None }
+    let asked = (len_min / sig.step_min).to_u64()
+    let len = if asked < 20 { 20 } else if asked > n / 3 { n / 3 } else { asked }
+    let (best_far, best, any) = (0.0f64, 0u64, false)
+    let step = most_of_two(len / 4, 1)
+    // Only stretches within reach can be chosen, so start at the first of those.
+    let a = less(index(sig, at - reach_min), len) / step * step
+    let until = less(n, len)
+    while a < until {
+        let (x, y) = (sig.time(a), sig.time(a + len))
+        if x > at + reach_min { break }
+        let taken = false
+        for s in spans {
+            if s.0 < y && s.1 > x {
+                taken = true
+                break
+            }
+        }
+        if !taken {
+            let far = ((x + y) / 2.0 - at).abs()
+            if far <= reach_min && (!any || far < best_far) {
+                best_far = far
+                best = a
+                any = true
+            }
+        }
+        a += step
+    }
+    if !any { return .None }
+    let from = best
+    let part = sig.values[from..from + len]
+    let m = (len.to_f64() - 1.0) / 2.0
+    let mean = total(part) / len.to_f64()
+    let (xy, xx) = (0.0f64, 0.0f64)
+    for i in 0..len {
+        let x = i.to_f64() - m
+        xy += x * (part[i] - mean)
+        xx += x * x
+    }
+    let (lo, hi) = (MOST, LEAST)
+    let tilt = xy / xx
+    for i in 0..len {
+        let r = part[i] - mean - tilt * (i.to_f64() - m)
+        lo = iso.maths.min(lo, r)
+        hi = iso.maths.max(hi, r)
+    }
+    // A stretch that is flat to the last digit has no noise. That is something else than no stretch.
+    .Some((iso.maths.max(hi - lo, 0.0), [sig.time(from), sig.time(from + len - 1)]))
+}
+
+/// The middle of the flat stretch at the top, when there is one. A round top stays near its highest
+/// point only briefly. A detector at its limit stays there. `steps` is the noise of the whole trace
+/// as it comes in steps, worked out when first needed.
+fn flat_top(sig: iso.model.Signal, p: iso.model.Peak, noise: f64, mut steps: Option<f64>) -> Option<f64> {
+    let .Some(width) = p.width_half_min else { return .None }
+    if !(p.height > 0.0) { return .None }
+    let (a, b) = (index(sig, p.start_min), index(sig, p.end_min))
+    let across = most_of_two(b - a, 1).to_f64()
+    let rise = p.baseline[1] - p.baseline[0]
+    // Noise never gives the same highest reading many times in a row. A detector at its limit does,
+    // however low that limit lies.
+    let most = LEAST
+    for i in a..b + 1 { most = iso.maths.max(most, sig.values[i]) }
+    let (run, longest, longest_at) = (0u64, 0u64, a)
+    for i in a..b + 1 {
+        run = if sig.values[i] == most { run + 1 } else { 0 }
+        if run >= longest {
+            longest = run
+            longest_at = i
+        }
+    }
+    let same = 5.0 + 2.5 * width * (4.0 * grain_once(mut steps, sig.values) / p.height).sqrt() / sig.step_min
+    if longest.to_f64() > same { return .Some(sig.time(longest_at) - (longest - 1).to_f64() / 2.0 * sig.step_min) }
+    let depth = iso.maths.max(0.01 * p.height, 5.0 * noise)
+    if depth > 0.2 * p.height { return .None }
+    let max = LEAST
+    for i in a..b + 1 { max = iso.maths.max(max, sig.values[i] - (p.baseline[0] + rise * (i - a).to_f64() / across)) }
+    let at = index(sig, p.retention_min)
+    let top = if at < a { a } else if at > b { b } else { at }
+    let (after, before) = (0u64, 0u64)
+    for i in top..b + 1 {
+        if !(sig.values[i] - (p.baseline[0] + rise * (i - a).to_f64() / across) >= max - depth) { break }
+        after += 1
+    }
+    let i = top
+    while i > a {
+        i -= 1
+        if !(sig.values[i] - (p.baseline[0] + rise * (i - a).to_f64() / across) >= max - depth) { break }
+        before += 1
+    }
+    let long = after + before
+    // For a Gaussian the stretch within `depth` of the top is 1.2 widths times the root of depth over height.
+    let round = 1.2 * width * (depth / p.height).sqrt() / sig.step_min
+    if long >= 5 && long.to_f64() > 1.9 * round { .Some(sig.time(top) + (after.to_f64() - 1.0 - before.to_f64()) / 2.0 * sig.step_min) } else { .None }
+}
+
+/// The mean of one stretch after another, going away from the peak, up to the next one.
+priv fn levels(sig: iso.model.Signal, p: iso.model.Peak, spans: [(f64, f64, f64)], len: u64, front: bool) -> Vec<f64> {
+    let (a, b) = (index(sig, p.start_min), index(sig, p.end_min))
+    let (limit, any) = (0u64, false)
+    for s in spans {
+        if front {
+            if s.1 <= p.start_min {
+                let at = index(sig, s.1)
+                if !any || at > limit { limit = at }
+                any = true
+            }
+        } else if s.0 >= p.end_min {
+            let at = index(sig, s.0)
+            if !any || at < limit { limit = at }
+            any = true
+        }
+    }
+    if !any { limit = if front { 0 } else { sig.values.len() - 1 } }
+    let room = if front { less(a, limit) } else { less(limit, b) }
+    let count = least_of_two(room / len, 60)
+    let out: Vec<f64> = Vec.with_capacity<f64>(count)
+    for k in 0..count {
+        let from = if front { a - (k + 1) * len } else { b + k * len }
+        out.push(total(sig.values[from..from + len]) / len.to_f64())
+    }
+    out
+}
+
+/// How far one side falls before it levels out: in stretches, by how much, and the area there.
+priv fn fall(sig: iso.model.Signal, p: iso.model.Peak, spans: [(f64, f64, f64)], len: u64, sure: f64, front: bool) -> Option<(u64, f64, f64)> {
+    let v = levels(sig, p, spans, len, front)
+    // It has to level out, and stay level for a while.
+    if v.len() < 10 { return .None }
+    let far = v[v.len() - 10..]
+    let (one, two) = (total(far[..5]) / 5.0, total(far[5..]) / 5.0)
+    let floor = (one + two) / 2.0
+    let least = iso.maths.max(sure, 0.05 * (v[0] - floor))
+    let k: u64 = 0
+    while k < v.len() && v[k] - floor > least { k += 1 }
+    // It falls all the way, fast at first and then ever more slowly, as a front or a tail does.
+    let falls = true
+    for i in 1..k {
+        if !(v[i - 1] - v[i] > -sure) {
+            falls = false
+            break
+        }
+    }
+    if (one - two).abs() > sure || k < 3 || k + 10 > v.len() || !falls || v[k / 2] - floor > 0.42 * (v[0] - floor) { return .None }
+    let sum = NEG_ZERO
+    for i in 0..k { sum += v[i] - floor }
+    let near: u64 = if front { 0 } else { 1 }
+    .Some((k, p.baseline[near] - floor, sum * len.to_f64() * sig.step_min * sig.area_factor()))
+}
+
+/// How long the trace keeps falling beyond one end of a peak before it levels out, what part of the
+/// peak's area lies there, and whether that is its front. A front or tail that is slow enough looks
+/// like drift, and drift is what a peak is measured from. Drift does not level out, though, and a
+/// broad hump falls away on both sides.
+fn beyond(sig: iso.model.Signal, p: iso.model.Peak, spans: [(f64, f64, f64)], noise: f64) -> Option<(f64, f64, bool)> {
+    let .Some(width) = p.width_half_min else { return .None }
+    if !(width > 0.0 && p.height > 0.0 && p.area > 0.0) { return .None }
+    let wide = 2.0 * width
+    let len = most_of_two((wide / sig.step_min).to_u64(), 8)
+    let sure = 3.0 * noise * (2.0 / len.to_f64()).sqrt()
+    let ways: [bool; 2] = [true, false]
+    for front in ways {
+        let .Some((k, drop, area)) = fall(sig, p, spans, len, sure, front) else { continue }
+        // On the way down from a taller peak the trace falls on one side and rises on the other.
+        let across = levels(sig, p, spans, len, !front)
+        let far: u64 = if front { 1 } else { 0 }
+        let other = if across.len() > 0 { (p.baseline[far] - across[0]).abs() } else { 0.0 }
+        // The slope of the baseline carries what lies under the peak as well.
+        let under = drop / 2.0 * (p.end_min - p.start_min) * sig.area_factor()
+        let part = (area + under) / p.area
+        if drop > 5.0 * sure && other < 0.3 * drop && part > 0.03 { return .Some((k.to_f64() * len.to_f64() * sig.step_min, part, front)) }
+    }
+    .None
+}
+
+/// The usual level around one time.
+priv fn level_near(sig: iso.model.Signal, t: f64) -> f64 {
+    let v = copied(sig.values[index(sig, t - 2.0)..index(sig, t + 2.0) + 1])
+    let mid = v.len() / 2
+    nth(mut v, mid)
+}
+
+fn in_dip(sig: iso.model.Signal, p: iso.model.Peak, noise: f64) -> bool {
+    let limit = iso.maths.max(0.25 * p.height, 20.0 * noise)
+    p.baseline[0] < level_near(sig, p.start_min) - limit || p.baseline[1] < level_near(sig, p.end_min) - limit
+}
+
+/// The noise beside a peak: peak to peak, over how many widths, and where.
+priv fn noise_by(sig: iso.model.Signal, busy: [(f64, f64)], p: iso.model.Peak) -> Option<(f64, f64, [f64; 2])> {
+    let .Some(w) = p.width_half_min else { return .None }
+    // Ph. Eur. 2.2.46 asks for 20 widths and allows 5. Shorter ones serve crowded runs and are reported as such.
+    let lengths: [f64; 5] = [20.0, 10.0, 5.0, 3.0, 2.0]
+    for m in lengths {
+        if quiet_noise(sig, busy, p.retention_min, m * w, (15.0 + m / 2.0) * w) is .Some(got) { return .Some((got.0, m, got.1)) }
+    }
+    .None
+}
+
+/// How far a point of the trace stands above the straight baseline of a peak, as part of its height.
+priv fn share_at(sig: iso.model.Signal, p: iso.model.Peak, t: f64) -> f64 {
+    let base = p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / iso.maths.max(p.end_min - p.start_min, TINY)
+    (sig.values[index(sig, t)] - base) / p.height
+}
+
+/// 1.18 times the distance over the sum of the widths, when both have a width.
+priv fn apart_from(at: f64, width: Option<f64>, t: f64, w: Option<f64>, plain: bool) -> Option<f64> {
+    let .Some(theirs) = w else { return .None }
+    let .Some(own) = width else { return .None }
+    .Some(1.18 * (if plain { at - t } else { (at - t).abs() }) / (theirs + own))
+}
+
+fn finish(sig: iso.model.Signal, set: iso.model.Settings, usual: iso.model.Widths, mut peaks: [iso.model.Peak], move unquiet: Vec<(f64, f64)>, void_min: Option<f64>) {
+    finish_scanned(sig, set, usual, mut peaks, move unquiet, void_min, .None)
+}
+
+// A folded or bridged trace has different samples and must measure its own noise.
+fn finish_scanned(sig: iso.model.Signal, set: iso.model.Settings, usual: iso.model.Widths, mut peaks: [iso.model.Peak], move unquiet: Vec<(f64, f64)>, void_min: Option<f64>, scan: Option<iso.engine.Scan>) {
+    let along = sig.along()
+    let total = NEG_ZERO
+    for p in peaks {
+        if p.area > 0.0 { total += p.area }
+    }
+    let busy = unquiet
+    let chosen: Vec<(f64, f64)> = Vec.new()
+    if set.from_min is .Some(t) { chosen.push((LEAST, t)) }
+    if set.to_min is .Some(t) { chosen.push((t, MOST)) }
+    for p in peaks { busy.push((p.start_min, p.end_min)) }
+    for c in chosen { busy.push(c) }
+    let fast = match scan { .Some(s) => s.noise, .None => noise(sig.values) }
+    let steps: Option<f64> = match scan { .Some(s) => .Some(s.grain), .None => .None }
+    let sizes: Vec<(f64, f64, Option<f64>)> = Vec.with_capacity(peaks.len())
+    let spans: Vec<(f64, f64, f64)> = Vec.with_capacity(peaks.len())
+    for p in peaks {
+        sizes.push((p.retention_min, p.height, p.width_half_min))
+        spans.push((p.start_min, p.end_min, p.height))
+    }
+    let n = peaks.len()
+    for k in 0..n {
+        let (has_before, has_after) = (k > 0, k + 1 < n)
+        let before_at = if has_before { peaks[k - 1].retention_min } else { 0.0 }
+        let before_width: Option<f64> = if has_before { peaks[k - 1].width_half_min } else { .None }
+        let after_at = if has_after { peaks[k + 1].retention_min } else { 0.0 }
+        let after_width: Option<f64> = if has_after { peaks[k + 1].width_half_min } else { .None }
+        let touches = k > 0 && peaks[k - 1].end_min == peaks[k].start_min || k + 1 < n && peaks[k + 1].start_min == peaks[k].end_min
+        let p = peaks[k].clone()
+        p.area_percent = if total > 0.0 { iso.maths.max(p.area, 0.0) / total * 100.0 } else { 0.0 }
+        p.retention_factor = .None
+        if void_min is .Some(t) {
+            if t > 0.0 { p.retention_factor = .Some((p.retention_min - t) / t) }
+        }
+        p.resolution = if has_before { apart_from(p.retention_min, p.width_half_min, before_at, before_width, true) } else { .None }
+        let noise = noise_by(sig, busy, p)
+        if noise is .None {
+            // Where bumps leave no quiet stretch at all, those far smaller than this peak are its noise.
+            let tall: Vec<(f64, f64)> = Vec.new()
+            for s in spans {
+                if s.2 > 0.05 * p.height { tall.push((s.0, s.1)) }
+            }
+            for c in chosen { tall.push(c) }
+            noise = noise_by(sig, tall, p)
+        }
+        // A computed or heavily filtered trace has no noise worth dividing by.
+        p.signal_to_noise = .None
+        p.noise_widths = .None
+        p.noise_span = .None
+        if noise is .Some(got) {
+            if got.0 > 0.0 && got.0 > 1e-7 * p.height.abs() { p.signal_to_noise = .Some(2.0 * p.height / got.0) }
+            p.noise_widths = .Some(got.1)
+            p.noise_span = .Some(got.2)
+        }
+        if p.signal_to_noise is .Some(r) {
+            if r < DETECTED && r > 0.0 {
+                let (times, least) = (short(r), plain(DETECTED))
+                p.warnings.push("Only $times times above the noise beside it. Below $least it may be nothing")
+            }
+        }
+        if p.width_half_min is .Some(w) {
+            if w / sig.step_min < 6.0 { p.warnings.push("Too few points across this peak for a dependable area") }
+        }
+        // Next to peaks of its own size, that is. Specks of noise are always narrower.
+        let beside: Vec<f64> = Vec.new()
+        for j in 0..n {
+            if j != k && sizes[j].1 >= 0.1 * p.height {
+                if sizes[j].2 is .Some(w) { beside.push(w * usual.at(p.retention_min) / usual.at(sizes[j].0)) }
+            }
+        }
+        sort_total(mut beside)
+        if p.width_half_min is .Some(w) {
+            if beside.len() > 0 {
+                if w > 12.0 * beside[beside.len() / 2] { p.warnings.push("Far wider than the other peaks in this run. It may be the solvent or the baseline and not a peak") }
+            }
+        }
+        for g in sig.gaps {
+            if g[1] > p.start_min && g[0] < p.end_min {
+                p.warnings.push("Points are missing under this peak, so its area is partly a guess")
+                break
+            }
+        }
+        if flat_top(sig, p, fast, mut steps) is .Some(middle) {
+            // Any point of the flat stretch can be the highest by chance, so the middle stands for the top.
+            // Nothing measured from the top down holds here.
+            p.retention_min = middle
+            p.tailing = .None
+            p.asymmetry = .None
+            p.warnings.push("Flat top. The detector was probably saturated, so the true peak is larger")
+        }
+        if beyond(sig, p, spans, fast) is .Some(slow) {
+            let (side, what) = if slow.2 { ("before this peak begins", "front") } else { ("after this peak ends", "tail") }
+            let (long, part) = (short(slow.0), percent(slow.1))
+            p.warnings.push("The trace keeps falling for $long $along $side. If that is its slow $what, its area is $part larger")
+        }
+        if p.retention_min < 0.0 { p.warnings.push("Before the injection, so it does not come from this sample") }
+        if in_dip(sig, p, fast) { p.warnings.push("Baseline starts or ends inside a negative dip, so do not rely on this area") }
+        if p.area <= 0.0 || p.height <= 0.0 { p.warnings.push("Nothing above the baseline here, so the baseline is in the wrong place") }
+        let left: Option<f64> = if has_before { apart_from(p.retention_min, p.width_half_min, before_at, before_width, false) } else { .None }
+        let right: Option<f64> = if has_after { apart_from(p.retention_min, p.width_half_min, after_at, after_width, false) } else { .None }
+        let shallow: Option<f64> = .None
+        if p.peak_to_valley is .Some(r) {
+            if r < 1.0 / DEEP_VALLEY && p.kind.contains("V") { shallow = .Some(r) }
+        }
+        if shallow is .Some(r) {
+            let part = fixed(100.0 / r, 0)
+            if p.width_half_min is .None {
+                p.warnings.push("Hardly separated: the valley beside it is $part% of its height. Its area is a rough guess and its width cannot be measured")
+            } else {
+                p.warnings.push("Cut at a valley that is $part% of its height, so part of its area may belong to its neighbour")
+            }
+        } else {
+            let worst = iso.maths.min(left ?? MOST, right ?? MOST)
+            if worst < 1.5 {
+                let first = if left is .Some(l) { l == worst } else { false }
+                let which = if first { "before it" } else { "after it" }
+                p.warnings.push("Not fully separated from the peak $which")
+            } else if touches && p.width_half_min is .None {
+                p.warnings.push("Merged with its neighbour, so its width cannot be measured")
+            }
+        }
+        let kept: Vec<f64> = Vec.new()
+        for t in p.shoulders {
+            if share_at(sig, p, t) > 0.005 { kept.push(t) }
+        }
+        if kept.len() > 0 {
+            // The three tallest, then in the order of their times.
+            let tallest = kept.clone()
+            for i in 1..tallest.len() {
+                let j = i
+                while j > 0 && below(share_at(sig, p, tallest[j - 1]), share_at(sig, p, tallest[j])) {
+                    tallest.swap(j - 1, j)
+                    j -= 1
+                }
+            }
+            tallest.truncate(3)
+            sort_total(mut tallest)
+            let each: Vec<str> = Vec.new()
+            for t in tallest {
+                let (at, part) = (fixed(t, 3), percent(share_at(sig, p, t)))
+                each.push("$at $along ($part of its height)")
+            }
+            let later = false
+            for t in kept {
+                if t > p.retention_min { later = true }
+            }
+            let slow = if later { "A second peak may be hidden there, or this one tails slowly" } else { "A second peak is probably hidden there" }
+            let what = if each.len() == 1 { "is a shoulder" } else { "are shoulders" }
+            let more = kept.len() - each.len()
+            let last = if more > 0 { "$more more" } else { each.pop() ?? "" }
+            let first = std.text.join(each, ", ")
+            let and = if first.len() == 0 { "" } else { " and " }
+            p.warnings.push("There $what at $first$and$last. $slow")
+        }
+        p.shoulders = kept
+        peaks[k] = move p
+    }
+}

@@ -1,0 +1,438 @@
+// Separates merged peaks by fitting one curve to each, all at once. The drawn baseline is taken
+// out first, and the fit may only move it by as much as the calm trace beside the peaks wanders.
+//
+// The curve is the exponentially modified Gaussian, a Gaussian with an exponential tail. It has
+// been the usual description of a chromatographic peak since Grushka, Anal. Chem. 1972, 44, 1733.
+//
+// Ported from fit.rs of Isocratic 1.0, sum by sum in the same order, so the last bit agrees.
+namespace iso.peaks
+
+/// One fitted peak. Times are in minutes, the area in signal units times minutes.
+@derive(Copy)
+pub struct Curve {
+    area: f64,
+    centre: f64,
+    sigma: f64,
+    /// Length of the exponential tail.
+    tau: f64,
+}
+
+/// Tails between none worth the name and eight times the width of the peak, as logarithms.
+priv const TAIL_LEAST: f64 = -4.0
+priv const TAIL_MOST: f64 = 2.1
+
+pub struct Fit {
+    curves: Vec<Curve>,
+    /// Root mean square of what the curves leave unexplained.
+    left_over: f64,
+}
+
+// The ratios of polynomials in Moshier's Cephes library, each number as the bits of the double the
+// reference reads its decimals as.
+priv const ERF_TOP: [u64; 5] = [0x402335bf1e375d88, 0x405681aa4e9e067f, 0x40a17002bcb435b7, 0x40bb5b533c72ef90, 0x40eb2509a44213dc]
+priv const ERF_BOTTOM: [u64; 5] = [0x4040c7e63fefa6ba, 0x40804add14c63aee, 0x40b1f252e680fd12, 0x40d6194001017c0a, 0x40e80e6c9dc8f567]
+priv const MID_TOP: [u64; 9] = [0x3df0eb24a24f6479, 0x3fe20dd746363488, 0x401dda53dec56dc4, 0x4048518facadba66, 0x406890aaa9e020f7, 0x4080738fc264cf58, 0x408d343a6c7434d8, 0x40900e3521d6972a, 0x40816c485de8ffb3]
+priv const MID_BOTTOM: [u64; 8] = [0x402a74d5fd7c23cc, 0x4055ad42fee17365, 0x40762f01246f610d, 0x408e7dab02f641d0, 0x409c7fa2fca47151, 0x40a18cacdafaf4ff, 0x4099e2a70192ede2, 0x40816c4860c442d6]
+priv const FAR_TOP: [u64; 6] = [0x3fe20dd750429b62, 0x3ff467e6ebb8c5a6, 0x40141381f436a71a, 0x4018a40e58dd0c0c, 0x401da3939718960e, 0x4007d4b80a470367]
+priv const FAR_BOTTOM: [u64; 6] = [0x400215900917ce21, 0x4022cac521d84cfd, 0x402819107f052c4d, 0x403114d9959c7ff5, 0x402337caaa6326c1, 0x400af3de5ab62d90]
+
+/// The root of two, and pi, as Rust's constants.
+priv const ROOT_2: f64 = std.f64.from_bits(0x3ff6a09e667f3bcd)
+priv const PI: f64 = std.f64.from_bits(0x400921fb54442d18)
+
+/// One polynomial over another, each worked out from its highest power down.
+@inline
+priv fn ratio(top: [u64], bottom: [u64], x: f64) -> f64 {
+    let a = 0.0f64
+    for c in top { a = a * x + std.f64.from_bits(c) }
+    let b = 1.0f64
+    for c in bottom { b = b * x + std.f64.from_bits(c) }
+    a / b
+}
+
+/// exp(x²)·erfc(x) for x of zero or more.
+fn erfcx(x: f64) -> f64 {
+    if x < 1.0 {
+        let erf = x * ratio(ERF_TOP, ERF_BOTTOM, x * x)
+        iso.maths.exp(x * x) * (1.0 - erf)
+    } else if x < 8.0 {
+        ratio(MID_TOP, MID_BOTTOM, x)
+    } else {
+        ratio(FAR_TOP, FAR_BOTTOM, x)
+    }
+}
+
+/// Where one curve is more than nothing: from this point on, its values.
+struct Reach {
+    from: u64,
+    v: Vec<f64>,
+}
+
+/// Sum of products where two columns overlap. Four sums side by side, which a processor does at once.
+/// `a` begins at point `a_from` and `b` at point `b_from`.
+fn dot(a_from: u64, a: [f64], b_from: u64, b: [f64]) -> f64 {
+    let from = if a_from > b_from { a_from } else { b_from }
+    let (a_to, b_to) = (a_from + a.len(), b_from + b.len())
+    let to = if a_to < b_to { a_to } else { b_to }
+    if from >= to { return 0.0 }
+    let p: [f64] = a[from - a_from..to - a_from]
+    let q: [f64] = b[from - b_from..to - b_from]
+    let n = to - from
+    let whole = n / 4 * 4
+    let rest = NEG_ZERO
+    for i in whole..n { rest += p[i] * q[i] }
+    let (s0, s1, s2, s3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let i: u64 = 0
+    while i < whole {
+        s0 += p[i] * q[i]
+        s1 += p[i + 1] * q[i + 1]
+        s2 += p[i + 2] * q[i + 2]
+        s3 += p[i + 3] * q[i + 3]
+        i += 4
+    }
+    s0 + s1 + s2 + s3 + rest
+}
+
+/// The curve at one time.
+pub fn Curve.at(c: Curve, t: f64) -> f64 {
+    let z = (t - c.centre) / c.sigma
+    let k = c.sigma / c.tau
+    if z < -12.0 || z * k - 0.5 * k * k > 40.0 && z > 12.0 { return 0.0 }
+    let x = (k - z) / ROOT_2
+    let bell = iso.maths.exp(-0.5 * z * z) / 2.0
+    // Both forms are the same function. Each is used where it cannot overflow.
+    let y = if x >= 0.0 { bell * erfcx(x) } else { iso.maths.exp(0.5 * k * k - z * k) - bell * erfcx(-x) }
+    c.area * y / c.tau
+}
+
+/// The curve at every one of these times, leaving out where it is below 1e-16 of itself.
+fn Curve.along(c: Curve, t: [f64]) -> Reach {
+    let k = c.sigma / c.tau
+    let last = c.centre + c.sigma * iso.maths.max(9.0, 38.0 / k + 0.5 * k)
+    let from = iso.maths.first_not_below(t, c.centre - 9.0 * c.sigma)
+    let to = iso.maths.first_above(t, last)
+    let part: [f64] = t[from..to]
+    let v: Vec<f64> = Vec.with_capacity<f64>(to - from)
+    for x in part { v.push(c.at(x)) }
+    Reach { from, v: move v }
+}
+
+/// How the curve changes with ln area, centre, ln sigma and ln (tau / sigma), at a time where it is `f`.
+@inline
+fn Curve.slopes(c: Curve, t: f64, f: f64) -> [f64; 4] {
+    let (a, s, u) = (c.area, c.sigma, t - c.centre)
+    let tau = c.tau
+    let z = u / s
+    let bell = a * iso.maths.exp(-0.5 * z * z) / (s * (2.0 * PI).sqrt())
+    // The curve is a Gaussian passed through a first-order lag, so tau·f' + f = bell, and
+    // widening the Gaussian acts like diffusion: df/dsigma = sigma·f''.
+    let first = (bell - f) / tau
+    let second = (-u / (s * s) * bell - first) / tau
+    let cube = tau * (tau * tau)
+    let by_tau = f * (u / (tau * tau) - 1.0 / tau - s * s / cube) + bell * s * s / cube
+    [f, -first, s * s * second + tau * by_tau, tau * by_tau]
+}
+
+/// Time and height of the top.
+pub fn Curve.top(c: Curve) -> (f64, f64) {
+    let a = c.centre - c.sigma
+    let b = c.centre + 2.0 * c.sigma + c.tau
+    while b - a > 1e-7 * c.sigma {
+        let p = a + (b - a) / 3.0
+        let q = b - (b - a) / 3.0
+        // Far from zero, times cannot be told apart any finer than this.
+        if p <= a || q >= b { break }
+        if c.at(p) < c.at(q) { a = p } else { b = q }
+    }
+    ((a + b) / 2.0, c.at((a + b) / 2.0))
+}
+
+/// How far from `top`, going `way`, the curve falls to `level`.
+priv fn Curve.reach(c: Curve, top: f64, level: f64, way: f64) -> f64 {
+    let near = 0.0f64
+    let far = c.sigma
+    while c.at(top + way * far) > level {
+        near = far
+        far *= 1.5
+    }
+    for _ in 0..50u64 {
+        let mid = (near + far) / 2.0
+        if c.at(top + way * mid) > level { near = mid } else { far = mid }
+    }
+    (near + far) / 2.0
+}
+
+/// Distances from the top to where the curve falls to this part of its height, before and after.
+pub fn Curve.sides(c: Curve, part: f64) -> (f64, f64) {
+    let (top, height) = c.top()
+    (c.reach(top, part * height, -1.0), c.reach(top, part * height, 1.0))
+}
+
+/// The four numbers the fit moves: ln area, centre, ln sigma, ln (tau / sigma).
+fn Curve.numbers(c: Curve) -> [f64; 4] {
+    [iso.maths.log(c.area), c.centre, iso.maths.log(c.sigma), iso.maths.log(c.tau / c.sigma)]
+}
+
+/// The curve those four numbers stand for. They start at `p[at]`.
+@inline
+fn curve_from(p: [f64], at: u64) -> Curve {
+    let sigma = iso.maths.exp(p[at + 2])
+    Curve { area: iso.maths.exp(p[at]), centre: p[at + 1], sigma, tau: sigma * iso.maths.exp(p[at + 3]) }
+}
+
+/// How much neighbours may differ, as natural logarithms: width, and tail length against width.
+/// Peaks side by side in one run have nearly the same width. Tails vary more.
+priv const ALIKE_AT: [u64; 2] = [2, 3]
+priv const ALIKE_BY: [f64; 2] = [0.25, 1.0]
+
+/// The value of each curve by itself, and all of them with the baseline.
+priv struct Model {
+    each: Vec<Reach>,
+    all: Vec<f64>,
+}
+
+priv fn model(t: [f64], p: [f64], m: u64) -> Model {
+    let each: Vec<Reach> = Vec.with_capacity<Reach>(m)
+    for k in 0..m { each.push(curve_from(p, 4 * k).along(t)) }
+    let n = t.len()
+    let all: Vec<f64> = Vec.with_capacity<f64>(n)
+    let (level, tilt, first) = (p[4 * m], p[4 * m + 1], t[0])
+    for x in t { all.push(level + tilt * (x - first)) }
+    for k in 0..m {
+        let from = each[k].from
+        let v: [f64] = each[k].v
+        let to: [f64] = all.slice_mut(from, n)
+        let len = if v.len() < n - from { v.len() } else { n - from }
+        for i in 0..len { to[i] = to[i] + v[i] }
+    }
+    Model { each: move each, all: move all }
+}
+
+/// Sum of the squares of what the curves miss.
+priv fn misses(f: [f64], y: [f64]) -> f64 {
+    let n = if f.len() < y.len() { f.len() } else { y.len() }
+    let s = NEG_ZERO
+    for i in 0..n {
+        let d = f[i] - y[i]
+        s += d * d
+    }
+    s
+}
+
+/// What the fit makes small: the misses, and how far neighbours and the baseline are from where they belong.
+priv fn cost(f: [f64], y: [f64], p: [f64], m: u64, pull: [f64; 2], hold: [f64; 2]) -> f64 {
+    let pairs = NEG_ZERO
+    for k in 1..m {
+        for z in 0..2u64 {
+            let (i, j) = (4 * (k - 1) + ALIKE_AT[z], 4 * k + ALIKE_AT[z])
+            let d = p[j] - p[i]
+            pairs += pull[z] * (d * d)
+        }
+    }
+    let held = NEG_ZERO
+    for z in 0..2u64 {
+        let v = p[4 * m + z]
+        held += hold[z] * (v * v)
+    }
+    misses(f, y) + pairs + held
+}
+
+/// One column of slopes per number of every curve.
+priv struct Steep {
+    from: u64,
+    a: Vec<f64>,
+    b: Vec<f64>,
+    c: Vec<f64>,
+    d: Vec<f64>,
+}
+
+@inline
+priv fn column_from(steep: [Steep], m: u64, i: u64) -> u64 {
+    if i < 4 * m { steep[i / 4].from } else { 0 }
+}
+
+@inline
+priv fn column(steep: [Steep], level: [f64], tilt: [f64], m: u64, i: u64) -> [f64] {
+    if i == 4 * m { return level }
+    if i > 4 * m { return tilt }
+    let s: view Steep = steep[i / 4]
+    match i % 4 {
+        0 => s.a,
+        1 => s.b,
+        2 => s.c,
+        _ => s.d,
+    }
+}
+
+/// Levenberg-Marquardt on the sum of all curves, on a trace whose baseline has been taken out.
+/// `noise` is the standard deviation of one point: it sets how much the likeness of neighbours
+/// counts, which matters where noise hides the difference and not where the trace is clear. The
+/// baseline may still shift and tilt, by about `sway`. Gives nothing back when it cannot settle.
+pub fn separate(t: [f64], y: [f64], first: [Curve], noise: f64, sway: f64) -> Option<Fit> {
+    let (n, m) = (t.len(), first.len())
+    let size = 4 * m + 2
+    if n < 3 * size { return .None }
+    for c in first {
+        if !(c.area > 0.0 && c.sigma > 0.0 && c.tau > 0.0) { return .None }
+    }
+    let p: Vec<f64> = Vec.with_capacity<f64>(size)
+    for c in first {
+        let four = c.numbers()
+        for v in four { p.push(v) }
+    }
+    p.push(0.0)
+    p.push(0.0)
+    let pull: [f64; 2] = [0.0, 0.0]
+    for z in 0..2u64 {
+        let v = noise / ALIKE_BY[z]
+        pull[z] = v * v
+    }
+    let loose = iso.maths.max(sway, 1e-300)
+    let (h0, h1) = (noise / loose, noise * (t[n - 1] - t[0]) / loose)
+    let hold: [f64; 2] = [h0 * h0, h1 * h1]
+    let now = model(t, p, m)
+    let level: Vec<f64> = Vec.filled(n, 1.0f64)
+    let tilt: Vec<f64> = Vec.with_capacity<f64>(n)
+    for x in t { tilt.push(x - t[0]) }
+    let best = cost(now.all, y, p, m, pull, hold)
+    let damp = 1e-3f64
+    let calm: u64 = 0
+    let grid: Vec<f64> = Vec.filled(size * size, 0.0f64)
+    let side: Vec<f64> = Vec.filled(size, 0.0f64)
+    let gap: Vec<f64> = Vec.filled(n, 0.0f64)
+    let a: Vec<f64> = Vec.filled(size * size, 0.0f64)
+    let b: Vec<f64> = Vec.filled(size, 0.0f64)
+    for _ in 0..200u64 {
+        // One column of slopes per number, from the formulas in `slopes`.
+        let steep: Vec<Steep> = Vec.with_capacity<Steep>(m)
+        for k in 0..m {
+            let e: view Reach = now.each[k]
+            let len = e.v.len()
+            let c = curve_from(p, 4 * k)
+            let s = Steep { from: e.from, a: Vec.filled(len, 0.0f64), b: Vec.filled(len, 0.0f64), c: Vec.filled(len, 0.0f64), d: Vec.filled(len, 0.0f64) }
+            let span = n - e.from
+            let count = if len < span { len } else { span }
+            for i in 0..count {
+                let four = c.slopes(t[e.from + i], e.v[i])
+                s.a[i] = four[0]
+                s.b[i] = four[1]
+                s.c[i] = four[2]
+                s.d[i] = four[3]
+            }
+            steep.push(move s)
+        }
+        for i in 0..n { gap[i] = y[i] - now.all[i] }
+        for i in 0..size {
+            let (fi, ci) = (column_from(steep, m, i), column(steep, level, tilt, m, i))
+            for j in 0..size {
+                grid[i * size + j] = if j <= i { dot(fi, ci, column_from(steep, m, j), column(steep, level, tilt, m, j)) } else { 0.0 }
+            }
+            side[i] = dot(fi, ci, 0, gap)
+        }
+        for k in 1..m {
+            for z in 0..2u64 {
+                let (i, j, w) = (4 * (k - 1) + ALIKE_AT[z], 4 * k + ALIKE_AT[z], pull[z])
+                grid[i * size + i] = grid[i * size + i] + w
+                grid[j * size + j] = grid[j * size + j] + w
+                grid[j * size + i] = grid[j * size + i] - w
+                side[i] = side[i] + w * (p[j] - p[i])
+                side[j] = side[j] - w * (p[j] - p[i])
+            }
+        }
+        for z in 0..2u64 {
+            let (i, w) = (4 * m + z, hold[z])
+            grid[i * size + i] = grid[i * size + i] + w
+            side[i] = side[i] - w * p[i]
+        }
+        let better = false
+        while damp < 1e9 {
+            for i in 0..size {
+                for j in 0..size { a[i * size + j] = if j <= i { grid[i * size + j] } else { grid[j * size + i] } }
+            }
+            for i in 0..size {
+                a[i * size + i] = a[i * size + i] + damp * iso.maths.max(a[i * size + i], 1e-12)
+                b[i] = side[i]
+            }
+            if solve(mut a, mut b) {
+                let q: Vec<f64> = Vec.with_capacity<f64>(size)
+                for i in 0..size { q.push(p[i] + b[i]) }
+                for k in 0..m {
+                    let at = 4 * k
+                    // Short steps, so one bad guess cannot throw a curve out of reach.
+                    let width = iso.maths.exp(p[at + 2])
+                    q[at + 1] = held(q[at + 1], p[at + 1] - width, p[at + 1] + width)
+                    for z in [0u64, 2, 3] { q[at + z] = held(q[at + z], p[at + z] - 0.7, p[at + z] + 0.7) }
+                    q[at + 3] = held(q[at + 3], TAIL_LEAST, TAIL_MOST)
+                }
+                let next = model(t, q, m)
+                let c = cost(next.all, y, q, m, pull, hold)
+                if c.is_finite() && c < best {
+                    calm = if best - c < 1e-7 * best { calm + 1 } else { 0 }
+                    p = move q
+                    now = move next
+                    best = c
+                    damp = iso.maths.max(damp / 5.0, 1e-12)
+                    better = true
+                    break
+                }
+            }
+            damp *= 4.0
+        }
+        if !better || calm >= 3 { break }
+    }
+    let curves: Vec<Curve> = Vec.with_capacity<Curve>(m)
+    for k in 0..m { curves.push(curve_from(p, 4 * k)) }
+    for c in curves {
+        if !(c.centre > t[0] && c.centre < t[n - 1] && c.area.is_finite() && c.sigma < t[n - 1] - t[0]) { return .None }
+    }
+    .Some(Fit { curves: move curves, left_over: (misses(now.all, y) / (n - size).to_f64()).sqrt() })
+}
+
+/// `x` held between two limits, as Rust's `clamp`, which stops the program where the limits are
+/// the wrong way round or not numbers.
+@inline
+fn held(x: f64, low: f64, high: f64) -> f64 {
+    assert low <= high
+    iso.maths.clamp(x, low, high)
+}
+
+/// Gaussian elimination with row swaps, on `n` rows of `n` side by side. The answer is left in `b`.
+/// False when there is none.
+priv fn solve(mut a: [f64], mut b: [f64]) -> bool {
+    let n = b.len()
+    for c in 0..n {
+        // The last of the largest, as Rust's `max_by` picks it.
+        let top = c
+        for i in c + 1..n {
+            if !below(a[i * n + c].abs(), a[top * n + c].abs()) { top = i }
+        }
+        if a[top * n + c].abs() < 1e-300 { return false }
+        if top != c {
+            for k in 0..n {
+                let v = a[c * n + k]
+                a[c * n + k] = a[top * n + k]
+                a[top * n + k] = v
+            }
+            let v = b[c]
+            b[c] = b[top]
+            b[top] = v
+        }
+        for r in c + 1..n {
+            let f = a[r * n + c] / a[c * n + c]
+            if f != 0.0 {
+                for k in c..n { a[r * n + k] = a[r * n + k] - f * a[c * n + k] }
+                b[r] = b[r] - f * b[c]
+            }
+        }
+    }
+    for back in 0..n {
+        let c = n - 1 - back
+        let sum = NEG_ZERO
+        for k in c + 1..n { sum += a[c * n + k] * b[k] }
+        b[c] = (b[c] - sum) / a[c * n + c]
+    }
+    for v in b {
+        if !v.is_finite() { return false }
+    }
+    true
+}

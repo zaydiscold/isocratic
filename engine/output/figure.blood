@@ -1,0 +1,255 @@
+namespace iso.output
+
+priv const INKS: [str;6] = ["#07675d","#a6411d","#4a57a0","#8f3977","#705400","#006492"]
+priv struct Line { run: u64, signal: u64, shift: f64 }
+priv struct Frame { x: f64, y: f64, w: f64, h: f64, a: f64, b: f64, lo: f64, hi: f64 }
+
+priv fn markup(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '&' { out.push("&amp;") }
+        else if c == '<' { out.push("&lt;") }
+        else if c == '>' { out.push("&gt;") }
+        else if c == '"' { out.push("&quot;") }
+        else if c == '\n' || c == '\t' || c >= 32 && (c & 65535) < 65534 { std.text.push_scalar(mut out,c) }
+    }
+    out
+}
+
+priv fn setting(p: iso.json.Value, key: str, fallback: f64) -> f64 fails { iso.engine.Refused } {
+    if p.null_at(key) { return fallback }
+    if p.get(key) is .Some(v) && v.as_f64() is .Some(n) && n.is_finite() { return n }
+    fail iso.engine.Refused { why: "Give a finite number for $key" }
+}
+
+priv fn extent(p: iso.json.Value, a: f64, b: f64) -> (f64,f64) fails { iso.engine.Refused } {
+    let left = setting(p,"from",a)?
+    let right = setting(p,"to",b)?
+    if left < a || right > b || left >= right || !(right-left).is_finite() {
+        fail iso.engine.Refused { why: "Choose an increasing interval within the trace" }
+    }
+    (left,right)
+}
+
+priv fn portion(s: iso.model.Signal, a: f64, b: f64) -> (u64,u64) {
+    let end = s.values.len()-1
+    let start = if a <= s.start_min { 0u64 } else { ((a-s.start_min)/s.step_min).floor().to_u64() }
+    let stop = if b >= s.time(end) { end } else { ((b-s.start_min)/s.step_min).ceil().to_u64() }
+    (std.num.min(start,end),std.num.min(stop,end))
+}
+
+priv fn scale(e: iso.engine.Engine, lines: [Line], p: iso.json.Value, a: f64, b: f64) -> (f64,f64) fails { iso.engine.Refused } {
+    if !p.null_at("vertical") {
+        if p.get("vertical") is .Some(limits) && limits is .Array(v) && v.len() == 2 {
+            if v[0].as_f64() is .Some(lo) && v[1].as_f64() is .Some(hi) && lo < hi && (hi-lo).is_finite() {
+                return (lo,hi)
+            }
+        }
+        fail iso.engine.Refused { why: "Give vertical as two increasing numbers in detector units" }
+    }
+    let lo = std.f64.MAX
+    let hi = std.f64.MIN
+    for line in lines {
+        let s = e.runs[line.run].signals[line.signal]
+        if a > s.time(s.values.len()-1) || b < s.start_min { continue }
+        let (start,stop) = portion(s,a,b)
+        for i in start..stop+1 {
+            let v = s.values[i]+line.shift
+            if !v.is_finite() { fail iso.engine.Refused { why: "The stacking offset is too large" } }
+            lo = std.f64.min(lo,v)
+            hi = std.f64.max(hi,v)
+        }
+    }
+    let span = if hi > lo { hi-lo } else { std.f64.max(1.0,lo.abs()*0.1) }
+    lo -= 0.03*span
+    hi += 0.1*span
+    if !(hi > lo) || !(hi-lo).is_finite() { fail iso.engine.Refused { why: "No usable signal range in this interval" } }
+    (lo,hi)
+}
+
+priv fn px(v: f64) -> str { std.text.fmt_f64_fixed_ties_even(v,2) }
+priv fn horizontal(f: Frame, t: f64) -> f64 { f.x + f.w*((t-f.a)/(f.b-f.a)) }
+priv fn vertical(f: Frame, value: f64) -> f64 { f.y + f.h*((f.hi-value)/(f.hi-f.lo)) }
+
+priv fn point(mut path: str, f: Frame, s: iso.model.Signal, i: u64, shift: f64, first: bool) fails { iso.engine.Refused } {
+    let x = horizontal(f,s.time(i))
+    let y = vertical(f,s.values[i]+shift)
+    if !(x.abs() <= 1e9 && y.abs() <= 1e9) { fail iso.engine.Refused { why: "Widen the range to draw this trace" } }
+    path.push(if first { "M" } else { "L" })
+    path.push(px(x))
+    path.push(" ")
+    path.push(px(y))
+}
+
+// Keep both extrema in time order as look.rs does. Restart the path after each missing interval.
+priv fn trace(s: iso.model.Signal, f: Frame, shift: f64) -> str fails { iso.engine.Refused } {
+    if f.a > s.time(s.values.len()-1) || f.b < s.start_min { return "" }
+    for gap in s.gaps {
+        if !(gap[0] < gap[1]) || !gap[0].is_finite() || !gap[1].is_finite() {
+            fail iso.engine.Refused { why: "The trace has an invalid gap" }
+        }
+    }
+    let (start,stop) = portion(s,f.a,f.b)
+    let per = std.num.max(1u64,((stop-start).to_f64()/(1.5*f.w)).to_u64())
+    let path = ""
+    let gap: u64 = 0
+    let first = true
+    let i = start
+    while i <= stop {
+        while gap < s.gaps.len() && s.gaps[gap][1] <= s.time(i) {
+            gap += 1
+            first = true
+        }
+        if gap < s.gaps.len() && s.time(i) > s.gaps[gap][0] {
+            i += 1
+            first = true
+            continue
+        }
+        let lo = i
+        let hi = i
+        let end = std.num.min(i+per,stop+1)
+        while i < end && (gap == s.gaps.len() || s.time(i) <= s.gaps[gap][0]) {
+            if s.values[i] < s.values[lo] { lo = i }
+            if s.values[i] >= s.values[hi] { hi = i }
+            i += 1
+        }
+        point(mut path,f,s,std.num.min(lo,hi),shift,first)?
+        first = false
+        if hi != lo { point(mut path,f,s,std.num.max(lo,hi),shift,false)? }
+    }
+    path
+}
+
+priv fn tick(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if x.abs() >= 1000000.0 || x.abs() < 0.001 { return rust_lower_exp(x) }
+    let v = (x*10000.0).round()/10000.0
+    rust_display(v)
+}
+
+priv fn panel(mut out: str, e: iso.engine.Engine, lines: [Line], f: Frame, id: str, ticks: u64) fails { iso.engine.Refused } {
+    let right = f.x+f.w
+    let bottom = f.y+f.h
+    out.push("<g id=\"$id\" data-from=\"${exact(f.a)}\" data-to=\"${exact(f.b)}\" data-low=\"${exact(f.lo)}\" data-high=\"${exact(f.hi)}\">")
+    out.push("<clipPath id=\"clip-$id\"><rect x=\"${px(f.x)}\" y=\"${px(f.y)}\" width=\"${px(f.w)}\" height=\"${px(f.h)}\"/></clipPath>")
+    for i in 0..ticks+1 {
+        let u = i.to_f64()/ticks.to_f64()
+        let x = f.x+f.w*u
+        let y = bottom-f.h*u
+        let time = f.a+(f.b-f.a)*u
+        let value = f.lo+(f.hi-f.lo)*u
+        out.push("<path d=\"M${px(f.x)} ${px(y)}H${px(right)}\" stroke=\"#d7e1df\"/>")
+        out.push("<text x=\"${px(x)}\" y=\"${px(bottom+21.0)}\" text-anchor=\"middle\">${tick(time)}</text>")
+        out.push("<text x=\"${px(f.x-10.0)}\" y=\"${px(y+4.0)}\" text-anchor=\"end\">${tick(value)}</text>")
+    }
+    out.push("<g clip-path=\"url(#clip-$id)\" fill=\"none\" stroke-width=\"1.65\" stroke-linejoin=\"round\">")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let s = e.runs[line.run].signals[line.signal]
+        let d = trace(s,f,line.shift)?
+        out.push("<path stroke=\"${INKS[i]}\" data-shift=\"${exact(line.shift)}\" d=\"$d\"/>")
+    }
+    out.push("</g></g>")
+}
+
+priv fn short_label(text: str) -> str {
+    let v = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == 26 { v.push("…"); break }
+        std.text.push_scalar(mut v,c)
+        n += 1
+    }
+    markup(v)
+}
+
+/// SVG with a separate magnified region and a shared, explicit signal scale.
+pub fn figure(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let offset = setting(p,"offset",0.0)?
+    let lines: Vec<Line> = []
+    let axis = ""
+    let units = ""
+    let a = std.f64.MAX
+    let b = std.f64.MIN
+    let rows: Vec<iso.json.Value> = []
+    if p.null_at("runs") {
+        let one = iso.json.Object.new()
+        one.put("id",vfield(p,"run"))
+        one.put("signal",vfield(p,"signal"))
+        rows.push(.Object(move one))
+    } else {
+        let .Some(runs) = p.get("runs") else { fail iso.engine.Refused { why: "Choose runs for the figure" } }
+        let .Array(list) = runs else { fail iso.engine.Refused { why: "Choose runs for the figure" } }
+        if list.is_empty() || list.len() > INKS.len() { fail iso.engine.Refused { why: "Choose one to six traces for the figure" } }
+        for row in list { rows.push(row.clone()) }
+    }
+    for i in 0..rows.len() {
+        let at = e.run_of(rows[i],"id")?
+        let k = e.signal_in(at,rows[i],"signal")?
+        let s = e.runs[at].signals[k]
+        if i == 0 { axis = s.along(); units = s.units.clone() }
+        if s.along() != axis || s.units != units { fail iso.engine.Refused { why: "Choose traces with the same axis and detector units" } }
+        if s.values.len() < 2 || !(s.step_min > 0.0) || !s.start_min.is_finite() || !s.time(s.values.len()-1).is_finite() {
+            fail iso.engine.Refused { why: "The trace has no usable interval" }
+        }
+        let shift = i.to_f64()*offset
+        if !shift.is_finite() { fail iso.engine.Refused { why: "The stacking offset is too large" } }
+        a = std.f64.min(a,s.start_min)
+        b = std.f64.max(b,s.time(s.values.len()-1))
+        lines.push(Line { run: at, signal: k, shift })
+    }
+    let (from,to) = extent(p,a,b)?
+    let (low,high) = scale(e,lines,p,from,to)?
+    let frame = Frame { x: 88.0, y: 92.0, w: 712.0, h: 424.0, a: from, b: to, lo: low, hi: high }
+    let title = short_label(p.str_at("title") ?? "Chromatogram")
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1200\" height=\"600\" viewBox=\"0 0 1200 600\" role=\"img\" font-family=\"Helvetica,Arial,sans-serif\" font-size=\"13\" fill=\"#384c4a\"><title>$title</title><rect width=\"1200\" height=\"600\" fill=\"white\"/>"
+    out.push("<text x=\"36\" y=\"43\" font-size=\"24\" font-weight=\"bold\" fill=\"#142f31\">$title</text>")
+    out.push("<text x=\"88\" y=\"74\">${short_label(units)}</text><text x=\"444\" y=\"571\" text-anchor=\"middle\">${short_label(axis)}</text>")
+    let legend = 130.0f64
+    if !p.null_at("inset") {
+        let inset = vfield(p,"inset")
+        if inset.null_at("from") || inset.null_at("to") { fail iso.engine.Refused { why: "Choose the start and end of the inset" } }
+        let (left,right) = extent(inset,from,to)?
+        let (lo,hi) = scale(e,lines,inset,left,right)?
+        let zoom = Frame { x: 918.0, y: 92.0, w: 244.0, h: 162.0, a: left, b: right, lo, hi }
+        let x = horizontal(frame,left)
+        out.push("<rect x=\"${px(x)}\" y=\"92\" width=\"${px(horizontal(frame,right)-x)}\" height=\"424\" fill=\"#e7f5f2\"/>")
+        out.push("<text x=\"918\" y=\"69\" font-size=\"14\" font-weight=\"bold\">Detail · ${short_label(axis)}</text>")
+        panel(mut out,e,lines,zoom,"inset",2)?
+        legend = 332.0
+    }
+    panel(mut out,e,lines,frame,"main",5)?
+    out.push("<text x=\"872\" y=\"${px(legend-28.0)}\" font-size=\"14\" font-weight=\"bold\">Traces</text>")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let run = e.runs[line.run]
+        let name = run.signals[line.signal].name
+        let y = legend+33.0*i.to_f64()
+        let label = short_label("${run.file} · $name")
+        out.push("<path stroke=\"${INKS[i]}\" stroke-width=\"3\" d=\"M872 ${px(y-4.0)}h21\"/><text x=\"904\" y=\"${px(y)}\"><title>${markup(run.file)} · ${markup(name)}</title>$label</text>")
+    }
+    if offset != 0.0 {
+        out.push("<text x=\"872\" y=\"554\">Offset per trace · ${tick(offset)} ${short_label(units)}</text>")
+    }
+    out.push("</svg>")
+    let answer = iso.json.Object.new()
+    answer.put("svg",.Str(move out))
+    answer.put("vertical",.Array([.Float(low),.Float(high)]))
+    answer.put("axis",.Str(move axis))
+    answer.put("units",.Str(move units))
+    .Object(move answer)
+}
+
+test "a narrow peak and a break survive the figure reduction" {
+    let s = iso.model.Signal.default()
+    s.values = Vec.filled(10000,0.0f64)
+    s.values[501] = 9.0
+    s.step_min = 1.0
+    s.gaps = [[600.0,900.0]]
+    let f = Frame { x: 0.0, y: 0.0, w: 100.0, h: 100.0, a: 0.0, b: 10000.0, lo: 0.0, hi: 10.0 }
+    let d = trace(s,f,0.0)?
+    assert d.contains("L5.01 10.00") && d.contains("M9.00 100.00")
+    assert s.values[501] == 9.0
+    s.gaps = [[std.f64.NAN,900.0]]
+    assert (try trace(s,f,0.0)).is_err()
+}

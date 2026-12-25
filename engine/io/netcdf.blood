@@ -1,0 +1,251 @@
+namespace iso.io
+
+priv const USED: [str;17] = [
+    "ordinate_values","raw_data_retention","actual_sampling_interval","actual_delay_time","total_intensity","scan_acquisition_time",
+    "peak_retention_time","peak_width","peak_area","peak_height","peak_area_percent","peak_start_detection_code","peak_stop_detection_code",
+    "baseline_start_time","baseline_stop_time","baseline_start_value","baseline_stop_value"
+]
+
+priv struct Attribute { name: str, value: str }
+priv struct Head {
+    name: str, attrs: Vec<Attribute>, width: u64, kind: u64, start: u64, grows: bool, len: u64
+}
+pub struct Variable {
+    pub name: str, pub text: bool, pub numbers: Vec<f64>, pub texts: Vec<str>, priv attrs: Vec<Attribute>
+}
+pub struct Cdf { priv attrs: Vec<Attribute>, pub vars: Vec<Variable> }
+
+priv fn cut() -> ReadError { damaged("the file ends too early") }
+
+priv fn integer(mut c: std.bytes.Reader) -> u64 fails { ReadError } {
+    let .Some(n) = c.u32_be() else { fail cut() }
+    n.to_u64()
+}
+
+priv fn list_size(mut c: std.bytes.Reader, tag: u64, max: u64) -> u64 fails { ReadError } {
+    let t = integer(mut c)?
+    let n = integer(mut c)?
+    if t == 0 && n == 0 { return 0 }
+    if t != tag || n > max { fail damaged("the header does not make sense") }
+    n
+}
+
+priv fn cdf_name(mut c: std.bytes.Reader) -> str fails { ReadError } {
+    let n = integer(mut c)?
+    let .Some(b) = c.take(n) else { fail cut() }
+    let name = words(b)
+    if c.skip((4-n%4)%4).is_none() { fail cut() }
+    name
+}
+
+priv fn type_size(k: u64) -> u64 fails { ReadError } {
+    match k {
+        1 => 1, 2 => 1, 3 => 2, 4 => 4, 5 => 4, 6 => 8,
+        _ => { fail damaged("unknown value type $k") },
+    }
+}
+
+priv fn value_at(b: [u8], k: u64, i: u64) -> f64 {
+    match k {
+        1 => if b[i] < 128 { b[i].to_f64() } else { b[i].to_f64()-256.0 },
+        3 => std.bytes.load_i16_be(b,i).to_f64(),
+        4 => std.bytes.load_i32_be(b,i).to_f64(),
+        5 => std.f32.from_bits(std.bytes.load_u32_be(b,i)).to_f64(),
+        6 => std.f64.from_bits(std.bytes.load_u64_be(b,i)),
+        _ => 0.0,
+    }
+}
+
+priv fn attributes(mut c: std.bytes.Reader, max: u64) -> Vec<Attribute> fails { ReadError } {
+    let attrs: Vec<Attribute> = []
+    let count = list_size(mut c,12,max)?
+    for _ in 0..count {
+        let name = cdf_name(mut c)?
+        let kind = integer(mut c)?
+        let n = integer(mut c)?
+        let len = n*type_size(kind)?
+        let .Some(raw) = c.take(len) else { fail cut() }
+        let value = if kind == 2 {
+            let end = len
+            while end > 0 && raw[end-1] == 0 { end -= 1 }
+            words(raw[0..end]).trim()
+        } else if n > 0 { std.text.show(value_at(raw,kind,0)) } else { "" }
+        if c.skip((4-len%4)%4).is_none() { fail cut() }
+        attrs.push(Attribute { name: move name, value: move value })
+    }
+    attrs
+}
+
+priv fn attr(attrs: [Attribute], name: str) -> Option<str> {
+    let i = attrs.len()
+    while i > 0 {
+        i -= 1
+        if attrs[i].name == name { return .Some(attrs[i].value.clone()) }
+    }
+    .None
+}
+
+priv fn read_head(mut c: std.bytes.Reader, dims: [u64], wide_offset: bool, max: u64) -> Head fails { ReadError } {
+    let name = cdf_name(mut c)?
+    let n = integer(mut c)?
+    let shape: Vec<u64> = []
+    for _ in 0..n {
+        let j = integer(mut c)?
+        if j >= dims.len() { fail cut() }
+        shape.push(dims[j])
+    }
+    let attrs = attributes(mut c,max)?
+    let kind = integer(mut c)?
+    let _ = integer(mut c)?
+    let high = if wide_offset { integer(mut c)? } else { 0u64 }
+    let start = (high << 32) | integer(mut c)?
+    let grows = n > 0 && shape[0] == 0
+    let len = type_size(kind)?
+    for i in 0..n {
+        if i == 0 && grows { continue }
+        if shape[i] > 0 && len > std.u64.MAX/shape[i] { fail cut() }
+        len *= shape[i]
+    }
+    let width = if n == 0 { 1u64 } else { std.num.max(1u64,shape[n-1]) }
+    Head { name: move name, attrs: move attrs, width, kind, start, grows, len }
+}
+
+priv fn record_stride(heads: [Head]) -> u64 fails { ReadError } {
+    let stride: u64 = 0
+    let count: u64 = 0
+    for h in heads {
+        if h.grows {
+            if h.len > std.u64.MAX-stride { fail cut() }
+            stride += h.len
+            count += 1
+        }
+    }
+    if count > 1 {
+        for h in heads {
+            if !h.grows { continue }
+            let pad = (4-h.len%4)%4
+            if pad > std.u64.MAX-stride { fail cut() }
+            stride += pad
+        }
+    }
+    stride
+}
+
+priv fn variable(b: [u8], h: Head, count: u64, stride: u64) -> Variable fails { ReadError } {
+    let unit = type_size(h.kind)?
+    let numbers: Vec<f64> = []
+    let texts: Vec<str> = []
+    let chars = std.bytes.Bytes.new()
+    for i in 0..count {
+        let at = h.start+i*stride
+        if h.kind == 2 {
+            chars.push_bytes(b[at..at+h.len])
+        } else {
+            for j in 0..h.len/unit { numbers.push(value_at(b,h.kind,at+j*unit)) }
+        }
+    }
+    let raw = chars.view_of()
+    let i: u64 = 0
+    while i < raw.len() {
+        let end = std.num.min(i+h.width,raw.len())
+        let stop = std.bytes.find_byte(raw,i,end,0)
+        texts.push(words(raw[i..stop]).trim())
+        i = end
+    }
+    Variable { name: h.name.clone(), text: h.kind == 2, numbers: move numbers, texts: move texts, attrs: h.attrs.clone() }
+}
+
+pub fn netcdf(b: [u8]) -> Cdf fails { ReadError } {
+    let magic = le(b,0,4) ?? 0
+    if magic == 0x46444889 { fail unsupported("netCDF-4 file. Export it as classic AIA/ANDI") }
+    if magic != 0x01464443 && magic != 0x02464443 { fail unsupported("expected a classic netCDF file") }
+    let c = std.bytes.Reader.new(b[4..b.len()])
+    let records = integer(mut c)?
+    let max = b.len()/4
+    let dims: Vec<u64> = []
+    let n = list_size(mut c,10,max)?
+    for _ in 0..n {
+        let _ = cdf_name(mut c)?
+        dims.push(integer(mut c)?)
+    }
+    let attrs = attributes(mut c,max)?
+    let heads: Vec<Head> = []
+    let count = list_size(mut c,11,max)?
+    let first = b.len()
+    for _ in 0..count {
+        let h = read_head(mut c,dims,magic == 0x02464443,max)?
+        if h.grows { first = std.num.min(first,h.start) }
+        heads.push(move h)
+    }
+    let stride = record_stride(heads)?
+    if records == 0xffffffff {
+        records = if stride > 0 { (b.len()-first)/stride } else { 0 }
+    }
+    let room = b.len()
+    let vars: Vec<Variable> = []
+    for h in heads {
+        let copies = if h.grows { records } else { 1u64 }
+        if copies > 0 {
+            if h.grows && h.len == 0 { fail damaged("the records of ${h.name} have no length") }
+            if !fits(b,h.start,h.len) { fail cut() }
+            if stride > 0 && copies-1 > (b.len()-h.start-h.len)/stride { fail cut() }
+        }
+        let used = false
+        for key in USED { if h.name == key { used = true; break } }
+        if !used { continue }
+        if copies > 0 && h.len > room/copies { fail damaged("its variables lie on top of each other") }
+        room -= copies*h.len
+        let v = variable(b,h,copies,stride)?
+        let found = false
+        for old in mut vars {
+            if old.name == h.name && old.text == v.text {
+                old = v.clone()
+                found = true
+            }
+        }
+        if !found { vars.push(move v) }
+    }
+    Cdf { attrs: move attrs, vars: move vars }
+}
+
+priv fn simulated(records: u32, extra: str, empty: bool, offset: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("CDF")
+    b.push_byte(1)
+    b.push_u32_be(records)
+    for v in [10u32,2,0,100,0,0,0,0,11,3] { b.push_u32_be(v) }
+    let offsets: Vec<u64> = []
+    for name in ["ordinate_values","actual_sampling_interval",extra.clone()] {
+        b.push_u32_be(name.len().to_u32())
+        b.push_str(name)
+        while b.len()%4 != 0 { b.push_byte(0) }
+        if name == "actual_sampling_interval" { b.push_u32_be(0) }
+        else if name == extra && empty {
+            for v in [2u32,1,1] { b.push_u32_be(v) }
+        } else {
+            b.push_u32_be(1)
+            b.push_u32_be(0)
+        }
+        for v in [0u32,0,5,0,0] { b.push_u32_be(v) }
+        offsets.push(b.len()-4)
+    }
+    let size = b.len().to_u32()
+    b.put_u32_be(offsets[0],size)
+    b.put_u32_be(offsets[1],size+400)
+    b.put_u32_be(offsets[2],size+offset)
+    for i in 0u64..100 { b.push_u32_be(i.to_f32().to_bits()) }
+    b.push_u32_be(0x3f000000)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "records without a length and variables on top of each other are refused" {
+    let c = netcdf(simulated(0,"somebody_elses",false,0))?
+    assert c.vars.len() == 2 && c.vars[0].numbers.len() == 100 && c.vars[0].numbers[99] == 99.0
+    assert c.vars[1].numbers[0] == 0.5
+    let .Err(a) = try netcdf(simulated(0xfffffff0,"scan",true,0)) else { assert false; return }
+    assert a.message.contains("no length")
+    let .Err(b) = try netcdf(simulated(0,"raw_data_retention",false,0)) else { assert false; return }
+    assert b.message.contains("on top of each other")
+    let .Err(d) = try netcdf(simulated(0,"somebody_elses",false,300)) else { assert false; return }
+    assert d.message.contains("ends too early")
+}

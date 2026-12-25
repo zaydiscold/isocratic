@@ -1,0 +1,188 @@
+// The rules a method holds for every run: stretches left out, the smallest area and share that
+// count, and a baseline held flat. What each takes is decided here, once, for processing and for
+// the preview of iso.windows alike.
+namespace iso.model
+
+@derive(Copy, std.Eq)
+pub enum CutKind {
+    LeaveOut,
+    SmallestArea,
+    SmallestShare,
+    Flat,
+}
+
+pub struct Cut {
+    pub kind: CutKind
+    /// The smallest area, or the smallest share of the largest peak in percent.
+    pub size: f64
+    /// The stretches left out, or the one a flat baseline holds over.
+    pub spans: Vec<[f64; 2]>
+    /// A flat baseline takes its level from the end of a group of peaks rather than its start.
+    pub at_end: bool
+}
+
+pub fn CutKind.name(k: CutKind) -> str {
+    match k {
+        .LeaveOut => "leave_out",
+        .SmallestArea => "smallest_area",
+        .SmallestShare => "smallest_share",
+        .Flat => "flat",
+    }
+}
+
+/// Whether a rule of this name is one of these.
+pub fn is_cut(kind: str) -> bool { kind == "leave_out" || kind == "smallest_area" || kind == "smallest_share" || kind == "flat" }
+
+priv fn finite(v: iso.json.Value) -> Option<f64> {
+    match v.as_f64() {
+        .Some(n) => if n.is_finite() { .Some(n) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn setting(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v.get(key) {
+        .Some(x) => x.to_owned(),
+        .None => .Null,
+    }
+}
+
+priv fn stretch(v: iso.json.Value) -> std.Result<[f64; 2], str> {
+    let wrong = "leave_out needs stretches, each a start and a later end in minutes"
+    match v {
+        .Array(pair) => {
+            if pair.len() != 2 { return .Err(wrong.clone()) }
+            match (finite(pair[0]), finite(pair[1])) {
+                (.Some(a), .Some(b)) => if b > a { .Ok([a, b]) } else { .Err(wrong.clone()) },
+                _ => .Err(wrong.clone()),
+            }
+        }
+        _ => .Err(wrong.clone()),
+    }
+}
+
+/// Reads one rule, or says in plain words what is wrong with it.
+pub fn Cut.read(v: iso.json.Value) -> std.Result<Cut, str> {
+    let .Object(o) = v else { return .Err("a rule is a kind and its settings") }
+    let kind: CutKind = match v.str_at("kind") ?? "" {
+        "leave_out" => .LeaveOut,
+        "smallest_area" => .SmallestArea,
+        "smallest_share" => .SmallestShare,
+        "flat" => .Flat,
+        other => return .Err("there is no rule called \"$other\". Use leave_out, smallest_area, smallest_share or flat"),
+    }
+    for m in o.members {
+        let known = m.key == "kind" || match kind {
+            .LeaveOut => m.key == "stretches",
+            .SmallestArea => m.key == "area",
+            .SmallestShare => m.key == "percent",
+            .Flat => m.key == "start_min" || m.key == "end_min" || m.key == "level",
+        }
+        if !known { return .Err("a ${kind.name()} rule has no setting called \"${m.key}\"") }
+    }
+    let cut = Cut { kind, size: 0.0, spans: Vec.new(), at_end: false }
+    match kind {
+        .LeaveOut => {
+            let .Some(.Array(list)) = v.get("stretches") else { return .Err("leave_out needs stretches, each a start and a later end in minutes") }
+            if list.len() == 0 || list.len() > 256 { return .Err("leave_out takes from 1 to 256 stretches") }
+            for s in list {
+                match stretch(s) {
+                    .Ok(span) => cut.spans.push(span),
+                    .Err(why) => return .Err(why),
+                }
+            }
+        }
+        .SmallestArea => {
+            let .Some(a) = finite(setting(v, "area")) else { return .Err("smallest_area needs area, zero or more") }
+            if a < 0.0 { return .Err("smallest_area needs area, zero or more") }
+            cut.size = a
+        }
+        .SmallestShare => {
+            let .Some(p) = finite(setting(v, "percent")) else { return .Err("smallest_share needs percent, from 0 to 100") }
+            if !(p >= 0.0 && p <= 100.0) { return .Err("smallest_share needs percent, from 0 to 100") }
+            cut.size = p
+        }
+        .Flat => {
+            let start = -std.f64.MAX
+            let end = std.f64.MAX
+            for (key, at_start) in [("start_min", true), ("end_min", false)] {
+                if v.get(key) is .Some(_) {
+                    let .Some(t) = finite(setting(v, key)) else { return .Err("a flat rule takes start_min and end_min in minutes") }
+                    if at_start { start = t } else { end = t }
+                }
+            }
+            if !(end > start) { return .Err("the end of a flat baseline must be later than its start") }
+            cut.spans.push([start, end])
+            match v.str_at("level") ?? "start" {
+                "start" => {}
+                "end" => cut.at_end = true,
+                _ => return .Err("the level of a flat baseline is taken from the start or the end"),
+            }
+        }
+    }
+    .Ok(cut)
+}
+
+/// The first rule of a kind that has a stretch holding this time, counted from nought.
+pub fn holding(cuts: [Cut], kind: CutKind, t: f64) -> Option<u64> {
+    for i in 0..cuts.len() {
+        if cuts[i].kind != kind { continue }
+        for s in cuts[i].spans {
+            if t >= s[0] && t <= s[1] { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// For each of the areas that are left, the first rule of size that takes it: the smallest areas
+/// first, then the shares of the largest. An area below nought counts by its size.
+pub fn too_small(cuts: [Cut], areas: [f64]) -> Vec<Option<u64>> {
+    let largest = 0.0f64
+    for a in areas { largest = iso.maths.max(largest, a.abs()) }
+    let out: Vec<Option<u64>> = Vec.with_capacity(areas.len())
+    for a in areas {
+        let by: Option<u64> = .None
+        for kind in [CutKind.SmallestArea, CutKind.SmallestShare] {
+            for i in 0..cuts.len() {
+                if by is .Some(_) || cuts[i].kind != kind { continue }
+                let least = if kind == CutKind.SmallestArea { cuts[i].size } else { cuts[i].size / 100.0 * largest }
+                if a.abs() < least { by = .Some(i) }
+            }
+        }
+        out.push(by)
+    }
+    out
+}
+
+/// The peak whose baseline gives the level of a flat line under peak `i`: the first, or the last,
+/// of the chosen peaks that touch it.
+pub fn anchor(peaks: [Peak], chosen: [bool], i: u64, at_end: bool) -> u64 {
+    let k = i
+    if at_end {
+        while k + 1 < peaks.len() && chosen[k + 1] && peaks[k].end_min == peaks[k + 1].start_min { k += 1 }
+    } else {
+        while k > 0 && chosen[k - 1] && peaks[k - 1].end_min == peaks[k].start_min { k -= 1 }
+    }
+    k
+}
+
+/// What one rule did to one peak.
+@derive(Copy)
+pub struct Trim {
+    /// The rule, counted from nought.
+    pub rule: u64
+    pub retention_min: f64
+    /// The area before the rule acted.
+    pub area: f64
+    /// A flat baseline: the area after it and the level held. Nothing where the peak was taken out.
+    pub after: Option<f64>
+    pub level: Option<f64>
+    /// The peak was made by hand, so the rule left it alone.
+    pub by_hand: bool
+}
+
+/// The peaks of a run after the rules, and what they did.
+pub struct Ruled {
+    pub found: Found
+    pub trims: Vec<Trim>
+}

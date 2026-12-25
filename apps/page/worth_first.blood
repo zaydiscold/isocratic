@@ -1,0 +1,12 @@
+// What a sample is worth, where a first screen would show it. Nothing does since the results arrive with the
+// tools: these three are where such a part comes in, and each says "not mine".
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn worth_first_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn worth_first_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn worth_first_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }

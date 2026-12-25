@@ -1,0 +1,473 @@
+// The interval an amount lies in: how far the scatter of the standards about their curve lets an
+// amount read off that curve be wrong. New in 2.0. The amount itself stays the one of calibrate.
+//
+// The rule is the one of the NIST/SEMATECH e-Handbook, 4.6.1.10: the ends are the amounts at
+// which the prediction band of a new reading passes through the reading.
+namespace iso.numbers.interval
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+/// The chance that Student's t with `df` to spare lies between minus `t` and `t`. Exact for a
+/// whole `df` (Abramowitz and Stegun 26.7.3 and 26.7.4).
+pub fn within(t: f64, df: u64) -> f64 {
+    let n = df.to_f64()
+    let all = n + t * t
+    let c = n / all
+    let sin = t / all.sqrt()
+    let cos = c.sqrt()
+    let sum = 0.0f64
+    let term = 1.0f64
+    if df % 2 == 1 {
+        let j: u64 = 0
+        while j < (df - 1) / 2 {
+            sum += term
+            term = term * (2 * j + 2).to_f64() / (2 * j + 3).to_f64() * c
+            j += 1
+        }
+        (2.0 / std.f64.PI) * ((t / n.sqrt()).atan() + sin * cos * sum)
+    } else {
+        let j: u64 = 0
+        while j < df / 2 {
+            sum += term
+            term = term * (2 * j + 1).to_f64() / (2 * j + 2).to_f64() * c
+            j += 1
+        }
+        sin * sum
+    }
+}
+
+/// The value Student's t stays below with chance `p`, for `p` from one half up to one.
+pub fn student(p: f64, df: u64) -> Option<f64> {
+    if df == 0 || !(p >= 0.5) || !(p < 1.0) { return .None }
+    let aim = 2.0 * p - 1.0
+    let high = 1.0f64
+    let tries: u64 = 0
+    while within(high, df) < aim {
+        high = high * 2.0
+        tries += 1
+        if tries > 1000 { return .None }
+    }
+    let low = 0.0f64
+    for _ in 0..200 {
+        let mid = 0.5 * (low + high)
+        if mid == low || mid == high { break }
+        if within(mid, df) < aim { low = mid } else { high = mid }
+    }
+    .Some(0.5 * (low + high))
+}
+
+/// What the standards say about a curve: the curve, and how they scatter about it.
+pub struct Scatter {
+    pub fit: iso.model.Fit
+    pub curve: iso.model.Curve
+    pub weight: iso.model.Weight
+    /// Standard deviation of the standards about the curve, in weighted response.
+    pub s: f64
+    /// Standards more than the curve has terms.
+    pub df: u64
+    pub terms: u64
+    /// The inverse of the upper triangle the weighted standards leave, `terms` by `terms`.
+    pub inverse: Vec<f64>
+    /// Standard deviation of each term the curve has, in the order of rising power.
+    pub errors: Vec<f64>
+}
+
+priv fn one_point(curve: iso.model.Curve) -> bool { curve is .OnePoint }
+
+/// The powers of the amount a curve has. A one-point curve is a line through the origin.
+priv fn powers(curve: iso.model.Curve) -> Vec<i32> {
+    if curve is .Linear { return [0i32, 1] }
+    if curve is .Quadratic { return [0i32, 1, 2] }
+    [1i32]
+}
+
+/// How the scatter of a reading grows with the amount, as the weighting has it. A one-point
+/// curve is the mean of response over amount, which is least squares with 1/x2.
+pub fn spread(x: f64, curve: iso.model.Curve, weight: iso.model.Weight) -> f64 {
+    if one_point(curve) { return x * x }
+    match weight {
+        .None => 1.0,
+        .X => x,
+        .X2 => x * x,
+    }
+}
+
+priv fn weighted(curve: iso.model.Curve, weight: iso.model.Weight) -> bool {
+    one_point(curve) || !(weight is .None)
+}
+
+/// Fits the curve as `calibrate.fit` does and measures the scatter about it.
+pub fn scatter(points: [[f64; 2]], curve: iso.model.Curve, weight: iso.model.Weight) -> Scatter fails { iso.numbers.support.Fault } {
+    // An average response factor is the line through zero weighted by 1/x2, so it has that interval.
+    if curve is .Average {
+        let above: Vec<[f64; 2]> = Vec.new()
+        for p in points { if p[0] > 0.0 { above.push(p) } }
+        return scatter(above, .LinearZero, .X2)?
+    }
+    if curve is .Cubic || curve is .Power || curve is .PointToPoint {
+        fail refuse("No interval is worked out for a ${curve.name()} curve yet")
+    }
+    let fit = iso.numbers.calibrate.fit(points, curve, weight)?
+    let used: Vec<[f64; 2]> = Vec.new()
+    for q in points {
+        if !(q[0].is_finite() && q[1].is_finite()) { continue }
+        if one_point(curve) && !(q[0] > 0.0) { continue }
+        used.push([q[0], q[1]])
+    }
+    let p = powers(curve)
+    let k = p.len()
+    if used.len() <= k {
+        fail refuse("This curve has no standards to spare, so nothing says how far its amounts may be off")
+    }
+    let df = used.len() - k
+    let left = 0.0f64
+    let a = iso.matrix.dense(used.len(), k)
+    for i in 0..used.len() {
+        let x = used[i][0]
+        let w = 1.0 / spread(x, curve, weight)
+        let miss = used[i][1] - iso.numbers.calibrate.at(fit.coefficients, x)
+        left += w * miss * miss
+        for j in 0..k { a.data[i * k + j] = w.sqrt() * iso.maths.powi(x, p[j]) }
+    }
+    let .Some(f) = iso.matrix.qr(a) else { fail refuse("The standards do not tell the terms of this curve apart") }
+    // The inverse of an upper triangle, a column at a time from the diagonal up.
+    let inverse = iso.matrix.zeros(k * k)
+    for j in 0..k {
+        let d = f.r.data[j * k + j]
+        if d == 0.0 || !d.is_finite() { fail refuse("The standards do not tell the terms of this curve apart") }
+        inverse[j * k + j] = 1.0 / d
+        let up: u64 = j
+        while up > 0 {
+            let i = up - 1
+            let sum = 0.0f64
+            for l in i + 1..j + 1 { sum += f.r.data[i * k + l] * inverse[l * k + j] }
+            inverse[i * k + j] = -sum / f.r.data[i * k + i]
+            up -= 1
+        }
+    }
+    let s = (left / df.to_f64()).sqrt()
+    let errors: Vec<f64> = Vec.new()
+    for j in 0..k {
+        let sum = 0.0f64
+        for l in j..k { sum += inverse[j * k + l] * inverse[j * k + l] }
+        errors.push(s * sum.sqrt())
+    }
+    Scatter { fit, curve, weight, s, df, terms: k, inverse, errors }
+}
+
+/// How much the curve itself may be off at an amount, as a share of the scatter squared.
+pub fn leverage(sc: Scatter, x: f64) -> f64 {
+    let p = powers(sc.curve)
+    let k = sc.terms
+    let h = 0.0f64
+    for l in 0..k {
+        let z = 0.0f64
+        for j in 0..l + 1 { z += iso.maths.powi(x, p[j]) * sc.inverse[j * k + l] }
+        h += z * z
+    }
+    h
+}
+
+/// Half the height of the band at an amount: for the curve alone, or for the mean of `repeats`
+/// new readings when `repeats` is above zero.
+pub fn half(sc: Scatter, x: f64, t: f64, repeats: u64) -> f64 {
+    let own = if repeats == 0 { 0.0 } else { iso.maths.max(spread(x, sc.curve, sc.weight), 0.0) / repeats.to_f64() }
+    t * sc.s * (own + leverage(sc, x)).sqrt()
+}
+
+pub struct Interval {
+    pub amount: f64
+    /// None where the band never comes down to the reading on the rising part of the curve.
+    pub low: Option<f64>
+    pub high: Option<f64>
+    /// The amount lies below the lowest standard or above the highest.
+    pub outside: bool
+    pub t: f64
+    pub level: f64
+}
+
+/// How far the band stands from the reading at an amount: its upper edge for the lower end of
+/// the interval, its lower edge for the upper end.
+priv fn gap(sc: Scatter, x: f64, t: f64, repeats: u64, reading: f64, upper: bool) -> f64 {
+    let on = iso.numbers.calibrate.response(sc.fit, x)
+    if upper { on + half(sc, x, t, repeats) - reading } else { on - half(sc, x, t, repeats) - reading }
+}
+
+/// Walks from the amount towards `limit` until the band crosses the reading, then halves the
+/// last step until the two sides meet.
+priv fn end(sc: Scatter, from: f64, limit: Option<f64>, step: f64, t: f64, repeats: u64, reading: f64, down: bool) -> Option<f64> {
+    let near = from
+    let by = step
+    for _ in 0..90 {
+        let far = if down { from - by } else { from + by }
+        let stop = false
+        match limit {
+            .Some(l) => if (down && far <= l) || (!down && far >= l) {
+                far = l
+                stop = true
+            },
+            .None => {}
+        }
+        let g = gap(sc, far, t, repeats, reading, down)
+        let crossed = if down { g <= 0.0 } else { g >= 0.0 }
+        if crossed {
+            let a = near
+            let b = far
+            for _ in 0..200 {
+                let mid = 0.5 * (a + b)
+                if mid == a || mid == b { break }
+                let gm = gap(sc, mid, t, repeats, reading, down)
+                let over = if down { gm <= 0.0 } else { gm >= 0.0 }
+                if over { b = mid } else { a = mid }
+            }
+            return .Some(0.5 * (a + b))
+        }
+        if stop { return .None }
+        near = far
+        by = by * 2.0
+    }
+    .None
+}
+
+/// The interval about the amount that the mean of `repeats` readings gives. None where the
+/// reading has no amount on the curve.
+pub fn around(sc: Scatter, reading: f64, repeats: u64, level: f64) -> Option<Interval> {
+    let amount = iso.numbers.calibrate.amount(sc.fit, reading)?
+    if !amount.is_finite() { return .None }
+    let t = student(0.5 + 0.5 * level, sc.df)?
+    let outside = amount < sc.fit.low || amount > sc.fit.high
+    if sc.s == 0.0 {
+        return .Some(Interval { amount, low: .Some(amount), high: .Some(amount), outside, t, level })
+    }
+    // The curve is only a curve where it rises, and a weighted one only above nought.
+    let floor: Option<f64> = if weighted(sc.curve, sc.weight) { .Some(0.0) } else { .None }
+    let roof: Option<f64> = .None
+    let c = sc.fit.coefficients[2]
+    if c != 0.0 {
+        let turn = -sc.fit.coefficients[1] / (2.0 * c)
+        if c < 0.0 { roof = .Some(turn) } else {
+            floor = match floor {
+                .Some(f) => .Some(iso.maths.max(f, turn)),
+                .None => .Some(turn),
+            }
+        }
+    }
+    let size = iso.maths.max(iso.maths.max(sc.fit.high - sc.fit.low, amount.abs()), sc.fit.high.abs())
+    let step = if size > 0.0 { size * 0.001 } else { 0.001 }
+    let low = end(sc, amount, floor, step, t, repeats, reading, true)
+    let high = end(sc, amount, roof, step, t, repeats, reading, false)
+    // A weighted curve that still stands above the reading at nought has nought for its lower end.
+    if low is .None && weighted(sc.curve, sc.weight) && !(c > 0.0 && -sc.fit.coefficients[1] / (2.0 * c) > 0.0) {
+        low = .Some(0.0)
+    }
+    .Some(Interval { amount, low, high, outside, t, level })
+}
+
+// The operations ------------------------------------------------------
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+priv fn number(v: iso.json.Value, key: str) -> Option<f64> { iso.numbers.support.jnum(get(v, key)) }
+
+/// The standards of a curve: pairs of amount and response, or the points `process` shows.
+pub fn points_of(v: iso.json.Value) -> Vec<[f64; 2]> fails { iso.numbers.support.Fault } {
+    let out: Vec<[f64; 2]> = Vec.new()
+    for p in iso.numbers.support.jvals(v) {
+        match p {
+            .Array(pair) => {
+                if pair.len() != 2 { fail refuse("a standard is an amount and a response") }
+                let .Some(x) = iso.numbers.support.jnum(pair[0]) else { fail refuse("a standard is an amount and a response") }
+                let .Some(y) = iso.numbers.support.jnum(pair[1]) else { fail refuse("a standard is an amount and a response") }
+                out.push([x, y])
+            }
+            .Object(_) => {
+                let left_out = (iso.numbers.support.jbool(get(p, "skipped")) ?? false) || (iso.numbers.support.jbool(get(p, "zero")) ?? false)
+                if left_out { continue }
+                let .Some(x) = number(p, "amount") else { continue }
+                let .Some(y) = number(p, "response") else { continue }
+                out.push([x, y])
+            }
+            _ => fail refuse("a standard is an amount and a response"),
+        }
+    }
+    out
+}
+
+priv fn curve_of(v: iso.json.Value) -> iso.model.Curve fails { iso.numbers.support.Fault } {
+    if v is .Null { return iso.model.Curve.default() }
+    iso.model.Curve.from_json(v) catch { iso.json.Bad { .. } => fail refuse("the curve is linear, linear_zero, quadratic or one_point") }
+}
+
+priv fn weight_of(v: iso.json.Value) -> iso.model.Weight fails { iso.numbers.support.Fault } {
+    if v is .Null { return iso.model.Weight.default() }
+    iso.model.Weight.from_json(v) catch { iso.json.Bad { .. } => fail refuse("the weight is none, 1/x or 1/x2") }
+}
+
+priv fn level_of(p: iso.json.Value) -> f64 fails { iso.numbers.support.Fault } {
+    let level = number(p, "level") ?? 0.95
+    if !(level > 0.0 && level < 1.0) { fail refuse("the level lies between 0 and 1, such as 0.95") }
+    level
+}
+
+priv fn repeats_of(p: iso.json.Value) -> u64 fails { iso.numbers.support.Fault } {
+    let v = get(p, "repeats")
+    if v is .Null { return 1 }
+    match iso.numbers.support.ju64(v) {
+        .Some(n) => if n >= 1 { n } else { fail refuse("repeats counts the readings that were averaged, 1 or more") },
+        .None => fail refuse("repeats counts the readings that were averaged, 1 or more"),
+    }
+}
+
+/// The words that go with an interval, or nothing where it needs none.
+priv fn note(i: Interval, fit: iso.model.Fit) -> Option<str> {
+    let parts: Vec<str> = Vec.new()
+    if i.outside {
+        parts.push("This amount lies outside the standards (${iso.numbers.support.shortest(fit.low)} to ${iso.numbers.support.shortest(fit.high)}), where nothing tested the curve. The interval is as wide as the standards make it, and the curve may be off by more")
+    }
+    if i.low is .None { parts.push("There is no lower end: the curve stops rising before the band comes down to this reading") }
+    if i.high is .None { parts.push("There is no upper end: the band never rises to this reading on the rising part of the curve") }
+    if parts.len() == 0 { return .None }
+    .Some(std.text.join(parts, ". "))
+}
+
+/// An interval as JSON, every amount times `scale` (the dilution of the run).
+pub fn shown(i: Interval, sc: Scatter, scale: f64) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("amount", iso.json.float(i.amount * scale))
+    o.put("low", match i.low { .Some(v) => iso.json.float(v * scale), .None => .Null })
+    o.put("high", match i.high { .Some(v) => iso.json.float(v * scale), .None => .Null })
+    o.put("outside", .Bool(i.outside))
+    o.put("level", iso.json.float(i.level))
+    o.put("t", iso.json.float(i.t))
+    o.put("spare", .Uint(sc.df))
+    o.put("scatter", iso.json.float(sc.s))
+    o.put("note", iso.numbers.support.jopt_str(note(i, sc.fit)))
+    .Object(o)
+}
+
+priv fn none(why: str) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("amount", .Null)
+    o.put("low", .Null)
+    o.put("high", .Null)
+    o.put("why", .Str(why.clone()))
+    .Object(o)
+}
+
+/// One reading on one curve. `points`, `curve` and `weight` say the curve; `response` is the
+/// reading, or `amount` the amount it gave.
+pub fn interval(p: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let points = points_of(get(p, "points"))?
+    let sc = scatter(points, curve_of(get(p, "curve"))?, weight_of(get(p, "weight"))?)?
+    let level = level_of(p)?
+    let repeats = repeats_of(p)?
+    let scale = number(p, "scale") ?? 1.0
+    if !(scale > 0.0) { fail refuse("the scale must be above zero") }
+    let reading: f64 = match number(p, "response") {
+        .Some(y) => y,
+        .None => match number(p, "amount") {
+            .Some(x) => iso.numbers.calibrate.response(sc.fit, x / scale),
+            .None => fail refuse("which reading? Give a response, or the amount it gave"),
+        },
+    }
+    match around(sc, reading, repeats, level) {
+        .Some(i) => shown(i, sc, scale),
+        .None => none("This reading has no amount on the curve"),
+    }
+}
+
+/// Every amount of a batch with its interval. Takes what `process` takes, and `level`.
+pub fn intervals(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let level = level_of(p)?
+    let asked = iso.json.Object.new()
+    match p {
+        .Object(o) => for m in o.members {
+            if m.key != "level" { asked.put(m.key.clone(), m.value.clone()) }
+        },
+        _ => fail refuse("which runs?"),
+    }
+    let out = iso.numbers.parts.process(mut e, .Object(asked))?
+    of_batch(out, get(get(p, "method"), "calibration"), level)?
+}
+
+/// The same from what `process` answered and the calibration settings of the method.
+pub fn of_batch(out: iso.json.Value, settings: iso.json.Value, level: f64) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let cal = if settings is .Null { iso.model.Calibration.default() } else {
+        iso.model.Calibration.from_json(settings) catch { iso.json.Bad { .. } => fail refuse("the calibration of the method cannot be read") }
+    }
+    let each = cal.bracketing is .Each
+    // One scatter for each compound, or the reason it has none.
+    let names: Vec<str> = Vec.new()
+    let found: Vec<Option<Scatter>> = Vec.new()
+    let reasons: Vec<str> = Vec.new()
+    for c in iso.numbers.support.jvals(get(out, "curves")) {
+        let .Some(name) = iso.numbers.support.jstr(get(c, "compound")) else { continue }
+        names.push(name)
+        if cal.options() || get(c,"fit").get("origin").is_some() {
+            found.push(.None)
+            reasons.push("No interval is worked out for this calibration")
+            continue
+        }
+        if each {
+            found.push(.None)
+            reasons.push("Each sample is read off the standards around it, and no interval is worked out for that yet")
+            continue
+        }
+        if get(c, "fit") is .Null {
+            found.push(.None)
+            reasons.push(iso.numbers.support.jstr(get(c, "problem")) ?? "This compound has no curve")
+            continue
+        }
+        match try { scatter(points_of(get(c, "points"))?, cal.curve, cal.weight)? } {
+            .Ok(sc) => {
+                found.push(.Some(sc))
+                reasons.push("")
+            }
+            .Err(f) => {
+                found.push(.None)
+                reasons.push(f.text)
+            }
+        }
+    }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for row in iso.numbers.support.jvals(get(out, "runs")) {
+        let standard = (iso.numbers.support.jstr(get(row, "role")) ?? "") == "standard"
+        let scale = if standard { 1.0 } else { number(row, "dilution") ?? 1.0 }
+        let list: Vec<iso.json.Value> = Vec.new()
+        for a in iso.numbers.support.jvals(get(row, "amounts")) {
+            let .Some(name) = iso.numbers.support.jstr(get(a, "compound")) else { continue }
+            let made: iso.json.Value = match number(a, "amount") {
+                .None => none("This peak has no amount"),
+                .Some(amount) => {
+                    let at: Option<u64> = .None
+                    for i in 0..names.len() {
+                        if at is .None && names[i] == name { at = .Some(i) }
+                    }
+                    match at {
+                        .None => none("This compound has no curve"),
+                        .Some(i) => match found[i] {
+                            .None => none(reasons[i]),
+                            .Some(sc) => {
+                                let reading = iso.numbers.calibrate.response(sc.fit, amount / scale)
+                                match around(sc, reading, 1, level) {
+                                    .Some(got) => shown(got, sc, scale),
+                                    .None => none("This reading has no amount on the curve"),
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+            let entry = iso.numbers.support.jset(made, "compound", .Str(name))
+            list.push(iso.numbers.support.jset(entry, "peak", get(a, "peak")))
+        }
+        let ro = iso.json.Object.new()
+        ro.put("id", get(row, "id"))
+        ro.put("intervals", .Array(list))
+        runs.push(.Object(ro))
+    }
+    let o = iso.json.Object.new()
+    o.put("level", iso.json.float(level))
+    o.put("runs", .Array(runs))
+    .Object(o)
+}

@@ -1,0 +1,421 @@
+// 1.0's tests/plan.rs, with the same expected values. The times to hit come from a second program
+// that solves the same equation step by step, with SciPy, and the widths from a chain of 300 mixing
+// cells.
+//
+// The last test needs peaks found in text files. Finding them is another package's work, so the
+// peaks 1.0 found in those very files are written here, and the files are checked to be the same.
+namespace iso.plan
+
+priv fn hold(ln_kw: f64, steep: f64, bend: f64) -> Hold { Hold { ln_kw, steep, bend } }
+
+priv fn when(program: [[f64; 2]], h: Hold) -> f64 {
+    if leaves(program, 1.0, 0.8, h) is .Some(e) { e.at } else { -1.0 }
+}
+
+test "times agree with a solution step by step" {
+    let straight: [[f64; 2]; 2] = [[0.0, 0.05], [10.0, 0.95]]
+    let stairs: [[f64; 2]; 5] = [[0.0, 0.05], [2.0, 0.05], [6.0, 0.35], [9.0, 0.35], [14.0, 0.9]]
+    assert (when(straight, hold(4.0, 10.0, 0.0)) - 5.582212).abs() < 2e-6
+    assert (when(straight, hold(6.0, 14.0, 0.0)) - 6.189746).abs() < 2e-6
+    assert (when(straight, hold(7.0, 22.0, 1.5)) - 9.392775).abs() < 2e-6
+    assert (when(straight, hold(9.0, 30.0, 2.0)) - 12.360706).abs() < 2e-6
+    assert (when(straight, hold(1.0, 8.0, 0.0)) - 2.566029).abs() < 2e-6
+    assert (when(stairs, hold(4.0, 10.0, 0.0)) - 8.042367).abs() < 2e-6
+    assert (when(stairs, hold(7.0, 22.0, 1.5)) - 14.209927).abs() < 2e-6
+}
+
+test "widths agree with a chain of mixing cells" {
+    let straight: [[f64; 2]; 2] = [[0.0, 0.05], [10.0, 0.95]]
+    let h = hold(4.0, 10.0, 0.0)
+    let s = if leaves(straight, 1.0, 0.0, h) is .Some(e) { sigma(e, 1.0, 300.0, h) } else { -1.0 }
+    assert (s / 0.09334 - 1.0).abs() < 0.01
+}
+
+// A mixture that is held as the bent model says, and what two or three gradients would show.
+
+priv const NAMES: [str; 5] = ["A", "B", "C", "D", "E"]
+
+priv fn made(i: u64) -> Hold {
+    let kw: [f64; 5] = [5.2, 6.0, 6.4, 7.8, 8.4]
+    let steep: [f64; 5] = [24.0, 25.0, 22.0, 26.0, 24.0]
+    hold(kw[i], steep[i], 1.3)
+}
+
+priv fn scouting() -> Vec<Vec<[f64; 2]>> {
+    [[[0.0, 5.0], [5.0, 95.0]], [[0.0, 5.0], [15.0, 95.0]], [[0.0, 25.0], [12.0, 95.0]]]
+}
+
+/// The plan the runs of `programs` would lead to. `swap` mixes up two peaks of the third run.
+priv fn seen(programs: Vec<Vec<[f64; 2]>>, swap: bool) -> iso.model.Plan {
+    let runs: Vec<iso.model.Scout> = []
+    for i in 0..programs.len() { runs.push(iso.model.Scout { name: "run $i", from: .None, program: programs[i].clone() }) }
+    let compounds: Vec<iso.model.Seen> = []
+    for c in 0..5 {
+        let h = made(c)
+        let at_min: Vec<Option<f64>> = []
+        let width_half_min: Vec<Option<f64>> = []
+        for p in programs {
+            let q = parts(p)
+            if leaves(q, 1.0, 0.8, h) is .Some(e) {
+                at_min.push(.Some(e.at))
+                width_half_min.push(.Some(sigma(e, 1.0, 12000.0, h) * 2.354820045))
+            }
+        }
+        compounds.push(iso.model.Seen { name: NAMES[c].clone(), at_min, width_half_min })
+    }
+    if swap {
+        let t = compounds[0].at_min[2]
+        compounds[0].at_min[2] = compounds[3].at_min[2]
+        compounds[3].at_min[2] = t
+    }
+    iso.model.Plan { dead_min: .Some(1.0), dwell_min: .Some(0.8), goal: 1.5, runs, compounds, attempt: .None }
+}
+
+// Reading answers ----------------------------------------------------------------
+
+priv fn parsed(s: str) -> iso.json.Value fails { iso.json.Bad } { iso.json.read(s)? }
+
+/// The value at a path such as "map.words". A number in the path picks from a list.
+priv fn pick(v: iso.json.Value, path: str) -> iso.json.Value {
+    let out = v.clone()
+    for step in path.split(".") {
+        let next = iso.json.Value.Null
+        match out {
+            .Object(o) => { if o.get(step) is .Some(x) { next = x.to_owned() } },
+            .Array(a) => {
+                let i = std.num.parse_u64(step) ?? 0
+                if i < a.len() { next = a[i].clone() }
+            },
+            _ => {},
+        }
+        out = next
+    }
+    out
+}
+
+priv fn number(v: iso.json.Value, path: str) -> f64 { pick(v, path).as_f64() ?? -12345.0 }
+
+priv fn said(v: iso.json.Value, path: str) -> str {
+    match pick(v, path) {
+        .Str(s) => s.clone(),
+        _ => "",
+    }
+}
+
+priv fn list(v: iso.json.Value, path: str) -> Vec<iso.json.Value> {
+    match pick(v, path) {
+        .Array(a) => a.clone(),
+        _ => [],
+    }
+}
+
+priv fn shown(v: iso.json.Value, path: str) -> str { iso.json.write(pick(v, path)) }
+
+priv fn asked(op: str, params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    match call(op, params)? {
+        .Some(v) => v.clone(),
+        .None => iso.json.Value.Null,
+    }
+}
+
+priv fn request(plan: iso.model.Plan, move map: iso.json.Value) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("map", map)
+    o.put("plan", plan.to_json())
+    .Object(o)
+}
+
+priv fn ask(plan: iso.model.Plan, move map: iso.json.Value) -> iso.json.Value fails { Refused } {
+    asked("plan", request(plan, map))?
+}
+
+/// The words of the refusal, or "answered".
+priv fn refusal(plan: iso.model.Plan) -> str {
+    try {
+        ask(plan, iso.json.Value.Null)?
+        "answered"
+    } catch { r => r.why.clone() }
+}
+
+priv fn count_of(words: Vec<iso.json.Value>, word: str) -> u64 {
+    let n: u64 = 0
+    for w in words {
+        if w is .Str(s) && s == word { n += 1 }
+    }
+    n
+}
+
+// The plan -----------------------------------------------------------------------
+
+test "a new gradient is foretold" {
+    let plan = seen(scouting(), false)
+    plan.attempt = .Some([[0.0, 15.0], [10.0, 95.0]])
+    let out = ask(plan, iso.json.Value.Null)?
+    let peaks = list(out, "try.peaks")
+    assert peaks.len() == 5
+    assert said(out, "model") == "bent"
+    let next: [[f64; 2]; 2] = [[0.0, 0.15], [10.0, 0.95]]
+    for p in peaks {
+        for c in 0..5 {
+            if said(p, "name") != NAMES[c] { continue }
+            let truth = when(next, made(c))
+            assert (number(p, "at_min") - truth).abs() < 1e-3
+            assert (number(p, "other_model_min") / truth - 1.0).abs() < 0.02
+        }
+    }
+    assert shown(out, "doubtful") == "false"
+    for c in list(out, "compounds") { assert number(c, "off_percent") < 0.01 }
+}
+
+test "a wrong match shows with three runs and nothing is called safe" {
+    let map = "{\"minutes\":[4.0,30.0],\"start\":[5.0,35.0],\"end\":95.0}"
+    let good = ask(seen(scouting(), false), parsed(map)?)?
+    assert count_of(list(good, "map.words"), "safe") > 0
+    assert number(good, "map.fastest.resolution") >= 1.5
+    assert number(good, "map.fastest.last_min") <= number(good, "map.roomiest.last_min")
+    let bad = ask(seen(scouting(), true), parsed(map)?)?
+    assert shown(bad, "doubtful") == "true"
+    assert shown(bad, "compounds").contains("belongs to another compound")
+    assert count_of(list(bad, "map.words"), "safe") == 0
+    assert shown(bad, "map.fastest") == "null"
+}
+
+test "far from what was run nothing is safe" {
+    let map = "{\"minutes\":[0.5,300.0],\"start\":[5.0,20.0],\"end\":95.0}"
+    let out = ask(seen(scouting(), false), parsed(map)?)?
+    let words = list(out, "map.words")
+    assert iso.json.write(words[0]) == "\"beyond\""
+    assert iso.json.write(words[30]) == "\"beyond\""
+}
+
+test "what is missing is asked for and never guessed" {
+    let p = seen(scouting(), false)
+    p.dwell_min = .None
+    assert refusal(p).contains("dwell time")
+    let p = seen(scouting(), false)
+    p.dead_min = .Some(0.0)
+    assert refusal(p).contains("dead time")
+    let p = seen(scouting(), false)
+    p.runs[1].program = [[5.0, 5.0], [0.0, 95.0]]
+    assert refusal(p).contains("minutes must go up")
+    let p = seen(scouting(), false)
+    p.runs[1].program = [[0.0, 5.0], [5.0, 195.0]]
+    assert refusal(p).contains("between 0 and 100")
+    let p = seen(scouting(), false)
+    p.runs[1].program = p.runs[0].program.clone()
+    p.runs[2].program = p.runs[0].program.clone()
+    assert refusal(p).contains("same gradient")
+    let p = seen(scouting(), false)
+    p.compounds[0].at_min = [.Some(3.0)]
+    assert refusal(p).contains("one time for every run")
+    let p = seen(scouting(), false)
+    p.compounds[0].at_min = [.Some(3.0), .None, .None]
+    p.compounds[1].at_min = [.Some(0.9), .Some(3.0), .Some(3.0)]
+    let out = ask(p, iso.json.Value.Null)?
+    assert said(out, "compounds.0.problem").contains("fewer than two")
+    assert said(out, "compounds.1.problem").contains("nothing holds it")
+    assert shown(out, "notes").contains("Not in the plan: A, B")
+}
+
+test "the map finds its own edges" {
+    let out = ask(seen(scouting(), false), parsed("{}")?)?
+    assert number(out, "map.end") == 95.0
+    assert number(out, "map.start.0") == 5.0
+    assert number(out, "map.start.14") == 35.0
+    // From half as steep again as the steepest run (18% a minute) to that much gentler than the gentlest.
+    assert number(out, "map.minutes.0") == 3.3
+    assert count_of(list(out, "map.words"), "safe") > 20
+}
+
+test "what leaves during the first hold is left out" {
+    let p = seen([[[0.0, 5.0], [3.0, 5.0], [8.0, 95.0]], [[0.0, 5.0], [3.0, 5.0], [18.0, 95.0]]], false)
+    p.compounds[0].at_min = [.Some(2.5), .Some(2.5)]
+    let out = ask(p, iso.json.Value.Null)?
+    assert said(out, "compounds.0.problem").contains("before any gradient reaches it")
+}
+
+test "two runs say what they cannot show" {
+    let two = scouting()
+    two.truncate(2)
+    let out = ask(seen(two, false), iso.json.Value.Null)?
+    assert shown(out, "notes").contains("cannot be noticed")
+    // Unless no compound could move like that at all.
+    let p = seen(two, false)
+    p.compounds[0].at_min = [.Some(2.1), .Some(3.4)]
+    let out = ask(p, iso.json.Value.Null)?
+    assert shown(out, "doubtful") == "true"
+    assert shown(out, "compounds.0.notes").contains("Neither model fits")
+}
+
+test "peaks are matched by their share and order" {
+    // The third and fourth change places in the second run.
+    let runs = "{\"runs\":[[{\"at_min\":2.0,\"area\":100.0},{\"at_min\":3.0,\"area\":300.0},{\"at_min\":4.0,\"area\":50.0},{\"at_min\":5.0,\"area\":700.0}],[{\"at_min\":4.0,\"area\":110.0},{\"at_min\":6.0,\"area\":310.0},{\"at_min\":8.0,\"area\":690.0},{\"at_min\":9.0,\"area\":52.0}]]}"
+    let out = asked("plan_match", parsed(runs)?)?
+    let rows = list(out, "rows")
+    assert rows.len() == 4
+    assert shown(out, "rows.0.peaks") == "[0,0]"
+    assert shown(out, "rows.1.peaks") == "[1,1]"
+    assert shown(out, "rows.2.peaks") == "[2,3]"
+    assert shown(out, "rows.3.peaks") == "[3,2]"
+}
+
+test "an operation that is not ours is left to others" {
+    assert call("process", iso.json.Value.Null)? is .None
+}
+
+// From three files ------------------------------------------------------------------
+
+priv fn sha(s: str) -> str {
+    let hex: str = ""
+    let sum = std.crypto.sha256(s)
+    std.enc.push_hex(mut hex, sum, 32)
+    hex
+}
+
+/// `{ "program": .. }` for the demo, or `{}`.
+priv fn demo_of(program: Option<iso.json.Value>) -> iso.json.Value fails { Refused } {
+    let o = iso.json.Object.new()
+    if program is .Some(p) { o.put("program", p.clone()) }
+    asked("plan_demo", .Object(o))?
+}
+
+test "from three files to a gradient that holds when it is run" {
+    let d = demo_of(.None)?
+    let runs = list(d, "runs")
+    assert runs.len() == 3
+    let spots: Vec<iso.json.Value> = []
+    for r in 0..3 {
+        assert sha(said(runs[r], "text")) == FILES[r]
+        let peaks: Vec<iso.json.Value> = []
+        for p in recorded(r) {
+            let o = iso.json.Object.new()
+            o.put("area", .Float(p[1]))
+            o.put("at_min", .Float(p[0]))
+            peaks.push(.Object(o))
+        }
+        spots.push(.Array(peaks))
+    }
+    let o = iso.json.Object.new()
+    o.put("runs", .Array(spots))
+    let matched = asked("plan_match", .Object(o))?
+    let rows = list(matched, "rows")
+    assert rows.len() == 8
+
+    let scouts: Vec<iso.model.Scout> = []
+    let programs = scouting()
+    for r in 0..3 {
+        assert shown(runs[r], "program") == iso.json.write(iso.json.pairs(programs[r]))
+        scouts.push(iso.model.Scout { name: said(runs[r], "name"), from: .None, program: programs[r].clone() })
+    }
+    let compounds: Vec<iso.model.Seen> = []
+    for i in 0..rows.len() {
+        let at_min: Vec<Option<f64>> = []
+        let width_half_min: Vec<Option<f64>> = []
+        for r in 0..3 {
+            let found = recorded(r)
+            match pick(rows[i], "peaks.$r") {
+                .Uint(p) => {
+                    at_min.push(.Some(found[p][0]))
+                    width_half_min.push(.Some(found[p][2]))
+                },
+                _ => {
+                    at_min.push(.None)
+                    width_half_min.push(.None)
+                },
+            }
+        }
+        compounds.push(iso.model.Seen { name: "$i", at_min, width_half_min })
+    }
+    let plan = iso.model.Plan { dead_min: .Some(number(d, "dead_min")), dwell_min: .Some(number(d, "dwell_min")), goal: 1.5, runs: scouts, compounds, attempt: .None }
+    let out = ask(plan, parsed("{}")?)?
+    assert shown(out, "doubtful") == "false"
+
+    let which: [str; 2] = ["fastest", "roomiest"]
+    for w in 0..2 {
+        let c = pick(out, "map.${which[w]}")
+        let real = demo_of(.Some(pick(c, "program")))?
+        assert sha(said(real, "runs.0.text")) == FILES[3 + w]
+        let peaks = recorded(3 + w)
+        for i in 1..8 { assert peaks[i][3] >= 1.5 }
+        let foretold = list(c, "peaks")
+        assert foretold.len() == 8
+        for i in 0..8 { assert (peaks[i][0] / number(foretold[i], "at_min") - 1.0).abs() < 0.03 }
+    }
+}
+
+/// The peaks 1.0's finder gave for the five demo files of this test, in the order it was asked: the
+/// three scouting runs, then the run of the fastest gradient and of the roomiest. Each is retention,
+/// area, width at half height and resolution. Taken from the tape.
+priv fn recorded(file: u64) -> [[f64; 4]; 8] {
+    let all: [[[f64; 4]; 8]; 5] = [
+        [
+            [3.2615302702986138, 466.3880848874061, 0.025446847409152724, 31.82504642388922],
+            [3.803864593370839, 887.3656702293292, 0.031038346830130195, 11.329597248338153],
+            [4.14234213745769, 255.93914318150797, 0.027776239169573273, 6.790892008055581],
+            [4.473084713834416, 1128.058434981112, 0.030812622882091092, 6.661270187845363],
+            [4.602140313913349, 609.0726392630261, 0.030594357946452874, 2.4799396752356535],
+            [5.169530911254855, 1541.9038428980166, 0.02905967036886614, 11.22339804654978],
+            [5.467240740143154, 353.44188242456266, 0.03998341712409365, 5.088092245643196],
+            [6.389461465656421, 736.9077674508991, 0.04036841884208207, 13.543193419547293],
+        ],
+        [
+            [4.633822835699683, 466.11000791708426, 0.04401695979386113, 41.99993518827989],
+            [5.6830608216217815, 887.3369786854803, 0.05258422635047373, 12.816621335665493],
+            [6.839775636036667, 255.59177737246998, 0.05098779381185887, 13.178496266368711],
+            [7.55427508338182, 1127.662472861701, 0.05452768725630176, 7.9903852906916155],
+            [7.901111852109767, 608.9727773633518, 0.055907686747709705, 3.7059446829429032],
+            [9.587124700282768, 353.7601503145245, 0.06968798234265171, 15.840475832114668],
+            [9.709298057001424, 1540.9836536628886, 0.05406224206915766, 1.1649640363339586],
+            [12.186470761036544, 737.191633800124, 0.07341280658457254, 22.930477937698793],
+        ],
+        [
+            [2.001562825759501, 466.15973669356504, 0.03824283553970417, 12.06101531670891],
+            [2.905974714791261, 887.3907272267243, 0.04812238581859219, 12.356895660928672],
+            [3.773092323623767, 255.65517228671104, 0.049129915442231324, 10.521075235826176],
+            [4.411554828354263, 1128.161502107398, 0.053819576875576786, 7.318013315269797],
+            [4.761515002821567, 609.0519512267574, 0.05515213737493741, 3.7895430819972638],
+            [6.414739886404437, 354.9917831719308, 0.0699813671240266, 15.589792441591348],
+            [6.487953692001103, 1539.9383040612413, 0.0547565341594316, 0.6925905415687984],
+            [8.99756315429599, 737.242937220316, 0.07462608648485185, 22.8882298933308],
+        ],
+        [
+            [1.4066036894722607, 466.46377152650354, 0.03170337805311442, 5.27498988307398],
+            [2.064124294568971, 887.3170314520862, 0.034537526910958606, 11.712918391361468],
+            [2.3871018431007287, 255.80920943708105, 0.03061716289685046, 5.849364157694079],
+            [2.7329096426613204, 1128.0405016386123, 0.03296884896818483, 6.41734229766781],
+            [2.878354572310124, 609.0708124253576, 0.032311346336097814, 2.6290518308901105],
+            [3.466424212628708, 1541.366171394084, 0.029764471513504306, 11.178623167835987],
+            [3.7579686732783966, 353.303773289232, 0.04099396546731396, 4.861928531008857],
+            [4.689689563484448, 737.445877088983, 0.04051808860301935, 13.487951726679446],
+        ],
+        [
+            [3.876084911644518, 465.79176336044355, 0.050490880359443054, 30.92860911056871],
+            [5.094583862058766, 886.856014526926, 0.06111633029878703, 12.88293787658409],
+            [6.590355158232323, 255.57195471772386, 0.062131086640139076, 14.320869137236594],
+            [7.478576231623248, 1127.747112743176, 0.06588242221708515, 8.187423936408596],
+            [7.926946001948236, 609.0602383471146, 0.0681377898710025, 3.947735350812155],
+            [9.989095254141004, 353.3052133509813, 0.08399981854176804, 15.994310302193563],
+            [10.392962981031419, 1542.0449561734429, 0.06691191711387183, 3.1578983281866386],
+            [13.457723783223365, 736.9963813893794, 0.08967916174714446, 23.09466013575574],
+        ],
+    ]
+    all[file]
+}
+
+/// SHA-256 of those five files.
+priv const FILES: [str; 5] = [
+    "d1c132070f430348ae30146725526420985135fa6582345399e5f57bceeadb9a",
+    "13b0ec6c8ddc403182b07d371d46e91a8c248b55ae75513072c3fccd9e00f87a",
+    "4f0bacb350a0a2fae075e2d6362c85d5fc184f31b85803759295765024a567ac",
+    "76c4b34e25bebdc6e735cf7718e0f890f39eea18a110233a5a853bc41ab8e6c4",
+    "c609246658df52190d45382055d09d9bde5b5a188cfb9b63df0552c183fe609f",
+]
+
+test "areas that have no shares are refused" {
+    for pair in [("1e308", "1.7e308"), ("1e-300", "1e300")] {
+        let run = "[{\"at_min\":2,\"area\":${pair.0}},{\"at_min\":3,\"area\":${pair.1}}]"
+        let p = parsed("{\"runs\":[$run,$run]}")?
+        let .Err(r) = try asked("plan_match", p) else { assert false; return }
+        assert r.why.contains("too far apart")
+    }
+}

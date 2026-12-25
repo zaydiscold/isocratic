@@ -1,0 +1,270 @@
+namespace iso.io
+
+priv fn numbered(name: str, start: str, end: str) -> u64 {
+    let s = base_name(name).upper()
+    if !s.starts_with(start) || !s.ends_with(end) || s.len() <= start.len()+end.len() { return 0 }
+    std.num.parse_u64(s[start.len()..s.len()-end.len()]) ?? 0
+}
+
+pub fn waters_runs(parts: [Part]) -> Vec<str> {
+    let all: Vec<str> = []
+    for p in parts {
+        let name = base_name(p.name)
+        if name.starts_with("._") { continue }
+        if name.upper() == "_FUNCTNS.INF" || numbered(name,"_CHRO",".DAT") > 0 || numbered(name,"_FUNC",".IDX") > 0 {
+            all.push(p.name[0..p.name.len()-name.len()].clone())
+        }
+    }
+    unique_sorted(move all)
+}
+
+priv fn diodes(k: u64, functions: [u8], idx: u64, dat: u64) -> bool {
+    if !functions.is_empty() {
+        if k == 0 || k-1 > functions.len()/416 { return false }
+        return ((le(functions,(k-1)*416,2) ?? 0) & 31) == 12
+    }
+    let width = idx/22*6
+    idx >= 44 && dat > 0 && dat%width == 0 && dat/width >= 10 && dat/width <= 2000
+}
+
+pub fn wanted(files: [(str,u64)], functions: [u8]) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..files.len() {
+        let name = base_name(files[i].0).upper()
+        let k = numbered(name,"_FUNC",".IDX")
+        let d = numbered(name,"_FUNC",".DAT")
+        if one_of(name,["_CHROMS.INF","_HEADER.TXT","_FUNCTNS.INF"]) || numbered(name,"_CHRO",".DAT") > 0 || k > 0 && (functions.is_empty() || diodes(k,functions,0,0)) {
+            indices.push(i)
+        } else if d > 0 {
+            let idx: u64 = 0
+            let dat: u64 = 0
+            for f in files { if numbered(f.0,"_FUNC",".IDX") == d { idx = f.1; break } }
+            for f in files { if numbered(f.0,"_FUNC",".DAT") == d { dat = f.1; break } }
+            if diodes(d,functions,idx,dat) { indices.push(i) }
+        }
+    }
+    indices.sort_by_key({ i => base_name(files[i].0).upper() })
+    indices
+}
+
+priv struct ChannelInfo { name: str, unit: str, scale: f64, inside: bool }
+
+priv fn terminated(b: [u8]) -> str { latin(b[0..std.bytes.find_byte(b,0,b.len(),0)]).trim() }
+
+priv fn channels(b: [u8]) -> Vec<ChannelInfo> {
+    let out: Vec<ChannelInfo> = []
+    let at = le(b,0,2) ?? 0
+    let size = le(b,4,2) ?? 0
+    if size < 6 { return out }
+    while fits(b,at,size) && out.len() < 999 {
+        let text = b[at+4..at+size]
+        let name = terminated(text)
+        let end = std.bytes.find_byte(text,0,text.len(),0)
+        let more = if end < text.len() { terminated(text[end+1..text.len()]) } else { "" }
+        let fields: Vec<str> = if more.starts_with("$$CC$$,") { more[5..more.len()].clone().split(",") } else { [] }
+        let scale = finite(at_cell(fields,0)) ?? 1.0
+        if scale <= 0.0 { scale = 1.0 }
+        let unit = at_cell(fields,4).trim()
+        if name.starts_with("(") {
+            if (try name.find(")")) is .Ok(i) {
+                let digits = true
+                for j in 1..i { if !between(name.byte(j),48,57) { digits = false } }
+                if digits { name = name[i+1..name.len()].trim() }
+            }
+        }
+        let inside = word(b,at) == 4 || one_of(unit.lower(),["psi","bar","mbar","kpa","mpa","%","% power","ul/min","µl/min","ml/min","c","°c","degc"])
+        out.push(ChannelInfo { name: move name, unit: move unit, scale, inside })
+        at += size
+    }
+    out
+}
+
+priv fn single_le(b: [u8], at: u64) -> f64 { std.f32.from_bits(std.bytes.load_u32_le(b,at)).to_f64() }
+
+priv fn waters_points(b: [u8]) -> iso.model.Signal fails { ReadError } {
+    if (le(b,4,2) ?? 0) != 8 || (le(b,6,2) ?? 0) != 2 { fail unsupported("it is not laid out as expected") }
+    let start = le(b,0,2) ?? 0
+    if !fits(b,start,240) { fail unsupported("it has too few points for a trace") }
+    let n = (b.len()-start)/8
+    let t = Vec.from_fn(n,{ i => single_le(b,start+i*8) })
+    let y = Vec.from_fn(n,{ i => single_le(b,start+i*8+4) })
+    drawn(t,y,1.0)?
+}
+
+priv fn hundredth(v: f64) -> f64 { (v*100.0).round()/100.0 }
+
+priv fn waters_grid(idx: [u8], dat: [u8]) -> iso.model.Spectra fails { ReadError } {
+    if idx.len()%22 != 0 || idx.len() < 44 { fail unsupported("their list of times is not laid out as expected") }
+    let times: Vec<f64> = []
+    let values: Vec<f32> = []
+    let keys: Vec<u64> = []
+    for i in 0..idx.len()/22 {
+        let from = word(idx,22*i)
+        let n = word(idx,22*i+4) & 0x3fffff
+        if !fits(dat,from,n*6) || n > 134217728-values.len() { fail unsupported("they are cut short") }
+        times.push(single_le(idx,i*22+12))
+        for j in 0..n {
+            let at = from+j*6
+            let key = word(dat,at+2)
+            if i == 0 { keys.push(key >> 4) }
+            else if n != keys.len() || keys[j] != (key >> 4) { fail unsupported("their wavelengths change on the way, as they do in mass spectra") }
+            let count = std.bytes.load_i16_le(dat,at).to_f64()*(1u64 << (2*(key & 15))).to_f64()
+            values.push((count/1000.0).to_f32())
+        }
+        if n != keys.len() { fail unsupported("their number of wavelengths changes on the way") }
+    }
+    let nm = keys.map({ k => (k >> 5).to_f64()*(1u64 << (k & 31)).to_f64()/8388608.0 })
+    let n = nm.len()
+    if n < 2 || nm[0] < 100.0 || nm[n-1] > 2000.0 { fail unsupported("their wavelengths make no sense") }
+    for i in 1..n { if nm[i] <= nm[i-1] { fail unsupported("their wavelengths make no sense") } }
+    for i in 0..times.len() {
+        if !times[i].is_finite() || i > 0 && times[i] <= times[i-1] { fail unsupported("their times do not keep increasing") }
+    }
+    let step = (nm[n-1]-nm[0])/(n-1).to_f64()
+    let even = true
+    for j in 0..n { if (nm[j]-nm[0]-step*j.to_f64()).abs() >= 0.01*step { even = false; break } }
+    let s = iso.model.Spectra { units: "mAU", start_nm: hundredth(nm[0]), step_nm: if even { hundredth(step*100.0)/100.0 } else { step }, wavelengths: n, values: move values,
+        start_min: 0.0, step_min: 0.0, times: 0, at: [], nms: [] }
+    if !even { s.nms = nm.map({ v => hundredth(v) }) }
+    set_times(mut s,move times)
+    s
+}
+
+priv fn waters_get(b: [u8], parts: [Part], name: str, mut room: u64) -> Vec<u8> fails { ReadError } {
+    for p in parts { if p.name == name { return unpack(b,p,mut room)? } }
+    []
+}
+
+priv fn say(text: str, key: str) -> str {
+    let prefix = "$$$$ $key:"
+    for line in text.lines() { if line.starts_with(prefix) { return line[prefix.len()..line.len()].trim() } }
+    ""
+}
+
+priv fn waters_date(date: str, time: str) -> str {
+    let p = date.split("-")
+    if p.len() == 3 && p[2].len() == 4 {
+        let k = index_of(["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"],p[1].ascii_lower_str())
+        if k < 12 {
+            let year = p[2].clone()
+            let month = pad(k+1,2)
+            let day = p[0].clone()
+            if day.len() < 2 { day = "0$day" }
+            let s = "$year-$month-$day $time"
+            return s.trim()
+        }
+    }
+    let s = "$date $time"
+    s.trim()
+}
+
+priv fn waters_spectra(b: [u8], parts: [Part], idx: str, dat: str, mut room: u64) -> iso.model.Spectra fails { ReadError } {
+    let .Ok(i) = try waters_get(b,parts,idx,mut room) else { fail unsupported("their file does not unpack") }
+    if part_index(parts,dat).is_none() { fail unsupported("their file is missing") }
+    let .Ok(d) = try waters_get(b,parts,dat,mut room) else { fail unsupported("their file does not unpack") }
+    waters_grid(i,d)?
+}
+
+priv fn waters_size(parts: [Part], name: str) -> u64 {
+    for p in parts { if p.name == name { return p.size } }
+    0
+}
+
+pub fn read_waters(b: [u8], all: [Part], k: u64) -> Read fails { ReadError } {
+    let homes = waters_runs(all)
+    if k >= homes.len() { fail unsupported("there is no such run in this archive") }
+    let parts: Vec<Part> = []
+    let traces = [false;1000]
+    let indices = [false;1000]
+    for part in all {
+        if !part.name.starts_with(homes[k]) { continue }
+        let name = part.name[homes[k].len()..part.name.len()].clone()
+        if name.contains("/") || name.contains("\\") { continue }
+        let p = part.clone()
+        p.name = name.upper()
+        let a = numbered(name,"_CHRO",".DAT")
+        let d = numbered(name,"_FUNC",".IDX")
+        if a < 1000 { traces[a] = true }
+        if d < 1000 { indices[d] = true }
+        parts.push(move p)
+    }
+    let room: u64 = 536870912
+    let text = latin(waters_get(b,parts,"_HEADER.TXT",mut room)?)
+    let out = Read { format: "Waters MassLynx", sample: say(text,"Acquired Name"), operator: say(text,"User Name"),
+        method: base_name(say(text,"Inlet Method")), acquired: waters_date(say(text,"Acquired Date"),say(text,"Acquired Time")) }
+    let list = channels(waters_get(b,parts,"_CHROMS.INF",mut room)?)
+    let bad: Vec<str> = []
+    let own: Vec<str> = []
+    let other: Vec<iso.model.Signal> = []
+    for n in 1u64..1000 {
+        if !traces[n] { continue }
+        let name = if n <= list.len() { list[n-1].name.clone() } else { "" }
+        if name.is_empty() { name = "Channel $n" }
+        if n <= list.len() && list[n-1].inside { own.push(move name); continue }
+        let num = pad(n,3)
+        let result = try { waters_points(waters_get(b,parts,"_CHRO$num.DAT",mut room)?)? }
+        let .Ok(s) = result else {
+            if result is .Err(e) { let why = e.message.clone(); bad.push("$name ($why)") }
+            continue
+        }
+        let signal = s.clone()
+        let unit = if n <= list.len() { list[n-1].unit.clone() } else { "" }
+        let scale = if n <= list.len() { list[n-1].scale } else { 1.0 }
+        if unit.ascii_lower_str() == "au" {
+            signal.scale(1000.0/scale)
+            signal.units = "mAU"
+        } else {
+            signal.units = if unit.is_empty() { "units" } else { unit.clone() }
+            if (scale-1.0).abs() > 1e-4 {
+                let x = std.text.fmt_f64_fixed_ties_even(scale,0)
+                out.notes.push("The file gives a scale of $x for $name, and nothing we have shows whether it was applied. The heights are as they stand in the file and may be $x times too large. Amounts from a calibration are not affected.")
+            }
+        }
+        signal.name = move name
+        if signal.units == "mAU" { out.signals.push(move signal) } else { other.push(move signal) }
+    }
+    out.signals.append_move(move other)
+    let functions = waters_get(b,parts,"_FUNCTNS.INF",mut room)?
+    let masses = false
+    let more: u64 = 0
+    for i in 0..functions.len()/416 { if (functions[416*i] & 31) != 12 { masses = true } }
+    for n in 1u64..1000 {
+        if !indices[n] { continue }
+        let num = pad(n,3)
+        let idx = "_FUNC$num.IDX"
+        let dat = "_FUNC$num.DAT"
+        if !diodes(n,functions,waters_size(parts,idx),waters_size(parts,dat)) { masses = true }
+        else if out.spectra.is_some() { more += 1 }
+        else {
+            match try waters_spectra(b,parts,idx,dat,mut room) {
+                .Ok(s) => { out.spectra = .Some(move s) },
+                .Err(e) => {
+                    if part_index(parts,"_FUNCTNS.INF").is_none() { masses = true }
+                    else { let why = e.message.clone(); bad.push("the diode-array spectra ($why)") }
+                },
+            }
+        }
+    }
+    if out.signals.is_empty() && out.spectra.is_none() {
+        if !bad.is_empty() { fail none_read("nothing in this run can be read",bad,"In MassLynx, export the chromatogram as AIA/ANDI (.cdf) or text and open that") }
+        if !masses && own.is_empty() { fail unsupported("this run of Waters MassLynx holds no trace") }
+        let holds = if !masses { "traces of the instrument itself" } else if own.is_empty() { "mass spectra" } else { "mass spectra and traces of the instrument itself" }
+        fail unsupported("this run of Waters MassLynx holds $holds, and no trace of another detector. In MassLynx, export the chromatogram you need as AIA/ANDI (.cdf) or text and open that")
+    }
+    if !bad.is_empty() { let names = listed(bad); out.notes.push("Left out: $names.") }
+    if masses { out.notes.push("The run also holds mass spectra, which are not shown.") }
+    if more > 0 { more += 1; out.notes.push("The run holds the spectra of $more diode arrays. Only the first is shown.") }
+    if !own.is_empty() {
+        let names = listed(own)
+        if own.len() == 1 { out.notes.push("The run also holds $names, which tells about the instrument and is not shown.") }
+        else { out.notes.push("The run also holds $names, which tell about the instrument and are not shown.") }
+    }
+    out
+}
+
+test "MassLynx folders and timestamps" {
+    assert waters_date("5-JUL-2025","10:00") == "2025-07-05 10:00"
+    assert numbered("one.raw/_FUNC001.idx","_FUNC",".IDX") == 1
+    assert !diodes(std.u64.MAX,[1u8],0,0)
+    assert diodes(1,[],44,120)
+}

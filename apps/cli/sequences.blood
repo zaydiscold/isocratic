@@ -1,0 +1,104 @@
+// The sequence a call is about, and the one rule for files. From tools.rs.
+namespace iso.cli
+
+/// The sequence a call is about, wherever it comes from, and where its file names start.
+/// `changes` in the call are not made here.
+pub fn sequence_of(mut s: Session, a: iso.json.Value) -> (iso.json.Value, str) needs { std.sys.Host } fails { Stop } {
+    let given: Vec<str> = Vec.new()
+    for k in ["project_file", "project", "file"] { if has(a, k) { given.push(k.clone()) } }
+    if given.len() > 1 { fail no("give only one of ${std.text.join(given, " and ")}") }
+    if given.len() == 0 {
+        // A folder by itself: every run in it, and no compounds yet.
+        if a.str_at("folder") is .Some(folder) {
+            let p = object()
+            as_runs(mut s, mut p, folder)?
+            return (p, folder)
+        }
+        fail no("give project_file or project, or a folder with runs")
+    }
+    if given[0] == "project_file" {
+        let file = word_at(a, "project_file")
+        let p = s.project(file)?
+        let home = folder_of(file)
+        fence(mut s, p, home, a)?
+        return (p, home)
+    }
+    if given[0] == "project" {
+        let p = at(a, "project")
+        if p.null_at("runs") {
+            let .Some(folder) = a.str_at("folder") else { fail no("project needs \"runs\", or folder to take every run in it") }
+            as_runs(mut s, mut p, folder)?
+        }
+        return (p, a.str_at("folder") ?? ".")
+    }
+    let r = j().k("file", at(a, "file")).done()
+    for k in ["signal", "time_unit", "injection"] { if has(a, k) { set(mut r, k, at(a, k)) } }
+    (j().k("method", object()).k("runs", .Array(list_one(r))).done(), ".")
+}
+
+/// Where a path really lies, with every link followed.
+priv fn real_place(path: str) -> std.Result<str, std.sys.IoError> needs { std.sys.Host } {
+    try std.sys.Fs.resolve(if path == "" { "." } else { path })
+}
+
+/// The one rule for files. A path in a call is the caller's own word, and is followed wherever it
+/// leads. A name inside a project file is nobody's word: it is opened only in the folder of that
+/// file, with every link followed, unless the call itself says allow_outside.
+pub fn fence(mut s: Session, p: iso.json.Value, home: str, a: iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    if yes_at(a, "allow_outside") { return }
+    stays_inside(p, home)?
+    let place = if home == "" { "." } else { home.clone() }
+    match real_place(place) {
+        .Ok(real) => { s.fence = .Some(real) }
+        .Err(e) => fail no("$place: ${trouble(e)}"),
+    }
+}
+
+/// A project from a stranger could name any file on this computer, and saving would pack it up.
+priv fn stays_inside(p: iso.json.Value, home: str) needs { std.sys.Host } fails { Stop } {
+    for r in list_at(p, "runs") {
+        if !(r.null_at("data") && r.null_at("demo")) { continue }
+        let name = r.str_at("path") ?? (r.str_at("file") ?? "")
+        // Looked at as text first, since only asking about a network path can already reach out.
+        let plain = !name.starts_with("/") && !name.contains("\\\\")
+        for part in std.text.split(name, "/") { if part == ".." { plain = false } }
+        let inside = plain
+        if plain {
+            if real_place(home) is .Ok(h) {
+                if real_place(joined(home, name)) is .Ok(f) { inside = within(f, h) }
+            }
+        }
+        if !inside { fail no(leads_out(name)) }
+    }
+}
+
+/// Checks a saved project and the files in it, held to the folder of the project.
+pub fn verify_project(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let file = word_at(a, "project_file")
+    let p = s.project(file)?
+    fence(mut s, p, folder_of(file), a)?
+    s.verify(p, file)?
+}
+
+/// A sequence with the changes of a call made, worked through: the project, its result, and the
+/// engine's number for every run.
+pub fn changed(mut s: Session, a: iso.json.Value) -> (iso.json.Value, iso.json.Value, Vec<u32>) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (p, home) = sequence_of(mut s, a)?
+    if list_is(a, "changes") {
+        s.sealed(p)?
+        let _made = apply(mut p, at(a, "changes"))?
+        if p is .Object(_) { let _trail = take(mut p, "trail") }
+    }
+    let (v, ids) = s.sequence(p, home)?
+    (p, v, ids)
+}
+
+/// Tries changes on a sequence and gives back only what differs.
+pub fn try_changes(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (p, home) = sequence_of(mut s, a)?
+    let before = s.process(p, home)?
+    let made = apply(mut p, at(a, "changes"))?
+    if p is .Object(_) { let _trail = take(mut p, "trail") }
+    let after = s.process(p, home)?
+    changes_compare(before, after, in_words(made, after))
+}

@@ -1,0 +1,133 @@
+namespace iso.studies
+
+pub struct Series {
+    priv kind: str
+    priv baseline: iso.json.Value
+    priv chart: Chart
+    priv compound: str
+    priv role: str
+    priv metric: str
+    priv sample: Option<str>
+    priv unit: Option<str> = .None
+    priv signal: Option<str> = .None
+    priv projects: Vec<str>
+    priv results: Vec<iso.json.Value>
+    priv sources: Vec<iso.json.Value>
+}
+
+pub fn start(p: iso.json.Value) -> Series fails { iso.engine.Refused } {
+    fields(p, ["chart","baseline","compound","metric","role","sample"])?
+    let kind = word(p, "chart")?
+    let c = freeze(kind, list(p, "baseline", 2, 10000)?)?
+    let metric = word(p, "metric")?
+    let sample: Option<str> = if p.get("sample").is_some() { .Some(word(p, "sample")?) } else { .None }
+    Series { kind, chart: c, baseline: iso.numbers.support.jget(p, "baseline"), compound: word(p, "compound")?,
+             role: word(p, "role")?, metric, sample, projects: [], results: [], sources: [] }
+}
+
+priv fn reading(row: iso.json.Value, compound: str, metric: str, amount_unit: str) -> (f64, str) fails { iso.engine.Refused } {
+    let selected: Option<iso.json.Value> = .None
+    for a in list(row, "amounts", 1, 10000)? {
+        if a.str_at("compound") == .Some(compound.clone()) {
+            if selected.is_some() { fail bad("The compound $compound occurs twice in this run.") }
+            selected = .Some(a.clone())
+        }
+    }
+    let .Some(a) = selected else { fail bad("No result for $compound.") }
+    if metric == "amount" {
+        if amount_unit.trim() == "" { fail bad("Declare a common amount unit in the saved method.") }
+        return (num(a, metric)?, amount_unit.clone())
+    }
+    if metric == "error_percent" { return (num(a, metric)?, "%") }
+    let unit = if metric == "area" { word(row, "area_unit")? }
+        else if metric == "height" { word(row, "units")? }
+        else if metric == "retention_min" || metric == "width_half_min" {
+            if word(row, "measured_in")? != "min" { fail bad("Time metrics require results in minutes.") }
+            "min"
+        }
+        else if metric == "plates" || metric == "resolution" || metric == "asymmetry" || metric == "tailing" || metric == "signal_to_noise" { "1" }
+        else { fail bad("Unknown project metric $metric.") }
+    let .Some(index) = a.u64_at("peak") else { fail bad("No peak for $compound.") }
+    let peaks = list(row, "peaks", 1, 100000)?
+    if index == 0 || index > peaks.len() || peaks[index - 1].u64_at("peak") != .Some(index) {
+        fail bad("The peak number for $compound does not match the table.")
+    }
+    (num(peaks[index - 1], metric)?, unit)
+}
+
+/// A project is processed on its own. Retain only the selected observations and their provenance.
+pub fn append_project(mut series: Series, name: str, result: iso.json.Value) fails { iso.engine.Refused } {
+    if series.projects.contains(name) { fail bad("Project $name occurs twice.") }
+    if series.projects.len() >= 1024 { fail bad("Give at most 1024 projects.") }
+    series.projects.push(name.clone())
+    let before = series.results.len()
+    let runs = list(result, "runs", 1, 100000)?
+    let group: Vec<iso.json.Value> = []
+    let sources: Vec<iso.json.Value> = []
+    let amount_unit = result.str_at("amount_unit") ?? ""
+    for i in 0..runs.len() {
+        let row = runs[i]
+        if word(row, "role")? != series.role { continue }
+        if series.sample is .Some(s) && row.str_at("sample") != .Some(s.clone()) { continue }
+        let (x, unit) = reading(row, series.compound, series.metric, amount_unit) catch {
+            iso.engine.Refused { why } => fail bad("$name, run ${i+1}: $why")
+        }
+        let signal = word(row, "signal")?
+        if series.unit is .Some(u) {
+            if u != unit { fail bad("The units change in $name.") }
+        } else { series.unit = .Some(unit) }
+        if series.signal is .Some(s) {
+            if s != signal { fail bad("The signal changes in $name.") }
+        } else { series.signal = .Some(signal) }
+        let src = iso.json.Object.new()
+        src.put("project", .Str(name.clone()))
+        src.put("run", .Uint(i + 1))
+        src.put("sample", iso.numbers.support.jget(row, "sample"))
+        src.put("file", iso.numbers.support.jget(row, "file"))
+        src.put("value", .Float(x))
+        if !row.null_at("verdict") { src.put("verdict", iso.numbers.support.jget(row, "verdict")) }
+        src.put("failed_checks_in_project", iso.numbers.support.jget(result, "failed"))
+        if series.chart.size == 1 {
+            series.results.push(.Float(x))
+            series.sources.push(.Object(move src))
+        } else {
+            group.push(.Float(x))
+            sources.push(.Object(move src))
+        }
+        if series.results.len() > 100000 || group.len() > series.chart.size { fail bad("Too many selected results for this chart.") }
+    }
+    if series.chart.size > 1 {
+        if group.len() != series.chart.size { fail bad("Project $name has the wrong number of results for an Xbar subgroup.") }
+        series.results.push(.Array(move group))
+        series.sources.push(.Array(move sources))
+    } else if series.results.len() == before {
+        fail bad("No run in $name matches the selection.")
+    }
+}
+
+pub fn finish(move series: Series) -> iso.json.Value fails { iso.engine.Refused } {
+    if series.results.is_empty() { fail bad("Give at least one project with results.") }
+    let out = iso.json.Object.new()
+    out.put("points", .Array(chart(series.chart, series.results)?))
+    out.put("limits", limits(series.chart))
+    out.put("baseline", move series.baseline)
+    out.put("sources", .Array(move series.sources))
+    out.put("chart", .Str(move series.kind))
+    out.put("unit", .Str(series.unit ?? ""))
+    out.put("signal", .Str(series.signal ?? ""))
+    out.put("metric", .Str(move series.metric))
+    out.put("compound", .Str(move series.compound))
+    out.put("role", .Str(move series.role))
+    .Object(move out)
+}
+
+pub fn project_trends(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    fields(p, ["settings","projects"])?
+    let .Some(settings) = p.get("settings") else { fail bad("Give the chart settings.") }
+    let series = start(settings)?
+    for project in list(p, "projects", 1, 1024)? {
+        let .Some(result) = project.get("result") else { fail bad("Give the processed result for each project.") }
+        append_project(mut series, word(project, "name")?, result)?
+    }
+    finish(move series)?
+}

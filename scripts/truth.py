@@ -21,7 +21,7 @@ import numpy as np
 from scipy.optimize import brentq, minimize_scalar
 from scipy.special import erfcx
 
-TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "target/release/isocratic"
+TOOL = os.environ.get("ISOCRATIC") or Path(__file__).resolve().parent.parent / "bin/isocratic"
 OPTIONS = ["--overlap", "fit"] if "--fit" in sys.argv else ["--overlap", "drop"] if "--cut" in sys.argv else []
 OTHER = "--other" in sys.argv
 

@@ -1,0 +1,77 @@
+// The prediction and its explanation.
+// Part: tools
+namespace page
+
+priv fn plan_summary(p: J, look: J) -> J {
+    if !look.truthy() { return .Str("Something would never leave the column under this gradient.") }
+    let goal = counted(p, "goal")
+    let resolution = counted(look, "resolution")
+    let (class, text) = if !under(look, "inside").truthy() { ("care", "Too far from the runs to rely on") }
+        else if resolution >= goal { ("yes", "Every pair separated") }
+        else if counted(look, "other_model_resolution") >= goal { ("care", "The models disagree") }
+        else { ("no", "Not separated") }
+    let pair = listed(look, "pair")
+    let more = " Lowest resolution ${fixed(resolution, 2)}, between ${said_at(pair, 0)} and ${said_at(pair, 1)}. Last peak at ${fixed(counted(look, "last_min"), 1)} min. Drag the points of the gradient to change it. The small triangles show where the other model puts each peak."
+    fill("b class=$ ($) $", [J.Str(class), .Str(text), .Str(more)])
+}
+
+priv fn plan_headline(o: J, goal: str) -> J {
+    let m = under(o, "map")
+    let f = under(m, "fastest")
+    let title = ""
+    let more = ""
+    if f.truthy() {
+        title = "${plan_words(under(f, "program"), false)} should separate everything"
+        let limit = fixed(std.f64.floor(counted(f, "resolution") * 10.0) / 10.0, 1)
+        more = "The last peak leaves at ${fixed(counted(f, "last_min"), 1)} min, and no pair falls below a resolution of $limit. Two models of retention agree on it, and small slips around it do no harm. It is a prediction: run it, then add that run here."
+    } else if under(o, "doubtful").truthy() {
+        title = "Some peaks are probably matched wrongly"
+        more = "The times of a compound do not follow one behaviour, so nothing is called safe. Look at the notes in the table below. If every match is right, check the gradients, the dead time and the dwell time."
+    } else {
+        title = "No gradient in reach separates everything"
+        more = "None of them keeps every pair at a resolution of $goal in both models. "
+        let teach = under(m, "teaches_most")
+        if teach.truthy() { more.push("A run with ${plan_words(under(teach, "program"), false)} would teach the most, as the models disagree there. ") }
+        more.push("Another solvent, pH, temperature or column changes more than a gradient can.")
+    }
+    let notes = bare("")
+    for n in listed(o, "notes") { put(mut notes, worded_element("p", "soft small", "${n.text()}.")) }
+    fill("div.pl-says(h2($) p($) $)", [J.Str(title), .Str(more), .List(notes)])
+}
+
+priv fn plan_proposal(mut buttons: Vec<J>, c: J, program: J, text: str, title: str) {
+    if !c.truthy() { return }
+    let q = under(c, "program")
+    let on = if write(q) == write(program) { "true" } else { "false" }
+    put(mut buttons, fill("button.btn type=button onclick=$ aria-pressed=$ title=$ ($)", [J.List([J.Str("planTry"), q]), .Str(on), .Str(title.clone()), .Str(text.clone())]))
+}
+
+priv fn plan_result(p: J, o: J, look: J) -> J {
+    let m = under(o, "map")
+    let program = under(look, "program")
+    let buttons = bare("")
+    plan_proposal(mut buttons, under(m, "fastest"), program, "Fastest", "The shortest run in which every pair is safely apart")
+    plan_proposal(mut buttons, under(m, "roomiest"), program, "Most room", "The safe one in which the hardest pair is furthest apart")
+    plan_proposal(mut buttons, under(m, "teaches_most"), program, "Teaches the most", "Where the two models disagree most. After this run the plan knows more")
+    let words = listed(m, "words")
+    let safe = 0u64
+    for w in words { if w.said() == "safe" { safe += 1 } }
+    let label = "Map of gradients by length and start. $safe of ${words.len()} are safe. Arrow keys move through it, and the gradient under the mark is described beside it"
+    let chart = "No prediction"
+    if look.truthy() {
+        chart = "Predicted chromatogram for ${plan_words(program, false)}: "
+        let peaks = listed(look, "peaks")
+        for i in 0..peaks.len() {
+            if i > 0 { chart.push(", ") }
+            chart.push("${told(peaks[i], "name")} at ${fixed(counted(peaks[i], "at_min"), 2)}")
+        }
+        chart.push(" min")
+    }
+    let rows: Vec<J> = [J.List([J.Str("Time (min)"), .Str("% B")])]
+    for q in plan_list(program) { rows.push(plan_step(plan_round(plan_coord(q, 0), 100.0), plan_round(plan_coord(q, 1), 100.0))) }
+    let goal = plain(under(p, "goal"))
+    let map = fill("section.pl-map(h2('Every gradient at once') canvas id=plan-map tabIndex=0 role=img aria-label=$ p.pl-key.small.soft(span(i.pl-safe 'Safe') span(i.pl-maybe 'Models disagree, or too near an edge') span(i.pl-no $) span(i.pl-beyond 'Too far from the runs')))", [J.Str(label), .Str("A pair below $goal")])
+    let right = fill("section.pl-look(div.pl-tools(h2('What it would look like') $) canvas id=plan-chart role=img aria-label=$ div.pl-try(label htmlFor=plan-try('Gradient') input id=plan-try value=$ title='Minutes and percent of each step, such as 0 10, 8 95' onchange=$ button.btn type=button onclick=$ disabled=$ ('Copy')) p.small id=plan-words($))",
+        [J.List(buttons), .Str(chart), .Str(plan_words(program, true)), .List(deed("planTyped")), .List([J.Str("planCopy"), .List(rows)]), .Bool(!look.truthy()), plan_summary(p, look)])
+    fill("$ div.pl($ $)", [plan_headline(o, goal), map, right])
+}

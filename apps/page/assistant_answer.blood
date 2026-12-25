@@ -1,0 +1,78 @@
+// The tokenizer supplies plain text and marks. Only this fixed set of elements can be made.
+// Part: tools
+namespace page
+
+priv fn assistant_inline(tokens: J) -> J {
+    let out = bare("")
+    if tokens is .List(items) {
+        for token in items {
+            if token is .Str(_) { put(mut out, token.clone()); continue }
+            let kind = agent_at(token, 0).text()
+            let value = agent_at(token, 1)
+            if kind == "number" {
+                put(mut out, fill("span.strange title='This number did not come from Isocratic' ($)", [value]))
+            } else if kind == "place" {
+                let p = agent_at(token, 2)
+                if p.truthy() {
+                    put(mut out, fill("button.place type=button title=$ onclick=$ ($)", [under(p, "title"), .List([.Str("place"), value]), under(p, "label")]))
+                } else {
+                    put(mut out, fill("span.strange title='There is no such place in these runs' ($)", [value]))
+                }
+            } else if kind == "code" { put(mut out, fill("code($)", [value])) }
+            else if kind == "bold" { put(mut out, fill("b($)", [assistant_inline(value)])) }
+            else if kind == "em" { put(mut out, fill("em($)", [assistant_inline(value)])) }
+        }
+    }
+    .List(out)
+}
+
+priv fn assistant_table(block: J) -> J {
+    let .List(head) = agent_at(block, 1) else { return .Null }
+    let right = agent_at(block, 2)
+    let titles = bare("tr")
+    for i in 0..head.len() {
+        let class = if agent_at(right, i).truthy() { "" } else { "l" }
+        put(mut titles, fill("th className=$ scope=col ($)", [.Str(class), head[i].clone()]))
+    }
+    let body = bare("tbody")
+    if agent_at(block, 3) is .List(rows) {
+        for row in rows {
+            let line = bare("tr")
+            for i in 0..head.len() {
+                let class = if agent_at(right, i).truthy() { "" } else { "l" }
+                put(mut line, fill("td className=$ ($)", [.Str(class), assistant_inline(agent_at(row, i))]))
+            }
+            put_list(mut body, move line)
+        }
+    }
+    fill("div.scroll(table(thead($) $))", [.List(titles), .List(body)])
+}
+
+priv fn assistant_written(blocks: J) -> J {
+    let out = bare("")
+    if blocks is .List(all) {
+        for block in all {
+            let kind = agent_at(block, 0).text()
+            let value = agent_at(block, 1)
+            if kind == "code" { put(mut out, fill("pre($)", [value])) }
+            else if kind == "table" { put(mut out, assistant_table(block)) }
+            else if kind == "list" {
+                let props: Vec<Pair> = []
+                let start = agent_at(block, 2)
+                if value.truthy() && to_number(start) > 1.0 { props.push(agent_pair("start", start)) }
+                let list = element(if value.truthy() { "ol" } else { "ul" }, move props)
+                if agent_at(block, 3) is .List(items) {
+                    for item in items {
+                        let line = if agent_at(item, 0).truthy() { "li.deep($)" } else { "li($)" }
+                        put(mut list, fill(line, [assistant_inline(agent_at(item, 1))]))
+                    }
+                }
+                put_list(mut out, move list)
+            } else {
+                let line = if kind == "heading" { "p.headline($)" } else { "p($)" }
+                put(mut out, fill(line, [assistant_inline(value)]))
+            }
+        }
+    }
+    .List(out)
+}

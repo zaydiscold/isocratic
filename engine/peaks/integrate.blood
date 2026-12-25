@@ -1,0 +1,683 @@
+// One search of a whole trace for peaks of about one width. Ported from `integrate` in
+// integrate.rs of Isocratic 1.0, step for step.
+namespace iso.peaks
+
+/// Whether the trace on both sides of a dip lies above it for the most part, and next to nothing for a
+/// long way around lies as low. A valley between two peaks on a tail looks like a dip up close, but the
+/// trace beyond it is lower still, and in a crowd of peaks there are other valleys like it.
+fn sunken(y: [f64], at: u64, half: u64, depth: f64) -> bool {
+    let (from, to) = (less(at, 150 * half), least_of_two(at + 150 * half, y.len()))
+    let step = most_of_two((to - from) / 2000, 1)
+    let around: Vec<f64> = Vec.with_capacity<f64>((to - from) / step + 1)
+    let i = from
+    while i < to {
+        around.push(y[i])
+        i += step
+    }
+    let low = around.len() / 10
+    if nth(mut around, low) - y[at] < 0.25 * depth { return false }
+    let (a, b) = (less(at, 12 * half), less(at, 2 * half))
+    if b - a > half && !(median(copied(y[a..b])) - y[at] > 0.1 * depth) { return false }
+    let (a, b) = (least_of_two(at + 2 * half, y.len()), least_of_two(at + 12 * half, y.len()))
+    if b - a > half && !(median(copied(y[a..b])) - y[at] > 0.1 * depth) { return false }
+    true
+}
+
+/// The first of the lowest points of `z[from..=to]`, as Rust's `min_by` picks it. `from` when there are none.
+fn first_low(z: [f64], from: u64, to: u64) -> u64 {
+    let best = from
+    let i = from + 1
+    while i <= to {
+        if below(z[i], z[best]) { best = i }
+        i += 1
+    }
+    best
+}
+
+/// The same search on the slopes and on their mirror image, which turns dips into peaks. Steady
+/// drift is not a disturbance: the noise is measured after taking it out.
+priv fn disturbed(mut unquiet: Vec<(f64, f64)>, sig: iso.model.Signal, z: [f64], d: [f64], up: f64, quiet: u64, clear: f64) {
+    let sorted = copied(d)
+    let drift = nth(mut sorted, d.len() / 2)
+    let signs: [f64; 2] = [1.0, -1.0]
+    for sign in signs {
+        let turned: Vec<f64> = Vec.with_capacity<f64>(d.len())
+        for v in d { turned.push(sign * (v - drift)) }
+        for p in walk(turned, up, up / 3.0, quiet) {
+            if sign * (z[p.apex] - z[p.start]) >= clear { unquiet.push((sig.time(p.start), sig.time(p.end))) }
+        }
+    }
+}
+
+/// Where the first span stands whose apex is at `start` or later. Rust: `partition_point`.
+priv fn first_from(spans: [Span], start: u64) -> u64 {
+    let size = spans.len()
+    if size == 0 { return 0 }
+    let base: u64 = 0
+    while size > 1 {
+        let half = size / 2
+        let mid = base + half
+        if spans[mid].apex < start { base = mid }
+        size -= half
+    }
+    if spans[base].apex < start { base + 1 } else { base }
+}
+
+priv fn put_in(mut spans: Vec<Span>, at: u64, q: Span) {
+    spans.push(q)
+    let i = spans.len() - 1
+    while i > at {
+        spans[i] = spans[i - 1]
+        i -= 1
+    }
+    spans[at] = q
+}
+
+priv fn take_out(mut spans: Vec<Span>, at: u64) {
+    for i in at + 1..spans.len() { spans[i - 1] = spans[i] }
+    spans.truncate(spans.len() - 1)
+}
+
+/// What a search needs to tell a dip from ground that runs too high.
+priv struct Depths {
+    half: u64,
+    sway: f64,
+    deep: f64,
+    clear: f64,
+}
+
+/// A dip is about as narrow as a peak. Where the trace stays below for longer, the baseline is
+/// what runs too high there. `seen` is the smoothed trace the search went by.
+priv fn is_dip(z: [f64], seen: [f64], i: u64, by: Depths) -> bool {
+    let n = z.len()
+    let from = i
+    while from > 0 && !(z[from - 1] >= -by.sway) { from -= 1 }
+    let to = i
+    while to < n && !(z[to] >= -by.sway) { to += 1 }
+    if z[i] >= by.deep || to - from > 12 * by.half { return false }
+    // Its width is judged at half its depth, as that of a peak.
+    let lowest = 0.0f64
+    for k in from..to { lowest = iso.maths.min(lowest, z[k]) }
+    if to - from <= 6 * by.half { return true }
+    if !(-lowest > 10.0 * by.clear) { return false }
+    let deep_ones: u64 = 0
+    for k in from..to {
+        if z[k] < lowest / 2.0 { deep_ones += 1 }
+    }
+    deep_ones <= 6 * by.half && sunken(seen, i, by.half, -lowest)
+}
+
+/// How many points one side of a peak stays above half its height, counted from the top.
+priv fn flank(z: [f64], p: Span, forwards: bool) -> u64 {
+    let foot = if forwards { p.end } else { p.start }
+    let level = (z[p.apex] + iso.maths.min(z[foot], 0.0)) / 2.0
+    let (k, far) = (0u64, apart_by(p.apex, foot))
+    while k < far && z[if forwards { p.apex + k } else { p.apex - k }] > level { k += 1 }
+    k
+}
+
+/// Touching peaks share one baseline. It breaks where the next peak starts so far away that both
+/// should have faded to nothing.
+priv fn faded(z: [f64], a: Span, b: Span) -> bool {
+    (a.end - a.apex).to_f64() > 4.0 * flank(z, a, true).to_f64() && (b.apex - b.start).to_f64() > 3.0 * flank(z, b, false).to_f64()
+}
+
+/// A level bridge between two peaks: where it was cut, and how high it stands.
+priv struct Bridge {
+    at: u64,
+    high: str,
+}
+
+/// Spans that touch, as first and last of each row.
+priv fn grouped(z: [f64], spans: [Span], bridges: [Bridge]) -> Vec<(u64, u64)> {
+    let groups: Vec<(u64, u64)> = Vec.new()
+    for k in 0..spans.len() {
+        if groups.len() > 0 {
+            let g = groups.len() - 1
+            let last = groups[g].1
+            if spans[last].end == spans[k].start {
+                let bridged = false
+                for b in bridges {
+                    if b.at == spans[k].start { bridged = true }
+                }
+                if bridged || !faded(z, spans[last], spans[k]) {
+                    groups[g].1 = k
+                    continue
+                }
+            }
+        }
+        groups.push((k, k))
+    }
+    groups
+}
+
+/// How the warning about a level bridge between two peaks begins.
+const PLATEAU: str = "The trace stays up between"
+
+/// What a search can show of its inner workings, for the stage recorder.
+struct Inside {
+    spans: Vec<u64>,
+    groups: Vec<u64>,
+    cut_start: bool,
+    cut_end: bool,
+}
+
+fn Inside.new() -> Inside { Inside { spans: Vec.new(), groups: Vec.new(), cut_start: false, cut_end: false } }
+
+/// One search of the whole trace for peaks of about this width at half height, and no lower than
+/// `least`.
+fn integrate(sig: iso.model.Signal, set: iso.model.Settings, width: f64, least: f64) -> iso.model.Found {
+    let inside = Inside.new()
+    integrate_showing(sig, set, width, least, mut inside)
+}
+
+fn integrate_showing(sig: iso.model.Signal, set: iso.model.Settings, width: f64, least: f64, mut inside: Inside) -> iso.model.Found {
+    let y = sig.values
+    let n = y.len()
+    let half = half_window(sig, width)
+    let found = iso.model.Found.default()
+    found.peak_width_min = width
+    if n < 4 * half { return found }
+    let floor = least_noise(y)
+    let (s, steep) = smooth(y, half)
+    let plain = copied(s)
+    let learned = learn(y, s, steep, half, floor)
+    let (sigma, sway, auto) = (learned.limits.sigma, learned.limits.sway, learned.limits.up)
+    let (calm, full, base) = (learned.calm, learned.full, learned.base)
+    let clear = iso.maths.max(learned.limits.clear, least)
+    // Peaks are looked for with the baseline taken out. They are measured on the trace as it is.
+    let (d, z) = without(steep, s, base)
+    let up = iso.maths.max(match set.slope {
+        .Some(v) => v * sig.step_min,
+        .None => auto,
+    }, TINY)
+    let low = up / 3.0
+    let min_height = set.min_height ?? clear
+    let notes: Vec<str> = Vec.new()
+    if full && set.min_height is .None && set.slope is .None {
+        notes.push("Peaks fill this whole run, so there is no quiet stretch to judge the baseline by. Peaks lower than ${short(clear)} ${sig.units} may be missing")
+    }
+    let unquiet: Vec<(f64, f64)> = Vec.new()
+    disturbed(mut unquiet, sig, z, d, auto, half, clear)
+
+    let level = sigma * left(half).sqrt()
+    let spans = walk(d, up, low, half)
+    // A wider pass finds broad humps and follows long tails that look flat up close.
+    let wide = least_of_two(3 * half, n / 8)
+    if set.slope is .None && wide > half {
+        let (_, wide_slope) = smooth(y, wide)
+        let (dw, _) = without(wide_slope, s, base)
+        let beside = pick(copied(dw[least_of_two(wide, dw.len())..]), calm, 2 * wide)
+        if beside.len() < 2 * wide { beside = copied(dw) }
+        let up_wide = 3.0 * iso.maths.max(spread(beside), sigma / squares(wide).sqrt())
+        disturbed(mut unquiet, sig, z, dw, up_wide, wide, clear)
+        for p in walk(dw, up_wide, up_wide / 3.0, wide) {
+            let (a, b, any) = (0u64, 0u64, false)
+            for k in 0..spans.len() {
+                if spans[k].apex >= p.start && spans[k].apex <= p.end {
+                    if !any { a = k }
+                    b = k
+                    any = true
+                }
+            }
+            if any {
+                let left_end = if a > 0 { spans[a - 1].end } else { 0 }
+                let right = if b + 1 < spans.len() { spans[b + 1].start } else { n - 1 }
+                let (from, to) = (spans[a].start, spans[b].end)
+                // A tail adds a little area. Much more than that is something broader
+                // underneath, and that is not this peak's. It is counted from the lower foot:
+                // the line up to a foot still high on the tail hides part of the peak.
+                let most = 1.15 * iso.maths.max(sum_through(z, from, to) - iso.maths.min(z[from], z[to]) * (to - from + 1).to_f64(), 0.0)
+                let start = least_of_two(from, most_of_two(p.start, left_end))
+                if over(z, start, to) <= most + 2.0 * level * (to - start).to_f64() { spans[a].start = start }
+                let end = most_of_two(to, least_of_two(p.end, right))
+                if over(z, from, end) <= most + 2.0 * level * (end - from).to_f64() { spans[b].end = end }
+            } else {
+                let at = first_from(spans, p.start)
+                let left_end = if at > 0 { spans[at - 1].end } else { 0 }
+                let right = if at < spans.len() { spans[at].start } else { n - 1 }
+                let q = Span { start: most_of_two(p.start, left_end), apex: p.apex, end: least_of_two(p.end, right) }
+                if q.start < q.apex && q.apex < q.end { put_in(mut spans, at, q) }
+            }
+        }
+    }
+
+    // Drift looks like a very long flank. Where the outer part of a peak is a straight line, it is drift.
+    for k in 0..spans.len() {
+        spans[k].end = trim(z, spans[k].end, spans[k].apex, 2 * half, level)
+        spans[k].start = trim(z, spans[k].start, spans[k].apex, 2 * half, level)
+    }
+
+    // The trace can begin or end on the side of a peak.
+    // Its very first and last point have no neighbours to be smoothed with, so they are as noisy as they came.
+    let slide = iso.maths.max(3.0 * iso.maths.hypot(sigma, level), low * half.to_f64())
+    // The top itself can lie so close to the end that the trace has only just begun to fall.
+    let cut_start = s[half] - s[0] > slide
+    if !cut_start && spans.len() > 0 {
+        let p = spans[0]
+        cut_start = p.start <= 2 && p.apex > 2 && s[p.apex] - s[0] > slide && z[0] > 0.1 * z[p.apex]
+    }
+    let cut_end = s[n - 1 - half] - s[n - 1] > slide
+    if !cut_end && spans.len() > 0 {
+        let p = spans[spans.len() - 1]
+        cut_end = p.end + 3 >= n && apart_by(p.apex, n - 1) > 2 && s[p.apex] - s[n - 1] > slide && z[n - 1] > 0.1 * z[p.apex]
+    }
+    if s[n - 1] - s[n - 1 - half] > slide && spans.len() > 0 {
+        let p = spans[spans.len() - 1]
+        if p.apex + 3 >= n && s[p.apex] - s[p.start] >= min_height {
+            notes.push("The trace is still rising where it ends, at ${fixed(sig.time(n - 1), 3)} ${sig.along()}. If a peak begins there, it is cut off and was left out")
+            spans.truncate(spans.len() - 1)
+        }
+    }
+    if s[0] - s[half] > slide && set.from_min is .Some(_) {
+        let lowest = MOST
+        for k in 0..least_of_two(n, 20 * half) { lowest = iso.maths.min(lowest, s[k]) }
+        if s[0] - lowest >= min_height {
+            notes.push("The trace is already falling where it starts, at ${fixed(sig.time(0), 3)} ${sig.along()}. If a peak ends there, it is cut off and was left out")
+        }
+    }
+
+    let bend = 6.0 * sigma / squares(half).sqrt()
+    for k in 0..spans.len() { spans[k] = feet(d, z, grounded(steep, d, spans[k], up), bend) }
+
+    // The window suits the usual peak of this run. A narrower one on the side of a tall peak is
+    // smoothed away by it, so every peak gets a second look through finer windows.
+    let finers: [u64; 2] = [half / 2, half / 4]
+    for finer in finers {
+        if set.slope is .Some(_) || finer < 3 { break }
+        let (fs, fine_slope) = smooth(y, finer)
+        let (fd, fz) = without(fine_slope, fs, base)
+        let up_fine = iso.maths.max(4.0 * sigma / squares(finer).sqrt(), 3.0 * spread(pick(copied(fd), calm, 1)))
+        // Slow noise that the usual window evens out comes back in a finer one, so it is measured again.
+        let across: Vec<f64> = Vec.with_capacity<f64>(less(fz.len(), 2 * finer))
+        if fz.len() > 2 * finer {
+            for i in 0..fz.len() - 2 * finer { across.push(fz[i + 2 * finer] - fz[i]) }
+        }
+        let wander = spread(pick(move across, calm, 2 * finer + 1))
+        let clear_fine = iso.maths.max(5.0 * sigma, 4.5 * wander)
+        let next: Vec<Span> = Vec.with_capacity<Span>(spans.len())
+        for p in spans {
+            let parts: Vec<Span> = Vec.new()
+            for q in walk(fd[p.start..p.end + 1], up_fine, up_fine / 3.0, finer) {
+                let moved = Span { start: q.start + p.start, apex: q.apex + p.start, end: q.end + p.start }
+                if fz[moved.apex] - iso.maths.max(fz[moved.start], fz[moved.end]) >= clear_fine { parts.push(moved) }
+            }
+            if parts.len() < 2 {
+                next.push(p)
+                continue
+            }
+            for k in 1..parts.len() {
+                let lowest = first_low(fz, parts[k - 1].apex, parts[k].apex)
+                parts[k - 1].end = lowest
+                parts[k].start = lowest
+            }
+            parts[0].start = p.start
+            parts[parts.len() - 1].end = p.end
+            for i in p.start..p.end + 1 {
+                s[i] = fs[i]
+                d[i] = fd[i]
+                z[i] = fz[i]
+            }
+            for q in parts { next.push(q) }
+        }
+        spans = next
+    }
+
+    // A dip is about as narrow as a peak. Where the trace stays below for longer, the baseline is
+    // what runs too high there, and the foot stays where it is.
+    let deep = -iso.maths.max(0.25 * clear, 4.0 * sway)
+    // With a detector at its limit for much of the run, that limit passes for the ground. What lies
+    // below it then are the valleys between peaks, and the trace gets lower than those elsewhere.
+    let seen = copied(s)
+    let by = Depths { half, sway, deep, clear }
+    // What rises between two dips and stays below the ground is only the gap between them.
+    let kept: Vec<Span> = Vec.with_capacity<Span>(spans.len())
+    for p in spans {
+        if !(z[p.apex] < deep && iso.maths.max(z[p.start], z[p.end]) < -10.0 * clear && p.end - p.start < 12 * half && sunken(seen, p.start, half, -z[p.start]) && sunken(seen, p.end, half, -z[p.end])) { kept.push(p) }
+    }
+    spans = kept
+    // A peak beside a dip begins where the trace is back at the baseline, not at the bottom.
+    for k in 0..spans.len() {
+        let p = spans[k]
+        if is_dip(z, seen, p.start, by) {
+            for i in p.start..p.apex {
+                if z[i] >= -sway {
+                    spans[k].start = i
+                    break
+                }
+            }
+        }
+        if is_dip(z, seen, p.end, by) {
+            let i = p.end
+            while i > p.apex {
+                if z[i] >= -sway {
+                    spans[k].end = i
+                    break
+                }
+                i -= 1
+            }
+        }
+    }
+
+    let kept: Vec<Span> = Vec.with_capacity<Span>(spans.len())
+    for p in spans {
+        if (p.start <= 2 && cut_start) || (p.end + 3 >= n && cut_end) || both_ways(steep, z, base, p, up) { kept.push(p) }
+    }
+    spans = kept
+
+    // Small bumps join the neighbour they touch, or go.
+    let k: u64 = 0
+    while k < spans.len() {
+        let p = spans[k]
+        let rise = z[p.apex] - iso.maths.max(z[p.start], z[p.end])
+        let cut = (p.start <= 2 && cut_start) || (p.end + 3 >= n && cut_end)
+        let tall = z[p.apex] - iso.maths.min(z[p.start], z[p.end]) >= min_height
+        if tall && ((cut && p.apex > p.start + 2 && p.apex + 2 < p.end) || rise >= iso.maths.min(min_height, 3.0 * iso.maths.max(sigma, TINY))) {
+            k += 1
+            continue
+        }
+        if k > 0 && spans[k - 1].end == p.start && z[p.start] - z[p.end] > low {
+            spans[k - 1].end = p.end
+        } else if k + 1 < spans.len() && spans[k + 1].start == p.end && z[p.end] - z[p.start] > low {
+            spans[k + 1].start = p.start
+        }
+        take_out(mut spans, k)
+    }
+
+    // Too little of a last peak can be there to call it one, and still too much to say nothing.
+    let said = false
+    for m in notes {
+        if m.starts_with("The trace is still") { said = true }
+    }
+    if !said && z[n - 1 - half / 2] >= min_height && z[n - 1 - half / 2] > 0.0 && (spans.len() == 0 || spans[spans.len() - 1].end + 3 < n) {
+        notes.push("The trace is still high above its baseline where it ends, at ${fixed(sig.time(n - 1), 3)} ${sig.along()}. Anything coming out there is cut off and was left out")
+    }
+
+    // From here on it is about levels and areas, not about finding peaks.
+    let s = faithful(y, plain, half, sigma, calm)
+    let z: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..least_of_two(s.len(), base.len()) { z.push(s[i] - base[i]) }
+    // What was too narrow to see before shows now: a dip between the foot of a peak and its front.
+    for k in 0..spans.len() {
+        let p = spans[k]
+        let (l, r) = (first_low(z, p.start, p.apex), first_low(z, p.apex, p.end))
+        if z[p.start].abs() <= -deep && is_dip(z, seen, l, by) {
+            for i in l..p.apex {
+                if z[i] >= -sway {
+                    spans[k].start = i
+                    break
+                }
+            }
+        }
+        if z[p.end].abs() <= -deep && is_dip(z, seen, r, by) {
+            let i = r
+            while i > p.apex {
+                if z[i] >= -sway {
+                    spans[k].end = i
+                    break
+                }
+                i -= 1
+            }
+        }
+    }
+    // Two peaks with next to nothing between them touch, unless the trace comes down to the ground there.
+    for k in 1..spans.len() {
+        let (a, b) = (spans[k - 1].end, spans[k].start)
+        if !(a < b) { continue }
+        let close = b - a <= half
+        if close {
+            for i in a..b + 1 {
+                if !(z[i] > 2.0 * sway) { close = false }
+            }
+        }
+        // On a high tail a little more can lie between them, as long as it stays high.
+        if !close && b - a <= 4 * half {
+            let floor_here = iso.maths.max(5.0 * clear, 0.5 * iso.maths.max(z[a], z[b]))
+            close = true
+            for i in a..b + 1 {
+                if !(z[i] > floor_here) { close = false }
+            }
+        }
+        if close {
+            let lowest = first_low(z, a, b)
+            spans[k - 1].end = lowest
+            spans[k].start = lowest
+        }
+    }
+
+    // Two forms that turn into each other on the column leave a level bridge between their peaks. It
+    // belongs to both, so it is cut in the middle.
+    let bridges: Vec<Bridge> = Vec.new()
+    for k in 1..spans.len() {
+        let (a, b) = (spans[k - 1], spans[k])
+        let (fa, fb) = (flank(z, a, true), flank(z, b, false))
+        let (from, to) = (a.apex + 3 * most_of_two(fa, 1), less(b.apex, 3 * most_of_two(fb, 1)))
+        if to < from + half || to - from > 12 * (fa + fb) { continue }
+        let (lo, hi) = (MOST, LEAST)
+        for i in from..to + 1 {
+            lo = iso.maths.min(lo, z[i])
+            hi = iso.maths.max(hi, z[i])
+        }
+        let small = iso.maths.min(z[a.apex], z[b.apex])
+        let before = z[less(a.apex, 4 * flank(z, a, false))]
+        let after = z[least_of_two(b.apex + 4 * flank(z, b, true), n - 1)]
+        if lo > iso.maths.max(3.0 * sway, 0.01 * small) && hi < 0.3 * small && lo > 0.6 * hi && iso.maths.max(before, after) < 0.3 * lo {
+            let mid = (a.apex + b.apex) / 2
+            spans[k - 1].end = mid
+            spans[k].start = mid
+            bridges.push(Bridge { at: mid, high: percent((lo + hi) / 2.0 / small) })
+        }
+    }
+    let groups = grouped(z, spans, bridges)
+    // No group ends halfway up a slope. Where the trace goes on falling as steeply as the side of
+    // the peak itself, the end follows it down.
+    for g in 0..groups.len() {
+        let (a, b) = groups[g]
+        let (first, last) = (spans[a], spans[b])
+        let (rise, fall) = (0.0f64, 0.0f64)
+        for i in first.start..first.apex + 1 { rise = iso.maths.max(rise, d[i].abs()) }
+        for i in last.apex..last.end + 1 { fall = iso.maths.max(fall, d[i].abs()) }
+        let (up_here, down) = (0.3 * rise, 0.3 * fall)
+        let floor_here = if g > 0 { spans[groups[g - 1].1].end } else { 0 }
+        let roof = if g + 1 < groups.len() { spans[groups[g + 1].0].start } else { n - 1 }
+        let at = first.start
+        while at > floor_here && d[at] > low && (d[at] > up_here || at < first.start) && z[at] > 0.1 * z[first.apex] { at -= 1 }
+        spans[a].start = at
+        at = last.end
+        while at < roof && d[at] < -low && (d[at] < -down || at > last.end) && z[at] > 0.1 * z[last.apex] { at += 1 }
+        spans[b].end = at
+        // The same when a bump on the slope stopped it: one foot on the ground, the other high up
+        // while the trace goes on falling beside it.
+        let tallest = 0.0f64
+        for k in a..b + 1 { tallest = iso.maths.max(tallest, z[spans[k].apex]) }
+        let (from, to) = (spans[a].start, spans[b].end)
+        let before = first_low(z, most_of_two(floor_here, less(from, 12 * half)), from)
+        let after = first_low(z, to, least_of_two(roof, to + 12 * half))
+        if z[from] < 0.1 * tallest && z[to] > 0.1 * tallest && z[after] < 0.5 * z[to] {
+            spans[b].end = after
+        } else if z[to] < 0.1 * tallest && z[from] > 0.1 * tallest && z[before] < 0.5 * z[from] {
+            spans[a].start = before
+        }
+    }
+    let groups = grouped(z, spans, bridges)
+    let raw: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..least_of_two(n, base.len()) { raw.push(y[i] - base[i]) }
+    let taken: Vec<bool> = Vec.filled(n, false)
+    for p in spans {
+        for i in p.start..p.end + 1 { taken[i] = true }
+    }
+    let quiet = Quiet { half, sway }
+    let ends: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(groups.len())
+    for g in groups {
+        let (a, b) = g
+        let (from, to) = (spans[a].start, spans[b].end)
+        // Counted from the lower foot: the line up to a foot still high on the tail hides part of the peak.
+        let most = 1.15 * iso.maths.max(sum_through(z, from, to) - iso.maths.min(z[from], z[to]) * (to - from + 1).to_f64(), 0.0)
+        let start = quiet.settle(raw, z, taken, from, false, if a > 0 { spans[a - 1].end } else { 0 })
+        let end = quiet.settle(raw, z, taken, to, true, if b + 1 < spans.len() { spans[b + 1].start } else { n - 1 })
+        let fits_start = over(z, start, to) <= most + 2.0 * sway * (to - start).to_f64()
+        let fits_end = over(z, from, end) <= most + 2.0 * sway * (end - from).to_f64()
+        ends.push((if fits_start { start } else { from }, if fits_end { end } else { to }))
+    }
+    for g in 0..groups.len() {
+        let (a, b) = groups[g]
+        let (start, end) = ends[g]
+        spans[a].start = start
+        spans[b].end = end
+        for i in start..end + 1 { taken[i] = true }
+    }
+    for p in spans {
+        inside.spans.push(p.start)
+        inside.spans.push(p.apex)
+        inside.spans.push(p.end)
+    }
+    for g in groups {
+        inside.groups.push(g.0)
+        inside.groups.push(g.1)
+    }
+    inside.cut_start = cut_start
+    inside.cut_end = cut_end
+
+    // The groups still to do, the next one last.
+    let todo: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(groups.len())
+    let g = groups.len()
+    while g > 0 {
+        g -= 1
+        todo.push(groups[g])
+    }
+    let out: Vec<iso.model.Peak> = Vec.new()
+    while todo.len() > 0 {
+        let (a, b) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let (gs, ge) = (spans[a].start, spans[b].end)
+        let (off_start, off_end) = (gs <= 2 && cut_start, ge + 3 >= n && cut_end)
+        // Half a peak has one foot on the ground. The baseline runs level from there.
+        let ends_at: (f64, f64) = if off_start && !off_end { (s[ge], s[ge]) }
+            else if !off_start && off_end { (s[gs], s[gs]) }
+            else {
+                let (l, r) = quiet.rest(raw, z, taken, gs, ge)
+                (l + base[gs], r + base[ge])
+            }
+        let across = most_of_two(ge - gs, 1).to_f64()
+        let (worst, worst_by, any) = (a, 0.0f64, false)
+        for k in a..b {
+            let i = spans[k].end
+            let by_here = s[i] - (s[gs] + (s[ge] - s[gs]) * (i - gs).to_f64() / across)
+            if !any || below(by_here, worst_by) {
+                worst = k
+                worst_by = by_here
+                any = true
+            }
+        }
+        if any && worst_by < -sigma && !off_start && !off_end {
+            todo.push((worst + 1, b))
+            todo.push((a, worst))
+            continue
+        }
+        // On a solvent gradient the baseline bends. Under a short stretch its course is known well
+        // enough to follow. Elsewhere it is a straight line.
+        let bow: Vec<f64> = Vec.with_capacity<f64>(ge - gs + 1)
+        for i in gs..ge + 1 { bow.push(base[i] - (base[gs] + (base[ge] - base[gs]) * (i - gs).to_f64() / across)) }
+        let bent = false
+        if !off_start && !off_end && ge - gs <= 24 * half {
+            for v in bow {
+                if v.abs() > sway { bent = true }
+            }
+        }
+        let line: Vec<f64> = Vec.with_capacity<f64>(ge - gs + 1)
+        for i in gs..ge + 1 { line.push((ends_at.0 + (ends_at.1 - ends_at.0) * (i - gs).to_f64() / across) + if bent { bow[i - gs] } else { 0.0 }) }
+        for k in a..b + 1 {
+            let (from, to) = (spans[k].start, spans[k].end)
+            let kind = if k == a { if k == b { "BB" } else { "BV" } } else if k == b { "VB" } else { "VV" }
+            let p = measure(sig, s, spans[k], line[from - gs..to - gs + 1], move kind)
+            if a == b && (p.height < 0.6 * min_height || p.area <= 0.0) { continue }
+            if bent { p.baseline_curve = .Some(traced(sig, from, to, line[from - gs..to - gs + 1])) }
+            // The straight line and the learned course are both fair baselines. Where the area hangs on
+            // which of them is drawn, that has to be said.
+            let differ = sum_through(bow, from - gs, to - gs).abs() * sig.step_min * sig.area_factor() / p.area.abs()
+            if differ > 0.05 {
+                p.warnings.push("The baseline bends under this peak. Drawn straight or curved, the area differs by ${fixed(100.0 * differ, 0)}%")
+            }
+            for q in bridges {
+                if (k > a && q.at == from) || (k < b && q.at == to) {
+                    p.warnings.push("$PLATEAU it and its neighbour, at ${q.high} of the lower one's height. Two forms that turn into each other on the column do that. What lies between them was split down the middle")
+                }
+            }
+            // How far the trace comes down on each side, against this peak's own height.
+            let valley = LEAST
+            if k > a { valley = iso.maths.max(valley, s[from] - line[from - gs]) }
+            if k < b { valley = iso.maths.max(valley, s[to] - line[to - gs]) }
+            if valley > 0.0 && p.height > 0.0 { p.peak_to_valley = .Some(p.height / valley) }
+            let seen_at: Vec<u64> = Vec.new()
+            for one in shoulders(d, spans[k], bend, 0.08) { seen_at.push(one.0) }
+            if p.width_half_min is .Some(w) {
+                let wide_by = w / sig.step_min
+                let own: Vec<f64> = Vec.with_capacity<f64>(to - from + 1)
+                for i in from..to + 1 { own.push(y[i] - line[i - gs]) }
+                let at_top = index(sig, p.retention_min)
+                let top = if at_top < from { from } else if at_top > to { to } else { at_top }
+                let beside_start = if k > a { iso.maths.max(s[from] - line[from - gs], 0.0) } else { 0.0 }
+                let beside_end = if k < b { iso.maths.max(s[to] - line[to - gs], 0.0) } else { 0.0 }
+                for at in bulges(own, top - from, wide_by, sigma, sway, (beside_start, beside_end)) {
+                    let i = at + from
+                    let alone = true
+                    for q in seen_at {
+                        if (q < top) == (i < top) { alone = false }
+                    }
+                    if alone {
+                        // The second peak stands a little further out than the bend it makes.
+                        let out_by = (0.2 * wide_by).to_u64()
+                        seen_at.push(if i < top { most_of_two(less(i, out_by), from) } else { least_of_two(i + out_by, to) })
+                    }
+                }
+                sort_wholes(mut seen_at)
+            }
+            for i in seen_at { p.shoulders.push(sig.time(i)) }
+            if (k == a && off_start) || (k == b && off_end) {
+                let at_start = k == a && off_start
+                let chosen = if at_start { set.from_min is .Some(_) } else { set.to_min is .Some(_) }
+                let (what, place) = (if chosen { "the chosen time window" } else { "the run" }, if at_start { "starts" } else { "ends" })
+                p.warnings.push("Cut off: $what $place on this peak, so its area is not complete")
+            }
+            out.push(move p)
+        }
+    }
+    // Nothing big may go missing without a word.
+    let covered: Vec<bool> = Vec.filled(n, false)
+    for p in out {
+        for i in index(sig, p.start_min)..index(sig, p.end_min) + 1 { covered[i] = true }
+    }
+    let bare: Vec<[f64; 4]> = Vec.new()
+    let at: u64 = 0
+    while at < n {
+        let end = at
+        while end < n && !covered[end] && z[end] > 5.0 * clear { end += 1 }
+        if end - at > half {
+            // The last of the highest, as Rust's `max_by` picks it.
+            let top = at
+            for i in at + 1..end {
+                if !below(z[i], z[top]) { top = i }
+            }
+            bare.push([sig.time(at), sig.time(top), sig.time(end - 1), sum_through(z, at, end - 1) * sig.step_min * sig.area_factor()])
+        }
+        at = end + 1
+    }
+    // A dip comes back to the ground on both sides, and is no wider than a peak might be.
+    let down: Vec<f64> = Vec.with_capacity<f64>(d.len())
+    for v in d { down.push(-v) }
+    let dips: Vec<(f64, f64)> = Vec.new()
+    for p in walk(down, up, low, half) {
+        if !(-z[p.apex] > 2.0 * clear && iso.maths.max(z[p.start], z[p.end]) > 0.3 * z[p.apex] && p.end - p.start < 30 * half) { continue }
+        let feet_at = s[p.start] + (s[p.end] - s[p.start]) * (p.apex - p.start).to_f64() / most_of_two(p.end - p.start, 1).to_f64()
+        let dip = (sig.time(p.apex), iso.maths.min(-z[p.apex], feet_at - s[p.apex]))
+        if dip.1 > 2.0 * clear && sunken(s, index(sig, dip.0), half, dip.1) { dips.push(dip) }
+    }
+    found.peaks = out
+    found.unquiet = unquiet
+    found.notes = notes
+    found.sway = sway
+    found.clear = clear
+    found.bare = bare
+    found.dips = dips
+    found
+}

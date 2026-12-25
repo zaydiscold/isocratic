@@ -1,0 +1,195 @@
+// The fraction and pooling pass marks of docs/inside/separations.md.
+namespace iso.sep
+
+test "F1 the flow steps up half way" {
+    let trace = "[[3,0],[3.999999,0],[4,10],[6,10],[6.000001,0],[7,0]]"
+    let out = answer("sep_fractions", "{\"flow\":[[0,1],[5,1],[5,2]],\"delay_ml\":0.5,\"tubes\":[{\"name\":\"A\",\"from_min\":4,\"to_min\":5.5},{\"name\":\"B\",\"from_min\":5.5,\"to_min\":6.5}],\"compounds\":[{\"name\":\"x\",\"trace\":$trace}]}")?
+    assert close(number(out, "tubes.0.amounts.x"), 15.0, 0.0001)
+    assert close(number(out, "tubes.1.amounts.x"), 15.0, 0.0001)
+    assert close(number(out, "totals.x"), 30.0, 0.0001)
+    assert close(number(out, "tubes.0.collected_ml"), 2.0, 1.0e-9)
+    assert close(number(out, "tubes.1.collected_ml"), 2.0, 1.0e-9)
+    assert close(number(out, "tubes.0.detector_from_min"), 3.5, 1.0e-9)
+    assert close(number(out, "tubes.0.detector_to_min"), 5.25, 1.0e-9)
+    assert number(out, "waste.percent.x") < 0.001
+}
+
+test "F2 the flow rises steadily" {
+    let flat: Vec<f64> = []
+    let sloped: Vec<f64> = []
+    let t: Vec<f64> = []
+    for i in 0..101 {
+        let at = i.to_f64() * 0.1
+        t.push(at)
+        flat.push(1.0)
+        sloped.push(at)
+    }
+    let one = rows(t, flat)
+    let two = rows(t, sloped)
+    let out = answer("sep_fractions", "{\"flow\":[[0,0],[10,10]],\"delay_ml\":6,\"tubes\":[{\"from_min\":4,\"to_min\":6}],\"compounds\":[{\"name\":\"one\",\"trace\":$one},{\"name\":\"t\",\"trace\":$two}]}")?
+    assert close(number(out, "tubes.0.detector_from_min"), 2.0, 1.0e-9)
+    assert close(number(out, "tubes.0.detector_to_min"), 4.898979485566356, 1.0e-9)
+    assert close(number(out, "tubes.0.amounts.one"), 10.0, 1.0e-9)
+    assert close(number(out, "tubes.0.amounts.t"), 36.5251692, 1.0e-6)
+    assert said(out, "tubes.0.name") == "1"
+}
+
+/// The chance that a standard normal number lies below `z`.
+priv fn below(z: f64) -> f64 { 0.5 * iso.maths.erfc(-z / 1.4142135623730951) }
+
+priv fn gaussians() -> (str, str) {
+    let t: Vec<f64> = []
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for i in 0..2401 {
+        let at = i.to_f64() * 0.005
+        t.push(at)
+        a.push(100.0 * bell(at, 5.0, 0.4))
+        b.push(40.0 * bell(at, 6.2, 0.5))
+    }
+    (rows(t, a), rows(t, b))
+}
+
+test "F3 two Gaussian compounds cut into tubes" {
+    let (a, b) = gaussians()
+    let tubes: Vec<str> = []
+    for i in 0..8 {
+        let from = 4.0 + i.to_f64() * 0.5
+        let to = from + 0.5
+        tubes.push("{\"from_min\":$from,\"to_min\":$to}")
+    }
+    let body = std.text.join(tubes, ",")
+    // 1.5 mL/min with 0.3 mL of delay: the detector saw it 0.2 min earlier.
+    let out = answer("sep_fractions", "{\"flow\":[[0,1.5]],\"delay_ml\":0.3,\"tubes\":[$body],\"compounds\":[{\"name\":\"a\",\"trace\":$a},{\"name\":\"b\",\"trace\":$b}]}")?
+    let names: [str; 2] = ["a", "b"]
+    let height: [f64; 2] = [100.0, 40.0]
+    let centre: [f64; 2] = [5.0, 6.2]
+    let sd: [f64; 2] = [0.4, 0.5]
+    for k in 0..2 {
+        let whole = height[k] * sd[k] * 2.5066282746310002 * 1.5
+        assert near(number(out, "totals.${names[k]}"), whole, 0.01)
+        for i in 0..8 {
+            let from = 3.8 + i.to_f64() * 0.5
+            let exact = whole * (below((from + 0.5 - centre[k]) / sd[k]) - below((from - centre[k]) / sd[k]))
+            assert close(number(out, "tubes.$i.amounts.${names[k]}"), exact, 0.0001 * whole)
+        }
+        let lost = number(out, "waste.before.${names[k]}") + number(out, "waste.after.${names[k]}")
+        let kept = 0.0
+        for i in 0..8 { kept += number(out, "tubes.$i.amounts.${names[k]}") }
+        assert close(lost + kept, number(out, "totals.${names[k]}"), 1.0e-6)
+    }
+}
+
+test "a gap between tubes is waste, and a pool can be asked for at once" {
+    let (a, b) = gaussians()
+    let out = answer("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":0,\"tubes\":[{\"name\":\"early\",\"from_min\":3,\"to_min\":5},{\"name\":\"late\",\"from_min\":5.5,\"to_min\":8}],\"compounds\":[{\"name\":\"a\",\"trace\":$a},{\"name\":\"b\",\"trace\":$b}],\"target\":\"a\",\"purity_percent\":90}")?
+    assert number(out, "waste.between.a") > 10.0
+    assert shown(out, "pool.tubes") == "[\"early\"]"
+    assert number(out, "pool.target_purity_percent") >= 90.0
+}
+
+test "F4 two printed pools of stevia glycosides" {
+    let tubes = "[{\"name\":\"30-33\",\"amounts\":{\"reb_a\":0,\"stev\":4605,\"reb_f\":0,\"reb_c\":378,\"dulc_a\":128,\"unknown\":434,\"reb_b\":159}},{\"name\":\"54-65\",\"amounts\":{\"reb_a\":16976,\"stev\":0,\"reb_f\":425,\"reb_c\":456,\"dulc_a\":0,\"unknown\":0,\"reb_b\":0}}]"
+    let totals = "{\"reb_a\":17878,\"stev\":19456,\"reb_f\":2671,\"reb_c\":16548,\"dulc_a\":2582,\"unknown\":2374,\"reb_b\":4160}"
+    let low = answer("sep_pool", "{\"tubes\":$tubes,\"totals\":$totals,\"take\":[\"30-33\"]}")?
+    assert close(number(low, "purity_percent.stev"), 80.73, 0.005)
+    assert close(number(low, "recovery_percent.stev"), 23.67, 0.005)
+    assert close(number(low, "recovery_percent.reb_c"), 2.28, 0.005)
+    assert close(number(low, "recovery_percent.dulc_a"), 4.96, 0.005)
+    assert close(number(low, "recovery_percent.unknown"), 18.28, 0.005)
+    assert close(number(low, "recovery_percent.reb_b"), 3.82, 0.005)
+    let high = answer("sep_pool", "{\"tubes\":$tubes,\"totals\":$totals,\"take\":[\"54-65\"]}")?
+    assert close(number(high, "purity_percent.reb_a"), 95.07, 0.005)
+    assert close(number(high, "recovery_percent.reb_a"), 94.95, 0.005)
+}
+
+test "F5 the chosen pool is the best of every possible one" {
+    let state: u64 = 0x5eed
+    let missed: u64 = 0
+    let reached: u64 = 0
+    let n: u64 = 0
+    while n < 200 {
+        let good: Vec<f64> = []
+        let bad: Vec<f64> = []
+        let tubes: Vec<str> = []
+        for i in 0..12 {
+            let a = if draw(mut state) < 0.15 { 0.0 } else { draw(mut state) * 100.0 }
+            let b = if draw(mut state) < 0.3 { 0.0 } else { draw(mut state) * draw(mut state) * 60.0 }
+            good.push(a)
+            bad.push(b)
+            tubes.push("{\"amounts\":{\"a\":$a,\"b\":$b}}")
+        }
+        let body = std.text.join(tubes, ",")
+        let wanted = 60.0 + draw(mut state) * 39.0
+        let best = 0.0
+        for set in 1..4096 {
+            let bits: u64 = set
+            let a = 0.0
+            let b = 0.0
+            for i in 0..12 {
+                if (bits >> i) & 1 == 1 {
+                    a += good[i]
+                    b += bad[i]
+                }
+            }
+            if a > best && a >= wanted / 100.0 * (a + b) - 1.0e-9 { best = a }
+        }
+        let out = answer("sep_pool", "{\"tubes\":[$body],\"target\":\"a\",\"purity_percent\":$wanted}")?
+        let got = if shown(out, "reached") == "true" { number(out, "amounts.a") } else { 0.0 }
+        if !close(got, best, 1.0e-6) { missed += 1 }
+        if best > 0.0 {
+            reached += 1
+            assert number(out, "target_purity_percent") >= wanted - 1.0e-6
+        }
+        n += 1
+    }
+    assert missed == 0
+    assert reached > 100
+}
+
+test "a pool that cannot be had says how near it gets" {
+    let out = answer("sep_pool", "{\"tubes\":[{\"name\":\"1\",\"amounts\":{\"a\":8,\"b\":2}},{\"name\":\"2\",\"amounts\":{\"a\":1,\"b\":9}}],\"target\":\"a\",\"purity_percent\":99}")?
+    assert shown(out, "reached") == "false"
+    assert said(out, "purest_tube") == "1"
+    assert close(number(out, "purest_percent"), 80.0, 1.0e-9)
+}
+
+test "tubes, flows and pools that make no sense are refused" {
+    let c = "\"compounds\":[{\"name\":\"x\",\"trace\":[[0,0],[1,1],[2,0]]}]"
+    let t = "\"tubes\":[{\"from_min\":0,\"to_min\":1}]"
+    assert refused("sep_fractions", "{\"delay_ml\":0,$t,$c}")?.contains("needs flow")
+    assert refused("sep_fractions", "{\"flow\":[[0,0]],\"delay_ml\":0,$t,$c}")?.contains("nought throughout")
+    assert refused("sep_fractions", "{\"flow\":[[1,1],[0,1]],\"delay_ml\":0,$t,$c}")?.contains("go backwards")
+    assert refused("sep_fractions", "{\"flow\":[[0,-1]],\"delay_ml\":0,$t,$c}")?.contains("from 0")
+    assert refused("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":-1,$t,$c}")?.contains("not below 0")
+    assert refused("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":0,\"tubes\":[{\"from_min\":1,\"to_min\":0}],$c}")?.contains("after from_min")
+    assert refused("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":0,\"tubes\":[{\"from_min\":0,\"to_min\":2},{\"from_min\":1,\"to_min\":3}],$c}")?.contains("same time")
+    assert refused("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":0,$t,\"compounds\":[{\"name\":\"x\",\"trace\":[[0,0],[1,-1],[2,0]]}]}")?.contains("not above zero")
+    assert refused("sep_fractions", "{\"flow\":[[0,1]],\"delay_ml\":0,$t,$c,\"purity_percent\":90}")?.contains("needs target")
+    let tube = "{\"name\":\"1\",\"amounts\":{\"a\":1}}"
+    assert refused("sep_pool", "{\"tubes\":[$tube,$tube],\"target\":\"a\",\"purity_percent\":9}")?.contains("Two tubes")
+    assert refused("sep_pool", "{\"tubes\":[$tube],\"target\":\"z\",\"purity_percent\":9}")?.contains("No compound is called z")
+    assert refused("sep_pool", "{\"tubes\":[$tube],\"take\":[\"7\"]}")?.contains("there is not")
+    assert refused("sep_pool", "{\"tubes\":[$tube],\"totals\":{\"b\":1},\"take\":[\"1\"]}")?.contains("totals does not")
+    assert refused("sep_pool", "{\"tubes\":[$tube],\"totals\":{\"a\":0.5},\"take\":[\"1\"]}")?.contains("more a than")
+    assert refused("sep_pool", "{\"tubes\":[$tube],\"take\":[\"1\"],\"purity_percent\":9}")?.contains("not both")
+}
+
+test "an operation that is not here gets no answer, not a refusal" {
+    assert call("plan", iso.json.Value.Null)? is .None
+    assert call("sep_nothing", iso.json.Value.Null)? is .None
+}
+
+test "unused tubes cannot relax a pool purity threshold" {
+    let out = answer("sep_pool", "{\"tubes\":[{\"name\":\"A\",\"amounts\":{\"x\":1e-12,\"y\":1e-12}},{\"name\":\"B\",\"amounts\":{\"x\":0,\"y\":1}}],\"target\":\"x\",\"purity_percent\":95}")?
+    assert shown(out, "reached") == "false"
+    assert number(out, "purest_percent") == 50.0
+}
+
+test "negative impurity in one tube cannot cancel another for purity" {
+    let tubes = "[{\"amounts\":{\"x\":10,\"y\":-2}},{\"amounts\":{\"x\":10,\"y\":2}}]"
+    let picked = answer("sep_pool", "{\"tubes\":$tubes,\"target\":\"x\",\"purity_percent\":90}")?
+    let named = answer("sep_pool", "{\"tubes\":$tubes,\"take\":[\"1\",\"2\"]}")?
+    assert close(number(picked, "purity_percent.x"), 100.0 * 20.0 / 22.0, 1.0e-9)
+    assert close(number(named, "purity_percent.x"), number(picked, "target_purity_percent"), 1.0e-9)
+}

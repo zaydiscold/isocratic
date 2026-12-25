@@ -1,0 +1,632 @@
+// A study: the runs that were made, at which settings, and where each compound came out. From it
+// every compound gets a model of how it is held at every setting that was run.
+//
+// A setting is a gradient and up to three factors held still during a run. The levels of the factors
+// make a grid, and each corner of it (a node) needs two gradients of its own: that is how Zhu et al.
+// 1996 and DryLab's design do it. Between nodes the model is interpolated (predict.blood).
+namespace iso.plan
+
+priv const STUDY_KEYS: [str; 7] = ["dead_min", "dwell_min", "flow_ml_min", "goal", "runs", "compounds", "between_blends"]
+priv const RUN_KEYS: [str; 5] = ["name", "program", "temp_c", "blend_pct", "ph"]
+priv const COMPOUND_KEYS: [str; 4] = ["name", "at_min", "width_half_min", "pka"]
+/// The factors a run may be held at, as they are called in JSON.
+priv const FACTORS: [str; 3] = ["temp_c", "blend_pct", "ph"]
+priv const MOST_RUNS: u64 = 200
+/// The rule between blends when the study does not say (docs/inside/methods.md says how it was chosen).
+priv const BLEND_CURVE: bool = false
+
+priv struct Made1 {
+    name: str,
+    /// Minutes and percent.
+    percent: Vec<[f64; 2]>,
+    /// Minutes and parts of one.
+    program: Vec<[f64; 2]>,
+    factor: [f64; 3],
+    node: u64,
+}
+
+priv struct Kept {
+    name: str,
+    /// Two for each node: the straight model and the bent one.
+    holds: Vec<Hold>,
+    /// Set when it left before the gradient reached it in every run: the part of solvent it was held in.
+    unmoved: Option<f64>,
+    /// One for each model, as are `extra`.
+    plates: [f64; 2],
+    /// What the tubing and detector add to the variance of its band, in minutes squared, at the flow
+    /// of the runs. Variances of broadenings that do not depend on each other add.
+    extra: [f64; 2],
+    /// A pKa that was given, the solvent where it leaves (where its pKa is read off), and its place
+    /// among the notes.
+    pka: Option<f64>,
+    part: f64,
+    said: u64,
+    /// Where it came out in each run.
+    at: Vec<Option<f64>>,
+    width: Vec<Option<f64>>,
+}
+
+priv struct Study {
+    dead: f64,
+    dwell: f64,
+    flow: Option<f64>,
+    goal: f64,
+    runs: Vec<Made1>,
+    /// The levels of each factor, lowest first. A factor that was not run has the one level 0.
+    levels: Vec<Vec<f64>>,
+    /// Which factors were run.
+    has: [bool; 3],
+    /// Between blends: a curve through three of them, or straight lines.
+    curve: bool,
+    kept: Vec<Kept>,
+    said: Vec<iso.json.Value>,
+    notes: Vec<str>,
+    doubtful: bool,
+    /// The model whose times are shown: 0 straight, 1 bent.
+    lead: u64,
+    gentle: f64,
+    steepest: f64,
+    /// Defaults for a gradient asked about.
+    start: f64,
+    end: f64,
+    short: f64,
+    long: f64,
+    /// One gradient only, run at several temperatures.
+    fixed: bool,
+}
+
+priv fn unit_of(factor: u64) -> str {
+    if factor == 0 { " C" } else if factor == 1 { "% blend" } else { "" }
+}
+
+priv fn setting_words(factor: u64, value: f64) -> str {
+    if factor == 2 { "pH ${in_words(value)}" } else { "${in_words(value)}${unit_of(factor)}" }
+}
+
+priv fn nodes(levels: [Vec<f64>]) -> u64 { levels[0].len() * levels[1].len() * levels[2].len() }
+
+/// Which level of each factor a node is.
+priv fn levels_at(levels: [Vec<f64>], node: u64) -> [u64; 3] {
+    let a = levels[0].len()
+    let b = levels[1].len()
+    [node % a, (node / a) % b, node / (a * b)]
+}
+
+priv fn node_words(levels: [Vec<f64>], has: [bool; 3], node: u64) -> str {
+    let at = levels_at(levels, node)
+    let said: Vec<str> = []
+    for k in 0..3 {
+        if has[k] { said.push(setting_words(k, levels[k][at[k]])) }
+    }
+    if said.len() == 0 { return "" }
+    let all = std.text.join(said, " and ")
+    "at $all"
+}
+
+/// How far apart two nodes are, for borrowing: a change of temperature alone counts as near.
+priv fn node_gap(levels: [Vec<f64>], n: u64, m: u64) -> u64 {
+    let a = levels_at(levels, n)
+    let b = levels_at(levels, m)
+    let gap: [u64; 3] = [0, 0, 0]
+    for k in 0..3 { gap[k] = if a[k] > b[k] { a[k] - b[k] } else { b[k] - a[k] } }
+    gap[0] + 1000 * (gap[1] + gap[2])
+}
+
+/// A compound that left before the gradient reached it shows only how it is held in the starting
+/// solvent. Its steepness is taken from `like`, and the model is moved to pass through that point.
+priv fn anchored(like: Hold, ln_k: f64, from: f64) -> Hold {
+    let level = Hold { ln_kw: 0.0, steep: like.steep, bend: like.bend }
+    Hold { ln_kw: ln_k - iso.maths.log(level.k(from)), steep: like.steep, bend: like.bend }
+}
+
+/// What a band's variance is made of: `a * x + b`, where `x` is the variance a column of one plate
+/// would give. Least squares, neither part below nought.
+priv fn broadening(seen: [[f64; 2]]) -> [f64; 2] {
+    let n = seen.len().to_f64()
+    let x = 0.0
+    let y = 0.0
+    let xx = 0.0
+    let xy = 0.0
+    for p in seen {
+        x += p[0]
+        y += p[1]
+        xx += p[0] * p[0]
+        xy += p[0] * p[1]
+    }
+    let through = xy / xx
+    let spread = xx - x * x / n
+    // Columns that gave all the same band cannot tell the two parts apart.
+    if !(spread > 0.04 * x * x / n) { return [through, 0.0] }
+    let a = (xy - x * y / n) / spread
+    let b = (y - a * x) / n
+    if a < 0.0 { [0.0, y / n] } else if b < 0.0 { [through, 0.0] } else { [a, b] }
+}
+
+priv fn level_of(levels: [f64], value: f64) -> u64 {
+    for i in 0..levels.len() {
+        if levels[i] == value { return i }
+    }
+    0
+}
+
+priv fn add_level(mut levels: Vec<f64>, value: f64) {
+    for v in levels {
+        if v == value { return }
+    }
+    levels.push(value)
+    iso.maths.stable(mut levels) { a, b => total(a, b) }
+}
+
+/// Minutes a program takes.
+priv fn lasts(program: [[f64; 2]]) -> f64 {
+    if program.len() == 0 { 0.0 } else { program[program.len() - 1][0] }
+}
+
+/// How many different programs these runs hold.
+priv fn different(runs: [Made1], which: [u64]) -> u64 {
+    let n: u64 = 0
+    for i in 0..which.len() {
+        let seen = false
+        for j in 0..i {
+            if same_program(runs[which[i]].program, runs[which[j]].program) { seen = true }
+        }
+        if !seen { n += 1 }
+    }
+    n
+}
+
+priv fn read_runs(o: iso.json.Object, least: u64) -> Vec<Made1> fails { Refused } {
+    let given = list_of(o, "runs", "the study")?
+    if given.len() < least || given.len() > MOST_RUNS { fail no("A study needs from $least to $MOST_RUNS runs") }
+    let out: Vec<Made1> = []
+    for i in 0..given.len() {
+        let run = object_of(given[i], "run ${i + 1}", RUN_KEYS)?
+        let name = name_of(run, "name", "run ${i + 1}")?
+        let percent = program_of(part_of(run, "program"), name)?
+        let factor: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3 {
+            if maybe_number(run, FACTORS[k], name)? is .Some(v) { factor[k] = factor_value(k, v)? }
+        }
+        out.push(Made1 { name, program: parts(percent), percent, factor, node: 0 })
+    }
+    out
+}
+
+/// A level of a factor, within what a laboratory can set.
+priv fn factor_value(factor: u64, v: f64) -> f64 fails { Refused } {
+    if factor == 0 && !(v >= -80.0 && v <= 300.0) { fail no("temp_c must lie between -80 and 300") }
+    if factor == 1 && !(v >= 0.0 && v <= 100.0) { fail no("blend_pct must lie between 0 and 100") }
+    if factor == 2 && !(v >= 0.0 && v <= 14.0) { fail no("ph must lie between 0 and 14") }
+    v
+}
+
+/// Which factors every run is held at.
+priv fn factors_run(o: iso.json.Object, runs: [Made1]) -> [bool; 3] fails { Refused } {
+    let given = list_of(o, "runs", "the study")?
+    let has: [bool; 3] = [false, false, false]
+    for k in 0..3 {
+        let with: u64 = 0
+        let without: str = ""
+        for i in 0..given.len() {
+            if given[i].get(FACTORS[k]) is .Some(v) && !(v is .Null) {
+                with += 1
+            } else {
+                without = runs[i].name.clone()
+            }
+        }
+        if with > 0 && with < given.len() { fail no("$without has no ${FACTORS[k]}, which other runs do") }
+        has[k] = with > 0
+    }
+    has
+}
+
+/// The words for two gradients worth adding.
+priv fn two_gradients(short: f64, long: f64, start: f64, end: f64) -> str {
+    let longer = if long > 1.5 * short { long } else { 3.0 * short }
+    "two gradients from ${in_words(start)} to ${in_words(end)}% of ${in_words(short)} and ${in_words(longer)} min"
+}
+
+priv fn read_study(v: iso.json.Value) -> Study fails { Refused } {
+    let o = object_of(v, "the study", STUDY_KEYS)?
+    let goal = maybe_number(o, "goal", "the study")? ?? 1.5
+    let between = part_of(o, "between_blends")
+    let curve = BLEND_CURVE
+    if !(between is .Null) {
+        let word = name_of(o, "between_blends", "the study")?
+        if word != "straight" && word != "curve" { fail no("between_blends is \"straight\" or \"curve\", not \"$word\"") }
+        curve = word == "curve"
+    }
+    if !(goal > 0.0 && goal < 100.0) { fail no("The resolution to reach must be above 0") }
+    let runs = read_runs(o, 2)?
+    let has = factors_run(o, runs)?
+    let levels: Vec<Vec<f64>> = [[], [], []]
+    for k in 0..3 {
+        for r in runs { add_level(mut levels[k], r.factor[k]) }
+    }
+    for r in mut runs {
+        let at: [u64; 3] = [0, 0, 0]
+        for k in 0..3 { at[k] = level_of(levels[k], r.factor[k]) }
+        r.node = at[0] + levels[0].len() * (at[1] + levels[1].len() * at[2])
+    }
+
+    let start = 100.0
+    let end = 0.0
+    let short = std.f64.from_bits(0x7fefffffffffffff)
+    let long = 0.0
+    let gentle = std.f64.from_bits(0x7fefffffffffffff)
+    let steepest = 0.0
+    let one_program = true
+    for r in runs {
+        start = iso.maths.min(start, r.percent[0][1])
+        for p in r.percent { end = iso.maths.max(end, p[1]) }
+        short = iso.maths.min(short, lasts(r.percent))
+        long = iso.maths.max(long, lasts(r.percent))
+        let steep = rise(r.percent)
+        gentle = iso.maths.min(gentle, steep)
+        steepest = iso.maths.max(steepest, steep)
+        if !same_program(r.program, runs[0].program) { one_program = false }
+    }
+
+    // One gradient at every temperature allows only that gradient to be predicted.
+    let count = nodes(levels)
+    let fixed = one_program && has[0] && !has[1] && !has[2] && levels[0].len() > 1 && runs.len() == count
+    let dead = maybe_number(o, "dead_min", "the study")?
+    let dwell = maybe_number(o, "dwell_min", "the study")?
+    let flow = maybe_number(o, "flow_ml_min", "the study")?
+    if flow is .Some(f) { above_nought(f, 1000.0, "flow_ml_min")? }
+    if !fixed {
+        if dead is .None { fail no("Give the dead time, when something that is not held comes out") }
+        if dwell is .None { fail no("Give the dwell time: how long a change at the pump takes to reach the column. It is the dwell volume divided by the flow. A wrong one shifts every prediction, so it is not guessed") }
+    }
+    let dead = dead ?? 0.0
+    let dwell = dwell ?? 0.0
+    if !fixed { above_nought(dead, 1000.0, "dead_min")? } else { not_below_nought(dead, 1000.0, "dead_min")? }
+    // A band this narrow would have no width at all, and no resolution.
+    if !fixed && dead < 1e-4 { fail no("dead_min is under 0.0001 min, which no column has") }
+    not_below_nought(dwell, 1000.0, "dwell_min")?
+
+    if !fixed {
+        let missing: Vec<str> = []
+        for n in 0..count {
+            let here: Vec<u64> = []
+            for i in 0..runs.len() {
+                if runs[i].node == n { here.push(i) }
+            }
+            let got = different(runs, here)
+            if got >= 2 { continue }
+            let where_ = node_words(levels, has, n)
+            if got == 0 {
+                missing.push("$where_: ${two_gradients(short, long, start, end)}")
+            } else {
+                let one = lasts(runs[here[0]].percent)
+                let other = if one * 3.0 <= long * 1.5 { one * 3.0 } else { one / 3.0 }
+                let gap = if where_.len() > 0 { " " } else { "" }
+                missing.push("$where_${gap}one more gradient, for example from ${in_words(start)} to ${in_words(end)}% in ${in_words(other)} min")
+            }
+        }
+        if missing.len() > 0 {
+            let shown_ = if missing.len() > 6 { 6 } else { missing.len() }
+            let first: Vec<str> = []
+            for i in 0..shown_ { first.push(missing[i].clone()) }
+            let list = std.text.join(first, "; ")
+            let more = if missing.len() > shown_ { "; and ${missing.len() - shown_} more settings" } else { "" }
+            fail no("There are too few runs. Add $list$more")
+        }
+    }
+
+    let given = list_of(o, "compounds", "the study")?
+    if given.len() < 2 || given.len() > 1000 { fail no("A study needs from 2 to 1000 compounds") }
+    let study = Study {
+        dead, dwell, flow, goal, runs, levels, has, curve,
+        kept: [], said: [], notes: [], doubtful: false, lead: 1,
+        gentle, steepest, start, end, short, long, fixed,
+    }
+    if study.has[2] && study.levels[2].len() == 2 {
+        let all = true
+        for c in given {
+            if c.get("pka") is .Some(x) && !(x is .Null) { continue }
+            all = false
+        }
+        if !all {
+            let between = ((study.levels[2][0] + study.levels[2][1]) * 5.0).round() / 10.0
+            let runs_ = two_gradients(study.short, study.long, study.start, study.end)
+            fail no("Two pH values cannot tell where a compound changes. Add $runs_ at pH ${in_words(between)}, or give each compound its pka")
+        }
+    }
+    read_compounds(mut study, given)?
+    if study.has[2] && study.levels[2].len() > 1 {
+        tell_pka(mut study)
+        study.notes.push("No pH study has been checked against measured laboratory data. Treat what this says about pH as a proposal to test")
+    }
+    study
+}
+
+priv fn read_compounds(mut s: Study, given: [iso.json.Value]) fails { Refused } {
+    let count = nodes(s.levels)
+    let left: Vec<str> = []
+    let problems: Vec<str> = []
+    // For each compound the two parts of its width, for each model.
+    let own: Vec<[Option<[f64; 2]>; 2]> = []
+    let far_straight = 0.0
+    let far_bent = 0.0
+    let checked = false
+    for i in 0..given.len() {
+        let c = object_of(given[i], "compound ${i + 1}", COMPOUND_KEYS)?
+        let name = name_of(c, "name", "compound ${i + 1}")?
+        let at = times_of(c, "at_min", name, s.runs.len())?
+        if at.len() == 0 { fail no("$name needs at_min: one time for every run, or null where it was not seen") }
+        let width = times_of(c, "width_half_min", name, s.runs.len())?
+        let pka = maybe_number(c, "pka", name)?
+        if pka is .Some(x) && !(x >= -10.0 && x <= 25.0) { fail no("$name: pka must lie between -10 and 25") }
+
+        let problem: str = ""
+        let holds: Vec<Hold> = []
+        // For each node: the two fitted models, or ln k in the starting solvent and that solvent.
+        let fits: Vec<Option<[Hold; 2]>> = []
+        let first: Vec<[f64; 2]> = []
+        let unmoved: Option<f64> = .None
+        let borrowed: Vec<str> = []
+        let off = 0.0
+        let odd = false
+        if s.fixed {
+            let seen: u64 = 0
+            for t in at {
+                if t is .Some(v) {
+                    if v.is_finite() && v > s.dead { seen += 1 }
+                }
+            }
+            if seen < s.runs.len() { problem = "was not seen, or left at once, in one of the runs" }
+        }
+        for n in 0..count {
+            if s.fixed || problem.len() > 0 { break }
+            let seen: Vec<Timed> = []
+            let programs: Vec<Vec<[f64; 2]>> = []
+            let used: Vec<u64> = []
+            for r in 0..s.runs.len() {
+                if s.runs[r].node != n { continue }
+                if at[r] is .Some(t) {
+                    seen.push(Timed { program: programs.len(), at: t })
+                    programs.push(s.runs[r].program.clone())
+                    used.push(r)
+                }
+            }
+            let where_ = node_words(s.levels, s.has, n)
+            let gap = if where_.len() > 0 { " " } else { "" }
+            let early = false
+            let before = true
+            for k in 0..seen.len() {
+                let q = programs[k].view_of()
+                if !seen[k].at.is_finite() || seen[k].at <= s.dead { early = true }
+                if !(seen[k].at - s.dead <= still(q) + s.dwell && q[0][1] == programs[0][0][1]) { before = false }
+            }
+            if early {
+                problem = "comes out at or before the dead time$gap$where_, so nothing holds it"
+            } else if different(s.runs, used) < 2 {
+                problem = "was seen under fewer than two different gradients$gap$where_"
+            } else if before {
+                let sum = 0.0
+                for x in seen { sum += (x.at - s.dead) / s.dead }
+                fits.push(.None)
+                first.push([iso.maths.log(sum / seen.len().to_f64()), programs[0][0][1]])
+            } else {
+                let straight = fitted(seen, programs, s.dead, s.dwell, 0.0)
+                let bent = fitted(seen, programs, s.dead, s.dwell, BENT)
+                match straight {
+                    .Some(a) => match bent {
+                        .Some(b) => {
+                            fits.push(.Some([a.hold, b.hold]))
+                            first.push([0.0, 0.0])
+                            off = iso.maths.max(off, iso.maths.min(a.worst, b.worst))
+                            if seen.len() > 2 {
+                                checked = true
+                                far_straight = far_straight + a.worst * a.worst
+                                far_bent = far_bent + b.worst * b.worst
+                            }
+                            let slope = a.hold.slope(HERE)
+                            if !(slope >= 2.0 && slope <= 80.0) { odd = true }
+                        },
+                        .None => { problem = "does not follow either model$gap$where_" },
+                    },
+                    .None => { problem = "does not follow either model$gap$where_" },
+                }
+            }
+        }
+        for n in 0..fits.len() {
+            if problem.len() > 0 { break }
+            if fits[n] is .Some(h) {
+                holds.push(h[0])
+                holds.push(h[1])
+                continue
+            }
+            let like: Option<u64> = .None
+            for m in 0..fits.len() {
+                if fits[m] is .None { continue }
+                let nearer = match like {
+                    .Some(l) => node_gap(s.levels, n, m) < node_gap(s.levels, n, l),
+                    .None => true,
+                }
+                if nearer { like = .Some(m) }
+            }
+            let ln_k = first[n][0]
+            let from = first[n][1]
+            if like is .Some(m) {
+                if fits[m] is .Some(h) {
+                    holds.push(anchored(h[0], ln_k, from))
+                    holds.push(anchored(h[1], ln_k, from))
+                    borrowed.push(node_words(s.levels, s.has, n))
+                }
+            } else if from != first[0][1] {
+                problem = "leaves before any gradient reaches it, from different starting solvents, so its answer to one is not known"
+            } else {
+                unmoved = .Some(from)
+                let flat = Hold { ln_kw: 0.0, steep: 1e-6, bend: 0.0 }
+                holds.push(anchored(flat, ln_k, from))
+                holds.push(anchored(flat, ln_k, from))
+            }
+        }
+        let said = iso.json.Object.new()
+        said.put("name", text(name))
+        if problem.len() > 0 {
+            left.push(name.clone())
+            problems.push("$name $problem")
+            said.put("problem", .Str(problem))
+            s.said.push(.Object(said))
+            continue
+        }
+        let remarks: Vec<str> = []
+        if off > OFF {
+            let percent = std.text.fmt_f64_fixed_ties_even(100.0 * off, 1)
+            remarks.push("Neither model fits its times: at best $percent% off. Probably one of its peaks belongs to another compound")
+        }
+        if odd { remarks.push("Its answer to the solvent is very unusual. Check that the same peak was chosen in each run") }
+        if remarks.len() > 0 { s.doubtful = true }
+        if unmoved is .Some(_) {
+            remarks.push("It left before the gradient reached it in every run, so how the solvent moves it is not known. Its time holds only while it still leaves first")
+        } else if borrowed.len() > 0 {
+            let where_ = std.text.join(borrowed, " and ")
+            let gap = if where_.len() > 0 { " " } else { "" }
+            remarks.push("It left before the gradient reached it$gap$where_, so how the solvent moves it there is taken from the other settings")
+        }
+        said.put("notes", word_list(remarks))
+        said.put("off_percent", num(100.0 * off))
+        s.said.push(.Object(said))
+
+        // The solvent where it leaves, over all the runs.
+        let part = 0.0
+        let left_: u64 = 0
+        for r in 0..s.runs.len() {
+            if s.fixed { break }
+            if leaves(s.runs[r].program, s.dead, s.dwell, holds[2 * s.runs[r].node + 1]) is .Some(e) {
+                part += e.part
+                left_ += 1
+            }
+        }
+        if left_ > 0 { part = part / left_.to_f64() }
+
+        // Plates and the constant part from the widths that were measured, as each model sees them.
+        let parts_: [Option<[f64; 2]>; 2] = [.None, .None]
+        for model in 0..2 {
+            let found: Vec<[f64; 2]> = []
+            for r in 0..s.runs.len() {
+                if s.fixed || r >= width.len() || at[r] is .None { continue }
+                if width[r] is .Some(w) && w > 0.0 {
+                    let h = holds[2 * s.runs[r].node + model]
+                    if leaves(s.runs[r].program, s.dead, s.dwell, h) is .Some(e) {
+                        let one = sigma(e, s.dead, 1.0, h)
+                        found.push([one * one, iso.maths.powi(w / HALF, 2)])
+                    }
+                }
+            }
+            if found.len() > 0 { parts_[model] = .Some(broadening(found)) }
+        }
+        own.push(parts_)
+        s.kept.push(Kept { name: name.clone(), holds, unmoved, plates: [PLATES, PLATES], extra: [0.0, 0.0], pka, part, said: s.said.len() - 1, at, width })
+    }
+
+    // A compound with no widths of its own gets the middle of the others.
+    let measured = false
+    for model in 0..2 {
+        let column: Vec<f64> = []
+        let constant: Vec<f64> = []
+        for n in own {
+            if n[model] is .Some(v) {
+                column.push(v[0])
+                constant.push(v[1])
+            }
+        }
+        let column = sorted(move column)
+        let constant = sorted(move constant)
+        let usual: [f64; 2] = if column.len() > 0 {
+            measured = true
+            [column[column.len() / 2], constant[constant.len() / 2]]
+        } else {
+            [1.0 / PLATES, 0.0]
+        }
+        for i in 0..s.kept.len() {
+            let got = own[i][model] ?? usual
+            s.kept[i].plates[model] = 1.0 / iso.maths.clamp(got[0], 1e-7, 0.01)
+            s.kept[i].extra[model] = got[1]
+        }
+    }
+    if !measured && !s.fixed {
+        s.notes.push("No peak widths were given, so a column of 10000 plates is assumed. Every resolution here rests on that")
+    }
+    if left.len() > 0 {
+        let names = std.text.join(left, ", ")
+        s.notes.push("Not in the prediction: $names. It may come out on top of another peak")
+    }
+    if s.kept.len() < 2 {
+        let why = std.text.join(problems, ". ")
+        fail no("Fewer than two compounds can be predicted. $why")
+    }
+    if checked && far_straight < far_bent { s.lead = 0 }
+    if !checked && !s.fixed {
+        s.notes.push("With two runs at each setting, a peak matched to the wrong compound cannot be noticed")
+    }
+    if s.fixed {
+        s.notes.push("One gradient was run at each temperature, so only that gradient can be predicted. A second gradient at each temperature lets the gradient move too")
+    }
+}
+
+/// Says for each compound what its pKa is, or why none is claimed.
+priv fn tell_pka(mut s: Study) {
+    let factor: [f64; 3] = [(s.levels[0][0] + s.levels[0][s.levels[0].len() - 1]) / 2.0, (s.levels[1][0] + s.levels[1][s.levels[1].len() - 1]) / 2.0, s.levels[2][0]]
+    for c in 0..s.kept.len() {
+        let curve = curve_at(s, c, s.lead, factor)
+        let low = s.levels[2][0]
+        let high = s.levels[2][s.levels[2].len() - 1]
+        let pka: iso.json.Value = .Null
+        let remark: str = ""
+        match curve.pka {
+            .Some(v) => {
+                pka = num(v)
+                if s.kept[c].pka is .None && (v < low || v > high) {
+                    remark = "Its pKa seems to lie outside the pH values that were run, so it is poorly known"
+                }
+            },
+            .None => {
+                let least = curve.holds[0].k(s.kept[c].part)
+                let most = least
+                for h in curve.holds {
+                    least = iso.maths.min(least, h.k(s.kept[c].part))
+                    most = iso.maths.max(most, h.k(s.kept[c].part))
+                }
+                remark = if most / least > STILL_FLAT {
+                    "Its times do not follow one acid or base step, so between the pH values ln k goes on straight lines and no pKa is claimed"
+                } else {
+                    "Its times hardly move with pH, so no pKa is claimed"
+                }
+            },
+        }
+        let at = s.kept[c].said
+        if s.said[at] is .Object(o) {
+            let out = o.clone()
+            out.put("pka", pka)
+            if remark.len() > 0 {
+                let notes: Vec<iso.json.Value> = []
+                if out.get("notes") is .Some(.Array(a)) { for n in a { notes.push(n.clone()) } }
+                notes.push(text(remark))
+                out.put("notes", .Array(notes))
+            }
+            s.said[at] = .Object(out)
+        }
+    }
+}
+
+/// One entry for each run: a number or null. Empty when not given.
+priv fn times_of(o: iso.json.Object, key: str, name: str, runs: u64) -> Vec<Option<f64>> fails { Refused } {
+    let given = list_of(o, key, name)?
+    if given.len() == 0 { return [] }
+    if given.len() != runs { fail no("$name needs one $key for every run, or null where it was not seen") }
+    let out: Vec<Option<f64>> = []
+    for v in given {
+        if v is .Null {
+            out.push(.None)
+        } else if v.as_f64() is .Some(x) {
+            out.push(.Some(x))
+        } else {
+            fail no("$name: $key holds something that is not a number")
+        }
+    }
+    out
+}

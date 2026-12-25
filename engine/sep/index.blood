@@ -1,0 +1,145 @@
+// Retention index on a ladder of n-alkanes ("sep_index"). Isothermal (Kovats): interpolation on the
+// logarithm of the time past the dead time. Temperature programmed (van den Dool and Kratz):
+// interpolation on the time itself. The kind of run is always asked, never guessed.
+namespace iso.sep
+
+priv const INDEX_KEYS: [str; 5] = ["kind", "alkanes", "peaks", "dead_min", "extrapolate"]
+priv const RUNG_KEYS: [str; 2] = ["carbon", "at_min"]
+priv const PEAK_KEYS: [str; 2] = ["name", "at_min"]
+
+@derive(Copy)
+priv struct Rung {
+    carbon: u64,
+    at: f64,
+}
+
+priv fn ladder_of(o: iso.json.Object) -> Vec<Rung> fails { Refused } {
+    let given = list_of(o, "alkanes", "the question", 200)?
+    let out: Vec<Rung> = []
+    for i in 0..given.len() {
+        let what = "alkane ${i + 1}"
+        let a = object_of(given[i], what, RUNG_KEYS)?
+        let carbon = carbon_of(a, what)?
+        out.push(Rung { carbon, at: number_of(a, "at_min", what)? })
+    }
+    if out.len() < 2 { fail no("A ladder needs at least 2 alkanes") }
+    iso.maths.stable(mut out) { a, b => if a.carbon < b.carbon { std.Ordering.Less } else if a.carbon > b.carbon { std.Ordering.Greater } else { std.Ordering.Equal } }
+    for i in 1..out.len() {
+        if out[i].carbon == out[i - 1].carbon { fail no("C${out[i].carbon} is given twice. Give each alkane one time") }
+        if !(out[i].at > out[i - 1].at + 1.0e-6) {
+            fail no("C${out[i].carbon} does not come out after C${out[i - 1].carbon}. An alkane ladder rises with carbon number: check the peaks")
+        }
+    }
+    out
+}
+
+/// What is interpolated: the time itself, or the logarithm of the time past the dead time.
+priv fn scaled(t: f64, dead: Option<f64>) -> f64 {
+    match dead {
+        .Some(d) => iso.maths.log10(t - d),
+        .None => t,
+    }
+}
+
+priv fn index_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", INDEX_KEYS)?
+    let kind = text_of(o, "kind", "the question")?
+    let warnings: Vec<str> = []
+    let dead: Option<f64> = .None
+    match kind {
+        "isothermal" => {
+            let d = number_of(o, "dead_min", "an isothermal ladder")?
+            if !(d >= 0.0) { fail no("dead_min is a time, not below 0") }
+            dead = .Some(d)
+        },
+        "programmed" => {
+            if has(o, "dead_min") { warnings.push("dead_min is not used for a temperature programmed run") }
+        },
+        _ => { fail no("kind is \"isothermal\" or \"programmed\", not \"$kind\"") },
+    }
+    let extrapolate = yes_or(o, "extrapolate", "the question", false)?
+    let ladder = ladder_of(o)?
+    let n = ladder.len()
+    if dead is .Some(d) && !(ladder[0].at > d) { fail no("The first alkane comes out no later than the dead time, so it has no retention to interpolate on") }
+    for i in 1..n {
+        if ladder[i].carbon > ladder[i - 1].carbon + 1 {
+            warnings.push("The ladder skips from C${ladder[i - 1].carbon} to C${ladder[i].carbon}: the index is less exact across the gap")
+        }
+    }
+
+    // The straight line through the whole isothermal ladder: a second reading, and a check that
+    // the dead time and the alkanes hang together.
+    let line: Option<(f64, f64)> = .None
+    let report = iso.json.Object.new()
+    if dead is .Some(_) && n >= 3 {
+        let mean_x = 0.0f64
+        let mean_z = 0.0f64
+        for r in ladder {
+            mean_x += scaled(r.at, dead) / n.to_f64()
+            mean_z += r.carbon.to_f64() / n.to_f64()
+        }
+        let top = 0.0f64
+        let under = 0.0f64
+        for r in ladder {
+            let dx = scaled(r.at, dead) - mean_x
+            top += dx * (r.carbon.to_f64() - mean_z)
+            under += dx * dx
+        }
+        let slope = top / under
+        line = .Some((mean_z - slope * mean_x, slope))
+        let worst = 0.0f64
+        for r in ladder {
+            let off = 100.0 * (mean_z + slope * (scaled(r.at, dead) - mean_x) - r.carbon.to_f64())
+            worst = iso.maths.max(worst, off.abs())
+        }
+        report.put("worst_departure_from_a_line", num(worst))
+        if worst > 5.0 {
+            let w = in_words(worst)
+            warnings.push("The alkanes stray up to $w index units from a straight line of log time: check the dead time, and that the oven held one temperature")
+        }
+    }
+
+    let given = list_of(o, "peaks", "the question", 100000)?
+    let rows: Vec<iso.json.Value> = []
+    for i in 0..given.len() {
+        let what = "peak ${i + 1}"
+        let p = object_of(given[i], what, PEAK_KEYS)?
+        let at = number_of(p, "at_min", what)?
+        let r = iso.json.Object.new()
+        if maybe_text(p, "name", what)? is .Some(s) { r.put("name", .Str(s.clone())) }
+        r.put("at_min", num(at))
+        let why = ""
+        if dead is .Some(d) && !(at > d) { why = "comes out no later than the dead time" }
+        let before = at < ladder[0].at - 1.0e-9
+        let after = at > ladder[n - 1].at + 1.0e-9
+        if why.len() == 0 && !extrapolate {
+            if before { why = "comes out before the first alkane (C${ladder[0].carbon}); not extrapolated" }
+            if after { why = "comes out after the last alkane (C${ladder[n - 1].carbon}); not extrapolated" }
+        }
+        if why.len() > 0 {
+            r.put("index", .Null)
+            r.put("why", .Str(move why))
+            rows.push(.Object(r))
+            continue
+        }
+        let k = 0u64
+        while k + 2 < n && ladder[k + 1].at < at { k += 1 }
+        let a = ladder[k]
+        let b = ladder[k + 1]
+        let low = scaled(a.at, dead)
+        let part = (scaled(at, dead) - low) / (scaled(b.at, dead) - low)
+        let index = 100.0 * (a.carbon.to_f64() + (b.carbon.to_f64() - a.carbon.to_f64()) * part)
+        r.put("index", num(index))
+        r.put("from_carbon", count(a.carbon))
+        r.put("to_carbon", count(b.carbon))
+        r.put("extrapolated", flag(before || after))
+        if line is .Some(l) { r.put("index_from_line", num(100.0 * (l.0 + l.1 * scaled(at, dead)))) }
+        rows.push(.Object(r))
+    }
+    let out = iso.json.Object.new()
+    out.put("kind", text(kind))
+    out.put("peaks", .Array(move rows))
+    out.put("ladder", .Object(report))
+    out.put("warnings", words(warnings))
+    .Object(out)
+}

@@ -1,0 +1,78 @@
+// The website can start without the second module. This test is also exported for the page to
+// ask before it changes state. The engine checks again at its own boundary, including raw calls.
+namespace iso.all
+
+priv fn plain(v: iso.json.Value, fields: [str]) -> bool {
+    if v is .Null { return true }
+    let .Object(o) = v else { return false }
+    for m in o.members {
+        let known = false
+        for field in fields { if m.key == field { known = true; break } }
+        if !known { return false }
+    }
+    true
+}
+
+priv fn ordinary(m: iso.json.Value) -> bool {
+    if !plain(m,["integration","compounds","fixed_windows","calibration","void_min","limits","related","uniformity","blank"]) { return false }
+    if m.get("calibration") is .Some(a) {
+        if !plain(a,["curve","weight","height","unit","internal","bracketing"]) { return false }
+        if a.get("weight") is .Some(w) {
+            if !(w is .Str("none")) && !(w is .Str("1/x")) && !(w is .Str("1/x2")) { return false }
+        }
+    }
+    if m.get("integration") is .Some(a) && !plain(a,["peak_width_min","widening","slope","min_height","from_min","to_min","overlap","dips"]) { return false }
+    if m.get("limits") is .Some(a) && !plain(a,["min_resolution","min_tailing","max_tailing","min_plates","min_signal_to_noise","min_r2","max_error_percent","max_rsd_percent","max_drift_percent","internal_range_percent","max_blank_percent"]) { return false }
+    if m.get("related") is .Some(a) && !plain(a,["main","against","reference","threshold_percent","round_first","decimals","ignore_before_min","limit_percent","limit_total_percent"]) { return false }
+    if m.get("uniformity") is .Some(a) && !plain(a,["compound","target_percent"]) { return false }
+    if m.get("compounds") is .Some(list) {
+        let .Array(items) = list else { return false }
+        for q in items {
+            if !plain(q,["name","retention_min","window_min","relative_response","limit_percent"]) { return false }
+        }
+    }
+    true
+}
+
+pub fn first_batch(p: iso.json.Value) -> bool {
+    if p.get("method") is .Some(m) && !ordinary(m) { return false }
+    if p.get("runs") is .Some(list) {
+        let .Array(items) = list else { return false }
+        for r in items {
+            if !plain(r,["id","signal","role","amount","amounts","sample","dilution","prep","edits","skip","repeat_group","block"]) { return false }
+        }
+    }
+    true
+}
+
+pub fn first_file(b: [u8]) -> bool { iso.io.first_file(b) }
+
+@inline(never)
+pub fn first_call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let tools = iso.engine.Refused { why: "Load the analysis tools first." }
+    if op == "open" || op == "inside" {
+        if !first_file(data) { fail tools }
+        if op == "inside" { return iso.engine.one("injections", .Null) }
+    }
+    if op == "process" || op == "steady" || op == "explain" {
+        if op == "process" && !plain(params,["method","runs","saved"]) { fail tools }
+        if !first_batch(params) { fail tools }
+    }
+    if op == "version" || op == "defaults" || op == "open" || op == "demo" || op == "close" || op == "compare" || op == "process" || op == "report" || op == "record" || op == "seal" || op == "verify" {
+        return e.call(op,params,data)?
+    }
+    if op == "raw_files" { return raw_files(params,data)? }
+    if op == "raw_pack" { return raw_pack(params,data)? }
+    if op == "picture" { return iso.peaks.picture(mut e,params)? }
+    if op == "spectrum" { return iso.peaks.spectrum(mut e,params)? }
+    if op == "bands" { return iso.peaks.bands(mut e,params)? }
+    if op == "thirty" || op == "two_demos" || op == "two_demo" || op == "steady" || op == "explain" {
+        if iso.numbers.parts.call(mut e,op,params,data)? is .Some(v) { return v }
+    }
+    if op == "trace" {
+        let answer = iso.traces.call(mut e,op,params) catch { iso.traces.Refused { why } => fail iso.engine.Refused { why } }
+        if answer is .Some(v) { return v }
+    }
+    if !is_operation(op) { fail iso.engine.Refused { why: "unknown operation $op" } }
+    fail tools
+}

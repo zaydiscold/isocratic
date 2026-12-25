@@ -1,0 +1,148 @@
+// The runs and their matching peaks.
+// Part: tools
+namespace page
+
+priv fn plan_number(i: u64) -> J { .Num(i.to_f64()) }
+
+priv fn plan_setting(p: J, key: str, label: str, word: str) -> J {
+    let id = "plan-$key"
+    fill("div.field(label htmlFor=$ ($) input value=$ inputMode=decimal aria-label=$ onchange=$ id=$)",
+        [J.Str(id.clone()), .Str(label.clone()), .Str(plain(under(p, key))), .Str(label.clone()), .List([J.Str("planEdit"), .Str("setting"), .Str(key.clone()), .Str(word.clone())]), .Str(id)])
+}
+
+priv fn plan_take(kind: str, i: u64, name: str) -> J {
+    fill("td(button.btn type=button onclick=$ aria-label=$ ('✕'))", [J.List([J.Str("planEdit"), .Str(kind.clone()), plan_number(i), .Str(name.clone())]), .Str("Take $name out")])
+}
+
+priv fn plan_row(seen: Seen, s: J, i: u64, name: str) -> J {
+    let from = told(s, "from")
+    let program = listed(s, "program")
+    let n = program.len()
+    let simple = !recall(seen, "planSteps:$from").truthy() && (n == 0 || (n == 2 && plan_coord(program[0], 0) == 0.0))
+    let cells = bare("")
+    if simple {
+        let draft = recall(seen, "planDraft:$from")
+        if draft is .Null {
+            draft = if n == 0 { J.List([J.Null, .Null, .Null]) } else { J.List([J.Num(plan_coord(program[0], 1)), .Num(plan_coord(program[n - 1], 1)), .Num(plan_coord(program[n - 1], 0))]) }
+        }
+        let words = ["From", "To", "Minutes"]
+        let hints = ["5", "95", "10"]
+        for k in 0..3u64 {
+            let edit = J.List([J.Str("planEdit"), .Str("ramp"), plan_number(i), .Str(name.clone()), plan_number(k), draft.clone()])
+            put(mut cells, fill("td(input value=$ inputMode=decimal aria-label=$ onchange=$ placeholder=$)", [J.Str(plain(given(plan_list(draft), k))), .Str("${words[k]}, $name"), edit, .Str(hints[k].clone())]))
+        }
+    } else {
+        put(mut cells, fill("td colSpan=3(input.pl-steps value=$ placeholder='0 5, 2 5, 12 95' aria-label=$ title='Minutes and percent of each step' onchange=$)",
+            [J.Str(plan_words(under(s, "program"), true)), .Str("Steps, $name"), .List([J.Str("planEdit"), .Str("steps"), plan_number(i), .Str(name.clone())])]))
+    }
+    let toggle = J.List([J.Str("planEdit"), .Str("toggle"), plan_number(i), .Str(name.clone()), .Bool(simple)])
+    fill("tr(td.l($) $ td(button.btn type=button onclick=$ title=$ ($)) $)", [J.Str(name.clone()), .List(cells), toggle,
+        .Str(if simple { "For a gradient with holds or several ramps" } else { "From one mixture to another" }), .Str(if simple { "Steps" } else { "One ramp" }), plan_take("removeRun", i, name)])
+}
+
+priv fn plan_runs(seen: Seen, p: J, files: [J]) -> J {
+    let runs = listed(p, "runs")
+    let free: Vec<J> = []
+    for i in 0..files.len() {
+        let mark = plan_mark(files[i])
+        let used = false
+        for s in runs { if told(s, "from") == mark { used = true } }
+        if !used { free.push(plan_object(["name", "from", "program"], [J.Str(seen.runs[i].name.clone()), .Str(mark), no_acts()])) }
+    }
+    let table = J.Null
+    let settings = J.Null
+    if runs.len() > 0 {
+        let rows = bare("tbody")
+        for i in 0..runs.len() {
+            let index = plan_index(files, runs[i])
+            let name = if index < seen.runs.len() { seen.runs[index].name.clone() } else { "${told(runs[i], "name")} (not open)" }
+            put(mut rows, plan_row(seen, runs[i], i, name))
+        }
+        table = fill("div.pl-wide(table.grid.snug(thead(tr(th.l scope=col('Run') th class='' title='Percent of the strong solvent at the start' scope=col('From') th class='' title='Percent of the strong solvent at the end' scope=col('To') th class='' title='Length of the ramp' scope=col('In (min)') th scope=col th scope=col)) $))", [J.List(rows)])
+        settings = fill("div.pl-set($ $ $)", [plan_setting(p, "dead_min", "Dead time (min)", "Dead time"), plan_setting(p, "dwell_min", "Dwell time (min)", "Dwell time"), plan_setting(p, "goal", "Resolution to reach", "Resolution to reach")])
+    }
+    let buttons = classed("div", "row")
+    if free.len() > 0 {
+        let choose = J.List([J.Str("planChoose"), .List(free)])
+        put(mut buttons, fill("button class=$ type=button onclick=$ ($)", [J.Str(if runs.len() == 0 { "btn solid" } else { "btn" }), choose, .Str(if runs.len() == 0 { "Choose the runs" } else { "Add a run" })]))
+    }
+    if runs.len() == 0 { put(mut buttons, fill("button.btn type=button onclick=$ ('Try it with example runs')", [J.List(deed("planDemo"))])) }
+    fill("section.pl-part(h2('The runs it rests on') $ $ $)", [table, .List(buttons), settings])
+}
+
+priv fn plan_near(list: [J], time: J) -> u64 {
+    if time is .Num(t) {
+        for i in 0..list.len() { if std.f64.abs(counted(list[i], "at") - t) < 1e-6 { return i } }
+    }
+    list.len()
+}
+
+priv fn plan_choice(c: J, scout: J, i: u64, k: u64, list: [J]) -> J {
+    let time = given(listed(c, "at_min"), k)
+    let near = plan_near(list, time)
+    let options: Vec<Choice> = [choice("", "Not seen")]
+    let on = ""
+    if time is .Num(t) {
+        if near == list.len() { on = "old"; options.push(choice("old", "${fixed(t, 2)}, no longer a peak")) }
+        else { on = "$near" }
+    }
+    for n in 0..list.len() {
+        let share = counted(list[n], "share")
+        let percent = if share < 0.001 { "under 0.1" } else { fixed(100.0 * share, 1) }
+        options.push(choice("$n", "${fixed(counted(list[n], "at"), 2)} min, $percent%"))
+    }
+    let edit: Vec<J> = [J.Str("planEdit"), .Str("peak"), plan_number(i), plan_number(k)]
+    select_element("${told(c, "name")} in ${told(scout, "name")}", options, on, move edit)
+}
+
+priv fn plan_compounds(seen: Seen, p: J, files: [J], o: J, palette: [J]) -> J {
+    let runs = listed(p, "runs")
+    let compounds = listed(p, "compounds")
+    if runs.len() < 2 || compounds.len() == 0 { return .Null }
+    let heads = bare("")
+    let lists: Vec<Vec<J>> = []
+    let small = 0u64
+    let missing = false
+    for r in runs {
+        let index = plan_index(files, r)
+        if index >= seen.runs.len() { missing = true }
+        let name = if index < seen.runs.len() { seen.runs[index].name.clone() } else { told(r, "name") }
+        put(mut heads, fill("th.l scope=col($)", [J.Str(name)]))
+        let (list, n) = plan_held(seen, index, counted(p, "dead_min"), false)
+        lists.push(list)
+        small += n
+    }
+    let text = "Proposed from the share of the area and the order. Check it: peaks can change places when the gradient changes. Choosing a peak that another compound has swaps the two."
+    if small > 0 { text.push(" $small peaks below 1% of the area are not proposed.") }
+    let rows = bare("tbody")
+    let said = listed(o, "compounds")
+    for i in 0..compounds.len() {
+        let c = compounds[i]
+        let name = told(c, "name")
+        let s = given(said, i)
+        let note = sentence(under(s, "problem").said())
+        if note == "" {
+            for n in listed(s, "notes") { if note != "" { note.push(". ") }; note.push(n.said()) }
+        }
+        let off = if counted(s, "runs") > 2.0 || counted(s, "off_percent") > 0.1 { "${fixed(counted(s, "off_percent"), 1)}%" } else { "" }
+        let cells = bare("")
+        for k in 0..runs.len() { put(mut cells, fill("td.l($)", [plan_choice(c, runs[k], i, k, lists[k])])) }
+        put(mut rows, fill("tr(td.l(div.pl-name(span.chip style=$ input value=$ aria-label=$ onchange=$)) $ td class=$ ($) td.l.long.care($) $)",
+            [J.Str("background:${said_at(palette, i % 8)}"), .Str(name.clone()), .Str("Name, compound ${i + 1}"), .List([J.Str("planEdit"), .Str("rename"), plan_number(i)]), .List(cells), .Str(if note == "" { "soft" } else { "care" }), .Str(off), .Str(note), plan_take("removeCompound", i, name)]))
+    }
+    let table = fill("div.pl-wide(table.grid.snug(thead(tr(th.l scope=col('Compound') $ th class='' title='How far its times lie from the better model at worst. Two runs always fit' scope=col('Fits within') th.l scope=col th scope=col)) $))", [J.List(heads), .List(rows)])
+    fill("section.pl-part(h2('Which peak is which') p.soft.small($) $ div.row(button.btn type=button onclick=$ ('Add a compound') button.btn type=button onclick=$ disabled=$ title='Forgets these matches and proposes new ones' ('Match again')))",
+        [J.Str(text), table, .List([J.Str("planEdit"), .Str("addCompound")]), .List([J.Str("planEdit"), .Str("match")]), .Bool(missing)])
+}
+
+priv fn plan_page(seen: Seen, args: [J]) -> J {
+    let p = given(args, 0)
+    let files = plan_list(given(args, 1))
+    let o = given(args, 2)
+    let problem = said_at(args, 4)
+    let intro = if o.truthy() { plan_result(p, o, given(args, 3)) } else {
+        fill("div.pl-says(h2('What would another gradient do?') p.soft('Two or three runs of one mixture with different gradients say how each compound answers to the solvent. From that follows how every other gradient would part them, before anything is injected.') p($))", [if problem != "" { J.Str("$problem.") } else { plan_missing(p) }])
+    }
+    fill("div.bar(h1('Plan') div.grow button.btn.quiet type=button onclick=$ disabled=$ ('Undo') button.btn.quiet type=button onclick=$ disabled=$ ('Redo')) div.page($ $ $)",
+        [J.List(deed("planUndo")), given(args, 5), .List(deed("planRedo")), given(args, 6), intro, plan_runs(seen, p, files), plan_compounds(seen, p, files, o, plan_list(given(args, 7)))])
+}

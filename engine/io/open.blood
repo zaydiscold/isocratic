@@ -1,0 +1,251 @@
+namespace iso.io
+
+// Keep the JSON spelling for diagnostics on single-run files.
+pub struct Choice { pub name: Option<str> = .None, pub number: u64 = 0, pub literal: str = "null" }
+pub struct Opened { pub data: Read, pub injection: Option<u64> = .None }
+
+priv fn magic(b: [u8], i: u64, s: [u8]) -> bool { fits(b,i,s.len()) && b[i..i+s.len()] == s }
+
+priv fn zero_head(b: [u8]) -> bool {
+    if b.len() < 38 { return false }
+    for i in 0..38 { if b[i] != 0 { return false } }
+    true
+}
+
+priv fn unreadable(b: [u8]) -> Option<str> {
+    if magic(b,0,[17u8,71,17,71]) { return .Some("This is a result of UNICORN 3 to 5 (.res), which this version does not read. In UNICORN, export its curves as text and open that") }
+    if magic(b,0,[128u8,0,1,0,8,0,2,0]) || magic(b,0,[128u8,0,1,0,85,0,2,0]) { return .Some("This is one piece of a Waters MassLynx run. Open the whole folder, the one whose name ends in .raw") }
+    if magic(b,0,"%PDF") { return .Some("This is a PDF: a printed report, without the trace behind it. Open the run itself, or export it from the instrument software as AIA/ANDI (.cdf) or text") }
+    if magic(b,0,[137u8,80,78,71]) || magic(b,0,[255u8,216,255]) || magic(b,4,"ftyp") { return .Some("This is a picture, without the trace behind it. Open the run itself, or export it from the instrument software as AIA/ANDI (.cdf) or text") }
+    if magic(b,0,[82u8,97,114,33,26]) || magic(b,0,[55u8,122,188,175]) || magic(b,0,[31u8,139]) || magic(b,257,"ustar") { return .Some("This is a packed folder (.rar, .7z, .gz or .tar). Unpack it and open what is inside") }
+    if magic(b,1,[50u8,0,0]) && magic(b,5,"GC / MS Data File") && fits(b,22,1) && b[22] == 0 { return .Some("These are the mass spectra of an Agilent instrument (.ms), which this version does not read. In the Agilent software, export the run as AIA/ANDI (.cdf) and open that") }
+    if magic(b,0,"PENX") { return .Some(TC_EXPORT.clone()) }
+    if magic(b,8,"SATURNWS") { return .Some("This is a run of a Varian Saturn mass spectrometer (.SMS), which this version does not read. Export it as AIA/ANDI (.cdf) and open that") }
+    if magic(b,2,"D7000DAD") { return .Some("These are the diode array data of a Hitachi D-7000. The name ends in .CSV, but it is no text. In the Hitachi software, export the chromatogram at one wavelength as text and open that") }
+    if magic(b,0,"GEHCELLC") { return .Some("This is only the list of results of an ÄKTA start, without any curves. In UNICORN start, export the curves of a result as text and open that") }
+    if zero_head(b) && magic(b,58,"Result") { return .Some("This is a result of an ÄKTA start (.res), which this version does not read. In UNICORN start, export its curves as text and open that") }
+    if magic(b,0,[90u8,165]) { return .Some("This is a chromatogram of an older Clarity (.prm), which this version does not read. In Clarity, export it as AIA (.cdf) and open that") }
+    let head = words(b[0..std.num.min(600u64,b.len())])
+    if head.contains("<GAML ") { return .Some("This is a GAML file, which this version does not read. Export the run as AIA/ANDI (.cdf) or as text, time and signal") }
+    if head.contains("<mzXML") { return .Some("This is an mzXML file, which this version does not read. Convert the run to mzML, or export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal") }
+    if head.trim().starts_with("{") && head.contains("allotrope") { return .Some("This is an Allotrope (ASM) file, which this version does not read. Export the run itself as AIA/ANDI (.cdf) or as text, time and signal") }
+    if magic(b,0,[255u8,254]) || magic(b,0,[254u8,255]) || wide(b).is_some() { return .None }
+    for i in 0..std.num.min(2000u64,b.len()) { if b[i] == 0 { return .Some("This file type is not supported yet. Export the run as AIA/ANDI (.cdf) or CSV") } }
+    .None
+}
+
+priv fn nested(parts: [Part]) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..parts.len() { if ends(parts[i].name,".dx") { ids.push(i) } }
+    ids.sort_by_key({ i => parts[i].name.clone() })
+    ids
+}
+
+priv fn folder_names(names: [str]) -> Vec<(str,bool)> {
+    let list: Vec<(str,bool)> = []
+    for s in names {
+        let n = s.len()
+        while n > 0 && (s.byte(n-1) == 47 || s.byte(n-1) == 92) { n -= 1 }
+        list.push((base_name(s[0..n]),false))
+    }
+    list
+}
+
+priv fn sequence(b: [u8], parts: [Part]) -> Option<Vec<(str,bool)>> fails { ReadError } {
+    let list: Vec<(str,bool)> = []
+    if is_chromeleon(parts) {
+        for inj in injections(b,parts)? { list.push((inj.name.clone(),inj.signals.is_empty())) }
+        return .Some(move list)
+    }
+    if is_workbook(parts) {
+        let tabs = sheets(b,parts)?
+        if tabs.len() > 1 { return .Some(move tabs) }
+        return .None
+    }
+    let runs = waters_runs(parts)
+    if runs.len() > 1 { return .Some(folder_names(runs)) }
+    let ids = nested(parts)
+    if ids.is_empty() {
+        let folders = dx_folders(parts)
+        if folders.len() > 1 { return .Some(folder_names(folders)) }
+        return .None
+    }
+    for i in ids {
+        let name = base_name(parts[i].name)
+        list.push((name[0..name.len()-3].clone(),false))
+    }
+    .Some(move list)
+}
+
+pub fn contents(b: [u8]) -> Option<Vec<(str,bool)>> fails { ReadError } {
+    if asm_head(b) {
+        let runs = asm_list(asm_json(b)?)?
+        if runs.len() > 1 { return .Some(asm_names(runs)) }
+        return .None
+    }
+    if !magic(b,0,[80u8,75,3,4]) { return .None }
+    sequence(b,archive(b,false)?)?
+}
+
+priv fn select_run(list: [(str,bool)], choice: Choice) -> u64 fails { ReadError } {
+    let full: u64 = 0
+    let single: u64 = 0
+    let names: Vec<str> = []
+    for i in 0..list.len() {
+        if !list[i].1 {
+            full += 1
+            single = i+1
+            if full <= 30 { names.push("${i+1} (${list[i].0})") }
+        }
+    }
+    let n = choice.number
+    if choice.name is .Some(s) {
+        n = std.num.parse_u64(s.trim()) ?? 0
+        for i in 0..list.len() { if list[i].0 == s { n = i+1; break } }
+    } else if choice.literal == "null" && full == 1 && n == 0 { n = single }
+    if n == 0 || n > list.len() {
+        let text = std.text.join(names,", ")
+        if full > 30 { text.push(" and ${full-30} more") }
+        fail unsupported("this file holds $full injections. Choose one by its number or name: $text")
+    }
+    if list[n-1].1 { fail unsupported("injection $n (${list[n-1].0}) holds no signal. It may never have run") }
+    n-1
+}
+
+priv fn labelled(move r: Result<Read,ReadError>, label: str) -> Read fails { ReadError } {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => fail unsupported("$label: ${e.message}"),
+    }
+}
+
+priv fn nested_dx(b: [u8]) -> Read fails { ReadError } { read_dx(b,archive(b,false)?)? }
+
+priv fn unzip(b: [u8], unit: str, choice: Choice) -> Opened fails { ReadError } {
+    let parts = archive(b,false)?
+    if is_unicorn(parts) { return Opened { data: read_unicorn(b,parts)? } }
+    let waters = waters_runs(parts)
+    if waters.len() == 1 { return Opened { data: read_waters(b,parts,0)? } }
+    let .Some(list) = sequence(b,parts)? else {
+        if is_workbook(parts) { return Opened { data: read_sheet(b,parts,0,unit)? } }
+        return Opened { data: read_dx(b,parts)? }
+    }
+    let k = select_run(list,choice)?
+    let tag = "${k+1} (${list[k].0})"
+    let injection: Option<u64> = .Some(k+1)
+    if is_workbook(parts) { return Opened { data: labelled(try read_sheet(b,parts,k,unit),"sheet $tag")?, injection } }
+    if is_chromeleon(parts) {
+        let all = injections(b,parts)?
+        return Opened { data: read_injection(b,parts,all[k])?, injection }
+    }
+    let label = "injection $tag"
+    if !waters.is_empty() { return Opened { data: labelled(try read_waters(b,parts,k),label)?, injection } }
+    let runs = nested(parts)
+    if runs.is_empty() {
+        let folders = dx_folders(parts)
+        let subset: Vec<Part> = []
+        for p in parts { if p.name.starts_with(folders[k]) { subset.push(p.clone()) } }
+        return Opened { data: labelled(try read_dx(b,subset),label)?, injection }
+    }
+    let room: u64 = 268435456
+    let run = unpack(b,parts[runs[k]],mut room)?
+    Opened { data: labelled(try nested_dx(run),label)?, injection }
+}
+
+/// Only the first 4096 bytes are needed to choose the reader, even for a saved archive.
+pub fn first_file(b: [u8]) -> bool {
+    if magic(b,0,[80u8,75,3,4]) || is_clarity(b) || is_ole(b) || finnigan(b) || asm_head(b) { return false }
+    let head = words(b[0..std.num.min(2000u64,b.len())])
+    !head.contains("<mzML") && !head.contains("<indexedmzML")
+}
+
+priv fn sniff(b: [u8], unit: str, choice: Choice) -> Opened fails { ReadError } {
+    if magic(b,0,"CDF") || magic(b,0,[137u8,72,68,70]) { return Opened { data: read_cdf(b)? } }
+    if uv_version(b) != 0 { return Opened { data: read_uv(b,1.0)? } }
+    if ch_version(b) != 0 { return Opened { data: read_ch(b)? } }
+    if magic(b,0,[80u8,75,3,4]) { return unzip(b,unit,choice)? }
+    if is_clarity(b) { return Opened { data: read_clarity(b)? } }
+    if is_ole(b) { return Opened { data: read_shimadzu(b)? } }
+    let head = words(b[0..std.num.min(2000u64,b.len())])
+    if head.contains("<mzML") || head.contains("<indexedmzML") { return Opened { data: read_mzml(b)? } }
+    if finnigan(b) { return Opened { data: thermo(b)? } }
+    if asm_head(b) { return read_asm(b,choice)? }
+    if unreadable(b) is .Some(why) { fail unsupported(move why) }
+    Opened { data: read_table(b,unit)? }
+}
+
+pub fn open(name: str, b: [u8], unit: Option<str>, choice: Choice) -> Opened fails { ReadError } {
+    if unit is .Some(u) {
+        if per_minute(u).is_none() { fail unsupported("$name: a time unit is minutes or seconds, not \"$u\"") }
+    }
+    let run = sniff(b,unit ?? "",choice)?
+    if run.injection.is_none() && choice.literal != "null" {
+        fail unsupported("$name holds one run, so there is no injection ${choice.literal} to choose")
+    }
+    if run.data.sample.is_empty() {
+        let i = name.len()
+        while i > 0 && name.byte(i-1) != 46 { i -= 1 }
+        run.data.sample = if i == 0 { name.clone() } else { name[0..i-1].clone() }
+    }
+    run
+}
+
+test "sniff by bytes and refuse an ambiguous sequence" {
+    assert (try open("file","%PDF",.None,Choice {})).is_err()
+    let seq: Vec<(str,bool)> = [("empty",true),("real",false)]
+    assert (try select_run(seq,Choice {})) is .Ok(1)
+    assert (try select_run(seq,Choice { name: .Some("empty") })).is_err()
+}
+
+pub fn choice(v: iso.json.Value) -> Choice {
+    let c = Choice { literal: iso.json.write(v), number: v.as_u64() ?? 0 }
+    if v is .Str(name) { c.name = .Some(name.clone()) }
+    c
+}
+
+// The engine assigns the run ID, computes SHA-256 and settles spectra.
+pub fn into_run(move opened: Opened, name: str, digest: str) -> iso.model.Run {
+    let r = opened.data
+    iso.model.Run {
+        id: 0, file: name.clone(), sha256: digest.clone(), injection: opened.injection,
+        format: move r.format, sample: move r.sample, acquired: move r.acquired,
+        operator: move r.operator, method: move r.method,
+        signals: move r.signals, spectra: move r.spectra, marks: move r.marks,
+        notes: move r.notes, hints: move r.hints, also: [], beside: []
+    }
+}
+
+pub fn note_gaps(mut run: iso.model.Run) {
+    for s in run.signals {
+        let n = s.gaps.len()
+        if n == 0 { continue }
+        let missing: f64 = 0.0
+        let longest: u64 = 0
+        for i in 0..n {
+            let width = s.gaps[i][1]-s.gaps[i][0]
+            missing += width
+            if width >= s.gaps[longest][1]-s.gaps[longest][0] { longest = i }
+        }
+        let a = std.text.fmt_f64_fixed_ties_even(s.gaps[longest][0],3)
+        let b = std.text.fmt_f64_fixed_ties_even(s.gaps[longest][1],3)
+        let unit = s.along()
+        let where_ = "from $a to $b $unit"
+        if n > 1 {
+            let total = std.text.fmt_f64_fixed_ties_even(missing,3)
+            where_ = "in $n places, $total $unit together, the longest $where_"
+        }
+        let name = s.name.clone()
+        run.notes.push("$name: points are missing $where_. A straight line stands in for them.")
+    }
+}
+
+test "move into a shared run and describe all gaps" {
+    let c = choice(iso.json.Value.Str("run"))
+    assert c.literal == "\"run\""
+    let s = iso.model.Signal.default()
+    s.name = "UV"
+    s.gaps = [[0.0,0.5],[1.0,1.5]]
+    let r = into_run(Opened { data: Read { signals: [move s] } },"x","digest")
+    note_gaps(mut r)
+    assert r.notes[0] == "UV: points are missing in 2 places, 1.000 min together, the longest from 1.000 to 1.500 min. A straight line stands in for them."
+}

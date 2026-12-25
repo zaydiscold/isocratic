@@ -1,0 +1,295 @@
+// The pages behind a tab, where they are not Review (app.js of 1.0): this file has what they share,
+// the audit trail and the checks. The sequence, the calibration, the results and the method have a file each,
+// app_sequence.blood and so on. The page hands over what Blood does not see, as the last things it asks with.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn app_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "appSequence" { return .Some(app_sequence(seen, given(args, 0))) }
+    if name == "appCell" { return .Some(app_cell(seen, args)?) }
+    if name == "appCalibration" { return .Some(app_calibration(seen, texts_at(args, 0))) }
+    if name == "appResults" { return .Some(app_results(seen, given(args, 0))) }
+    if name == "appChecks" { return .Some(app_checks(seen, fault_cards(seen, texts_at(args, 0), given(args, 1), under(seen.method, "limits"), texts_at(args, 2)))) }
+    if name == "appMethod" { return .Some(app_method(seen)) }
+    if name == "appAudit" { return .Some(app_audit(seen, args)) }
+    if name == "appPalette" { return .Some(app_palette(seen, args)) }
+    if name == "appFigure" { return .Some(app_figure_menu(seen)) }
+    if name == "appReasons" { return .Some(reason_beside(seen, given(args, 0), place_at(args, 1) ?? 0, given(args, 2))) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn app_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name == "appTheirs" { return .Some(app_act("theirs", [maybe(read_number(given.said()))])) }
+    if name == "appWho" {
+        let who = trim(given.said())
+        return .Some(app_act("who", [J.Str(if who == "" { "Analyst" } else { who })]))
+    }
+    let sequence = app_sequence_do(seen, name, args, given)?
+    if sequence is .Some(v) { return .Some(v.clone()) }
+    let curves = app_curves_do(seen, name, args, given)?
+    if curves is .Some(v) { return .Some(v.clone()) }
+    let further = method_do(mut seen, name, args, given)?
+    if further is .Some(v) { return .Some(v.clone()) }
+    let reasons = reason_do(mut seen, name, args, given)?
+    if reasons is .Some(v) { return .Some(v.clone()) }
+    app_method_do(seen, name, args, given)?
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn app_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+// Pieces --------------------------------------------------------------------
+
+/// The empty body of a table that waits for the rows at a place.
+priv fn app_waiting(at: u64) -> J { fill("tbody data-rows=$", [J.Str("$at")]) }
+
+/// Something that only the page itself can do, by its name in app.js.
+priv fn app_act(what: str, with: [J]) -> J {
+    let act = deed("app")
+    put_text(mut act, what)
+    for x in with { put(mut act, x.clone()) }
+    .List([J.List(act)])
+}
+
+/// An element with more properties than the one who made it gave it.
+priv fn app_more(e: J, more: [Pair]) -> J {
+    let .List(parts) = e else { return e.clone() }
+    let props: Vec<Pair> = []
+    if parts.len() > 1 { if parts[1] is .Map(have) { for p in have { props.push(Pair { key: p.key.clone(), value: p.value.clone() }) } } }
+    for p in more { props.push(Pair { key: p.key.clone(), value: p.value.clone() }) }
+    let out = element(parts[0].said(), move props)
+    for i in 2..parts.len() { put(mut out, parts[i].clone()) }
+    .List(out)
+}
+
+/// What a deed was given beside its name, by its place.
+priv fn app_with(args: [J], i: u64) -> J { given(args, i) }
+
+/// A deed with a few things after its name.
+priv fn app_deed(name: str, with: [J]) -> J {
+    let out = deed(name)
+    for x in with { put(mut out, x.clone()) }
+    .List(out)
+}
+
+/// A list to choose from that is as wide as what stands in it.
+priv fn app_select(name: str, options: [Choice], on: str, move change: Vec<J>, title: str) -> J {
+    let more: Vec<Pair> = []
+    say(mut more, "className", "auto")
+    if title != "" { say(mut more, "title", title) }
+    app_more(select_element(name, options, on, move change), more)
+}
+
+/// A button without anything special about it.
+priv fn app_button(text: str, class: str, does: str, with: [J]) -> J {
+    let click = deed(does)
+    for x in with { put(mut click, x.clone()) }
+    let none: Vec<Pair> = []
+    button_element(text, class, move click, none)
+}
+
+/// A row of a table that opens a run, with one of its compounds where one is meant.
+priv fn app_row(ri: u64, move compound: J) -> J {
+    let go = deed("appRow")
+    put(mut go, .Num(ri.to_f64()))
+    if !(compound is .Null) { put(mut go, move compound) }
+    .List(go)
+}
+
+/// What stands on a page until a compound has a name.
+priv fn app_unnamed(what: str) -> J {
+    fill("div.empty(p.lead($) $)", [J.Str("$what appear here once a compound has a name. Open a run, select its peak and choose Name this peak. Every other run then finds the same compound at that time."),
+        app_button("Go to Review", "btn solid", "go", [J.Str("Review")])])
+}
+
+/// The place of the run with an id, and the count of runs where there is none.
+priv fn app_place(seen: Seen, id: J) -> u64 {
+    for i in 0..seen.runs.len() { if alike(seen.runs[i].id, id) { return i } }
+    seen.runs.len()
+}
+
+/// Whether something the engine judged did not pass. One it did not judge has not failed.
+priv fn app_failed(v: J) -> bool { if under_k(v, .pass) is .Bool(ok) { !ok } else { false } }
+
+/// The compounds of the method by name.
+priv fn app_compounds(seen: Seen) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in listed(seen.method, "compounds") { out.push(told(c, "name")) }
+    out
+}
+
+/// A list of the engine's answer.
+priv fn app_out(seen: Seen, key: str) -> Vec<J> { if out_of(seen, key) is .List(all) { all.clone() } else { [] } }
+
+// Audit trail ---------------------------------------------------------------
+
+/// The audit trail: whether it is whole, who works here, and every entry, the newest first. Times come as this browser writes them.
+priv fn app_audit(seen: Seen, args: [J]) -> J {
+    let whole = given(args, 0).truthy()
+    let earlier = given(args, 2).truthy()
+    let h: Vec<J> = []
+    put_text(mut h, if whole && !earlier { "yes" } else { "no" })
+    put_text(mut h, if !whole { "Altered at entry ${plain(.Num(number_at(args, 1) + 1.0))}" } else if earlier { "Opened with a problem" } else { "Unbroken" })
+    put(mut h, given(args, 3))
+    put_list(mut h, deed("appWho"))
+    let rows: Vec<J> = []
+    if given(args, 4) is .List(all) {
+        for back in 0..all.len() {
+            let i = all.len() - 1 - back
+            let row: Vec<J> = [J.Str("${i + 1}")]
+            for k in 0..5 { row.push(report_item(all[i], k)) }
+            rows.push(.List(row))
+        }
+    }
+    let out = bare("")
+    put(mut out, fill("div.bar(h1('Audit trail') span class=$ ($) div.grow label.soft htmlFor=who ('Your name') input id=who value=$ style=width:150px onchange=$)", h))
+    let page = classed("div", "page")
+    put(mut page, fixed_pattern("p.lead('Each entry is sealed together with the one before it, and each save also seals the method, amounts and hand edits. Change any of them outside Isocratic and it shows. This is a check on the file. It is not an electronic signature, and Isocratic is not validated for regulated work.')"))
+    if given(args, 5) is .Map(_) { put(mut page, reason_part(seen, given(args, 5), given(args, 3).said())) }
+    put(mut page, report_box("table", "wide", fixed_pattern("thead(tr(th.l scope=col th.l scope=col ('When') th.l scope=col ('Who') th.l scope=col ('Action') th.l scope=col ('Detail') th.l scope=col ('Seal')))"), app_waiting(0)))
+    put_list(mut out, move page)
+    let holes: Vec<J> = []
+    for k in 0..6 { holes.push(app_hole(k)) }
+    .List([J.List(out), .List([J.List([fill("tr(td.l($) td.l($) td.l($) td.l($) td class='l long' ($) td.l(code($)))", holes), .List(rows)])])])
+}
+
+// Checks --------------------------------------------------------------------
+
+priv fn app_check_names() -> Vec<str> { std.text.split("Resolution|Tailing|Plates|Signal to noise|Error %", "|") }
+
+/// The value of a check, with as many places as mean something.
+priv fn app_check_text(c: Check) -> str {
+    let .Some(v) = c.value else { return "not measurable" }
+    if c.check == "Error %" { return signed(.Some(v), 1) }
+    fixed(v, if c.check == "Plates" || c.check == "Signal to noise" { 0 } else { 2 })
+}
+
+/// A cell is filled where this run stands out. A limit that most runs miss is in red letters only, and in words above.
+priv fn app_failed_class(seen: Seen, ri: u64, c: Check) -> str {
+    for f in seen.faults {
+        if f.check != c.check || !same_name(f.compound, c.compound) { continue }
+        for a in f.list { if a.run == ri { return if f.shared { "no" } else { "fail" } } }
+    }
+    "fail"
+}
+
+/// A line in a box about something that is wrong.
+priv fn app_wrong(text: str) -> J { worded_element("p", "note bad wide", text) }
+
+/// The check of one kind for the compound of the check at `i`. The last counts, should there be two.
+priv fn app_check_of(checks: [Check], i: u64, kind: str) -> Option<u64> {
+    let out: Option<u64> = .None
+    for k in 0..checks.len() { if checks[k].check == kind && same_name(checks[k].compound, checks[i].compound) { out = .Some(k) } }
+    out
+}
+
+/// The row of one compound of a run: a cell for every check.
+priv fn app_test_row(seen: Seen, ri: u64, i: u64, first: bool, kinds: [str], compounds: [str]) -> J {
+    let named = seen.runs[ri].checks[i].compound.kind > 1
+    let who = if named { seen.runs[ri].checks[i].compound.text.clone() } else { "" }
+    let at = if named { place_of(compounds, who) } else { compounds.len() }
+    let props: Vec<Pair> = []
+    say(mut props, "className", if first { "pick first" } else { "pick" })
+    props.push(Pair { key: "onclick", value: app_row(ri, .Num(if at < compounds.len() { at.to_f64() } else { -1.0 })) })
+    let tr = element("tr", move props)
+    put(mut tr, worded_element("td", "l", if first { seen.runs[ri].name.clone() } else { "" }))
+    put(mut tr, worded_element("td", "l", who))
+    if app_check_of(seen.runs[ri].checks, i, "Found") is .Some(k) {
+        put(mut tr, fill("td class=$ colSpan=5 ('Not found in this run')", [J.Str(app_failed_class(seen, ri, seen.runs[ri].checks[k]))]))
+        return .List(tr)
+    }
+    for kind in kinds {
+        if app_check_of(seen.runs[ri].checks, i, kind) is .Some(k) {
+            let class = if seen.runs[ri].checks[k].pass { "" } else { app_failed_class(seen, ri, seen.runs[ri].checks[k]) }
+            let title = if seen.runs[ri].checks[k].value is .None { "This could not be measured, so it has not passed" } else { "Limit: ${if seen.runs[ri].checks[k].low { "at least" } else { "at most" }} ${plain(seen.runs[ri].checks[k].limit)}" }
+            put(mut tr, fill("td class=$ title=$ ($)", [J.Str(class), .Str(title), .Str(app_check_text(seen.runs[ri].checks[k]))]))
+        } else {
+            put(mut tr, fixed_pattern("td class='' title='Not tested' (span.dim('–'))"))
+        }
+    }
+    .List(tr)
+}
+
+/// The tests of every standard and check sample: a row for each compound of a run, and nothing where none was tested.
+priv fn app_tests(seen: Seen) -> J {
+    let compounds = app_compounds(seen)
+    let kinds = app_check_names()
+    let body = bare("tbody")
+    for ri in 0..seen.runs.len() {
+        if seen.runs[ri].role == "unknown" { continue }
+        let first = true
+        for i in 0..seen.runs[ri].checks.len() {
+            let again = false
+            for k in 0..i { if same_name(seen.runs[ri].checks[k].compound, seen.runs[ri].checks[i].compound) { again = true } }
+            if again { continue }
+            put(mut body, app_test_row(seen, ri, i, first, kinds, compounds))
+            first = false
+        }
+    }
+    if body.len() == 2 { return fixed_pattern("p.lead style='margin-top:14px' ('Standards and check samples are tested here against the limits in Method, once a compound has a name. Set the types under Sequence.')") }
+    let head = fixed_pattern("thead(tr(th.l scope=col ('Run') th.l scope=col ('Compound') th scope=col ('Resolution') th scope=col ('Tailing') th scope=col ('Plates') th class='' title='Signal to noise' scope=col ('S/N') th scope=col ('Error %')))")
+    let box = bare("div")
+    put(mut box, worded_element("h2", "part", "All standards and check samples"))
+    put(mut box, report_box("table", "wide tests", head, .List(body)))
+    .List(box)
+}
+
+/// How many tests failed and passed, for the head of the page.
+priv fn app_checks_bar(seen: Seen) -> J {
+    let bar = classed("div", "bar")
+    put(mut bar, worded_element("h1", "", "System suitability"))
+    let failed = to_number(out_of(seen, "failed"))
+    let passed = to_number(out_of(seen, "passed"))
+    if !(failed + passed > 0.0) {
+        put(mut bar, worded_element("span", "soft", "Nothing tested yet"))
+        return .List(bar)
+    }
+    let causes = trouble_count(seen)
+    let word = if failed > 0.0 {
+        "${app_plain(failed)} failed${if failed > causes.to_f64() { if causes == 1 { ", for one reason" } else { ", for $causes reasons" } } else { "" }}"
+    } else if out_of(seen, "not_tested").truthy() { "What was tested passes" } else { "Everything passes" }
+    put(mut bar, worded_element("span", if failed > 0.0 { "no" } else { "yes" }, word))
+    put(mut bar, worded_element("span", "soft", "${app_plain(passed)} passed"))
+    .List(bar)
+}
+
+/// A number as `String(x)` has it.
+priv fn app_plain(v: f64) -> str { J.Num(v).text() }
+
+/// A number with its sign, and nothing where there is none.
+priv fn app_signed(v: J, places: u64) -> str { signed(if v is .Null { .None } else { .Some(to_number(v)) }, places) }
+
+/// The page of checks: what is wrong with the whole sequence, a card for each missed limit, and every test.
+priv fn app_checks(seen: Seen, cards: J) -> J {
+    let out = bare("")
+    put(mut out, app_checks_bar(seen))
+    let page = classed("div", "page")
+    for x in app_out(seen, "problems") { put(mut page, app_wrong("${name_by(seen, under_k(x, .run))}: ${told_k(x, .problem)}")) }
+    for c in app_out(seen, "curves") { if app_failed(c) { put(mut page, app_wrong(report_curve_fault(seen, c))) } }
+    for d in app_out(seen, "drift") {
+        if app_failed(d) { put(mut page, app_wrong("${told_k(d, .compound)}: the standards drift by ${app_signed(under_k(d, .percent), 2)}%, above the limit of ${plain(under_k(d, .limit))}%")) }
+    }
+    for g in app_out(seen, "repeats") {
+        if !app_failed(g) { continue }
+        let rsd = under(g, "rsd_percent")
+        let notes = listed_k(g, .notes)
+        let why = if rsd is .Null || under(g, "missing").truthy() { if notes.len() > 0 { notes[0].text() } else { "undefined" } } else { "repeats spread by ${fixed(to_number(rsd), 2)}%, above the limit of ${plain(under(under(seen.method, "limits"), "max_rsd_percent"))}%" }
+        put(mut page, app_wrong("${told_k(g, .compound)} in ${joined_texts(report_names(seen, under_k(g, .runs)), ", ")}: $why"))
+    }
+    let u = out_of_k(seen, .uniformity)
+    if app_failed(u) {
+        let problem = under_k(u, .problem)
+        put(mut page, app_wrong("Content uniformity of ${told_k(u, .compound)}: ${if problem.truthy() { problem.text() } else { "the acceptance value is ${fixed(number_under_k(u, .acceptance_value), 2)}, and 15 is the most" }}"))
+    }
+    if to_number(out_of(seen, "not_tested")) > 0.0 { put(mut page, worded_element("p", "note wide", report_untested(seen))) }
+    if seen.faults.len() > 0 {
+        let box = classed("div", "faults")
+        if cards is .List(all) { for c in all { put(mut box, c.clone()) } }
+        put_list(mut page, move box)
+    }
+    put(mut page, app_tests(seen))
+    put_list(mut out, move page)
+    .List(out)
+}

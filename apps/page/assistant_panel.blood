@@ -1,0 +1,262 @@
+// The panel takes display values and booleans only. A credential is never a field here.
+// Part: tools
+namespace page
+
+priv fn assistant_panel(args: [J]) -> J {
+    let on = given(args, 0).truthy()
+    let model = said_at(args, 1)
+    let destination = said_at(args, 2)
+    let who: J = if on { fill("span.soft.who title=$ ($)", [.Str("$model, $destination"), .Str(model)]) } else { .Null }
+    let fresh: J = if on && given(args, 3).truthy() { fixed_pattern("button.btn.quiet type=button onclick=new title='Start a new conversation' ('New')") } else { .Null }
+    let setup: J = if on { fixed_pattern("button.btn.quiet type=button onclick=setup ('Set up')") } else { .Null }
+    fill("aside id=ask aria-label='Ask about these results' onkeydown=escape (header(h2('Ask') $ span.grow $ $ button.btn.quiet type=button onclick=close ('Close')))", [who, fresh, setup])
+}
+
+priv fn assistant_key(args: [J]) -> J {
+    let h = given(args, 0)
+    let local = under(h, "local").truthy()
+    if given(args, 1).truthy() {
+        let place = if given(args, 2).truthy() { "in the Keychain of this Mac" } else { "in memory until this window closes" }
+        return fill("div.keyed(span.soft($) button type=button className=link onclick=forget ('Forget it'))", [.Str("Your key is kept $place.")])
+    }
+    let mac = given(args, 3).truthy() && !local
+    let keep: J = if mac { fill("label.tick(input type=checkbox checked=$ onchange=remember 'Remember it in the Keychain')", [given(args, 4)]) } else { .Null }
+    let help = if local { "Only if you set one there. " } else { "Make one at ${told(h, "site")}, just for this and with a low spending limit. " }
+    let extra = if mac { ", unless you let the Keychain remember it" } else { "" }
+    fill("div(label.line-up(span($) input id=ask-key type=password autocomplete=off spellcheck=$ onkeydown=find) $ p.small.soft($ $))",
+        [.Str("Your ${told(h, "name")} key"), .Bool(false), keep, .Str(help), .Str("It is kept in memory until this window closes$extra, and never written into a project, a report or a log.")])
+}
+
+priv fn assistant_privacy(h: J, from: str, away: bool) -> J {
+    let start = "Your questions, the names of samples and compounds and Isocratic’s numbers go"
+    let end = "Of a trace the model can ask for stretches, each thinned to at most 120 points."
+    let name = told(h, "name")
+    let text = ""
+    if away { text = "This model is listed by Ollama but runs at ollama.com, not on this computer. $start there. Your files do not. $end" }
+    else if under(h, "local").truthy() { text = "$start to $name on this computer, and no further. Your files are not handed over. $end" }
+    else {
+        let more = if from == "openrouter" { ", which passes them on to the company that runs the model" } else { "" }
+        text = "$start to $name$more. Your files do not. $end"
+    }
+    worded_element("p", "told", text)
+}
+
+priv fn assistant_setup(args: [J]) -> J {
+    let state = given(args, 0)
+    let helpers = given(args, 1)
+    let from = told(state, "from")
+    let h = under(helpers, from)
+    let local = under(h, "local").truthy()
+    let model = told(state, "model")
+    let busy = under(state, "finding").truthy()
+    let models = listed(state, "models")
+    let listed = under(state, "models").truthy()
+    let before = !listed && model != "" && (local || under(state, "has").truthy())
+    let setup = classed("div", "setup")
+    put(mut setup, fixed_pattern("p('Ask in your own words why a check failed or what a change would do. A language model of your choice looks at Isocratic’s numbers and answers. It can suggest, and only you can accept.')"))
+    put(mut setup, worded_element("p", "soft", if before { "You used this before. Nothing is sent until you go on." } else { "This is off until you set it up. Until then nothing is sent anywhere." }))
+    let choices = bare("fieldset")
+    put(mut choices, fixed_pattern("legend('Who answers')"))
+    for id in ["local", "anthropic", "openai", "openrouter"] {
+        let here = id == "local"
+        let name = if here { "A model on this computer" } else { told(under(helpers, id), "name") }
+        let hint = if here { "The private choice. It works offline too" } else { "With your own key. They charge you directly" }
+        let key = if here { if local { from.clone() } else { "ollama" } } else { id.clone() }
+        put(mut choices, fill("label.who-row(input type=radio name=ask-who checked=$ onchange=$ span(b($) small($)))", [.Bool(if here { local } else { from == id }), .List([.Str("choose"), .Str(key)]), .Str(name), .Str(hint)]))
+    }
+    put_list(mut setup, move choices)
+    if local {
+        let programs: Vec<Choice> = []
+        for id in ["ollama", "lmstudio", "llamacpp"] { programs.push(choice(id, told(under(helpers, id), "name"))) }
+        put(mut setup, segments_element("Program that runs the model", programs, from, "program"))
+        put(mut setup, fill("label.line-up(span('Its address') input id=ask-at value=$ autocomplete=off spellcheck=$ onkeydown=find)", [under(state, "home"), .Bool(false)]))
+    }
+    if !local || under(state, "needsKey").truthy() {
+        put(mut setup, assistant_key([h.clone(), under(state, "has"), under(state, "kept"), under(state, "mac"), under(state, "keep")]))
+    }
+    let away = under(state, "away").truthy()
+    if before { put(mut setup, assistant_privacy(h, from, away)) }
+    let row = classed("div", "row")
+    if before { put(mut row, fill("button.btn.solid type=button onclick=resume disabled=$ ($)", [.Bool(busy), .Str("Go on with $model")])) }
+    let label = if busy { "Looking" } else if listed { "Look again" } else { "Find models" }
+    put(mut row, button_element(label, if listed || before { "btn" } else { "btn solid" }, deed("list"), [agent_pair("disabled", .Bool(busy))]))
+    put_list(mut setup, move row)
+    if under(state, "trouble").truthy() {
+        put(mut setup, fill("div.note role=alert (p($) $)", [under(state, "trouble"), given(args, 2)]))
+    }
+    if models.len() > 0 {
+        let narrow = told(state, "narrow")
+        if models.len() > 30 {
+            put(mut setup, fill("label.line-up(span($) input value=$ autocomplete=off oninput=search)", [.Str("Search ${models.len()} models"), .Str(narrow.clone())]))
+        }
+        let query = lower(narrow)
+        let options: Vec<Choice> = [choice("", "Choose a model")]
+        let ready = false
+        let on = ""
+        for m in models {
+            let id = told(m, "id")
+            let name = told(m, "name")
+            if id == model { ready = true }
+            if query != "" && !std.text.contains(lower("$name $id"), query) { continue }
+            if id == model { on = id.clone() }
+            options.push(choice(id, if under(m, "away").truthy() { "$name, runs at ollama.com" } else { name.clone() }))
+        }
+        if options.len() == 1 { options[0].text = "None has that name" }
+        put(mut setup, fill("label.line-up(span('Model') $)", [select_element("Model", options, on, deed("select"))]))
+        if under(state, "unfit").truthy() { put(mut setup, worded_element("p", "note", told(state, "unfit"))) }
+        if ready {
+            put(mut setup, assistant_privacy(h, from, away))
+            put(mut setup, fixed_pattern("div.row(button.btn.solid type=button onclick=start ('Start'))"))
+        }
+    }
+    .List(setup)
+}
+
+priv fn assistant_starters(seen: Seen) -> J {
+    let questions: Vec<str> = []
+    let failed = to_number(out_of(seen, "failed"))
+    if failed > 0.0 { questions.push(if failed > 1.0 { "Why did the checks fail?" } else { "Why did the check fail?" }) }
+    if seen.runs.len() > 2 { questions.push("Which runs look odd?") }
+    let i = agent_index(seen, under(seen.view, "at"))
+    let peak = under(seen.view, "peak")
+    if run_part(seen, i, "amounts") is .List(all) {
+        let selected: J = .Null
+        for a in all {
+            let k = under(a, "peak")
+            if k is .Null { continue }
+            if selected is .Null { selected = under(a, "compound") }
+            if alike(k, peak) { selected = under(a, "compound"); break }
+        }
+        if selected.truthy() { questions.push("Is the baseline under ${selected.text()} in run ${i + 1} sensible?") }
+    }
+    let fits = false
+    for k in 0..seen.runs.len() {
+        if run_part(seen, k, "peaks") is .List(all) { for x in all { if told(x, "kind") == "Fit" { fits = true; break } } }
+        if fits { questions.push("What changes if merged peaks are cut, not fitted?"); break }
+    }
+    if questions.len() == 0 { questions.push("What is in this run?") }
+    let out = classed("div", "starters")
+    put(mut out, worded_element("p", "soft", "Ask in your own words. For example:"))
+    for q in questions { put(mut out, fill("button type=button className=starter onclick=$ ($)", [.List([.Str("starter"), .Str(q.clone())]), .Str(q.clone())])) }
+    .List(out)
+}
+
+priv fn assistant_talk(seen: Seen, args: [J]) -> J {
+    let body: J = if given(args, 0).truthy() { fixed_pattern("turns") } else { assistant_starters(seen) }
+    let room = number_at(args, 1)
+    let warning: J = if room > 0.0 && (room < 8000.0 || number_at(args, 2) > room * 0.8) {
+        worded_element("div", "note", "${said_at(args, 3)} gives this model room for ${fixed(room, 0)} tokens. Once a conversation is longer, it forgets the beginning without a word, and answers get worse. Raise the context length in its settings to 16,000 or more.")
+    } else { .Null }
+    let back: J = if given(args, 4).truthy() {
+        fixed_pattern("div.turned(span('The view was turned for you.') button.btn type=button onclick=back ('Back to my view') button.btn.quiet type=button onclick=stay ('Stay'))")
+    } else { .Null }
+    let send: J = if given(args, 5).truthy() { fixed_pattern("button.btn type=button onclick=stop ('Stop')") } else { fixed_pattern("button.btn.solid type=button onclick=send ('Ask')") }
+    let where_to = if given(args, 6).truthy() { "Questions and numbers go to ${said_at(args, 7)}" } else { "Everything stays on this computer" }
+    let read = number_at(args, 8)
+    let wrote = number_at(args, 9)
+    let usage: J = if read + wrote > 0.0 {
+        fill("span title='Tokens: what the model read and wrote in this conversation. Providers charge by them' ($)", [.Str("${fixed(read, 0)} tokens read, ${fixed(wrote, 0)} written")])
+    } else { .Null }
+    let sent: J = if given(args, 10).truthy() { fixed_pattern("button type=button className=link onclick=sent ('What was sent')") } else { .Null }
+    fill("div.talk tabIndex=0 role=log aria-live=off aria-label='Questions and answers' ($ $) $ div.compose(textarea rows=2 maxLength=$ placeholder='Ask about these results' aria-label='Your question' enterKeyHint=send onkeydown=enter $) footer(span($) span.grow $ $)",
+        [body, warning, back, given(args, 11), send, .Str(where_to), usage, sent])
+}
+
+priv fn assistant_turn(args: [J]) -> J {
+    let t = given(args, 0)
+    let state = told(t, "state")
+    let running = state == "running"
+    let looked = listed(t, "looked")
+    let n = looked.len()
+    let busy = if running { "true" } else { "false" }
+    let out = element("article", [agent_pair("className", .Str("turn $state")), agent_pair("aria-busy", .Str(busy))])
+    put(mut out, fill("h3($)", [under(t, "question")]))
+    put(mut out, fixed_pattern("div.answer"))
+    if running {
+        let line = if under(t, "thinking").truthy() || !under(t, "body").truthy() { "Thinking" } else { "Writing" }
+        if n > 0 { line.push(". Looked at ${looked[n - 1].text()}") }
+        put(mut out, fill("p.soft.wait-line(span.pulse aria-hidden=true $)", [.Str(line)]))
+    }
+    for id in listed(t, "suggested") {
+        if given(args, 1) is .List(all) {
+            for p in all {
+                if !alike(id, under(p, "id")) { continue }
+                let status = told(p, "status")
+                let text = if status == "waiting" { "It waits for your answer on the card." } else if status == "accepted" { "You accepted it. Undo takes it back." } else if status == "refused" { "You refused it." } else if status == "stale" { "It no longer fits, because the results have changed since." } else { "It was taken back." }
+                put(mut out, fill("p.suggested(b($) $)", [.Str(joined(listed(p, "said"), ". ")), .Str(" $text")]))
+                break
+            }
+        }
+    }
+    if under(t, "kind").truthy() {
+        let kind = told(t, "kind")
+        let box = if kind == "stopped" { classed("div", "soft fault") } else { element("div", [agent_pair("className", .Str("note fault")), agent_pair("role", .Str("alert"))]) }
+        put(mut box, fill("p($)", [under(t, "message")]))
+        if under(t, "again").truthy() {
+            let row = classed("div", "row")
+            let setup = agent_in(["key", "model", "tools", "origin", "blocked"], kind)
+            if kind == "long" || kind == "rounds" { put(mut row, button_element("New conversation", "btn", deed("new"), [])) }
+            else if kind != "declined" && !setup { put(mut row, button_element("Ask again", "btn", deed("again"), [])) }
+            if setup || kind == "silent" { put(mut row, button_element("Set up", "btn", deed("setup"), [])) }
+            put_list(mut box, move row)
+        }
+        put_list(mut out, move box)
+    }
+    if !running && under(t, "strange").truthy() { put(mut out, fixed_pattern("p.small.soft('What is ' span.strange('dotted') ' did not come from Isocratic. The model worked it out or made it up, so check it before you use it.')")) }
+    if state == "done" {
+        let text = "It answered without looking at your results."
+        if !under(t, "blind").truthy() && n > 0 {
+            let list = if n > 1 { "${joined(looked[..n - 1], ", ")} and ${looked[n - 1].text()}" } else { looked[0].text() }
+            text = "Looked at $list."
+        }
+        put(mut out, worded_element("p", "small soft", text))
+    }
+    .List(out)
+}
+
+priv fn assistant_command(text: str) -> J {
+    fill("div.command(code($) button.link type=button onclick=$ ('Copy'))", [.Str(text.clone()), .List([.Str("copy"), .Str(text.clone())])])
+}
+
+priv fn assistant_origin(args: [J]) -> J {
+    let provider = said_at(args, 0)
+    let name = said_at(args, 1)
+    let known = name.starts_with("http:") || name.starts_with("https:") || name.starts_with("tauri:")
+    if provider == "lmstudio" {
+        return .List([.Null, .Null, fixed_pattern("p('In LM Studio, open the settings of its server and switch on Enable CORS. Or start it like this:')"), assistant_command("lms server start --cors")])
+    }
+    if provider == "llamacpp" {
+        let more = if known { ", or name this page:" } else { "" }
+        let command: J = if known { assistant_command("llama-server --cors-origins $name") } else { .Null }
+        return .List([.Null, .Null, fill("p('It was started so that it answers only some pages. Start it without --cors-origins and without --tools' $)", [.Str(more)]), command])
+    }
+    if !known { return fixed_pattern("p('Ollama only answers pages it knows by name, and a page opened from a file has none. Use the Mac app or the web version. Letting every page in would work too, but then any website could use your models.')") }
+    let line = if given(args, 2).truthy() { "$$env:OLLAMA_ORIGINS=\"$name\"; ollama serve" } else { "OLLAMA_ORIGINS=$name ollama serve" }
+    .List([.Null, .Null, fixed_pattern("p('Ollama only answers pages it knows. Quit it, then start it in a terminal with this page allowed:')"), assistant_command(line), fixed_pattern("p('It lasts until you close that terminal.')")])
+}
+
+priv fn assistant_sent(args: [J]) -> J {
+    let rows = given(args, 0)
+    let body = fill("div.body tabIndex=$", [.Num(0.0)])
+    let .List(entries) = rows else { return .Null }
+    let n = number_at(args, 1) + entries.len().to_f64()
+    let plural = if n == 1.0 { "" } else { "s" }
+    let .List(kids) = body else { return .Null }
+    let list = kids.clone()
+    put(mut list, worded_element("p", "", "${number_text(n)} request$plural since this window opened. Each one carries the whole conversation again, because a model remembers nothing by itself. Only what was new is listed. Your key went along in the header of each request and is not shown."))
+    for i in 0..entries.len() {
+        let s = entries[i]
+        let size = number_under(s, "letters")
+        let kb = fixed(size / 1000.0, if size < 10000.0 { 1 } else { 0 })
+        let more = if under(s, "fresh").truthy() { ", a new conversation" } else { "" }
+        let details = element("details", [agent_pair("open", .Bool(i + 1 == entries.len()))])
+        put(mut details, fill("summary(b($) span.soft($))", [.Str("${told(s, "time")} to ${told(s, "to")}"), .Str(" ${told(s, "model")}, $kb kB$more")]))
+        let labels = listed(s, "labels")
+        for k in 0..labels.len() {
+            put(mut details, fill("section(h3($) pre($))", [labels[k].clone(), .List([.Str("piece"), .Num(i.to_f64()), .Num(k.to_f64())])]))
+        }
+        put_list(mut list, move details)
+    }
+    put(mut list, fixed_pattern("div.row(button.btn type=button onclick=close ('Close'))"))
+    fill("div.box.sums.sent role=dialog aria-label='What was sent' (header(h2('What was sent') button.btn type=button onclick=copy ('Copy the last request')) $)", [.List(list)])
+}

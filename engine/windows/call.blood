@@ -1,0 +1,10 @@
+namespace iso.windows
+
+/// Stateless operations for named ranges, edit previews and retention time correction.
+pub fn call(op: str, params: iso.json.Value) -> Option<iso.json.Value> fails { Refused } {
+    if op == "residuals" { return .Some(residuals(params)?) }
+    if op == "windows" { return .Some(windows(params)?) }
+    if op == "window_rules" { return .Some(rules_for(params)?) }
+    if op == "correct_times" { return .Some(corrected(params)?) }
+    .None
+}

@@ -1,0 +1,200 @@
+// Opening a file, joining two, the instrument software's peak tables and the demo (engine.rs: open,
+// open_one, join, report, demo). The readers themselves belong to iso.io and come in as parts.
+namespace iso.engine
+
+/// The operation `open`.
+priv fn open_asked(mut e: Engine, p: iso.json.Value, data: [u8]) -> iso.json.Value fails { Refused } {
+    let beside: Vec<str> = Vec.new()
+    if p.get("beside") is .Some(v) {
+        if !(v is .Null) { beside = try { iso.json.to_strs(v)? } catch { b => fail Refused { why: b.text() } } }
+    }
+    let name = p.str_at("name") ?? "file"
+    let injection = under(p, "injection")
+    let id = e.open_one(name, data, p.str_at("time_unit"), injection)?
+    let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+    // No files beside the run, nothing to say about them.
+    if beside.len() > 0 {
+        let .Some(unread) = e.parts.unread else { fail e.lacks("unread", "iso.io") }
+        let (files, note) = unread(beside)
+        e.runs[at].beside = files.clone()
+        if note is .Some(text) { e.runs[at].notes.push(text.clone()) }
+    }
+    match p.u64_at("join") {
+        .Some(to) => e.join(as_id(to), id)?,
+        .None => e.runs[at].to_json(),
+    }
+}
+
+/// Reads one file and takes it in. `time_unit` settles minutes or seconds for a text file that
+/// does not say. `injection` chooses by number or name in a file that holds a whole sequence.
+pub fn Engine.open_one(mut e: Engine, name: str, b: [u8], time_unit: Option<str>, injection: iso.json.Value) -> u32 fails { Refused } {
+    let .Some(read) = e.parts.read else { fail e.lacks("read", "iso.io") }
+    let run: iso.model.Run = match read(name, b, time_unit, injection) {
+        .Ok(r) => r.clone(),
+        .Err(why) => fail Refused { why: why.clone() },
+    }
+    run.file = name.clone()
+    run.sha256 = hex(b)
+    // Bringing a run into order only does something to spectra, or to twenty traces or more that
+    // may turn out to be spectra.
+    if run.spectra is .Some(_) || run.signals.len() >= 20 {
+        let .Some(settle) = e.parts.settle else { fail e.lacks("settle", "iso.peaks") }
+        settle(mut run)
+    }
+    let notes: Vec<str> = Vec.new()
+    for s in run.signals {
+        if s.gaps.len() > 0 {
+            let missing = -0.0
+            let longest: u64 = 0
+            for k in 0..s.gaps.len() {
+                missing = missing + (s.gaps[k][1] - s.gaps[k][0])
+                // Of two that are as long, the later one, as Rust's max_by has it.
+                if !(iso.maths.total_cmp(s.gaps[k][1] - s.gaps[k][0], s.gaps[longest][1] - s.gaps[longest][0]) is .Less) { longest = k }
+            }
+            let along = s.along()
+            let g = s.gaps[longest]
+            let where_ = if s.gaps.len() == 1 {
+                "from ${fixed3(g[0])} to ${fixed3(g[1])} $along"
+            } else {
+                "in ${s.gaps.len()} places, ${fixed3(missing)} $along together, the longest from ${fixed3(g[0])} to ${fixed3(g[1])} $along"
+            }
+            notes.push("${s.name}: points are missing $where_. A straight line stands in for them.")
+        }
+    }
+    for note in notes { run.notes.push(note.clone()) }
+    let uneven = "Measured at uneven times, and drawn again at even steps"
+    let again: Vec<str> = []
+    for s in run.signals {
+        if s.measured is .Some(m) { again.push("${s.name} (${m.values.len()} points became ${s.values.len()})") }
+    }
+    let said = false
+    for note in run.notes { if note.starts_with(uneven) { said = true } }
+    if !again.is_empty() && !said {
+        run.notes.push("$uneven: ${iso.model.listed(again)}. Each new point lies on the straight line between the two measured ones around it. The top of a narrow peak can come out a little lower.")
+    }
+    e.add(move run)
+}
+
+/// Adds the signals of run `id` to run `to`, for detectors that save one file per wavelength.
+pub fn Engine.join(mut e: Engine, to: u32, id: u32) -> iso.json.Value fails { Refused } {
+    let .Some(from) = e.at(id) else { fail Refused { why: "no such run" } }
+    let part = e.runs[from].clone()
+    // The run leaves the list without its found peaks being dropped, as in 1.0.
+    let n = e.runs.len()
+    let i = from
+    while i + 1 < n {
+        e.runs.swap(i, i + 1)
+        i += 1
+    }
+    e.runs.truncate(n - 1)
+    e.forget(to, 0)
+    let .Some(at) = e.at(to) else { fail Refused { why: "the run to add to is not open" } }
+    let .Some(join) = e.parts.join else { fail e.lacks("join", "iso.peaks") }
+    let pair = Joining { run: e.runs[at].clone(), part: move part }
+    join(mut pair)
+    pair.run.also.push(iso.model.Part { file: pair.part.file.clone(), sha256: pair.part.sha256.clone() })
+    for s in pair.part.signals { pair.run.signals.push(s.clone()) }
+    for note in pair.part.notes { pair.run.notes.push(note.clone()) }
+    e.runs[at] = pair.run.clone()
+    e.runs[at].to_json()
+}
+
+priv fn vendor_of(run: iso.model.Run, without: Vec<str>) -> iso.json.Value {
+    let tables: Vec<iso.json.Value> = Vec.with_capacity(run.signals.len())
+    for s in run.signals { tables.push(iso.model.vendor_peaks_to_json(s.vendor)) }
+    let o = iso.json.Object.new()
+    o.put("vendor", .Array(move tables))
+    o.put("without_trace", iso.json.strs(without))
+    .Object(move o)
+}
+
+/// The operation `report`: puts the peak tables of the instrument software beside the signals they
+/// belong to. A project keeps the tables themselves, one per signal; otherwise they are read from
+/// a report.
+priv fn report_asked(mut e: Engine, p: iso.json.Value, data: [u8]) -> iso.json.Value fails { Refused } {
+    let id: u32 = match p.u64_at("run") {
+        .Some(n) => as_id(n),
+        .None => 0,
+    }
+    if p.null_at("vendor") {
+        let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+        let .Some(tables) = e.parts.tables else { fail e.lacks("tables", "iso.io") }
+        let read = tables(data).clone()
+        let full: u64 = 0
+        for t in read {
+            if t.peaks.len() > 0 { full += 1 }
+        }
+        let alone = full == 1 && e.runs[at].signals.len() == 1
+        let without: Vec<str> = Vec.new()
+        for t in read {
+            if t.peaks.len() > 0 {
+                let to: Option<u64> = .None
+                for i in 0..e.runs[at].signals.len() {
+                    if to is .None {
+                        if alone {
+                            to = .Some(i)
+                        } else {
+                            let .Some(same_signal) = e.parts.same_signal else { fail e.lacks("same_signal", "iso.io") }
+                            if same_signal(e.runs[at].signals[i].name, t.description) { to = .Some(i) }
+                        }
+                    }
+                }
+                match to {
+                    .Some(i) => e.runs[at].signals[i].vendor = t.peaks.clone(),
+                    .None => without.push(t.description.clone()),
+                }
+            }
+        }
+        return vendor_of(e.runs[at], without)
+    }
+    let kept: Vec<Vec<iso.model.VendorPeak>> = try { iso.model.vendor_tables_from_json(under(p, "vendor"))? } catch { b => fail Refused { why: b.text() } }
+    let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+    if kept.len() != e.runs[at].signals.len() {
+        fail Refused { why: "${e.runs[at].file} has ${e.runs[at].signals.len()} signals, but the project holds peak tables for ${kept.len()}" }
+    }
+    for i in 0..kept.len() { e.runs[at].signals[i].vendor = kept[i].clone() }
+    vendor_of(e.runs[at], Vec.new())
+}
+
+/// The operation `demo`: takes in the runs of the demo and says what method goes with them.
+priv fn demo(mut e: Engine) -> iso.json.Value fails { Refused } {
+    let .Some(make) = e.parts.demo else { fail e.lacks("demo", "iso.numbers") }
+    let made = make().clone()
+    let runs: Vec<iso.json.Value> = Vec.with_capacity(made.runs.len())
+    for d in made.runs {
+        let bytes = std.bytes.Bytes.with_capacity(8 * d.signal.values.len())
+        for v in d.signal.values { bytes.push_u64_le(v.to_bits()) }
+        let run = iso.model.Run.default()
+        run.file = d.file.clone()
+        run.sha256 = hex(bytes.view_range(0, bytes.len()))
+        run.format = "Synthetic demo"
+        run.sample = d.file[3..d.file.len()].clone()
+        run.method = "Demo"
+        run.signals.push(d.signal.clone())
+        run.spectra = .Some(d.spectra.clone())
+        let id = e.add(move run)
+        let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+        let o = iso.json.Object.new()
+        o.put("run", e.runs[at].to_json())
+        o.put("role", .Str(d.role.clone()))
+        o.put("amount", number_or_null(d.amount))
+        runs.push(.Object(move o))
+    }
+    let compounds: Vec<iso.json.Value> = Vec.with_capacity(made.compounds.len())
+    for c in made.compounds {
+        let o = iso.json.Object.new()
+        o.put("name", .Str(c.name.clone()))
+        o.put("retention_min", iso.json.float(c.value))
+        o.put("window_min", .Float(0.15))
+        compounds.push(.Object(move o))
+    }
+    let method = iso.json.Object.new()
+    method.put("compounds", .Array(move compounds))
+    method.put("void_min", .Float(1.28))
+    method.put("calibration", one("unit", .Str("mg/L")))
+    method.put("integration", one("from_min", .Float(1.6)))
+    let o = iso.json.Object.new()
+    o.put("runs", .Array(move runs))
+    o.put("method", .Object(move method))
+    .Object(move o)
+}

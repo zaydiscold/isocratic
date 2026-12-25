@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 const at = (p) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 const FPS = 30, STRIP = 76, WORK = at('dist/film');
-const sample = (f) => at(`crates/core/tests/fixtures/${f}`);
+const sample = (f) => at(`tests/fixtures/${f}`);
 
 // A strip for the words above the app, and a pointer, since a headless browser draws none.
 const dress = (strip) => {

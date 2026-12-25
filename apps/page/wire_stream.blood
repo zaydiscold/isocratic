@@ -1,0 +1,223 @@
+// A stream belongs to its reader. No conversation, fragments or provider state are saved in Seen.
+// Part: tools
+namespace page
+
+priv fn wire_data(lines: J) -> J {
+    let data: Vec<str> = []
+    if lines is .List(all) {
+        for line in all {
+            let s = line.said()
+            if s.starts_with("data: ") { data.push(s[6..].clone()) }
+            else if s.starts_with("data:") { data.push(s[5..].clone()) }
+        }
+    }
+    .Str(joined_texts(data, "\n"))
+}
+
+priv fn wire_count(v: J, key: str) -> f64 {
+    let n = number_under(v, key)
+    if n > 0.0 && std.f64.is_finite(n) { n } else { 0.0 }
+}
+
+priv fn wire_set(mut item: J, key: str, move value: J) {
+    if item is .Map(original) {
+        let fields = original.clone()
+        for i in 0..fields.len() {
+            if fields[i].key == key { fields[i].value = value; item = .Map(fields); return }
+        }
+        fields.push(agent_pair(key, value))
+        item = .Map(fields)
+    }
+}
+
+priv fn wire_append(mut b: J, key: str, text: str) {
+    let old = under(b, key).said()
+    wire_set(mut b, key, .Str("$old$text"))
+}
+
+priv fn wire_usage(mut state: J, u: J, messages: bool) {
+    let read = wire_count(u, "input_tokens")
+    let wrote = wire_count(u, "output_tokens")
+    if messages {
+        read += wire_count(u, "cache_creation_input_tokens") + wire_count(u, "cache_read_input_tokens")
+        read = larger(read, wire_count(state, "read"))
+        wrote = larger(wrote, wire_count(state, "wrote"))
+    }
+    wire_set(mut state, "read", .Num(read))
+    wire_set(mut state, "wrote", .Num(wrote))
+}
+
+priv fn wire_failed(code: f64, body: J) -> J { .List([.Null, .Num(code), body.clone()]) }
+
+priv fn wire_event(args: [J]) -> J {
+    let format = said_at(args, 0)
+    let d = given(args, 1)
+    let state = given(args, 2)
+    let kind = told(d, "type")
+    let delta = under(d, "delta")
+    let text = ""
+    let notify = false
+    let thinking = false
+    let newline = false
+    let slot: J = .Null
+    let block: J = .Null
+    if format == "messages" {
+        let b = given(args, 3)
+        if kind == "error" { return wire_failed(0.0, d) }
+        if kind == "message_start" { wire_usage(mut state, under(under(d, "message"), "usage"), true) }
+        if kind == "content_block_start" {
+            slot = under(d, "index")
+            block = under(d, "content_block")
+            if !(block is .Map(_)) { block = .Map([]) }
+            if told(block, "type") == "tool_use" { wire_set(mut block, "json", .Str("")) }
+            if under(block, "text").truthy() { text = told(block, "text"); notify = true }
+        }
+        if kind == "content_block_delta" && b.truthy() {
+            slot = under(d, "index")
+            block = b.clone()
+            let t = told(delta, "type")
+            if t == "text_delta" {
+                text = told(delta, "text")
+                wire_set(mut block, "text", .Str("${told(b, "text")}$text"))
+                notify = true
+            } else if t == "input_json_delta" { wire_append(mut block, "json", told(delta, "partial_json")) }
+            else if t == "thinking_delta" { wire_append(mut block, "thinking", told(delta, "thinking")); notify = true; thinking = true }
+            else if t == "signature_delta" { wire_append(mut block, "signature", told(delta, "signature")) }
+        }
+        if kind == "content_block_stop" && told(b, "type") == "text" { newline = true }
+        if kind == "message_delta" {
+            if !(under(delta, "stop_reason") is .Null) { wire_set(mut state, "stop", under(delta, "stop_reason")) }
+            wire_usage(mut state, under(d, "usage"), true)
+        }
+        if kind == "message_stop" { wire_set(mut state, "done", .Bool(true)) }
+    } else if format == "responses" {
+        let r = under(d, "response")
+        if kind == "error" || kind == "response.failed" {
+            let e = if kind == "error" { under(d, "error") } else { under(r, "error") }
+            if e is .Null { e = if kind == "error" { d.clone() } else { .Map([]) } }
+            return wire_failed(0.0, .Map([agent_pair("error", e)]))
+        }
+        if kind == "response.output_text.delta" || kind == "response.refusal.delta" {
+            text = told(d, "delta")
+            notify = true
+            if kind == "response.refusal.delta" { wire_set(mut state, "no", .Bool(true)) }
+        } else if kind.starts_with("response.reasoning") { notify = true; thinking = true }
+        else if kind == "response.output_item.done" {
+            slot = under(d, "output_index")
+            if slot is .Null { slot = given(args, 4) }
+            block = under(d, "item")
+            newline = told(block, "type") == "message"
+        } else if kind == "response.completed" || kind == "response.incomplete" {
+            wire_set(mut state, "end", if r is .Null { .Map([]) } else { r.clone() })
+        }
+    } else {
+        let c = agent_at(under(d, "choices"), 0)
+        let x = under(c, "delta")
+        if x is .Null { x = under(c, "message") }
+        let wrong = under(d, "error")
+        if wrong is .Null { wrong = under(c, "error") }
+        if wrong.truthy() {
+            let code = counted(wrong, "code")
+            return wire_failed(if std.f64.is_nan(code) { 0.0 } else { code }, .Map([agent_pair("error", wrong)]))
+        }
+        let u = under(d, "usage")
+        if u.truthy() {
+            wire_set(mut state, "read", .Num(wire_count(u, "prompt_tokens")))
+            wire_set(mut state, "wrote", .Num(wire_count(u, "completion_tokens")))
+        }
+        if under(x, "content") is .Str(s) { text = s.clone() }
+        notify = true
+        thinking = !given(args, 5).truthy() && !under(x, "content").truthy()
+        if !(under(c, "finish_reason") is .Null) { wire_set(mut state, "stop", under(c, "finish_reason")) }
+        let calls = listed(state, "calls")
+        let all = listed(x, "tool_calls")
+        for i in 0..all.len() {
+            let t = all[i]
+            let index = under(t, "index")
+            if index is .Null { index = .Num(i.to_f64()) }
+            let id = under(t, "id")
+            let at = calls.len()
+            for j in 0..calls.len() { if alike(under(calls[j], "index"), index) { at = j } }
+            if at == calls.len() || (id.truthy() && under(calls[at], "id").truthy() && !alike(id, under(calls[at], "id"))) {
+                at = calls.len()
+                calls.push(.Map([agent_pair("index", index), agent_pair("id", .Str("")), agent_pair("name", .Str("")), agent_pair("json", .Str(""))]))
+            }
+            if !under(calls[at], "id").truthy() && !(id is .Null) { wire_set(mut calls[at], "id", id) }
+            let f = under(t, "function")
+            wire_append(mut calls[at], "name", under(f, "name").said())
+            let a = under(f, "arguments")
+            if a.truthy() { wire_append(mut calls[at], "json", if a is .Str(s) { s.clone() } else { write(a) }) }
+        }
+        wire_set(mut state, "calls", .List(calls))
+        block = .List(listed(x, "reasoning_details"))
+    }
+    .List([state, .Str(text), .Bool(notify), .Bool(thinking), .Bool(newline), slot, block])
+}
+
+priv fn wire_finish(args: [J]) -> J {
+    let format = said_at(args, 0)
+    let state = given(args, 1)
+    let items = given(args, 2)
+    let reason = under(state, "stop").said()
+    let done = under(state, "done").truthy()
+    let calls: Vec<J> = []
+    let keep: Vec<J> = []
+    let stop = "end"
+    let read = wire_count(state, "read")
+    let wrote = wire_count(state, "wrote")
+    if format == "messages" {
+        if !done || reason == "" { return .Null }
+        if reason == "model_context_window_exceeded" { return wire_failed(413.0, .Map([])) }
+        let blocks: Vec<J> = []
+        if items is .List(all) {
+            for b in all {
+                if !b.truthy() || (told(b, "type") == "text" && !under(b, "text").truthy()) { continue }
+                if told(b, "type") == "tool_use" {
+                    calls.push(.List([under(b, "id"), under(b, "name"), under(b, "json"), under(b, "input"), .Num(blocks.len().to_f64())]))
+                }
+                blocks.push(b.clone())
+            }
+        }
+        keep.push(wire_role("assistant", .List(blocks)))
+        stop = if reason == "tool_use" { "tools" } else if reason == "max_tokens" { "cut" } else if reason == "refusal" { "refused" } else { "end" }
+    } else if format == "responses" {
+        let end = under(state, "end")
+        if !end.truthy() { return .Null }
+        if items is .List(all) { for b in all { if b.truthy() { keep.push(b.clone()) } } }
+        if keep.len() == 0 { keep = listed(end, "output") }
+        for b in keep {
+            if told(b, "type") == "function_call" { calls.push(.List([under(b, "call_id"), under(b, "name"), under(b, "arguments")])) }
+        }
+        let why = under(under(end, "incomplete_details"), "reason")
+        let u = under(end, "usage")
+        read = wire_count(u, "input_tokens")
+        wrote = wire_count(u, "output_tokens")
+        if told(end, "status") == "incomplete" || why.truthy() { stop = if why.said() == "content_filter" { "refused" } else { "cut" } }
+        else if calls.len() > 0 { stop = "tools" }
+        else if under(state, "no").truthy() { stop = "refused" }
+    } else {
+        if reason == "" && !done { return .Null }
+        if reason == "error" { return wire_failed(0.0, .Map([])) }
+        let tools: Vec<J> = []
+        for c in listed(state, "calls") {
+            let id = under(c, "id")
+            if !id.truthy() { id = .Str("call_${calls.len() + 1}_${said_at(args, 3)}") }
+            let name = under(c, "name")
+            let json = under(c, "json")
+            calls.push(.List([id.clone(), name.clone(), json.clone()]))
+            tools.push(.Map([agent_pair("id", id), agent_pair("type", .Str("function")), agent_pair("function", .Map([agent_pair("name", name), agent_pair("arguments", json)]))]))
+        }
+        let reply: Vec<Pair> = [agent_pair("role", .Str("assistant")), agent_pair("content", given(args, 4))]
+        if tools.len() > 0 { reply.push(agent_pair("tool_calls", .List(tools))) }
+        if items is .List(thought) { if thought.len() > 0 { reply.push(agent_pair("reasoning_details", items.clone())) } }
+        keep.push(.Map(reply))
+        stop = if reason == "length" { "cut" } else if reason == "content_filter" { "refused" } else if calls.len() > 0 { "tools" } else { "end" }
+    }
+    .List([.Str(stop), .List(calls), .Map([agent_pair("read", .Num(read)), agent_pair("wrote", .Num(wrote))]), .List(keep)])
+}
+
+test "an incomplete stream is not a successful reply" {
+    assert wire_finish([.Str("messages"), .Map([])]) is .Null
+    assert wire_finish([.Str("responses"), .Map([])]) is .Null
+    assert wire_finish([.Str("chat"), .Map([])]) is .Null
+}

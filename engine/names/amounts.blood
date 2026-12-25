@@ -1,0 +1,352 @@
+// Amounts and units in the names people give their runs. Ported from names.rs of 1.0. The page reads
+// names by the same rules (names.js), and one list of names tests both (names.json).
+namespace iso.names
+
+/// One unit: the family it is of, and how many of the first unit there one of it is.
+priv struct Size { family: u8, name: str, size: f64 }
+
+priv fn of(family: u8, name: str, size: f64) -> Size { Size { family: family, name: name.clone(), size: size } }
+
+/// Only units in one family convert.
+priv fn families() -> [Size; 45] {
+    [
+        of(0, "pg/mL", 1e-6), of(0, "ng/L", 1e-6), of(0, "ng/mL", 1e-3), of(0, "µg/L", 1e-3), of(0, "µg/dL", 1e-2), of(0, "mg/L", 1.0), of(0, "µg/mL", 1.0), of(0, "ng/µL", 1.0), of(0, "mg/dL", 10.0), of(0, "g/L", 1e3), of(0, "mg/mL", 1e3), of(0, "µg/µL", 1e3), of(0, "g/dL", 1e4),
+        of(1, "ppt", 1e-6), of(1, "ppb", 1e-3), of(1, "ppm", 1.0),
+        of(2, "pM", 1e-6), of(2, "pmol/L", 1e-6), of(2, "nM", 1e-3), of(2, "nmol/L", 1e-3), of(2, "pmol/mL", 1e-3), of(2, "µM", 1.0), of(2, "µmol/L", 1.0), of(2, "nmol/mL", 1.0), of(2, "mM", 1e3), of(2, "mmol/L", 1e3), of(2, "µmol/mL", 1e3), of(2, "mol/L", 1e6),
+        of(3, "ng/kg", 1e-6), of(3, "ng/g", 1e-3), of(3, "µg/kg", 1e-3), of(3, "mg/kg", 1.0), of(3, "µg/g", 1.0), of(3, "ng/mg", 1.0), of(3, "mg/g", 1e3), of(3, "g/kg", 1e3), of(3, "µg/mg", 1e3),
+        of(4, "pg", 1e-6), of(4, "ng", 1e-3), of(4, "µg", 1.0), of(4, "mg", 1e3),
+        of(5, "pmol", 1e-6), of(5, "nmol", 1e-3), of(5, "µmol", 1.0), of(5, "mmol", 1e3),
+    ]
+}
+
+/// The family and the size of a unit. No unit is in two families.
+priv fn size_of(u: str) -> Option<(u8, f64)> {
+    let all = families()
+    for i in 0..all.len() { if all[i].name == u { return .Some((all[i].family, all[i].size)) } }
+    .None
+}
+
+/// Whether two amounts say the same thing, such as 1 mg/L and 1000 ng/mL.
+priv fn alike(a: (f64, str), b: (f64, str)) -> bool {
+    if a.1 == b.1 { return a.0 == b.0 }
+    let .Some(x) = size_of(a.1) else { return false }
+    let .Some(y) = size_of(b.1) else { return false }
+    x.0 == y.0 && std.f64.abs(a.0 * x.1 - b.0 * y.1) <= 1e-9 * std.f64.abs(b.0 * y.1)
+}
+
+/// Whether `t` is digits in groups of three parted by `by`, with more than `least` groups.
+priv fn grouped(t: str, by: str, least: u64) -> bool {
+    let p = std.text.split(t, by)
+    if p.len() <= least || p[0].len() < 1 || p[0].len() > 3 || p[0].starts_with("0") { return false }
+    for i in 0..p.len() {
+        if i > 0 && p[i].len() != 3 { return false }
+        for c: u32 in p[i].chars() { if !digit(c) { return false } }
+    }
+    true
+}
+
+/// The text with its first comma made a point.
+priv fn pointed(t: str) -> str {
+    let i = std.text.find(t, ",") catch { std.NotFound { .. } => { return t.clone() } }
+    "${t[..i]}.${t[i + 1..]}"
+}
+
+/// "1,000" is a thousand and "31,25" is thirty-one and a quarter. "1.234,5" and "1,234.5" both work.
+pub fn number(text: str) -> Option<f64> {
+    let t = ""
+    for c: u32 in text.chars() { if !white(c) { std.text.push_scalar(mut t, c) } }
+    let comma: Option<u64> = try std.text.rfind(t, ",")
+    let point: Option<u64> = try std.text.rfind(t, ".")
+    if comma is .Some(c) {
+        if point is .Some(p) {
+            t = if c > p { pointed(std.text.replace(t, ".", "")) } else { std.text.replace(t, ",", "") }
+        } else if grouped(t, ",", 1) {
+            t = std.text.replace(t, ",", "")
+        } else {
+            t = pointed(t)
+        }
+    } else if point is .Some(_) {
+        if grouped(t, ".", 2) { t = std.text.replace(t, ".", "") }
+    }
+    let points_in: u64 = 0
+    let digits_in: u64 = 0
+    for c: u32 in t.chars() {
+        if c == '.' { points_in += 1 } else if digit(c) { digits_in += 1 } else { return .None }
+    }
+    if points_in > 1 || digits_in == 0 { return .None }
+    let v = std.num.parse_f64(t) catch { std.Malformed { .. } => { return .None } }
+    if std.f64.is_finite(v) { .Some(v) } else { .None }
+}
+
+// Units -----------------------------------------------------------------
+
+priv fn gap(c: u32) -> bool { white(c) || c == '_' || c == '-' }
+
+/// The slash, and the signs for division and fractions that look like it.
+priv fn slash(c: u32) -> bool { c == '/' || c == 0x2215 || c == 0x2044 || c == 0xff0f }
+
+/// The letters a text starts with, and what comes after them.
+priv fn word(t: str) -> (str, str) {
+    let rest = past(t, { c => letter(c) })
+    (t[..t.len() - rest.len()].clone(), rest)
+}
+
+/// Every way to write micro becomes the micro sign. The other one is the Greek letter mu.
+priv fn prefix(p: str) -> str { if among(p, ["mc", "u", "\u{3bc}", "\u{b5}"]) { "\u{b5}" } else { p.clone() } }
+
+priv fn over(w: str) -> bool { among(w, ["per", "pro", "par", "por"]) }
+
+/// A volume or a weight that something is divided by, as one whole word.
+priv fn below(t: str) -> Option<(str, str)> {
+    let (said, rest) = word(t)
+    let w = small_form(said)
+    if among(w, ["liter", "liters", "litre", "litres"]) { return .Some(("L", rest)) }
+    let what = if w.ends_with("l") { "L" } else if w.ends_with("g") { "g" } else { return .None }
+    let p = w[..w.len() - 1].clone()
+    if !among(p, ["", "mc", "p", "n", "u", "\u{b5}", "\u{3bc}", "m", "d", "k"]) { return .None }
+    .Some(("${prefix(p)}$what", rest))
+}
+
+/// "/L", ": L", " per L".
+priv fn per(t: str) -> Option<str> {
+    let near = past(t, { c => white(c) })
+    if first_of(near) is .Some(c) {
+        if slash(c) || c == ':' {
+            let found = below(past(near[width(c)..], { x => white(x) }))?
+            return .Some(found.0.clone())
+        }
+    }
+    let (w, rest) = word(past(t, { c => gap(c) }))
+    let next = past(rest, { c => gap(c) })
+    if !gap_first(t) || !over(small_form(w)) || next.len() >= rest.len() { return .None }
+    let found = below(next)?
+    .Some(found.0.clone())
+}
+
+priv fn gap_first(t: str) -> bool { if first_of(t) is .Some(c) { gap(c) } else { false } }
+
+/// What may stand between a unit and the one below it: gaps, points, dots and crosses.
+priv fn times(c: u32) -> bool { white(c) || c == '_' || c == '.' || c == 0xb7 || c == 0x22c5 || c == 0x2022 || c == '*' || c == 0xd7 || c == '-' }
+
+/// The minus sign, the dashes that stand in for it, and the small raised one.
+priv fn minus(c: u32) -> bool { c == '-' || c == 0x2212 || c == 0x2013 || c == 0x2010 || c == 0x2011 || c == 0x207b }
+
+/// " L-1", "·L^-1", " mL⁻¹".
+priv fn power(t: str) -> Option<str> {
+    let (unit, tail) = below(past(t, { c => times(c) }))?
+    let rest = past(tail, { c => white(c) || c == '_' })
+    if rest.starts_with("^") { rest = rest[1..].clone() }
+    rest = past(rest, { c => white(c) || c == '(' || c == '{' })
+    let sign = first_of(rest)?
+    if !minus(sign) { return .None }
+    let one = past(rest[width(sign)..], { c => white(c) })
+    let c = first_of(one)?
+    if c != '1' && c != 0xb9 { return .None }
+    // "L-10" and "L-1.5" are no powers.
+    if digit_first(past(one[width(c)..], { x => x == '.' || x == ',' })) { return .None }
+    .Some(unit)
+}
+
+/// Something is divided by, and it is not a volume or a weight that could be read.
+priv fn open(t: str) -> bool {
+    let near = past(t, { c => white(c) })
+    if first_of(near) is .Some(c) {
+        if slash(c) { return true }
+        if c == ':' { if first_of(near[1..]) is .Some(x) { if !white(x) { return true } } }
+    }
+    if !gap_first(t) { return false }
+    let (said, rest) = word(past(t, { c => gap(c) }))
+    let w = small_form(said)
+    let next = past(rest, { c => gap(c) })
+    if (over(w) || w == "in") && next.len() < rest.len() && next.len() > 0 { return true }
+    among(w, ["g", "mcg", "pg", "ng", "ug", "\u{b5}g", "\u{3bc}g", "mg", "kg"])
+}
+
+priv enum Unit { Said(str), Unsure }
+
+/// A unit that is known, or else one that is not clear.
+priv fn sure(u: str) -> Option<Unit> { if size_of(u) is .Some(_) { .Some(.Said(u.clone())) } else { .Some(.Unsure) } }
+
+/// The unit a text starts with, or that it could mean two things.
+priv fn unit(t: str, loud: bool) -> Option<Unit> {
+    let (w, _after) = word(t)
+    let low = small_form(w)
+    if among(low, ["ppm", "ppb", "ppt"]) { return .Some(.Said(low)) }
+    if w.ends_with("M") {
+        let m = w[..w.len() - 1].clone()
+        if among(m, ["p", "n", "u", "m", "\u{b5}", "\u{3bc}"]) { return .Some(.Said("${prefix(m)}M")) }
+    }
+    // The letters keep their length in lower case, all of them being of the Latin or Greek kind.
+    let p = ""
+    let what = ""
+    for x in ["mc", "p", "n", "u", "\u{b5}", "\u{3bc}", "m", ""] {
+        if !low.starts_with(x) { continue }
+        let r = low[x.len()..].clone()
+        what = if r.starts_with("g") { "g" } else if r.starts_with("mol") { "mol" } else { continue }
+        p = x.clone()
+        break
+    }
+    if what == "" { return .None }
+    let cut = p.len() + what.len()
+    if cut > t.len() || !std.text.is_char_boundary(t, cut) { return .None }
+    let first = t[..cut].clone()
+    let rest = t[cut..].clone()
+    let top = "${prefix(p)}$what"
+    if per(rest) is .Some(b) { return sure("$top/$b") }
+    if power(rest) is .Some(b) { return sure("$top/$b") }
+    let near = past(rest, { c => gap(c) })
+    if below(near) is .Some(found) {
+        let (b, after) = found
+        let (whole, _more) = word(near)
+        if among(b, ["L", "mL", "\u{b5}L", "dL"]) && !small_form(whole).starts_with("lit") {
+            // "mg L5" may be lot 5, and "mg L-tyrosine" is a weight of tyrosine.
+            if b == "L" {
+                if digit_first(after) { return .Some(.Unsure) }
+                let spaced = false
+                for c: u32 in rest[..rest.len() - near.len()].chars() { if white(c) { spaced = true } }
+                if spaced && after.starts_with("-") {
+                    if first_of(after[1..]) is .Some(c) { if letter(c) || digit(c) { return .Some(.Unsure) } }
+                }
+            }
+            return sure("$top/$b")
+        }
+    }
+    if open(rest) { return .Some(.Unsure) }
+    // "5 Mg" may be magnesium. A weight by itself has to be written like one.
+    if first_of(rest) is .Some(c) { if letter(c) { return .None } }
+    if !(loud || (p != "" && small_form(first) == first)) { return .None }
+    if size_of(top) is .Some(_) { .Some(.Said(top)) } else { .None }
+}
+
+// Amounts ---------------------------------------------------------------
+
+/// How many digits stand in a row from `from` on.
+priv fn in_a_row(c: [u32], from: u64) -> u64 {
+    let i = from
+    while i < c.len() && digit(c[i]) { i += 1 }
+    i - from
+}
+
+/// The end of the digits that start at `i`, with gaps between thousands: "1 000", "31,25".
+priv fn digits(c: [u32], i: u64) -> u64 {
+    let first = in_a_row(c, i)
+    if first >= 1 && first <= 3 {
+        // The narrow and the unbroken spaces part any thousands, a plain one only noughts.
+        for narrow in [true, false] {
+            let end = i + first
+            while end < c.len() {
+                let x = c[end]
+                let parts = if narrow { x == 0xa0 || x == 0x2009 || x == 0x202f } else { x == ' ' }
+                if !parts || in_a_row(c, end + 1) != 3 { break }
+                if !narrow && !(c[end + 1] == '0' && c[end + 2] == '0' && c[end + 3] == '0') { break }
+                end += 4
+            }
+            if end > i + first { return end }
+        }
+    }
+    let end = if first == 0 { i + 1 } else { i }
+    while end < c.len() && (digit(c[end]) || c[end] == '.' || c[end] == ',') { end += 1 }
+    end
+}
+
+priv struct Found { amount: f64, unit: Option<str>, text: str }
+
+/// Whether what stands before `i` makes the digits there part of something else. Digits after a
+/// single letter are a code, such as B12 or C18. "1/10 ppm" is not ten.
+priv fn code_before(c: [u32], i: u64) -> bool {
+    if i == 0 { return false }
+    let x = c[i - 1]
+    if digit(x) || x == '.' || x == ',' { return true }
+    if letter(x) { return i < 2 || !letter(c[i - 2]) }
+    (x == '/' || x == ':') && i >= 2 && digit(c[i - 2])
+}
+
+/// Every amount in a name, in order: a number and the unit after it.
+priv fn amounts(name: str) -> Vec<Found> {
+    let c = points(name)
+    let loud = true
+    for x in c { if small(x) { loud = false } }
+    let out: Vec<Found> = Vec.new()
+    let i: u64 = 0
+    while i < c.len() {
+        let starts = digit(c[i]) || ((c[i] == '.' || c[i] == ',') && i + 1 < c.len() && digit(c[i + 1]))
+        if !starts || code_before(c, i) {
+            i += 1
+            continue
+        }
+        let end = digits(c, i)
+        let stop = end
+        while stop > i && (c[stop - 1] == '.' || c[stop - 1] == ',') { stop -= 1 }
+        // A unit and what it is per are short, so a hostile name costs little.
+        let far = if stop + 80 < c.len() { stop + 80 } else { c.len() }
+        let near = past(spelled(c[stop..far]), { x => gap(x) })
+        if unit(near, loud) is .Some(u) {
+            let said = spelled(c[i..stop])
+            if number(said) is .Some(amount) {
+                let words = split_white(near)
+                let text = "$said ${if words.len() > 0 { words[0] } else { "" }}"
+                if words.len() > 2 && (words[1] == "per" || words[1] == "in") { text.push(" ${words[1]} ${words[2]}") }
+                let known: Option<str> = match u {
+                    .Said(x) => .Some(x.clone()),
+                    .Unsure => .None,
+                }
+                out.push(Found { amount: amount, unit: known, text: text })
+            }
+        }
+        i = end
+    }
+    out
+}
+
+/// The parts of a text between white space.
+priv fn split_white(t: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let one = ""
+    for c: u32 in t.chars() {
+        if !white(c) {
+            std.text.push_scalar(mut one, c)
+        } else if one != "" {
+            out.push(one.clone())
+            one = ""
+        }
+    }
+    if one != "" { out.push(one) }
+    out
+}
+
+/// What a name says about an amount.
+pub struct Dose {
+    amount: Option<(f64, str)>,
+    /// It holds an amount in a unit no plain weight has, which is what standards are named by.
+    strength: bool,
+    /// The words that hold an amount that could not be told.
+    doubt: Option<str>,
+}
+
+/// A bare weight counts only where the name also says standard or check (`named`). Two different
+/// amounts are none.
+pub fn dose(stem: str, named: bool) -> Dose {
+    let all = amounts(stem)
+    let clear: Vec<(f64, str)> = Vec.new()
+    let parts: Vec<(f64, str)> = Vec.new()
+    for x in all {
+        if x.unit is .Some(u) {
+            clear.push((x.amount, u.clone()))
+            if !among(u, ["pg", "ng", "µg", "mg", "pmol", "nmol", "µmol", "mmol"]) { parts.push((x.amount, u.clone())) }
+        }
+    }
+    let pick: Option<(f64, str)> = .None
+    if parts.len() > 0 {
+        let same = true
+        for x in parts { if !alike(x, parts[0]) { same = false } }
+        if same { pick = .Some((parts[0].0, parts[0].1.clone())) }
+    } else if named && clear.len() > 0 && all.len() == clear.len() {
+        pick = .Some((clear[0].0, clear[0].1.clone()))
+    }
+    let doubt: Option<str> = .None
+    if pick is .None {
+        for x in all { if doubt is .None && x.unit is .None { doubt = .Some(x.text.clone()) } }
+        if doubt is .None && all.len() > 0 && (named || parts.len() > 0) { doubt = .Some(all[0].text.clone()) }
+    }
+    Dose { amount: pick, strength: parts.len() > 0, doubt: doubt }
+}

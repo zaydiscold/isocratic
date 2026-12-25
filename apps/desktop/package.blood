@@ -1,0 +1,12 @@
+/// The desktop app: the page of Isocratic in a system window, with the system's own dialogs,
+/// printing, keychain and files. `src/shell.blood` and `src/door.blood` decide, and hold on every
+/// system. `src/mac` speaks to macOS. See docs/inside/desktop.md.
+Package {
+    name: "desktop"
+    version: "2.0.0"
+    entry: "desktop.main"
+    ffi: Ffi {
+        symbols: ["objc_*", "sel_*", "class_*", "dispatch_*", "_dispatch_*", "Sec*", "kSec*", "CF*", "kCF*", "desk_*", "lin_*", "gtk_*", "gdk_*", "g_*", "webkit_*", "jsc_*", "soup_*", "strstr", "win_*", "AdjustWindowRectExForDpi", "AppendMenuW", "CoCreateInstance", "CoInitializeEx", "CoTaskMemAlloc", "CoTaskMemFree", "CreateMenu", "CreatePopupMenu", "CreateWindowExW", "DefWindowProcW", "DestroyWindow", "DispatchMessageW", "GetClientRect", "GetDpiForSystem", "GetDpiForWindow", "GetKeyState", "GetMessageW", "GetModuleFileNameW", "GetModuleHandleW", "GetProcAddress", "GetWindowLongPtrW", "IsZoomed", "LoadCursorW", "LoadIconW", "LoadLibraryExW", "MessageBoxW", "MultiByteToWideChar", "PostMessageW", "PostQuitMessage", "RegisterClassExW", "ReleaseCapture", "SHCreateMemStream", "SendInput", "SetEnvironmentVariableW", "SetWindowLongPtrW", "SetWindowPos", "ShowWindow", "SystemParametersInfoW", "TaskDialogIndirect", "TranslateMessage", "WideCharToMultiByte", "lstrlenW", "@indirect"]
+        macos: Link { frameworks: ["AppKit", "WebKit", "Security"] }
+    }
+}

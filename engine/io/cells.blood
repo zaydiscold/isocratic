@@ -1,0 +1,183 @@
+namespace iso.io
+
+priv fn clean(s: str) -> str { s.trim().trim_matches("\"").trim() }
+
+priv fn between(c: u8, lo: u8, hi: u8) -> bool { c >= lo && c <= hi }
+
+pub fn number(raw: str, point: u8) -> Option<f64> {
+    let simple = true
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if !between(c,48,57) && c != 45 && c != 43 && c != 101 && c != 69 && !(point == 46 && c == 46) {
+            simple = false
+            break
+        }
+    }
+    if simple { return finite(raw) }
+    let s = clean(raw).replace("−","-")
+    let decimal = if point == 46 { "." } else { "," }
+    let other = if point == 46 { "," } else { "." }
+    let stop = s.find(decimal) ?? s.len()
+    let whole = s[0..stop]
+    let i: u64 = 0
+    while i < whole.len() && (whole.byte(i) == 45 || whole.byte(i) == 43) { i += 1 }
+    let digits = whole[i..whole.len()].clone().replace("’"," ").replace("'"," ").replace(" "," ").replace(" "," ").replace(other," ")
+    let parts = digits.split(" ")
+    if parts.is_empty() { return .None }
+    if parts.len() > 1 && (parts[0].is_empty() || parts[0].len() > 3 || parts[0].starts_with("0")) { return .None }
+    let text = whole[0..i].clone()
+    for j in 0..parts.len() {
+        if j > 0 {
+            if parts[j].len() != 3 { return .None }
+            for k in 0u64..3 { if !between(parts[j].byte(k),48,57) { return .None } }
+        }
+        text.push(parts[j])
+    }
+    if stop < s.len() {
+        text.push(".")
+        text.push(s[stop+1..s.len()])
+    }
+    finite(text)
+}
+
+priv fn clock(raw: str, point: u8) -> Option<f64> {
+    if !raw.contains(":") { return number(raw,point) }
+    let p = raw.trim().trim_matches("\"").split(":")
+    if p.len() != 2 && p.len() != 3 { return .None }
+    let h = if p.len() == 3 { number(p[0],point)? } else { 0.0 }
+    let m = number(p[p.len()-2],point)?
+    let s = number(p[p.len()-1],point)?
+    if h < 0.0 || m < 0.0 || s < 0.0 { return .None }
+    .Some(h*60.0+m+s/60.0)
+}
+
+priv fn cells(line: str, sep: u8) -> Vec<str> {
+    if sep == 32 { return line.split_whitespace() }
+    let out: Vec<str> = []
+    let quoted = false
+    let start: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == 34 { quoted = !quoted }
+        if !quoted && line.byte(i) == sep {
+            out.push(clean(line[start..i]))
+            start = i+1
+        }
+    }
+    out.push(clean(line[start..line.len()]))
+    out
+}
+
+priv fn tokens(s: str) -> Vec<str> {
+    let text: str = ""
+    for c in s.lower().chars() {
+        if std.text.is_alphanumeric(c) { std.text.push_scalar(mut text,c) }
+        else { text.push(" ") }
+    }
+    text.split_whitespace()
+}
+
+priv fn one_of(s: str, options: [str]) -> bool {
+    for word in options { if s == word { return true } }
+    false
+}
+
+pub fn per_minute(s: str) -> Option<f64> {
+    for w in tokens(s) {
+        if one_of(w,["min","mins","minute","minutes","minuten","minuti","minuto","minutos","分","分钟","分鐘","분"]) { return .Some(1.0) }
+        if one_of(w,["s","sec","secs","second","seconds","sek","sekunde","sekunden","seconde","secondes","seconden","secondi","segundo","segundos","秒","초"]) { return .Some(60.0) }
+        if one_of(w,["ms","msec","msecs","millisecond","milliseconds"]) { return .Some(60000.0) }
+        if one_of(w,["h","hr","hrs","hour","hours","std","stunde","stunden","heure","heures","hora","horas"]) { return .Some(1.0/60.0) }
+    }
+    .None
+}
+
+priv fn volume(s: str) -> Option<str> {
+    for w in tokens(s) {
+        if one_of(w,["ml","milliliter","milliliters","millilitre","millilitres"]) { return .Some("ml") }
+        if one_of(w,["µl","μl","ul"]) { return .Some("µl") }
+        if w == "cv" { return .Some("CV") }
+    }
+    .None
+}
+
+priv fn is_time(s: str) -> bool {
+    for w in tokens(s) {
+        if one_of(w,["time","rt","retention","min","minutes","minuten","minutos","minuti","sec","seconds","temps","tiempo","tempo","tijd"]) || w.ends_with("zeit") || w.contains("时间") || w.contains("時間") || w.contains("시간") { return true }
+    }
+    false
+}
+
+priv fn is_run(s: str) -> bool { is_time(s) || volume(s).is_some() }
+priv fn is_area(s: str) -> bool {
+    for w in tokens(s) {
+        if one_of(w,["area","fläche","flaeche","aire","área","oppervlak","面积","面積"]) { return true }
+    }
+    false
+}
+
+priv fn bare_unit(s: str) -> bool {
+    let w = s.trim_matches("()[]").trim()
+    for c in w.chars() { if !std.text.is_alphanumeric(c) { return false } }
+    per_minute(w).is_some() || volume(w).is_some()
+}
+
+priv fn is_unit(s: str) -> bool {
+    one_of(s.lower(),["mau","au","a.u.","uau","µau","μau","v","mv","uv","µv","μv","nv","a","ua","µa","na","pa","fa","counts","cps","rfu","eu","riu","nriu","uriu","µriu","lu","abs","%","us","µs","ms","us/cm","µs/cm","ms/cm"])
+}
+
+priv fn name_and_unit(s: str) -> Option<(str,str)> {
+    for bracket in [true,false] {
+        let i = s.len()
+        while i > 0 {
+            i -= 1
+            let c = s.byte(i)
+            if bracket && (c == 40 || c == 91) || !bracket && (c == 47 || c == 44) {
+                let end = s.len()
+                while bracket && end > i+1 && (s.byte(end-1) == 41 || s.byte(end-1) == 93) { end -= 1 }
+                let n = s[0..i].trim()
+                let u = s[i+1..end].trim()
+                if n.is_empty() || u.is_empty() || (!bracket && !is_unit(u)) { return .None }
+                return .Some((move n,move u))
+            }
+        }
+    }
+    .None
+}
+
+pub fn role(word: str) -> Option<str> {
+    let w = word.lower()
+    if w.contains("blank") || w.contains("matrix") { return .Some("blank") }
+    if w.contains("check") || w.contains("control") || w.contains("qc") { return .Some("check") }
+    if w.contains("standard") || w.contains("cal") { return .Some("standard") }
+    if w.contains("unknown") || w.contains("sample") { return .Some("sample") }
+    .None
+}
+
+test "numeric cells keep signs, units and grouped thousands" {
+    assert (number("1,234.50",46) ?? 0.0) == 1234.5
+    assert (number("905,000",46) ?? 0.0) == 905000.0
+    assert (number("−1,234,567.8",46) ?? 0.0) == -1234567.8
+    for s in ["1.234,5","1 234,5","1’234,5","1 234,5"] { assert (number(s,44) ?? 0.0) == 1234.5 }
+    assert (number("0,016667",44) ?? 0.0) == 0.016667
+    for s in ["0,016667","0,500","12,34","1234,567","1,234,56","inf","NaN","-infinity","n.a.","",",","-"] { assert number(s,46).is_none() }
+    assert (clock("1:30",46) ?? 0.0) == 1.5 && (clock("1:00:30",46) ?? 0.0) == 60.5
+    assert cells("1,\"2,345.6\",x",44)[1] == "2,345.6"
+    for s in ["Signal (mAU)","Signal/mAU","Signal, mAU"] {
+        let .Some((n,u)) = name_and_unit(s) else { assert false; return }
+        assert n == "Signal" && u == "mAU"
+    }
+    for s in ["UV 254/280","Channel 1, front","mAU","(mAU)"] { assert name_and_unit(s).is_none() }
+    for s in ["Time, s","Time/s","time_s"] { assert (per_minute(s) ?? 0.0) == 60.0 }
+    assert (per_minute("Time (msec)") ?? 0.0) == 60000.0
+}
+
+priv fn printed(x: f64) -> str {
+    let s = "$x"
+    if s.ends_with(".0") { return s[0..s.len()-2].clone() }
+    s
+}
+
+test "a time shown in an error keeps its shortest decimal spelling" {
+    assert printed(10.0) == "10" && printed(6.6778) == "6.6778"
+    for s in ["NaN","Inf","-infinity","1e9999"] { assert number(s,46).is_none() }
+}

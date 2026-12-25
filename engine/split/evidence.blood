@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+priv struct AreaRange {
+    loss: f64
+    area: Vec<f64>
+    radius: Vec<f64>
+    singular: bool = false
+}
+
+priv struct Evidence {
+    lower: Vec<f64>
+    upper: Vec<f64>
+    disagreement: bool
+    unstable: bool
+}
+
+// Local covariance is conditional on a shape family. Bound the scale of
+// weakly identified lag and mixture directions by their physical search span.
+priv fn limits(win: Window, f: Fit) -> Option<AreaRange> {
+    let p = f.h.cols
+    let h = f.h.clone()
+    let s = std.num.max(1.0, f.loss / dof(win, f))
+    let j = 0u64
+    for q in f.shapes {
+        j += 2
+        if q.tail != 0.0 {
+            h.data[j * p + j] += s / (q.width * q.width)
+            j += 1
+        }
+        if q.load > 0.0 {
+            h.data[j * p + j] += s / 25.0
+            j += 1
+            h.data[j * p + j] += 16.0 * s
+            j += 1
+        }
+        if q.slow > 0.0 {
+            h.data[j * p + j] += s / (4.0 * q.width * q.width)
+            j += 1
+            h.data[j * p + j] += 9.0 * s
+            j += 1
+        }
+    }
+    let cov = inverse(h)?
+    let factor = if win.refs.is_empty() { 1.10f64 } else { 1.04f64 }
+    let area = iso.matrix.zeros(f.area.len())
+    let radius = iso.matrix.zeros(f.area.len())
+    for i in 0..f.area.len() {
+        let v = f.sensitivity.data[i * p..(i + 1) * p]
+        let variance = (f.variance[i] + iso.matrix.dot(v, times_vector(cov, v))) * s
+        if !variance.is_finite() || variance <= 0.0 || !f.area[i].is_finite() || f.area[i] <= 0.0 { return .None }
+        let rank = position(win, f, i)
+        area[rank] = f.area[i]
+        radius[rank] = 1.96 * factor * variance.sqrt()
+    }
+    .Some(AreaRange { loss: f.loss, area, radius })
+}
+
+priv fn position(win: Window, f: Fit, i: u64) -> u64 {
+    if !win.refs.is_empty() { return i }
+    let rank = 0u64
+    for j in 0..f.apex.len() {
+        if f.apex[j] < f.apex[i] || (f.apex[j] == f.apex[i] && j < i) { rank += 1 }
+    }
+    rank
+}
+
+priv fn explore(win: Window, seed: Vec<Shape>, mut best: Fit, mut ranges: Vec<AreaRange>, scale: f64) {
+    let .Some(other) = refine(win, seed) else { return }
+    let .Some(bounds) = limits(win, other) else {
+        // A boundary solution can lose an entire component. Its area still
+        // belongs to the range if the likelihood is competitive.
+        let area = iso.matrix.zeros(other.area.len())
+        for i in 0..area.len() { area[position(win, other, i)] = other.area[i] }
+        ranges.push(AreaRange { loss: other.loss, area, radius: iso.matrix.zeros(other.area.len()), singular: true })
+        return
+    }
+    ranges.push(move bounds)
+    let penalty = 2.5 * scale
+    if other.loss + penalty * other.gradient.len().to_f64() < best.loss + penalty * best.gradient.len().to_f64() {
+        best = move other
+    }
+}
+
+// Refit the whole observation for each changed shape. The other peaks can
+// move and trade area with it. All accepted fits share the same count.
+priv fn evidence(win: Window, mut best: Fit, thorough: bool) -> Option<Evidence> {
+    let n = best.area.len()
+    let scale = std.num.clamp(best.loss / dof(win, best), 0.65, 2.0)
+    let ranges: Vec<AreaRange> = [limits(win, best)?]
+    let initial = best.shapes.clone()
+    let mode = best.apex.clone()
+    let tailed = false
+    for q in initial { if q.tail != 0.0 || q.load > 0.0 || q.slow > 0.0 { tailed = true } }
+    if tailed { explore(win, gaussian(initial), mut best, mut ranges, scale) }
+    if n > 1 && (!tailed || thorough) {
+        explore(win, skewed(initial), mut best, mut ranges, scale)
+    }
+    for i in 0..n {
+        let w = initial[i].width
+        let adjusted = std.num.max(1.0, if initial[i].tail > 0.0 { w } else { 0.82 * w })
+        let trial = initial.clone()
+        if initial[i].tail != 0.0 || initial[i].slow > 0.0 || initial[i].load > 0.0 {
+            trial[i] = Shape { centre: mode[i], width: w.hypot(initial[i].tail * 0.65) }
+            explore(win, trial, mut best, mut ranges, scale)
+        }
+        trial[i] = Shape { centre: mode[i], width: adjusted, load: 2.0 }
+        explore(win, trial, mut best, mut ranges, scale)
+        trial[i] = Shape { centre: mode[i] - 0.7 * adjusted, width: adjusted, tail: 1.1 * adjusted }
+        explore(win, trial, mut best, mut ranges, scale)
+        trial[i] = Shape { centre: mode[i] + 0.7 * adjusted, width: adjusted, tail: -1.1 * adjusted }
+        explore(win, trial, mut best, mut ranges, scale)
+        trial[i] = Shape { centre: mode[i] - 0.4 * adjusted, width: adjusted, tail: 0.35 * adjusted, slow: 2.4 * adjusted, fraction: 0.30 }
+        explore(win, trial, mut best, mut ranges, scale)
+        trial[i] = Shape { centre: mode[i] - 0.12 * w, width: w, slow: 1.6 * w, fraction: 0.25 }
+        explore(win, trial, mut best, mut ranges, scale)
+    }
+    if thorough && n > 1 {
+        let trial = initial.clone()
+        for i in 0..n {
+            let w = std.num.max(1.0, 0.75 * initial[i].width)
+            trial[i] = Shape { centre: mode[i] - 1.1 * w, width: w, tail: 2.25 * w }
+        }
+        explore(win, trial, mut best, mut ranges, scale)
+    }
+    let winner = limits(win, best)?
+    let gap = 10.0 * std.num.clamp(best.loss / dof(win, best), 0.65, 2.0)
+    .Some(envelope(winner, ranges, gap))
+}
+
+priv fn envelope(winner: AreaRange, ranges: Vec<AreaRange>, gap: f64) -> Evidence {
+    let n = winner.area.len()
+    let low = winner.area.clone()
+    let high = winner.area.clone()
+    let lo = low.clone()
+    let hi = high.clone()
+    let unstable = false
+    for candidate in ranges {
+        if candidate.loss > winner.loss + gap { continue }
+        if candidate.singular { unstable = true }
+        for i in 0..n {
+            let a = candidate.area[i]
+            let r = candidate.radius[i]
+            low[i] = std.num.min(low[i], a)
+            high[i] = std.num.max(high[i], a)
+            lo[i] = std.num.min(lo[i], std.num.max(0.0, a - r))
+            hi[i] = std.num.max(hi[i], a + r)
+        }
+    }
+    let disagreement = false
+    for i in 0..n {
+        if high[i] > 1.10 * low[i] { disagreement = true }
+        if lo[i] < 0.90 * winner.area[i] || hi[i] > 1.10 * winner.area[i] { unstable = true }
+    }
+    Evidence { lower: lo, upper: hi, disagreement, unstable }
+}
+
+// If the channel mean is itself a single profile, splitting a changing UV
+// spectrum into chemical identities is not supported by the time trace.
+priv fn one_profile(win: Window, f: Fit) -> bool {
+    let mean_var = 0.0f64
+    for w in win.weight { mean_var += 1.0 / w }
+    mean_var /= (win.m * win.m).to_f64()
+    let seed = bump(win, win.mean).0
+    let single = Window {
+        cap: 1, n: win.n, m: 1, t: win.t.clone(), origin: win.origin, step: win.step, keep: win.keep.clone(),
+        masked: win.masked, basis: win.basis.clone(), y: [win.mean.clone()], weight: [1.0 / mean_var], refs: [], mean: win.mean.clone()
+    }
+    let threshold = 1.6 * std.num.max(1.0, f.loss / dof(win, f))
+    if refine(single, [seed]) is .Some(a) && a.loss < dof(single, a) * threshold { return true }
+    let w = std.num.max(1.0, 0.8 * seed.width)
+    let trial: Vec<Shape> = [
+        Shape { centre: seed.centre, width: w, load: 2.0 },
+        Shape { centre: seed.centre - w, width: w, tail: w },
+        Shape { centre: seed.centre + w, width: w, tail: -w },
+        Shape { centre: seed.centre - 0.45 * w, width: w, tail: 0.4 * w, slow: 2.1 * w, fraction: 0.35 }
+    ]
+    for q in trial {
+        if refine(single, [q]) is .Some(a) && a.loss < dof(single, a) * threshold { return true }
+    }
+    false
+}
+
+// Require independent spectral contrast for each claimed blind component.
+priv fn insufficient_contrast(win: Window, f: Fit) -> bool {
+    let n = f.area.len()
+    if n > win.m { return true }
+    let gram = iso.matrix.dense(n, n)
+    for i in 0..n {
+        for j in 0..n { gram.data[i * n + j] = spectral(win, f.spectra[i], f.spectra[j]) }
+    }
+    let .Some(inv) = inverse(gram) else { return true }
+    for i in 0..n {
+        let independent = 1.0 / (inv.data[i * n + i] * gram.data[i * n + i])
+        let relative = f.variance[i] / (f.area[i] * f.area[i])
+        if independent < std.num.max(0.0001, 9.0 * win.m.to_f64() * relative) { return true }
+    }
+    false
+}

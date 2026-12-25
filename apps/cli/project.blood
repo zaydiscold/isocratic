@@ -1,0 +1,867 @@
+// Projects: opening every file of a sequence, working it through, saving and vouching for it.
+// The second half of session.rs.
+namespace iso.cli
+
+// New files ---------------------------------------------------------------
+
+priv fn taken(to: str) -> str { "$to already exists. Choose another name" }
+
+/// Whether anything has this name, a link that leads nowhere included.
+priv fn anything_at(path: str) -> bool needs { std.sys.Host } {
+    let _st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// Says why a file could not be made there, before any work is done for it.
+pub fn may_write(to: str, endings: [str]) needs { std.sys.Host } fails { Stop } {
+    let name = file_name(to) ?? ""
+    let end = std.text.lower(extension(to) ?? "")
+    if name.starts_with(".") || tidy(name) != name || !one_of_words(end, endings) {
+        fail no("${tidy(to)}: the new file needs a plain name ending in .${std.text.join(list(endings), " or .")}")
+    }
+    if anything_at(to) { fail no(taken(to)) }
+    if parent(to) is .Some(p) {
+        if p != "" && !is_dir(p) { fail no("${tidy(to)}: there is no folder $p. Make it first") }
+    }
+}
+
+/// Writes a new file with one of these endings. Never replaces one, and never makes a hidden one.
+/// The bytes go to a temporary file beside it first, so a stop in the middle leaves no half file
+/// under the final name. A file that could not be written whole goes away again.
+pub fn write_new(to: str, endings: [str], bytes: [u8]) needs { std.sys.Host } fails { Stop } {
+    may_write(to, endings)?
+    let folder = match parent(to) {
+        .Some(p) => if p == "" { "." } else { p },
+        .None => ".",
+    }
+    let name = file_name(to) ?? ""
+    let pid = std.sys.Process.pid()
+    // A free temporary name beside the final file, in the same folder so that publishing it is one step.
+    let tmp = ""
+    let made = false
+    for n in 0..100 {
+        tmp = joined(folder, ".$name.$pid.$n.tmp")
+        let opened = try std.sys.Fs.open(tmp, .CreateNew)
+        match opened {
+            .Ok(fd) => {
+                let wrote = try write_whole(fd, bytes)
+                std.sys.Fs.close_quiet(fd)
+                if wrote is .Err(e) {
+                    let _gone = try std.sys.Fs.remove(tmp)
+                    fail no("$to: ${trouble(e)}. Nothing was written")
+                }
+                made = true
+                break
+            }
+            .Err(e) => { if e.kind != std.sys.IoKind.Exists { fail no("$to: ${trouble(e)}") } }
+        }
+    }
+    if !made { fail no("$to: could not make a temporary file") }
+    // Makes the completed temporary file appear under its final name without replacing anything.
+    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(to))
+    match linked {
+        .Ok(_) => { let _gone = try std.sys.Fs.remove(tmp) }
+        .Err(e) => {
+            if e.kind == std.sys.IoKind.Exists || anything_at(to) {
+                let _gone = try std.sys.Fs.remove(tmp)
+                fail no(taken(to))
+            }
+            // FAT and some network drives have no hard links. Make the final file anew, which still
+            // refuses to replace one that is already there.
+            let opened = try std.sys.Fs.open(to, .CreateNew)
+            match opened {
+                .Ok(fd) => {
+                    let wrote = try write_whole(fd, bytes)
+                    std.sys.Fs.close_quiet(fd)
+                    let _gone = try std.sys.Fs.remove(tmp)
+                    if wrote is .Err(e2) {
+                        let _also = try std.sys.Fs.remove(to)
+                        fail no("$to: ${trouble(e2)}. Nothing was written")
+                    }
+                }
+                .Err(e2) => {
+                    let _gone = try std.sys.Fs.remove(tmp)
+                    if e2.kind == std.sys.IoKind.Exists { fail no(taken(to)) }
+                    fail no("$to: ${trouble(e2)}")
+                }
+            }
+        }
+    }
+}
+
+priv fn write_whole(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Ordered)?
+}
+
+/// The bytes that base64 text stands for. Nothing when a character does not belong.
+pub fn from_base64(s: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.new()
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let c = std.text.byte(s, i)
+        if c == '=' { continue }
+        let v: u32 = if c >= 'A' && c <= 'Z' { (c - 'A').to_u32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_u32() + 26 } else if c >= '0' && c <= '9' { (c - '0').to_u32() + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { return .None }
+        acc = ((acc << 6) | v) & 0xffffff
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 0xff).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+priv fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A time in seconds since 1970, as in 2026-12-22T17:05:09Z.
+pub fn time_text(s: u64) -> str {
+    // Days since 1970 to a date, counting years from March so that leap days come last.
+    let days = (s / 86400).to_i64() + 719468
+    let era = days / 146097
+    let of_era = days % 146097
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let day = of_era - (365 * year + year / 4 - year / 100)
+    let m = (5 * day + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let whole_year = year + era * 400 + (if month <= 2 { 1 } else { 0 })
+    let y = "$whole_year"
+    while y.len() < 4 { y = "0$y" }
+    "$y-${two_digits(month)}-${two_digits(day - (153 * m + 2) / 5 + 1)}T${two_digits((s / 3600 % 24).to_i64())}:${two_digits((s / 60 % 60).to_i64())}:${two_digits((s % 60).to_i64())}Z"
+}
+
+/// The time now.
+priv fn now() -> str needs { std.sys.Host } {
+    let ns = std.sys.Clock.wall().ns
+    time_text(if ns > 0 { (ns / 1000000000).to_u64() } else { 0 })
+}
+
+// Projects ----------------------------------------------------------------
+
+/// Whether a program wrote this project. One written by hand has no trail yet.
+pub fn has_trail(p: iso.json.Value) -> bool { (len_at(p, "trail") ?? 0) > 0 }
+
+/// A file in the shape Isocratic saves always came with a trail. Without one, somebody took it out.
+pub fn lost_trail(p: iso.json.Value) -> bool { is_at(p, "format", "isocratic-project") && !has_trail(p) }
+
+/// The options of `peaks` as the engine's own settings. What is not given stays automatic.
+pub fn settings(o: iso.json.Value) -> iso.json.Value {
+    let out = object()
+    for pair in [("width", "peak_width_min"), ("widening", "widening"), ("from", "from_min"), ("to", "to_min"), ("min_height", "min_height"), ("slope", "slope"), ("overlap", "overlap"), ("dips", "dips")] {
+        if has(o, pair.0) { set(mut out, pair.1, at(o, pair.0)) }
+    }
+    out
+}
+
+/// What an area is counted in: signal times seconds, or signal times volume.
+pub fn area_unit(signal: iso.json.Value) -> str {
+    let units = word_at(signal, "units")
+    "${if units == "" { "signal" } else { units }} x ${signal.str_at("axis") ?? "s"}"
+}
+
+/// The built-in sequence as a project like any other.
+pub fn demo_project() -> iso.json.Value fails { Stop } {
+    let e = iso.all.engine()
+    let d = iso.all.call(mut e, "demo", .Null, []) catch { iso.engine.Refused { why } => fail no(why) }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let all = list_at(d, "runs")
+    for i in 0..all.len() {
+        runs.push(j().k("file", at2(all[i], "run", "file")).n("demo", i).k("role", at(all[i], "role")).k("amount", at(all[i], "amount")).done())
+    }
+    j().k("method", at(d, "method")).k("runs", .Array(runs)).done()
+}
+
+/// Lets every run go again, and keeps who asks.
+pub fn Session.fresh(mut me: Session) {
+    me.engine = iso.all.engine()
+    me.time_unit = .Null
+    me.injection = .Null
+    me.signals = Vec.new()
+    me.prints = Vec.new()
+}
+
+/// Between two files: says how far the work is, and stops it when nobody waits for it any more.
+pub fn Session.step(mut me: Session, done: u64, of: u64) needs { std.sys.Host } fails { Stop } {
+    if !progress(mut me, done, of) { fail no("stopped, because the call was cancelled") }
+}
+
+pub fn Session.signals_of(me: Session, id: u64) -> iso.json.Value {
+    for s in me.signals { if s.0 == id { return s.1.clone() } }
+    .Null
+}
+
+priv fn Session.keep_signals(mut me: Session, id: u64, move signals: iso.json.Value) {
+    for i in 0..me.signals.len() {
+        if me.signals[i].0 == id {
+            me.signals[i] = (id, signals)
+            return
+        }
+    }
+    me.signals.push((id, signals))
+}
+
+priv fn Session.keep_prints(mut me: Session, id: u64, move prints: Vec<iso.json.Value>) {
+    for i in 0..me.prints.len() {
+        if me.prints[i].0 == id {
+            me.prints[i] = (id, prints)
+            return
+        }
+    }
+    me.prints.push((id, prints))
+}
+
+/// The place of a signal in its run, in the engine's words when there is none.
+pub fn Session.which(me: Session, id: u64, signal: iso.json.Value) -> u64 fails { Stop } {
+    me.engine.which(id.to_u32(), signal) catch { iso.engine.Refused { why } => fail no(why) }
+}
+
+/// Opens every file a project names and checks each against its stored fingerprint.
+/// A project written by hand that says nothing about a dilution gets the one its file states.
+priv fn Session.gather(mut me: Session, p: iso.json.Value, home: str, metadata_only: bool) -> (Vec<iso.json.Value>, Vec<str>) needs { std.sys.Host } fails { Stop } {
+    let by_hand = !has_trail(p)
+    let demo: iso.json.Value = .Null
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let changed: Vec<str> = Vec.new()
+    if !list_is(p, "runs") { fail no("the project lists no runs") }
+    let all = list_at(p, "runs")
+    for n in 0..all.len() {
+        me.step(n, all.len())?
+        let r = all[n]
+        let .Some(name) = r.str_at("file") else { fail no("a run has no file name") }
+        // Injections of one archive share its bytes.
+        let stored: Option<str> = r.str_at("data")
+        if stored is .None {
+            if r.u64_at("data_from") is .Some(k) { if k < all.len() { stored = all[k].str_at("data") } }
+        }
+        let opened: iso.json.Value = .Null
+        if stored is .Some(d) {
+            let .Some(bytes) = from_base64(d) else { fail no("$name: stored data is damaged") }
+            opened = me.ask("open", j().s("name", name).k("time_unit", at(r, "time_unit")).k("injection", at(r, "injection")).k("beside", at(r, "beside")).done(), bytes)?
+        } else if r.u64_at("demo") is .Some(i) {
+            if demo is .Null { demo = me.ask("demo", .Null, [])? }
+            opened = at(idx(at(demo, "runs"), i), "run")
+            if opened is .Null { fail no("no such demo run") }
+        } else {
+            opened = me.raw_in(joined(home, r.str_at("path") ?? name), at(r, "time_unit"), at(r, "injection"))?
+        }
+        if r.str_at("sha256") is .Some(h) { if !is_at(opened, "sha256", h) { changed.push(name.clone()) } }
+        for part in list_at(r, "also") {
+            let file = part.str_at("file") ?? "file"
+            let bytes: Option<Vec<u8>> = match part.str_at("data") {
+                .Some(d) => from_base64(d),
+                .None => .None,
+            }
+            let .Some(b) = bytes else { fail no("$file: stored data is damaged") }
+            let run = me.ask("open", j().s("name", file).k("join", at(opened, "id")).done(), b)?
+            set(mut opened, "signals", at(run, "signals"))
+            set(mut opened, "notes", at(run, "notes"))
+            let also = list_at(run, "also")
+            if also.len() == 0 || !same(at(also[also.len() - 1], "sha256"), at(part, "sha256")) { changed.push(file) }
+        }
+        if (len_at(r, "bands") ?? 0) > 0 {
+            let made = me.ask("bands", j().k("run", at(opened, "id")).k("bands", at(r, "bands")).done(), [])?
+            let first = made.u64_at("first") ?? 0
+            if list_is(opened, "signals") {
+                let kept: Vec<iso.json.Value> = Vec.new()
+                let had = list_at(opened, "signals")
+                for i in 0..lower(first, had.len()) { kept.push(had[i].clone()) }
+                for s in list_at(made, "signals") { kept.push(s.clone()) }
+                set(mut opened, "signals", .Array(kept))
+            }
+        }
+        let id = id_of(opened)
+        let prints: Vec<iso.json.Value> = Vec.new()
+        prints.push(at(opened, "sha256"))
+        for a in list_at(opened, "also") { prints.push(at(a, "sha256")) }
+        me.keep_prints(id, prints)
+        // The engine owns the actual readings. A process command needs only the labels
+        // after the last file is open. Trace export still keeps the full signal.
+        if metadata_only {
+            let labels: Vec<iso.json.Value> = Vec.new()
+            if opened.get("signals") is .Some(.Array(signals)) {
+                for s in signals { labels.push(j().k("name", at(s, "name")).k("units", at(s, "units")).k("axis", at(s, "axis")).done()) }
+            }
+            me.keep_signals(id, .Array(labels))
+        } else {
+            me.keep_signals(id, at(opened, "signals"))
+        }
+        let item = object()
+        for k in keys(r) { if k != "data" && k != "also" { set(mut item, k, at(r, k)) } }
+        set(mut item, "id", at(opened, "id"))
+        let role = r.str_at("role")
+        let sample = match role {
+            .None => true,
+            .Some(w) => w == "" || w == "unknown" || w == "sample",
+        }
+        let made = false
+        for x in list_at(at(r, "prep"), "volumes") { if x is .Array(_) { made = true } }
+        if f64_at(at(opened, "hints"), "dilution") is .Some(d) {
+            if d > 0.0 && d != 1.0 && by_hand && sample && !made && r.null_at("dilution") { set(mut item, "dilution", iso.json.float(d)) }
+        }
+        // Notes made while reading belong to the run, or nobody would see them.
+        set(mut item, "file_notes", at(opened, "notes"))
+        runs.push(item)
+    }
+    (runs, changed)
+}
+
+/// What the engine needs for this project, once it is clear that nothing in it was changed, and
+/// what reading each file had to say.
+pub fn Session.prepare(mut me: Session, p: iso.json.Value, home: str) -> (iso.json.Value, Vec<iso.json.Value>) needs { std.sys.Host } fails { Stop } {
+    me.prepared(p, home, false)?
+}
+
+priv fn Session.prepared(mut me: Session, p: iso.json.Value, home: str, metadata_only: bool) -> (iso.json.Value, Vec<iso.json.Value>) needs { std.sys.Host } fails { Stop } {
+    check_project(p, "project", listed())?
+    me.sealed(p)?
+    let (runs, changed) = me.gather(p, home, metadata_only)?
+    if changed.len() > 0 { fail no("these files changed since the project was saved: ${std.text.join(changed, ", ")}") }
+    let read: Vec<iso.json.Value> = Vec.new()
+    for i in 0..runs.len() {
+        if (runs[i] is .Object(_)) && holds(runs[i], "file_notes") { read.push(take(mut runs[i], "file_notes")) } else { read.push(.Array(Vec.new())) }
+    }
+    // A run names its blank by its place in the project. The engine knows runs by its own numbers.
+    for i in 0..runs.len() {
+        if runs[i].u64_at("blank") is .Some(n) {
+            if n > runs.len() { fail no("run ${i + 1} names run $n as its blank, and the project has ${runs.len()} runs") }
+            if n == i + 1 { fail no("run $n cannot be its own blank") }
+            if n > 0 { set(mut runs[i], "blank", at(runs[n - 1], "id")) }
+        }
+    }
+    let method = at(p, "method")
+    if method is .Null { method = object() }
+    let ask = j().k("method", method).k("runs", .Array(runs)).k("saved", .Bool(has_trail(p))).done()
+    // Rules beside the method are worked out by `process` itself (docs/inside/rules-record.md).
+    if has(p, "rules") { set(mut ask, "rules", at(p, "rules")) }
+    (ask, read)
+}
+
+pub fn Session.ready(mut me: Session, p: iso.json.Value, home: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let (ask, _read) = me.prepare(p, home)?
+    ask
+}
+
+/// Works a project through. Runs are numbered from 1 in the order they are listed.
+pub fn Session.process(mut me: Session, p: iso.json.Value, home: str) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (v, _ids) = me.sequence(p, home)?
+    v
+}
+
+/// The same, with the engine's own number for each run, for whoever needs its signals.
+pub fn Session.sequence(mut me: Session, p: iso.json.Value, home: str) -> (iso.json.Value, Vec<u32>) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (ask, read) = me.prepare(p, home)?
+    // The peaks of a long sequence are found on every core first. The answer is the same.
+    iso.all.ahead(mut me.engine, "process", ask)
+    let v = me.ask("process", ask.clone(), [])?
+    me.finish_sequence(p, ask, read, move v)?
+}
+
+/// `together`, with the peaks found and the traces paired on every core. The answer is the same.
+pub fn Session.together(mut me: Session, move params: iso.json.Value) -> iso.json.Value needs { std.tasks.Tasks } fails { Stop } {
+    iso.all.together_parallel(mut me.engine, params) catch { iso.engine.Refused { why } => fail no(why) }
+}
+
+pub fn Session.process_parallel(mut me: Session, p: iso.json.Value, home: str) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let (ask, read) = me.prepared(p, home, true)?
+    let v = iso.all.process_parallel(mut me.engine, ask) catch { iso.engine.Refused { why } => fail no(why) }
+    let (out, _ids) = me.finish_sequence(p, ask, read, move v)?
+    out
+}
+
+priv fn Session.finish_sequence(mut me: Session, p: iso.json.Value, ask: iso.json.Value, read: [iso.json.Value], move v: iso.json.Value) -> (iso.json.Value, Vec<u32>) fails { Stop } {
+    let runs = list_at(ask, "runs")
+    let edits = what_edits_did(mut me.engine, at(ask, "method"), runs, v)?
+    let ids: Vec<u32> = Vec.new()
+    for r in runs { ids.push(id_of(r).to_u32()) }
+    number_runs(mut v, ids)
+    let axis: iso.json.Value = if v is .Object(_) { take(mut v, "axis") } else { .Null }
+    if axis is .Str(_) { set(mut v, "measured_in", axis.clone()) }
+    let said = list_at(p, "runs")
+    touch(mut v, "runs")
+    let done = list_at(v, "runs")
+    for i in 0..lower(lower(done.len(), read.len()), lower(runs.len(), said.len())) {
+        let item = runs[i]
+        let k = me.which(id_of(item), at(item, "signal"))?
+        let s = idx(me.signals_of(id_of(item)), k)
+        set(mut done[i], "signal", at(s, "name"))
+        set(mut done[i], "units", at(s, "units"))
+        set(mut done[i], "area_unit", .Str(area_unit(s)))
+        if s.get("axis") is .Some(.Str(_)) { set(mut done[i], "measured_in", at(s, "axis")) } else if axis is .Str(_) { set(mut done[i], "measured_in", .Str("min")) }
+        if (read[i].as_array() is .Some(notes)) && notes.len() > 0 { set(mut done[i], "file_notes", read[i].clone()) }
+        if said[i].null_at("dilution") && !item.null_at("dilution") {
+            if list_is(done[i], "notes") {
+                let notes = list_at(done[i], "notes")
+                notes.push(.Str("Diluted ${shown_json(at(item, "dilution"))} times, as the file says. Set \"dilution\" to change that"))
+                set(mut done[i], "notes", .Array(notes))
+            }
+            set(mut done[i], "dilution", at(item, "dilution"))
+        }
+    }
+    put_list(mut v, "runs", done)
+    if edits.len() > 0 { set(mut v, "edits", .Array(edits)) }
+    set(mut v, "failed_checks", .Array(failed_checks(v)))
+    if at2(at(p, "method"), "calibration", "unit") is .Str(unit) { set(mut v, "amount_unit", .Str(unit)) }
+    let by_hand = me.reasons_in_short(p)
+    if by_hand is .Object(_) { set(mut v, "hand_changes", by_hand) }
+    (v, ids)
+}
+
+/// The engine's `hand_changes` for a project as its file holds it (docs/inside/reasons.md). The stored
+/// files stay out of the question, unless a review has to be held against the whole project.
+pub fn Session.changes_by_hand(mut me: Session, p: iso.json.Value) -> iso.json.Value fails { Stop } {
+    let reviewed = false
+    for t in list_at(p, "trail") { if is_at(at(t, "entry"), "action", "Review") { reviewed = true } }
+    let ask = j().k("trail", .Array(list_at(p, "trail"))).done()
+    if reviewed {
+        set(mut ask, "method", if holds(p, "method") { at(p, "method") } else { object() })
+        set(mut ask, "runs", at(p, "runs"))
+    } else {
+        let light: Vec<iso.json.Value> = Vec.new()
+        for r in list_at(p, "runs") {
+            let one = r.clone()
+            for k in ["data", "also", "vendor"] { if one is .Object(_) { let _long = take(mut one, k) } }
+            light.push(one)
+        }
+        set(mut ask, "runs", .Array(light))
+    }
+    me.ask("hand_changes", ask, [])?
+}
+
+/// What `process`, `verify` and the short answers say of it: how many changes made by hand have
+/// no reason, and whether the last review still stands. Null for a project with no change by
+/// hand and no review, which so answers as it does in 1.0.
+pub fn Session.reasons_in_short(mut me: Session, p: iso.json.Value) -> iso.json.Value {
+    let any = false
+    for t in list_at(p, "trail") { if is_at(at(t, "entry"), "action", "Review") { any = true } }
+    for r in list_at(p, "runs") { if (len_at(r, "edits") ?? 0) > 0 || (len_at(r, "skip") ?? 0) > 0 { any = true } }
+    if !any { return .Null }
+    let v = me.changes_by_hand(p) catch { Stop { .. } => return .Null }
+    let review = at(v, "review")
+    if (v.u64_at("by_hand") ?? 0) == 0 && !(review is .Object(_)) { return .Null }
+    let words = word_at(v, "in_words")
+    if review is .Object(_) {
+        let by = "Reviewed by ${tidy(word_at(review, "who"))} on ${tidy(word_at(review, "when"))}"
+        words = if review.get("current") is .Some(.Bool(true)) { "$words. $by, and nothing was changed since" } else { "$words. $by, but the method or the runs were changed since, so that review no longer stands" }
+    }
+    j().k("by_hand", at(v, "by_hand")).k("missing", at(v, "missing")).k("review", review).s("in_words", words).done()
+}
+
+/// Refuses a sealed project that was changed behind the back of its trail.
+pub fn Session.sealed(mut me: Session, p: iso.json.Value) fails { Stop } {
+    if !has_trail(p) { return }
+    let v = me.ask("verify", p.clone(), [])?
+    if v.str_at("problem") is .Some(problem) {
+        fail no("this project cannot be trusted: $problem. If you changed it on purpose, take out its \"trail\" and save it as a new project. The new trail will say so")
+    }
+}
+
+/// One more entry at the end of an audit trail.
+priv fn Session.add_entry(mut me: Session, mut trail: Vec<iso.json.Value>, action: str, detail: str, person: Option<str>, contents: iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    me.add_record(mut trail, action, detail, person, contents, "", .Null)?
+}
+
+/// An entry that carries a record under a name of its own: what rules did, or which blank was
+/// taken off. 1.0 checks an entry link by link without reading it, and keeps it whole.
+priv fn Session.add_record(mut me: Session, mut trail: Vec<iso.json.Value>, action: str, detail: str, person: Option<str>, contents: iso.json.Value, key: str, record: iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    let who = match me.agent {
+        .Some(a) => "agent: ${a.name}",
+        .None => "command line",
+    }
+    let entry = j().s("action", action).s("detail", detail).s("who", who).s("when", now()).s("engine", iso.engine.VERSION).done()
+    if me.agent is .Some(a) { set(mut entry, "agent", j().s("name", a.name).s("version", a.version).s("name_is", "claimed").done()) }
+    if person is .Some(name) { set(mut entry, "for", .Str(name.clone())) }
+    if contents is .Str(_) { set(mut entry, "contents", contents.clone()) }
+    if key == "reviewed" { for k in ["reviewed", "means"] { set(mut entry, k, at(record, k)) } } else if key != "" { set(mut entry, key, plain_numbers(settled(record))) }
+    let last: iso.json.Value = if trail.len() > 0 { at(trail[trail.len() - 1], "hash") } else { .Str("") }
+    trail.push(me.ask("record", j().k("previous", last).k("entry", entry).done(), [])?)
+}
+
+/// Writes a project that opens in the app with every file inside it and its own audit trail, for
+/// a person to look through. Never replaces a file.
+/// `wanted` are changes to make first. The trail names whoever asked: an agent always as an
+/// agent, whatever it says about the person it works for.
+/// `kept` holds `reasons` for changes made by hand and a `review` note, or neither. They are
+/// asked for the project as it was read, and kept for the runs and the method as they are written.
+pub fn Session.save(mut me: Session, p: iso.json.Value, home: str, to: str, for_person: Option<str>, wanted: iso.json.Value, kept: iso.json.Value) -> iso.json.Value needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    may_write(to, ["isocratic"])?
+    me.sealed(p)?
+    let lost = lost_trail(p)
+    let trail = list_at(p, "trail")
+    let changed = p.clone()
+    let made: Vec<Made> = Vec.new()
+    if wanted is .Array(_) {
+        made = apply(mut changed, wanted)?
+        // The old seal does not fit the changed project. It is sealed anew below.
+        if changed is .Object(_) { let _old = take(mut changed, "trail") }
+    }
+    let p = changed
+    let (result, ids) = me.sequence(p, home)?
+    let person: Option<str> = match for_person {
+        .Some(f) => .Some(tidy(f)),
+        .None => .None,
+    }
+    // The app writes the same when it opens such a file. Saving again cannot hide it.
+    if lost { me.add_entry(mut trail, "Opened with a problem", "it has no audit trail, so nothing shows whether it was changed", person, .Null)? }
+    // Rules beside the method have settled on changes run by run. The runs keep the changes, as
+    // 1.0 can read them, and the trail keeps which rule made which (docs/inside/rules-record.md).
+    let by_rule: iso.json.Value = if has(p, "rules") { at2(result, "rules", "record") } else { .Null }
+    let ruled = list_at(by_rule, "runs")
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let listed_runs = list_at(p, "runs")
+    let done_runs = list_at(result, "runs")
+    for n in 0..lower(lower(listed_runs.len(), done_runs.len()), ids.len()) {
+        let r = listed_runs[n].clone()
+        if n < ruled.len() && (len_at(ruled[n], "edits") ?? 0) > 0 { set(mut r, "edits", settled(at(ruled[n], "edits"))) }
+        let done = done_runs[n]
+        let id = ids[n].to_u64()
+        // What the file said and the sums used has to be in the project too.
+        // A dilution the project already gave is not the file speaking.
+        if r.null_at("dilution") {
+            if f64_at(done, "dilution") is .Some(d) {
+                if d != 1.0 {
+                    set(mut r, "dilution", at(done, "dilution"))
+                    me.add_entry(mut trail, "Set dilution", "${word_at(done, "file")}: ${shown_json(at(done, "dilution"))} times, as the file says", person, .Null)?
+                }
+            }
+        }
+        if r.null_at("data") && r.null_at("data_from") && r.null_at("demo") {
+            let file = joined(home, r.str_at("path") ?? (r.str_at("file") ?? ""))
+            let parts = me.parts(file, at(r, "injection"))?
+            if parts.report is .Some(_) {
+                let run = me.raw_in(file, .Null, .Null)?
+                let tables: Vec<iso.json.Value> = Vec.new()
+                for s in list_at(run, "signals") { tables.push(if holds(s, "vendor") { at(s, "vendor") } else { .Array(Vec.new()) }) }
+                set(mut r, "vendor", .Array(tables))
+            }
+            let folder = if is_dir(file) && parts.traces[0] != file {
+                match file_name(file) {
+                    .Some(name) => "$name/",
+                    .None => "",
+                }
+            } else { "" }
+            let stored: Vec<iso.json.Value> = Vec.new()
+            for t in parts.traces {
+                let name = "$folder${file_name(t) ?? ""}"
+                let bytes = load(t, me.fence)?
+                let opened = me.ask("open", j().s("name", name).k("injection", parts.injection.clone()).k("beside", texts(parts.beside)).done(), bytes)?
+                if stored.len() == 0 {
+                    for k in ["injection", "beside"] {
+                        if opened.null_at(k) { if r is .Object(_) { let _was = take(mut r, k) } } else { set(mut r, k, at(opened, k)) }
+                    }
+                }
+                stored.push(j().s("file", name).k("sha256", at(opened, "sha256")).s("data", iso.output.base64(bytes)).done())
+                let _closed = me.ask("close", j().k("id", at(opened, "id")).done(), [])?
+            }
+            let said: Vec<str> = Vec.new()
+            for x in stored {
+                let sha = word_at(x, "sha256")
+                if sha.len() < 12 { fail our_mistake() }
+                said.push("${word_at(x, "file")} (${sha[0..12]})")
+            }
+            // The numbers in this project came from the first reading. This is the second.
+            let first_time: Vec<iso.json.Value> = Vec.new()
+            for q in me.prints { if q.0 == id { first_time = q.1.clone() } }
+            let alike = first_time.len() == stored.len()
+            if alike { for i in 0..stored.len() { if !same(first_time[i], at(stored[i], "sha256")) { alike = false } } }
+            if !alike { fail no("$file changed while it was being read. Is the run still going? Nothing was saved") }
+            let first = stored[0].clone()
+            let rest: Vec<iso.json.Value> = Vec.new()
+            for i in 1..stored.len() { rest.push(stored[i].clone()) }
+            set(mut r, "file", at(first, "file"))
+            set(mut r, "sha256", at(first, "sha256"))
+            set(mut r, "data", at(first, "data"))
+            set(mut r, "also", .Array(rest))
+            if r is .Object(_) { let _path = take(mut r, "path") }
+            // The archive itself is kept once, with the first of its injections.
+            if !r.null_at("injection") {
+                for i in 0..runs.len() {
+                    if same(at(runs[i], "sha256"), at(r, "sha256")) && (runs[i].get("data") is .Some(.Str(_))) {
+                        let _data = take(mut r, "data")
+                        set(mut r, "data_from", .Uint(i))
+                        break
+                    }
+                }
+            }
+            me.add_entry(mut trail, "Open file", std.text.join(said, ", "), person, .Null)?
+        }
+        runs.push(r)
+    }
+    let method = if holds(p, "method") { at(p, "method") } else { object() }
+    let sealed = me.ask("seal", j().k("method", method.clone()).k("runs", .Array(runs.clone())).done(), [])?
+    for text in in_words(made, result) { me.add_entry(mut trail, "Change", text, person, .Null)? }
+    // What was done to every run before its numbers were taken, each with its record.
+    if object_is(result, "blank") { me.add_record(mut trail, "Take off blank", word_at(at(result, "blank"), "in_words"), person, .Null, "blank", at(result, "blank"))? }
+    let of_method: iso.json.Value = if by_rule is .Null { at(result, "rules") } else { at2(result, "rules", "method") }
+    if of_method is .Object(_) { me.add_record(mut trail, "Apply rules of the method", word_at(of_method, "in_words"), person, .Null, "rules", of_method)? }
+    if !(by_rule is .Null) { me.add_record(mut trail, "Apply rules", word_at(at(result, "rules"), "in_words"), person, .Null, "rules", by_rule)? }
+    if object_is(result, "method_record") { me.add_record(mut trail, "Apply calculations of the method", word_at(at(result, "method_record"), "in_words"), person, .Null, "method_record", at(result, "method_record"))? }
+    let by = "Prepared by ${match me.agent {
+        .Some(a) => "the agent ${a.name}",
+        .None => "command line",
+    }}${match for_person {
+        .Some(f) => " for ${tidy(f)}",
+        .None => "",
+    }}"
+    let answer = j().s("saved", to).n("runs", runs.len()).k("passed", at(result, "passed")).k("failed", at(result, "failed")).done()
+    if has(kept, "reasons") || has(kept, "review") {
+        // Nothing here reads a trace, so the stored files stay out of the questions.
+        let light: Vec<iso.json.Value> = Vec.new()
+        for r in runs {
+            let one = r.clone()
+            for k in ["data", "also", "vendor"] { if one is .Object(_) { let _long = take(mut one, k) } }
+            light.push(one)
+        }
+        if has(kept, "reasons") {
+            // Rules beside the runs put their edits before those made by hand, so a change that
+            // was counted in the project as it was read stands that much further on.
+            let asked: Vec<iso.json.Value> = Vec.new()
+            for r in list_at(kept, "reasons") {
+                let (run, k) = (r.u64_at("run") ?? 0, r.u64_at("change") ?? 0)
+                let one = r.clone()
+                if run >= 1 && run <= listed_runs.len() && run <= runs.len() {
+                    let before = (len_at(listed_runs[run - 1], "edits") ?? 0) + (len_at(listed_runs[run - 1], "skip") ?? 0)
+                    let moved = (len_at(runs[run - 1], "edits") ?? 0) - lower(len_at(listed_runs[run - 1], "edits") ?? 0, len_at(runs[run - 1], "edits") ?? 0)
+                    if moved > 0 {
+                        if k == 0 || k > before { fail no("Run $run has no change $k made by hand.") }
+                        set(mut one, "change", .Uint(k + moved))
+                    }
+                }
+                asked.push(one)
+            }
+            let count = asked.len()
+            let said = me.ask("give_reasons", j().k("runs", .Array(light.clone())).k("trail", .Array(trail.clone())).k("reasons", .Array(asked)).done(), [])?
+            let entry = at(said, "entry")
+            me.add_record(mut trail, "Give reason", word_at(entry, "detail"), person, .Null, "reasons", at(entry, "reasons"))?
+            // A reason is found again by the change it names. Both are read back from the file,
+            // and a number that does not read back as it was written would lose its reason.
+            let back = iso.json.read(iso.json.write(j().k("runs", .Array(light.clone())).k("trail", .Array(trail.clone())).done())) catch { iso.json.Bad { .. } => fail our_mistake() }
+            let found: u64 = 0
+            for c in list_at(me.ask("hand_changes", back, [])?, "changes") { if c.u64_at("entry") == .Some(trail.len()) { found += 1 } }
+            if found != count { fail no("a number in a change made by hand does not read back as it is written, so its reason would be lost. Write that time with fewer digits. Nothing was saved") }
+            set(mut answer, "reasons", .Uint(count))
+        }
+        if kept.str_at("review") is .Some(note) {
+            // The runs and the method as they are written, which is what the seal below covers.
+            let said = me.ask("review_project", j().k("method", method.clone()).k("runs", .Array(runs.clone())).k("trail", .Array(trail.clone())).s("note", note).done(), [])?
+            let entry = at(said, "entry")
+            if word_at(entry, "reviewed") == "" || word_at(entry, "reviewed") != word_at(sealed, "contents") { fail our_mistake() }
+            me.add_record(mut trail, "Review", word_at(entry, "detail"), person, .Null, "reviewed", entry)?
+            set(mut answer, "review", at(said, "meaning"))
+        }
+        let now = me.ask("hand_changes", j().k("method", method.clone()).k("runs", .Array(light)).k("trail", .Array(trail.clone())).done(), [])?
+        set(mut answer, "hand_changes", at(now, "in_words"))
+    }
+    me.add_entry(mut trail, "Save project", by, person, at(sealed, "contents"))?
+    let name = file_stem(to) ?? "Project"
+    let entries = trail.len()
+    let body = j().s("format", "isocratic-project").n("version", 1).s("name", name).k("method", method).k("runs", .Array(runs)).k("trail", .Array(trail)).done()
+    write_new(to, ["isocratic"], iso.json.write(body))?
+    set(mut answer, "trail_entries", .Uint(entries))
+    answer
+}
+
+/// A project or a plan. Both are JSON written by a person or a program.
+pub fn Session.json(me: Session, file: str, what: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    json_from(file, what, me.agent is .Some(_))?
+}
+
+/// A project from a file, or the built-in one when that is called for and no such file is there.
+pub fn Session.project(me: Session, file: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if file == "demo" && !exists(file) { return demo_project()? }
+    me.json(file, "project")?
+}
+
+pub fn Session.verify_file(mut me: Session, file: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let p = me.project(file)?
+    me.verify(p, file)?
+}
+
+/// The same for a project that was read already, so that what is checked is what was read.
+pub fn Session.verify(mut me: Session, p: iso.json.Value, file: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if lost_trail(p) { fail no("cannot vouch for this project: Isocratic saved it with an audit trail, and that is gone") }
+    if !has_trail(p) { fail no("$file: this project was never saved by Isocratic, so it has no audit trail to check. Nothing speaks against it, and nothing vouches for it") }
+    let (_runs, changed) = me.gather(p, folder_of(file), false)?
+    let sound = me.ask("verify", p.clone(), [])?
+    let problems: Vec<str> = Vec.new()
+    if sound.str_at("problem") is .Some(problem) { problems.push(problem) }
+    if changed.len() > 0 { problems.push("these files changed: ${std.text.join(changed, ", ")}") }
+    if problems.len() > 0 { fail no("cannot vouch for this project: ${std.text.join(problems, ". Also, ")}") }
+    let trail = list_at(p, "trail")
+    // Problems found when it was opened earlier stay in the trail for good.
+    let earlier: Vec<iso.json.Value> = Vec.new()
+    for t in trail { if is_at(at(t, "entry"), "action", "Opened with a problem") { earlier.push(at2(t, "entry", "detail")) } }
+    let out = j().k("intact", .Bool(true)).n("entries", trail.len()).n("files", len_at(p, "runs") ?? 0).k("earlier_problems", .Array(earlier)).done()
+    let by_hand = me.reasons_in_short(p)
+    if by_hand is .Object(_) { set(mut out, "hand_changes", by_hand) }
+    out
+}
+
+pub fn Session.compare(mut me: Session, file: str, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let r = me.raw(file)?
+    let v = me.ask("compare", j().k("run", at(r, "id")).k("integration", settings(o)).done(), [])?
+    set(mut v, "measured_in", .Str(idx(at(r, "signals"), 0).str_at("axis") ?? "min"))
+    v
+}
+
+// One run -----------------------------------------------------------------
+
+/// Open one instrument file, or use the selected detector and embedded files of a project.
+/// Project paths use the same checks as process_sequence.
+pub fn Session.selected(mut me: Session, file: str, o: iso.json.Value) -> (iso.json.Value, iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    if o.null_at("project_file") {
+        if file == "" || has(o, "run") { fail no("give file for one run, or project_file and run for a sequence") }
+        return (me.raw(file)?, at(o, "signal"))
+    }
+    if file != "" || has(o, "injection") || has(o, "time_unit") { fail no("use project_file and run without file, injection or time_unit") }
+    let (p, home) = sequence_of(mut me, o)?
+    let count = len_at(p, "runs") ?? 0
+    let n: u64 = match f64_at(o, "run") {
+        .Some(x) => {
+            if !(x >= 1.0 && x <= count.to_f64()) { fail no("choose a project run from 1 to $count") }
+            as_count(x)
+        }
+        .None => {
+            if count != 1 { fail no("choose a project run from 1 to $count") }
+            1
+        }
+    }
+    let (batch, notes) = me.prepare(p, home)?
+    let r = idx(at(batch, "runs"), n - 1)
+    let signal = if o.null_at("signal") { at(r, "signal") } else { at(o, "signal") }
+    let id = id_of(r)
+    let found = false
+    for s in me.signals { if s.0 == id { found = true } }
+    if !found { fail no("the run has no detector signals") }
+    set(mut r, "signals", me.signals_of(id))
+    set(mut r, "notes", notes[n - 1].clone())
+    (r, signal)
+}
+
+/// The trace as a table of two columns.
+pub fn Session.trace(mut me: Session, file: str, o: iso.json.Value) -> str needs { std.sys.Host } fails { Stop } {
+    let (r, signal) = me.selected(file, o)?
+    let s = idx(at(r, "signals"), me.which(id_of(r), signal)?)
+    let a = f_or(s, "start_min", 0.0)
+    let d = f_or(s, "step_min", 0.0)
+    let t = std.bytes.Bytes.new()
+    t.push_bytes("${s.str_at("axis") ?? "minutes"},${tidy(s.str_at("units") ?? "signal")}\n")
+    // Where the file kept no even pace, its own points are the measured ones, and not those drawn again from them.
+    let measured = at(s, "measured")
+    if list_is(measured, "time_min") && list_is(measured, "values") {
+        let times = list_at(measured, "time_min")
+        let values = list_at(measured, "values")
+        for i in 0..lower(times.len(), values.len()) { t.push_bytes("${float_text(times[i].as_f64() ?? 0.0, 6)},${shown_json(values[i])}\n") }
+        return std.text.from_utf8_lossy(t.view_range(0, t.len()))
+    }
+    // A point that was drawn across a gap in the file is a time without a value: nobody measured it.
+    let gaps: Vec<(f64, f64)> = Vec.new()
+    for g in list_at(s, "gaps") {
+        if idx(g, 0).as_f64() is .Some(from) { if idx(g, 1).as_f64() is .Some(to) { gaps.push((from, to)) } }
+    }
+    let values = list_at(s, "values")
+    for i in 0..values.len() {
+        let here = a + d * i.to_f64()
+        let in_gap = false
+        for g in gaps { if here > g.0 + d / 2.0 && here < g.1 - d / 2.0 { in_gap = true } }
+        if in_gap { t.push_bytes("${float_text(here, 6)},\n") } else { t.push_bytes("${float_text(here, 6)},${shown_json(values[i])}\n") }
+    }
+    std.text.from_utf8_lossy(t.view_range(0, t.len()))
+}
+
+/// Part of a trace in few enough points to read. Every stretch keeps its lowest and highest
+/// point, so a narrow peak cannot vanish.
+pub fn Session.sketch(mut me: Session, file: str, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let (r, signal) = me.selected(file, o)?
+    let i = me.which(id_of(r), signal)?
+    let s = idx(at(r, "signals"), i)
+    let v: Vec<f64> = Vec.new()
+    for x in list_at(s, "values") { if x.as_f64() is .Some(f) { v.push(f) } }
+    let start = f_or(s, "start_min", 0.0)
+    let step = f_or(s, "step_min", 1.0)
+    if v.len() == 0 { fail our_mistake() }
+    let a = lower(as_count(iso.maths.max(std.f64.round((f_or(o, "from", start) - start) / step), 0.0)), v.len() - 1)
+    let b = lower(as_count(iso.maths.max(std.f64.round((f_or(o, "to", std.f64.MAX) - start) / step), 0.0)), v.len() - 1)
+    if a >= b { fail no("that stretch holds no points") }
+    let most = as_count(iso.maths.clamp(f_or(o, "points", 400.0), 10.0, 5000.0))
+    let twice = 2 * (b - a + 1)
+    let per = twice / most + (if twice % most > 0 { 1 } else { 0 })
+    let size = if per <= 2 { 1 } else { per }
+    let points: Vec<u64> = Vec.new()
+    let from = a
+    while from <= b {
+        let end = lower(from + size - 1, b)
+        // The first of the lowest and the last of the highest, as Rust's min_by and max_by give.
+        let lo = from
+        let hi = from
+        for k in from..end + 1 {
+            if iso.maths.total_cmp(v[k], v[lo]) is .Less { lo = k }
+            if !(iso.maths.total_cmp(v[k], v[hi]) is .Less) { hi = k }
+        }
+        points.push(lower(lo, hi))
+        if lo != hi { points.push(higher(lo, hi)) }
+        from += size
+    }
+    let list: Vec<iso.json.Value> = Vec.new()
+    for k in points {
+        let pair: Vec<iso.json.Value> = Vec.new()
+        pair.push(iso.json.float(std.f64.round((start + k.to_f64() * step) * 1e5) / 1e5))
+        pair.push(iso.json.float(v[k]))
+        list.push(.Array(pair))
+    }
+    let out = j().k("file", at(r, "file")).n("signal", i).k("name", at(s, "name")).k("units", at(s, "units")).s("measured_in", s.str_at("axis") ?? "min").n("of_points", b - a + 1).k("points", .Array(list)).done()
+    // Points there lie on a straight line that this program drew.
+    if (len_at(s, "gaps") ?? 0) > 0 { set(mut out, "no_points_measured", at(s, "gaps")) }
+    out
+}
+
+/// The peaks of one run, with what each hand edit did.
+pub fn Session.peaks(mut me: Session, file: str, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let r = me.raw(file)?
+    me.open_peaks(r, o)?
+}
+
+fn Session.open_peaks(mut me: Session, r: iso.json.Value, o: iso.json.Value) -> iso.json.Value fails { Stop } {
+    let method = j().k("integration", settings(o)).k("void_min", at(o, "void")).done()
+    let item = j().k("id", at(r, "id")).k("signal", at(o, "signal")).k("edits", if list_is(o, "edits") { at(o, "edits") } else { .Array(Vec.new()) }).done()
+    let v = me.ask("process", j().k("method", method.clone()).k("runs", .Array(list_one(item.clone()))).done(), [])?
+    let edits = what_edits_did(mut me.engine, method, [item], v)?
+    let run = idx(at(v, "runs"), 0)
+    if edits.len() > 0 {
+        for i in 0..edits.len() { if edits[i] is .Object(_) { let _run = take(mut edits[i], "run") } }
+        set(mut run, "edits", .Array(edits))
+    }
+    if run is .Object(_) { let _id = take(mut run, "id") }
+    let i = me.which(id_of(r), at(o, "signal"))?
+    let s = idx(at(r, "signals"), i)
+    set(mut run, "signal", at(s, "name"))
+    set(mut run, "units", at(s, "units"))
+    set(mut run, "peak_width_min", at(v, "peak_width_min"))
+    set(mut run, "widening", at(v, "widening"))
+    if (len_at(r, "notes") ?? 0) > 0 { set(mut run, "file_notes", at(r, "notes")) }
+    // One run by itself has no compounds, amounts or limits.
+    if run is .Object(_) {
+        let _amounts = take(mut run, "amounts")
+        let _checks = take(mut run, "checks")
+    }
+    set(mut run, "measured_in", .Str(s.str_at("axis") ?? "min"))
+    set(mut run, "area_unit", .Str(area_unit(s)))
+    if has(r, "marks") { set(mut run, "marks", at(r, "marks")) }
+    run
+}
+
+test "stored files come back byte for byte" {
+    for n in 0..70 {
+        let b: Vec<u8> = Vec.new()
+        for i in 0..n { b.push(((i * 37 + n) % 256).to_u8()) }
+        let back = from_base64(iso.output.base64(b)) ?? Vec.new()
+        assert back.len() == b.len()
+        for i in 0..n { assert back[i] == b[i] }
+    }
+    assert iso.output.base64("Man") == "TWFu" && iso.output.base64("M") == "TQ=="
+    assert from_base64("a b") is .None
+}
+
+test "a time is written as a date" {
+    assert time_text(0) == "1970-01-01T00:00:00Z" && time_text(1798761600) == "2027-01-01T00:00:00Z" && time_text(1798045509) == "2026-12-23T17:05:09Z" && time_text(951782400) == "2000-02-29T00:00:00Z"
+}

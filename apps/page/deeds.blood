@@ -1,0 +1,101 @@
+// What shall happen when somebody uses an element that Blood built. The page asks the deed of the
+// element together with what was typed or chosen, and Blood answers a list of acts. The page does
+// them without knowing what they are about (apps/web/page/acts.js):
+//
+//   ["change", action, detail, patches]   one change that can be undone and that the audit trail keeps
+//   ["set", patches]                      what is on screen changes, and nothing is written down
+//   ["toast", text]                       a message at the bottom
+//
+// A patch is the way from the page's state down to one place and what stands there after:
+// `[["method", "related", "main"], "Caffeine"]`. A patch without a value takes the place away.
+// A deed that is refused changes nothing, and the page shows why.
+namespace page
+
+/// One place gets a value.
+@inline(never)
+pub fn put_at(mut patches: Vec<J>, move way: Vec<J>, move value: J) {
+    let one: Vec<J> = []
+    one.push(.List(way))
+    one.push(value)
+    patches.push(.List(one))
+}
+
+/// One place is taken away.
+@inline(never)
+pub fn drop_at(mut patches: Vec<J>, move way: Vec<J>) {
+    let one: Vec<J> = []
+    one.push(.List(way))
+    patches.push(.List(one))
+}
+
+/// The way to a place in the method.
+@inline(never)
+pub fn in_method(keys: [str]) -> Vec<J> {
+    let out: Vec<J> = []
+    out.push(.Str("method"))
+    for k in keys { out.push(.Str(k.clone())) }
+    out
+}
+
+/// The one act of most deeds: a change with its words for the audit trail.
+@inline(never)
+pub fn changed(action: str, detail: str, move patches: Vec<J>) -> J {
+    let act: Vec<J> = []
+    act.push(.Str("change"))
+    act.push(.Str(action.clone()))
+    act.push(.Str(detail.clone()))
+    act.push(.List(patches))
+    let acts: Vec<J> = []
+    acts.push(.List(act))
+    .List(acts)
+}
+
+/// Nothing happens.
+pub fn no_acts() -> J {
+    let acts: Vec<J> = []
+    .List(acts)
+}
+
+/// The number typed into a box: none for an empty box, and a refusal in the page's words for
+/// anything else that is no number.
+pub fn typed_number(label: str, given: J) -> Option<f64> fails { Refused } {
+    let t = trim(given.said())
+    if t == "" { return .None }
+    let .Some(v) = read_number(t) else { fail Refused { why: "$label needs a number" } }
+    .Some(v)
+}
+
+/// A number that has to be above nothing, or the refusal the page shows.
+pub fn above_zero(v: Option<f64>) -> f64 fails { Refused } {
+    if v is .Some(x) { if x > 0.0 { return x } }
+    fail Refused { why: "That needs a number above 0" }
+}
+
+/// What Blood remembers between two questions besides the page's state: the last thing a part of the
+/// page noted under a name of its own.
+pub fn recall(seen: Seen, key: str) -> J {
+    for i in 0..seen.notes.len() { if seen.notes[i].key == key { return seen.notes[i].value.clone() } }
+    .Null
+}
+
+pub fn remember(mut seen: Seen, key: str, move value: J) {
+    for i in 0..seen.notes.len() {
+        if seen.notes[i].key == key {
+            seen.notes[i].value = value
+            return
+        }
+    }
+    seen.notes.push(Pair { key: key.clone(), value })
+}
+
+test "a deed answers acts, and a box that holds no number is refused in words" {
+    let patches: Vec<J> = []
+    put_at(mut patches, in_method(["related", "main"]), .Str("A"))
+    drop_at(mut patches, in_method(["uniformity"]))
+    assert write(changed("Change method", "x: 1", move patches)) == "[[\"change\",\"Change method\",\"x: 1\",[[[\"method\",\"related\",\"main\"],\"A\"],[[\"method\",\"uniformity\"]]]]]"
+    assert (try typed_number("Limit", .Str(" 1,5 "))) is .Ok(v) && (try typed_number("Limit", .Str("x"))) is .Err(e) && (try above_zero(.Some(0.0))) is .Err(z) && (try above_zero(.None)) is .Err(n)
+    let seen = Seen.none()
+    remember(mut seen, "a", .Num(1.0))
+    remember(mut seen, "a", .Num(2.0))
+    assert write(recall(seen, "a")) == "2" && recall(seen, "b") is .Null
+}

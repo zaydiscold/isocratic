@@ -1,0 +1,141 @@
+// `isocratic plan` and the agent tool `plan_gradient`: the next gradient from two or more runs
+// (the asking half of plan.rs).
+namespace iso.cli
+
+priv fn plan_proposed() -> str { "Proposed from areas and order. Check them before relying on anything here" }
+
+/// One run of a plan as the engine takes it: its name and its gradient.
+priv fn plan_runs(runs: [iso.json.Value], named: bool) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for i in 0..runs.len() {
+        let r = runs[i].clone()
+        let name: iso.json.Value = if named { at(r, "name") } else { .Str(r.str_at("name") ?? (r.str_at("file") ?? "run ${i + 1}")) }
+        out.push(j().k("name", name).k("program", at(r, "program")).done())
+    }
+    .Array(out)
+}
+
+/// Everything the engine says, and the plan as it was worked out, with proposed matches in it.
+priv fn plan_work(mut s: Session, a: iso.json.Value, home: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let runs = list_at(a, "runs")
+    let plan = j().k("dead_min", at(a, "dead_min")).k("dwell_min", at(a, "dwell_min")).k("runs", plan_runs(runs, false)).k("compounds", at(a, "compounds")).done()
+    for k in ["goal", "try"] { if has(a, k) { set(mut plan, k, at(a, k)) } }
+    let unsure: iso.json.Value = .Array(Vec.new())
+    let proposed = a.null_at("compounds")
+    if proposed {
+        let (compounds, doubtful) = plan_propose(mut s, a, runs, home)?
+        set(mut plan, "compounds", compounds)
+        unsure = doubtful
+    }
+    let map = if a.null_at("map") { object() } else { at(a, "map") }
+    let v = s.ask("plan", j().k("plan", plan.clone()).k("map", map).done(), [])?
+    if proposed {
+        set(mut v, "matches", .Str(plan_proposed()))
+        set(mut v, "unsure_matches", unsure)
+    }
+    set(mut v, "plan", plan)
+    v
+}
+
+priv fn plan_propose(mut s: Session, a: iso.json.Value, runs: [iso.json.Value], home: str) -> (iso.json.Value, iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    let .Some(dead) = f64_at(a, "dead_min") else { fail no("dead_min is missing") }
+    let lists: Vec<Vec<iso.json.Value>> = Vec.new()
+    for r in runs {
+        let .Some(f) = r.str_at("file") else { fail no("give compounds, or a file for every run so that they can be proposed") }
+        s.injection = at(r, "injection")
+        let v = s.peaks(joined(home, f), j().k("signal", at(r, "signal")).done())?
+        if !is_at(v, "measured_in", "min") { fail no("$f is measured in ${word_at(v, "measured_in")}, and a gradient is planned in minutes") }
+        lists.push(list_at(v, "peaks"))
+    }
+    s.injection = .Null
+    plan_matched(mut s, dead, lists)?
+}
+
+/// Compounds out of the peaks of every run, and the names of those that are doubtful.
+priv fn plan_matched(mut s: Session, dead: f64, peaks: [Vec<iso.json.Value>]) -> (iso.json.Value, iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    let lists: Vec<Vec<iso.json.Value>> = Vec.new()
+    for run in peaks {
+        let held: Vec<iso.json.Value> = Vec.new()
+        let all = 0.0
+        for p in run {
+            let late = match f64_at(p, "retention_min") { .Some(t) => t > dead * 1.05, .None => false }
+            let large = match f64_at(p, "area") { .Some(x) => x > 0.0, .None => false }
+            if late && large {
+                held.push(p.clone())
+                all += f_or(p, "area", 0.0)
+            }
+        }
+        let kept: Vec<iso.json.Value> = Vec.new()
+        // Peaks below this part of the whole area are not proposed as compounds.
+        for p in held { if f_or(p, "area", 0.0) >= 0.01 * all { kept.push(p.clone()) } }
+        lists.push(kept)
+    }
+    let spots: Vec<iso.json.Value> = Vec.new()
+    for l in lists {
+        let one: Vec<iso.json.Value> = Vec.new()
+        for p in l { one.push(j().k("at_min", at(p, "retention_min")).k("area", at(p, "area")).done()) }
+        spots.push(.Array(one))
+    }
+    let v = s.ask("plan_match", j().k("runs", .Array(spots)).done(), [])?
+    let unsure: Vec<iso.json.Value> = Vec.new()
+    let compounds: Vec<iso.json.Value> = Vec.new()
+    let rows = list_at(v, "rows")
+    for i in 0..rows.len() {
+        let name = "Peak ${i + 1}"
+        if yes_at(rows[i], "unsure") { unsure.push(.Str(name.clone())) }
+        let times: Vec<iso.json.Value> = Vec.new()
+        let widths: Vec<iso.json.Value> = Vec.new()
+        let places = list_at(rows[i], "peaks")
+        for r in 0..places.len() {
+            match places[r].as_u64() {
+                .Some(p) => {
+                    if r >= lists.len() || p >= lists[r].len() { fail our_mistake() }
+                    times.push(at(lists[r][p], "retention_min"))
+                    widths.push(at(lists[r][p], "width_half_min"))
+                }
+                .None => {
+                    times.push(.Null)
+                    widths.push(.Null)
+                }
+            }
+        }
+        compounds.push(j().s("name", name).k("at_min", .Array(times)).k("width_half_min", .Array(widths)).done())
+    }
+    (.Array(compounds), .Array(unsure))
+}
+
+pub fn plan_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    plan_brief(plan_work(mut s, a, "")?)
+}
+
+/// The built-in example mixture, worked through like files on a disk.
+priv fn plan_demo(mut s: Session) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let d = s.ask("plan_demo", object(), [])?
+    let lists: Vec<Vec<iso.json.Value>> = Vec.new()
+    for r in list_at(d, "runs") {
+        let run = s.ask("open", j().k("name", at(r, "name")).done(), word_at(r, "text"))?
+        let v = s.ask("process", j().k("method", object()).k("runs", .Array(list_one(j().k("id", at(run, "id")).done()))).done(), [])?
+        lists.push(list_at(idx(at(v, "runs"), 0), "peaks"))
+    }
+    let (compounds, unsure) = plan_matched(mut s, f_or(d, "dead_min", 0.0), lists)?
+    let plan = j().k("dead_min", at(d, "dead_min")).k("dwell_min", at(d, "dwell_min")).k("runs", plan_runs(list_at(d, "runs"), true)).k("compounds", compounds).done()
+    let v = s.ask("plan", j().k("plan", plan.clone()).k("map", object()).done(), [])?
+    set(mut v, "matches", .Str(plan_proposed()))
+    set(mut v, "unsure_matches", unsure)
+    set(mut v, "plan", plan)
+    v
+}
+
+/// `isocratic plan <plan.json>`. File names in it start from its own folder.
+pub fn plan_file(mut s: Session, f: str, full: bool) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if f == "demo" {
+        let v = plan_demo(mut s)?
+        return if full { v } else { plan_brief(v) }
+    }
+    let a = s.json(f, "plan")?
+    let tools = listed()
+    let .Some(i) = tool_at(tools, "plan_gradient") else { fail our_mistake() }
+    check(a, call_schema(tools[i]), f)?
+    let v = plan_work(mut s, a, parent(f) ?? "")?
+    if full { v } else { plan_brief(v) }
+}

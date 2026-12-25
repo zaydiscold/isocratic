@@ -1,0 +1,295 @@
+// The picture of a calibration: the points, the fitted line, where the samples fall on it, and under
+// it how far each standard lies from the line. Review shows it small beside an amount, so it is
+// there from the first screen. From drawCurve, ticks, axisText and frame in plot.js of 1.0.
+namespace page
+
+/// The letters of every chart.
+pub const FONT: str = "-apple-system, \"Segoe UI\", system-ui, sans-serif"
+
+/// `Math.max` of two: no number as soon as one of them is none.
+pub fn larger(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a > b { a } else { b }
+}
+
+/// `Math.min` of two.
+pub fn smaller(a: f64, b: f64) -> f64 {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.NAN }
+    if a < b { a } else { b }
+}
+
+/// `x || 1`: one where a number is none or nothing.
+priv fn or_one(x: f64) -> f64 { if std.f64.is_nan(x) || x == 0.0 { 1.0 } else { x } }
+
+/// Where the numbers of a chart land on the picture: the room around it, and what stands at its ends.
+pub struct Frame { l: f64, t: f64, iw: f64, ih: f64, x0: f64, x1: f64, y0: f64, y1: f64 }
+
+/// A frame in a picture `w` wide and `h` high, with room left, right, above and below.
+pub fn frame_in(w: f64, h: f64, x0: f64, x1: f64, y0: f64, y1: f64, l: f64, r: f64, t: f64, b: f64) -> Frame {
+    Frame { l, t, iw: w - l - r, ih: h - t - b, x0, x1, y0, y1 }
+}
+
+pub fn frame_x(f: Frame, t: f64) -> f64 { f.l + ((t - f.x0) / (f.x1 - f.x0)) * f.iw }
+
+pub fn frame_y(f: Frame, v: f64) -> f64 { f.t + f.ih - ((v - f.y0) / (f.y1 - f.y0)) * f.ih }
+
+/// Round numbers from `lo` to `hi`, about `count` of them, a step of 1, 2, 2.5 or 5 times a power of ten apart.
+pub fn ticks(lo: f64, hi: f64, count: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let raw = (hi - lo) / larger(count, 1.0)
+    if !(raw > 0.0) {
+        out.push(lo)
+        return out
+    }
+    if !std.f64.is_finite(raw) { return out }
+    let unit = ten_to(std.f64.floor(std.f64.log10(raw)).to_i64())
+    let step = std.f64.NAN
+    for m in [1.0f64, 2.0, 2.5, 5.0, 10.0] { if std.f64.is_nan(step) && m * unit >= raw * 0.999 { step = m * unit } }
+    if std.f64.is_nan(step) { return out }
+    let k = 0.0 - std.f64.floor(0.0 - (lo / step - 1e-9))
+    while k * step <= hi + step * 1e-9 && out.len() < 10000 {
+        out.push(if k != 0.0 { twelve(k * step) } else { 0.0 })
+        k = k + 1.0
+    }
+    out
+}
+
+/// The numbers beside an axis, all with as many decimals as their step needs.
+pub fn axis_text(list: [f64]) -> Vec<str> {
+    let out: Vec<str> = []
+    if list.len() == 0 { return out }
+    let step = if list.len() > 1 { std.f64.abs(list[1] - list[0]) } else { or_one(std.f64.abs(list[0])) }
+    if step < 1e-5 || step >= 1e7 {
+        for i in 0..list.len() { out.push(if std.f64.is_nan(list[i]) || list[i] == 0.0 { "0" } else { exponential(list[i], 1) }) }
+        return out
+    }
+    let places: u64 = 0
+    while places < 7 && std.f64.abs(std.f64.floor(step * ten_to(places.to_i64()) + 0.5) / ten_to(places.to_i64()) - step) > step * 1e-6 { places += 1 }
+    for i in 0..list.len() { out.push(if std.f64.is_nan(list[i]) { "NaN" } else { fixed(list[i], places) }) }
+    out
+}
+
+/// The number at a place of a list, as JavaScript reads it into a sum: none where the list ends.
+priv fn number_in(list: [J], i: u64) -> f64 { if i < list.len() { to_number(list[i]) } else { std.f64.NAN } }
+
+/// A fitted curve: whether there is one, and its coefficients. A power law has a factor and a power there,
+/// and lines from point to point have the amounts and mean responses of the levels.
+priv struct Fitted { on: bool, power: bool, a: f64, b: f64, c: f64, d: f64, levels: Vec<(f64, f64)> }
+
+priv fn fitted_at(f: Fitted, x: f64) -> f64 {
+    if !f.on { return 0.0 }
+    if f.power { return f.a * std.f64.pow(x, f.b) }
+    if f.levels.len() > 1 {
+        // The first and the last line are carried on, as the engine does.
+        let i: u64 = 1
+        while i + 1 < f.levels.len() && x > f.levels[i].0 { i += 1 }
+        let (x0, y0) = f.levels[i - 1]
+        let (x1, y1) = f.levels[i]
+        return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    }
+    let y = f.a + f.b * x + f.c * x * x
+    if f.d == 0.0 { y } else { y + f.d * x * x * x }
+}
+
+priv fn fitted(fit: J) -> Fitted {
+    let co = listed(fit, "coefficients")
+    let levels: Vec<(f64, f64)> = []
+    for l in listed(fit, "levels") { if l is .List(pair) { levels.push((number_in(pair, 0), number_in(pair, 1))) } }
+    Fitted { on: fit.truthy(), power: told(fit, "curve") == "power", a: number_in(co, 0), b: number_in(co, 1), c: number_in(co, 2), d: under(fit, "cubic").number() ?? 0.0, levels: move levels }
+}
+
+/// A fit written as JSON, for the tests.
+priv fn fit_try(text: str, x: f64) -> f64 { let v = read(text) catch { _ => J.Null }; fitted_at(fitted(v), x) }
+
+test "every kind of curve is drawn as the engine measures by it" {
+    assert fit_try("{\"coefficients\":[1,2,3]}", 2.0) == 17.0 && fit_try("{\"coefficients\":[1,2,3],\"cubic\":1,\"curve\":\"cubic\"}", 2.0) == 25.0
+    assert fit_try("{\"coefficients\":[3,2,0],\"curve\":\"power\"}", 4.0) == 48.0 && fit_try("null", 4.0) == 0.0
+    let lines = "{\"coefficients\":[0,0,0],\"curve\":\"point_to_point\",\"levels\":[[1,10],[2,30],[4,40]]}"
+    assert fit_try(lines, 0.5) == 0.0 && fit_try(lines, 1.5) == 20.0 && fit_try(lines, 2.0) == 30.0 && fit_try(lines, 3.0) == 35.0 && fit_try(lines, 6.0) == 50.0
+}
+
+/// Whether a standard is left out of the fit.
+priv fn left_out(p: J) -> bool { under(p, "skipped").truthy() || under(p, "zero").truthy() }
+
+/// Draws one calibration `w` wide and `h` high. `o` holds the curve as the engine gave it, its
+/// colour, the samples to mark (`x` and whether it is the one looked at), the two names of the axes,
+/// and the colours of the page. Answers where each point ended up, for the pointer, or nothing for a
+/// curve without points.
+pub fn draw_curve(mut pen: Pen, seen: Seen, w: f64, h: f64, o: J) -> J {
+    let curve = under(o, "curve")
+    let pts = listed(curve, "points")
+    if pts.len() == 0 { return .Null }
+    let colour = told(o, "colour")
+    let unknowns = listed(o, "unknowns")
+    let names = listed(o, "names")
+    let across = if names.len() > 0 { names[0].said() } else { "" }
+    let upward = if names.len() > 1 { names[1].said() } else { "" }
+    let inks = under(o, "inks")
+    let fit = under(curve, "fit")
+    let line = fitted(fit)
+    let split = h * (if across != "" { 0.76 } else { 0.72 })
+    let xm = std.f64.NEG_INFINITY
+    for i in 0..pts.len() { xm = larger(xm, counted(pts[i], "amount")) }
+    for i in 0..unknowns.len() { xm = larger(xm, counted(unknowns[i], "x")) }
+    xm = or_one(xm * 1.07)
+    let ym = std.f64.NEG_INFINITY
+    for i in 0..pts.len() { ym = larger(ym, counted(pts[i], "response")) }
+    ym = or_one(larger(ym, fitted_at(line, xm)) * 1.05)
+    let left = 58.0
+    let top = if upward != "" { 24.0 } else { 12.0 }
+    let f = frame_in(w, split, 0.0, xm, 0.0, ym, left, 12.0, top, if across != "" { 36.0 } else { 20.0 })
+    let soft = told(inks, "soft")
+    pen_font(mut pen, "10.5px ${FONT}")
+    pen_width(mut pen, 1.0)
+    let yt = ticks(0.0, ym, 4.0)
+    let xt = ticks(0.0, xm, larger(3.0, smaller(5.0, f.iw / 60.0)))
+    pen_align(mut pen, "right")
+    pen_baseline(mut pen, "middle")
+    let ytext = axis_text(yt)
+    for i in 0..yt.len() {
+        let y = frame_y(f, yt[i])
+        pen_line_ink(mut pen, told(inks, "grid"))
+        pen_begin(mut pen)
+        pen_move(mut pen, left, y)
+        pen_line(mut pen, left + f.iw, y)
+        pen_stroke(mut pen)
+        pen_ink(mut pen, soft)
+        pen_text(mut pen, ytext[i], left - 7.0, y)
+    }
+    pen_align(mut pen, "center")
+    pen_baseline(mut pen, "top")
+    pen_ink(mut pen, soft)
+    let xtext = axis_text(xt)
+    for i in 0..xt.len() {
+        let half = pen_wide(mut pen, seen, xtext[i]) / 2.0
+        pen_text(mut pen, xtext[i], smaller(frame_x(f, xt[i]), w - 4.0 - half), top + f.ih + 5.0)
+    }
+    // What the axes count, in words: across at the end of its axis, up above it.
+    if across != "" {
+        pen_align(mut pen, "right")
+        pen_text(mut pen, across, left + f.iw, top + f.ih + 20.0)
+    }
+    if upward != "" {
+        pen_align(mut pen, "left")
+        pen_text(mut pen, upward, 4.0, 4.0)
+    }
+    let focus = told(inks, "focus")
+    let card = told(inks, "card")
+    let whole = 6.283185307179586
+    if line.on {
+        pen_begin(mut pen)
+        let corner: u64 = 0
+        for i in 0..61 {
+            let x = (xm * i.to_f64()) / 60.0
+            // Lines from point to point turn at the points themselves.
+            while corner < line.levels.len() && line.levels[corner].0 < x {
+                if i > 0 { pen_line(mut pen, frame_x(f, line.levels[corner].0), frame_y(f, line.levels[corner].1)) }
+                corner += 1
+            }
+            if i > 0 { pen_line(mut pen, frame_x(f, x), frame_y(f, fitted_at(line, x))) } else { pen_move(mut pen, frame_x(f, x), frame_y(f, fitted_at(line, x))) }
+        }
+        pen_line_ink(mut pen, colour)
+        pen_width(mut pen, 2.0)
+        pen_stroke(mut pen)
+        for i in 0..unknowns.len() {
+            let ux = counted(unknowns[i], "x")
+            let on = under(unknowns[i], "on").truthy()
+            let x = frame_x(f, ux)
+            let y = frame_y(f, fitted_at(line, ux))
+            if on {
+                pen_dash(mut pen, [3.0f64, 3.0])
+                pen_line_ink(mut pen, focus)
+                pen_width(mut pen, 1.2)
+                pen_begin(mut pen)
+                pen_move(mut pen, x, top + f.ih)
+                pen_line(mut pen, x, y)
+                pen_line(mut pen, left, y)
+                pen_stroke(mut pen)
+                let none: Vec<f64> = []
+                pen_dash(mut pen, none)
+            }
+            pen_begin(mut pen)
+            pen_arc(mut pen, x, y, if on { 4.5 } else { 3.0 }, 0.0, whole)
+            pen_ink(mut pen, if on { focus } else { card })
+            pen_fill(mut pen)
+            pen_line_ink(mut pen, if on { focus } else { soft })
+            pen_width(mut pen, 1.3)
+            pen_stroke(mut pen)
+        }
+    }
+    let spots: Vec<J> = []
+    for i in 0..pts.len() {
+        let x = frame_x(f, counted(pts[i], "amount"))
+        let y = frame_y(f, counted(pts[i], "response"))
+        pen_begin(mut pen)
+        pen_arc(mut pen, x, y, 4.5, 0.0, whole)
+        pen_ink(mut pen, if left_out(pts[i]) { card } else { colour })
+        pen_fill(mut pen)
+        pen_line_ink(mut pen, colour)
+        pen_width(mut pen, 1.5)
+        pen_stroke(mut pen)
+        let spot: Vec<J> = []
+        spot.push(.Num(x))
+        spot.push(.Num(y))
+        spots.push(.List(spot))
+    }
+    if line.on {
+        let from = split + 14.0
+        let high = h - from - 8.0
+        let mid = from + high / 2.0
+        let big = 5.0
+        for i in 0..pts.len() {
+            if left_out(pts[i]) { continue }
+            let e = under(pts[i], "error_percent")
+            big = larger(big, if e is .Null { 0.0 } else { std.f64.abs(to_number(e)) })
+        }
+        big = big * 1.1
+        pen_line_ink(mut pen, told(inks, "axis"))
+        pen_width(mut pen, 1.0)
+        pen_begin(mut pen)
+        pen_move(mut pen, left, mid)
+        pen_line(mut pen, left + f.iw, mid)
+        pen_stroke(mut pen)
+        pen_ink(mut pen, soft)
+        pen_align(mut pen, "right")
+        pen_baseline(mut pen, "middle")
+        pen_text(mut pen, "±${short(big, 2)}%", left - 7.0, mid)
+        for i in 0..pts.len() {
+            let e = under(pts[i], "error_percent")
+            if e is .Null { continue }
+            let x = frame_x(f, counted(pts[i], "amount"))
+            let y = mid - (larger(0.0 - big, smaller(big, to_number(e))) / big) * (high / 2.0)
+            pen_begin(mut pen)
+            pen_move(mut pen, x, mid)
+            pen_line(mut pen, x, y)
+            pen_line_ink(mut pen, colour)
+            pen_alpha(mut pen, if left_out(pts[i]) { 0.3 } else { 1.0 })
+            pen_width(mut pen, 3.0)
+            pen_stroke(mut pen)
+            pen_alpha(mut pen, 1.0)
+        }
+    }
+    .List(spots)
+}
+
+test "round numbers stand beside an axis, each with the decimals its step needs" {
+    let t = ticks(0.0, 10.7, 4.0)
+    assert t.len() == 3 && t[0] == 0.0 && t[1] == 5.0 && t[2] == 10.0
+    let small = ticks(0.0, 0.33, 4.0)
+    assert small.len() == 4 && small[1] == 0.1 && small[3] == 0.3
+    let words = axis_text(small)
+    assert words[0] == "0.0" && words[3] == "0.3"
+    let large = axis_text(ticks(0.0, 2600.0, 4.0))
+    assert large.len() == 3 && large[1] == "1,000" && axis_text([0.0f64, 0.0000025])[1] == "2.5e-6"
+    assert ticks(3.0, 3.0, 4.0).len() == 1 && ticks(0.0, 1.0, std.f64.NAN).len() == 1
+}
+
+test "a curve is drawn with its points, and each point is told where it stands" {
+    let o = read("{\"curve\":{\"points\":[{\"amount\":1,\"response\":10,\"error_percent\":2},{\"amount\":5,\"response\":52,\"skipped\":true}],\"fit\":{\"coefficients\":[0,10,0]}},\"colour\":\"#123\",\"unknowns\":[{\"x\":2,\"on\":true}],\"names\":[\"Amount\",\"Area\"],\"inks\":{\"soft\":\"#555\",\"grid\":\"#eee\",\"focus\":\"#00f\",\"card\":\"#fff\",\"axis\":\"#999\"}}") catch { BadWire { .. } => .Null }
+    let seen = Seen.none()
+    let pen = Pen.on("")
+    let spots = draw_curve(mut pen, seen, 300.0, 200.0, o)
+    assert spots is .List(all) && pen.wants.len() > 0 && pen.numbers.len() > 200
+    let none = draw_curve(mut pen, seen, 300.0, 200.0, read("{\"curve\":{\"points\":[]}}") catch { BadWire { .. } => .Null })
+    assert none is .Null
+}

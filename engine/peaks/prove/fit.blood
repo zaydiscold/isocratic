@@ -1,0 +1,49 @@
+// The stages of fit.blood, played from their records.
+namespace iso.peaks.prove
+
+/// Curves written as four numbers each.
+fn curves(flat: [f64]) -> Vec<iso.peaks.Curve> {
+    let out: Vec<iso.peaks.Curve> = Vec.new()
+    for i in 0..flat.len() / 4 { out.push(iso.peaks.Curve { area: flat[4 * i], centre: flat[4 * i + 1], sigma: flat[4 * i + 2], tau: flat[4 * i + 3] }) }
+    out
+}
+
+fn flat_curves(all: [iso.peaks.Curve]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for c in all {
+        out.push(c.area)
+        out.push(c.centre)
+        out.push(c.sigma)
+        out.push(c.tau)
+    }
+    out
+}
+
+fn fit_stages(name: str, data: [u8], mut r: At) -> Verdict {
+    if name == "separate" {
+        let t = fs(data, mut r)
+        let y = fs(data, mut r)
+        let first = curves(fs(data, mut r))
+        let noise = f(data, mut r)
+        let sway = f(data, mut r)
+        let some = u(data, mut r)
+        let want = fs(data, mut r)
+        let left_over = f(data, mut r)
+        return match iso.peaks.separate(t, y, first, noise, sway) {
+            .Some(fit) => {
+                if some == 0 { .Differs("a fit where the original has none") }
+                else { first_of([lists_differ("curves", flat_curves(fit.curves), want), lists_differ("left over", [fit.left_over], [left_over])]) }
+            }
+            .None => if some == 0 { .Same } else { .Differs("no fit where the original has one") },
+        }
+    }
+    if name == "top" || name == "sides" {
+        let c = curves(fs(data, mut r))
+        if c.len() != 1 { return .Differs("not one curve") }
+        let part = if name == "sides" { f(data, mut r) } else { 0.0 }
+        let want = fs(data, mut r)
+        let got = if name == "top" { c[0].top() } else { c[0].sides(part) }
+        return first_of([lists_differ("result", [got.0, got.1], want)])
+    }
+    .Unknown
+}

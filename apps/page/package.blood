@@ -1,0 +1,5 @@
+Package {
+    name: "page"
+    version: "2.0.0"
+    deps: [Dep { name: "iso.json" }]
+}

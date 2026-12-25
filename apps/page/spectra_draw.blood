@@ -1,0 +1,468 @@
+// The drawings of the spectra: trace, map and spectrum on one canvas, what moves above them with the
+// pointer, and the two small ones beside the map. Strokes are those of drawSpectra, drawOne,
+// overSpectra and paintProof in spectra.js of 1.0, in their order.
+//
+// Two things a pen has no stroke for are said with the colour that fills, as JSON: a colour that
+// changes along a line (`spectra_blend`), and the picture of the map, an empty list, which the page
+// puts where the next rectangle is filled.
+// Part: tools
+namespace page
+
+/// The colours of the page.
+pub struct SpectraInks { ink: str, soft: str, axis: str, grid: str, plain: str, card: str, focus: str, good: str, warn: str, bad: str, dark: bool }
+
+pub fn spectra_inks(v: J) -> SpectraInks {
+    SpectraInks { ink: told(v, "ink"), soft: told(v, "soft"), axis: told(v, "axis"), grid: told(v, "grid"), plain: told(v, "plain"), card: told(v, "card"), focus: told(v, "focus"), good: told(v, "good"), warn: told(v, "warn"), bad: told(v, "bad"), dark: under(v, "dark").truthy() }
+}
+
+@inline(never)
+priv fn spectra_font(mut pen: Pen, weight: str) { pen_font(mut pen, "$weight ${FONT}") }
+
+@inline(never)
+priv fn spectra_say(mut pen: Pen, text: str, x: f64, y: f64, align: str, base: str, ink: str) {
+    pen_align(mut pen, align)
+    pen_baseline(mut pen, base)
+    pen_ink(mut pen, ink)
+    pen_text(mut pen, text, x, y)
+}
+
+@inline(never)
+priv fn spectra_line(mut pen: Pen, x0: f64, y0: f64, x1: f64, y1: f64) {
+    pen_begin(mut pen)
+    pen_move(mut pen, x0, y0)
+    pen_line(mut pen, x1, y1)
+    pen_stroke(mut pen)
+}
+
+@inline(never)
+priv fn spectra_window(mut pen: Pen, x: f64, y: f64, w: f64, h: f64) {
+    pen_save(mut pen)
+    pen_begin(mut pen)
+    pen_rect(mut pen, x, y, w, h)
+    pen_clip(mut pen)
+}
+
+@inline(never)
+priv fn spectra_stroke(mut pen: Pen, ink: str, width: f64) {
+    pen_line_ink(mut pen, ink)
+    pen_width(mut pen, width)
+}
+
+@inline(never)
+priv fn spectra_fill(mut pen: Pen, alpha: f64) {
+    pen_alpha(mut pen, alpha)
+    pen_fill(mut pen)
+    pen_alpha(mut pen, 1.0)
+}
+
+/// The point of a trace nearest to a moment.
+priv fn spectra_index(s: SpectraTrace, t: f64) -> f64 { spectra_within(spectra_round((t - s.start) / s.step), 0.0, s.values.len().to_f64() - 1.0) }
+
+/// Follows a trace: of the points that fall together, the lowest and the highest.
+priv fn spectra_course(mut pen: Pen, s: SpectraTrace, f: SpectraShape, a: f64, b: f64) {
+    let from = spectra_index(s, a)
+    let to = spectra_index(s, b)
+    let per = larger(1.0, std.f64.floor((to - from) / (f.iw * 1.5)))
+    if !(from >= 0.0 && to >= 0.0 && per >= 1.0) { return }
+    let last = to.to_u64()
+    let step = per.to_u64()
+    let i = from.to_u64()
+    while i <= last {
+        let q = i
+        let z = i
+        for j in i..(if i + step < last + 1 { i + step } else { last + 1 }) {
+            if s.values[j] < s.values[q] { q = j }
+            if s.values[j] > s.values[z] { z = j }
+        }
+        let first = if q < z { q } else { z }
+        let other = if q < z { z } else { q }
+        pen_line(mut pen, spectra_x(f, s.start + first.to_f64() * s.step), spectra_v(f, s.values[first]))
+        if other != first { pen_line(mut pen, spectra_x(f, s.start + other.to_f64() * s.step), spectra_v(f, s.values[other])) }
+        i += step
+    }
+}
+
+/// Draws trace, map and spectrum. Answers where things landed, for the pointer. `map` says which stretch the
+/// picture shows and how it was coloured.
+pub fn spectra_map(mut pen: Pen, seen: Seen, o: Spectra, w: f64, h: f64, c: SpectraInks, map: J) -> J fails { SpectraWants } {
+    let nm = spectra_nm_now(o)
+    let (v0, v1) = spectra_view(o)
+    let peaks = spectra_peaks(seen, o)
+    let chosen = spectra_chosen(o, peaks)
+    let on: u64 = chosen ?? peaks.len()
+    let still = o.look.t is .None || under(map, "paper").truthy()
+    let rest = if chosen is .Some(i) { peaks[i].at } else { spectra_top(seen, o, "highest_at_min") }
+    let (s, one) = if still { spectra_both(seen, o, peaks, nm, rest)? } else { (spectra_trace(seen, o, nm)?, J.Null) }
+    let wide = w > 620.0
+    let l = if wide { 58.0 } else { 44.0 }
+    let t = 30.0
+    let sw = if wide { spectra_within(w * 0.17, 120.0, 190.0) } else { 0.0 }
+    let gap = if wide { 18.0 } else { 0.0 }
+    let iw = w - l - (if wide { sw + gap + 16.0 } else { 12.0 })
+    let below = if wide { 32.0 } else { 190.0 }
+    let room = h - t - below - 18.0
+    let th = spectra_round(room * 0.42)
+    let mt = t + th + 18.0
+    let mh = room - th
+    let top = std.f64.NEG_INFINITY
+    let low = std.f64.INFINITY
+    let i = spectra_index(s, v0)
+    while i <= spectra_index(s, v1) {
+        top = larger(top, s.values[i.to_u64()])
+        low = smaller(low, s.values[i.to_u64()])
+        i += 1.0
+    }
+    if !(top - low > 0.0) { top = low + 1.0 }
+    let f = SpectraShape { l, t, th, iw, mt, mh, lo: o.lo, hi: o.hi, v0, v1, y0: low - (top - low) * 0.03, y1: top + (top - low) * 0.14, sx: l + iw + gap, sw, h, wide }
+
+    // The trace at the chosen wavelength, each peak in the colour of the light it absorbs.
+    pen_width(mut pen, 1.0)
+    pen_join(mut pen, "round")
+    spectra_font(mut pen, "400 11px")
+    let yt = ticks(f.y0, f.y1, th / 46.0)
+    let ytext = axis_text(yt)
+    for k in 0..yt.len() {
+        let y = spectra_round(spectra_v(f, yt[k])) + 0.5
+        pen_line_ink(mut pen, c.grid)
+        spectra_line(mut pen, l, y, l + iw, y)
+        spectra_say(mut pen, ytext[k], l - 9.0, y, "right", "middle", c.soft)
+    }
+    let head = if wide { "${s.units} at ${spectra_band_text(nm, o.look.width)}, ${if under(o.run, "demo") is .Null { "as recorded" } else { "example spectra" }}" } else { "${s.units} at ${spectra_nm_text(nm)} nm" }
+    spectra_say(mut pen, head, l, 16.0, "left", "alphabetic", c.soft)
+    spectra_window(mut pen, l, 4.0, iw, h - below - 4.0)
+    let showing: Vec<u64> = []
+    for k in 0..peaks.len() { if peaks[k].end > v0 && peaks[k].start < v1 { showing.push(k) } }
+    for k in showing {
+        let p = peaks[k]
+        let va = spectra_value(s, p.from)
+        let vb = spectra_value(s, p.to)
+        let long = p.to - p.from
+        if long == 0.0 || std.f64.is_nan(long) { long = 1.0 }
+        let xa = spectra_x(f, p.start)
+        let xb = spectra_x(f, p.end)
+        pen_begin(mut pen)
+        pen_move(mut pen, xa, spectra_v(f, va + ((vb - va) * (p.start - p.from)) / long))
+        spectra_course(mut pen, s, f, p.start, p.end)
+        pen_line(mut pen, xb, spectra_v(f, va + ((vb - va) * (p.end - p.from)) / long))
+        pen_close(mut pen)
+        pen_ink(mut pen, spectra_peak_blend(p, xa, xb))
+        spectra_fill(mut pen, if k == on { 0.92 } else { 0.55 })
+    }
+    pen_begin(mut pen)
+    spectra_course(mut pen, s, f, v0, v1)
+    spectra_stroke(mut pen, c.ink, 1.4)
+    pen_stroke(mut pen)
+
+    // The map. While zooming the last picture is stretched, until the sharp one is there.
+    spectra_window(mut pen, l, mt, iw, mh)
+    let shows = spectra_numbers(under(map, "view"))
+    if shows.len() == 2 {
+        pen_ink(mut pen, "[]")
+        pen_fill_rect(mut pen, spectra_x(f, shows[0]), mt, spectra_x(f, shows[1]) - spectra_x(f, shows[0]), mh)
+    }
+    // The middle of the absorbed light along each peak. Level: one spectrum. Bent: more than one.
+    for k in showing {
+        let p = peaks[k]
+        if p.word == "Too small to say" { continue }
+        let points: Vec<f64> = []
+        for q in p.centres { if q.0 >= p.front && q.0 <= p.tail {
+            points.push(spectra_x(f, q.0))
+            points.push(spectra_y(f, q.1))
+        } }
+        if points.len() < 4 { continue }
+        for rim in [true, false] {
+            spectra_stroke(mut pen, if rim { c.card } else { c.ink }, if rim { if k == on { 5.5 } else { 3.4 } } else if k == on { 2.4 } else { 1.3 })
+            pen_cap(mut pen, "round")
+            pen_begin(mut pen)
+            pen_path(mut pen, points)
+            pen_stroke(mut pen)
+        }
+    }
+    pen_cap(mut pen, "butt")
+    pen_restore(mut pen)
+    if chosen is .Some(k) {
+        spectra_stroke(mut pen, c.focus, 1.0)
+        pen_dash(mut pen, [3.0f64, 3.0])
+        for edge in [peaks[k].start, peaks[k].end] { spectra_line(mut pen, spectra_x(f, edge), t, spectra_x(f, edge), mt + mh) }
+        pen_dash(mut pen, [])
+    }
+    pen_restore(mut pen)
+
+    // Names. The chosen one first, then the tallest.
+    let order: Vec<u64> = []
+    for k in showing {
+        order.push(k)
+        let place = order.len() - 1
+        while place > 0 && spectra_before(peaks, on, k, order[place - 1]) {
+            order.swap(place, place - 1)
+            place -= 1
+        }
+    }
+    let taken: Vec<(f64, f64, f64)> = []
+    for k in order {
+        let p = peaks[k]
+        let x = spectra_x(f, p.at)
+        if x < l || x > l + iw { continue }
+        let text = if p.name == "" { spectra_places(p.at, 2) } else { p.name.clone() }
+        spectra_font(mut pen, if k == on { "650 11px" } else if p.name == "" { "400 11px" } else { "550 11px" })
+        let half = pen_wide(mut pen, seen, text) / 2.0 + 5.0
+        let mid = spectra_within(x, l + half, l + iw - half)
+        let y = larger(t + 9.0, spectra_v(f, spectra_value(s, p.at)) - 8.0)
+        let free = true
+        for q in taken { if std.f64.abs(q.0 - mid) < q.2 + half && std.f64.abs(q.1 - y) < 14.0 { free = false } }
+        if !free { continue }
+        taken.push((mid, y, half))
+        pen_align(mut pen, "center")
+        pen_baseline(mut pen, "alphabetic")
+        pen_width(mut pen, 3.0)
+        pen_line_ink(mut pen, c.card)
+        pen_text_rim(mut pen, text, mid, y)
+        pen_ink(mut pen, if k == on { c.ink } else { c.soft })
+        pen_text(mut pen, text, mid, y)
+    }
+
+    // The wavelength axis wears its own colours, which makes it the key to the map.
+    let strip = spectra_upright(f)
+    pen_ink(mut pen, strip)
+    pen_fill_rect(mut pen, l - 6.0, mt, 4.0, mh)
+    spectra_font(mut pen, "400 11px")
+    for at in ticks(o.lo, o.hi, mh / 44.0) { if spectra_y(f, at) > mt + 16.0 { spectra_say(mut pen, spectra_nm_text(at), l - 11.0, spectra_y(f, at), "right", "middle", c.soft) } }
+    spectra_say(mut pen, "nm", l - 11.0, mt + 4.0, "right", "middle", c.soft)
+    let xt = ticks(v0, v1, iw / 78.0)
+    let xtext = axis_text(xt)
+    for k in 0..xt.len() { if spectra_x(f, xt[k]) < l + iw - 56.0 { spectra_say(mut pen, xtext[k], spectra_x(f, xt[k]), mt + mh + 8.0, "center", "top", c.soft) } }
+    spectra_say(mut pen, "minutes", l + iw, mt + mh + 8.0, "right", "top", c.soft)
+
+    // The line that says which wavelength is shown above.
+    spectra_stroke(mut pen, c.focus, 1.2)
+    spectra_line(mut pen, l, spectra_y(f, nm), l + iw + (if wide { gap + sw } else { 0.0 }), spectra_y(f, nm))
+    if still { spectra_beside(mut pen, f, c, one, strip) }
+    if wide {
+        spectra_font(mut pen, "400 11px")
+        let units = under(under(o.run, "spectra"), "units").said()
+        spectra_say(mut pen, "Amount, ${if units == "" { "signal" } else { units }}", f.sx, t + 2.0, "left", "alphabetic", c.soft)
+        let kw = sw - 26.0
+        let q = 0.0
+        while q < kw {
+            pen_ink(mut pen, spectra_scale_colour(c.dark, q / kw))
+            pen_fill_rect(mut pen, f.sx + q, t + 9.0, 2.4, 9.0)
+            q += 2.0
+        }
+        let most = counted(map, "most")
+        let free = -9.0
+        for v in [0.0f64, 0.1, 1.0, 10.0, 100.0, 1000.0] {
+            let x = f.sx + spectra_depth(v, most, counted(map, "soft")) * kw
+            if v <= most && x > free {
+                spectra_say(mut pen, number_text(v), x, t + 23.0, if v == 0.0 { "left" } else { "center" }, "top", c.soft)
+                free = x + 24.0
+            }
+        }
+    }
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "shape", spectra_shape_value(f))
+    spectra_put(mut out, "grip", .Str("left:${number_text(l + iw - (if wide { 0.0 } else { 18.0 }))}px;top:${number_text(spectra_y(f, nm))}px"))
+    .Map(out)
+}
+
+/// Whether the name of one peak is put down before that of another.
+priv fn spectra_before(peaks: [SpectraPeak], on: u64, a: u64, b: u64) -> bool {
+    if (a == on) != (b == on) { return a == on }
+    if (peaks[a].name == "") != (peaks[b].name == "") { return peaks[b].name == "" }
+    peaks[a].highest > peaks[b].highest
+}
+
+/// The colours of the wavelengths up the side of the map.
+priv fn spectra_upright(f: SpectraShape) -> str { spectra_strip(0.0, f.mt + f.mh, 0.0, f.mt, f.lo, f.hi) }
+
+/// The spectrum beside the map, lying on its side so that both share one axis. On a phone it stands below.
+priv fn spectra_beside(mut pen: Pen, f: SpectraShape, c: SpectraInks, one: J, strip: str) {
+    let y = spectra_numbers(under(one, "values"))
+    if y.len() == 0 { return }
+    let most = 1e-9
+    for v in y { most = larger(most, v) }
+    let head = spectra_head(one)
+    let bt = f.mt + f.mh + 62.0
+    let bh = f.h - bt - 26.0
+    let tall = if f.wide { f.sw - 24.0 } else { bh }
+    let points: Vec<f64> = []
+    for j in 0..y.len() {
+        let up = spectra_within(y[j] / most, -0.03, 1.0) * tall
+        let n = spectra_nm(head, j.to_f64())
+        points.push(if f.wide { f.sx + up } else { f.l + ((n - f.lo) / (f.hi - f.lo)) * f.iw })
+        points.push(if f.wide { spectra_y(f, n) } else { bt + bh - up })
+    }
+    let end = points.len() - 2
+    let x0 = if f.wide { f.sx } else { points[0] }
+    let y0 = if f.wide { points[1] } else { bt + bh }
+    let x1 = if f.wide { f.sx } else { points[end] }
+    let y1 = if f.wide { points[end + 1] } else { bt + bh }
+    spectra_stroke(mut pen, c.axis, 1.0)
+    spectra_line(mut pen, x0, y0, x1, y1)
+    pen_begin(mut pen)
+    pen_move(mut pen, x0, y0)
+    for j in 0..y.len() { pen_line(mut pen, points[2 * j], points[2 * j + 1]) }
+    pen_line(mut pen, x1, y1)
+    pen_close(mut pen)
+    pen_ink(mut pen, if f.wide { strip.clone() } else { spectra_strip(f.l, 0.0, f.l + f.iw, 0.0, f.lo, f.hi) })
+    spectra_fill(mut pen, 0.75)
+    spectra_stroke(mut pen, c.ink, 1.4)
+    pen_begin(mut pen)
+    pen_path(mut pen, points)
+    pen_stroke(mut pen)
+    let x = if f.wide { f.sx } else { f.l }
+    let from = if f.wide { f.mt - 32.0 } else { bt - 24.0 }
+    spectra_font(mut pen, "600 12px")
+    spectra_say(mut pen, "Spectrum at ${spectra_places(counted(one, "at_min"), 3)} min", x, from, "left", "alphabetic", c.ink)
+    spectra_font(mut pen, "400 11px")
+    spectra_say(mut pen, "${if f.wide { "highest" } else { "Highest" }} ${short(counted(one, "highest"), 4)} ${told(one, "units")} at ${spectra_nm_text(counted(one, "highest_nm"))} nm", x, from + 15.0, "left", "alphabetic", c.soft)
+    if f.wide { return }
+    for at in ticks(f.lo, f.hi, 5.0) { spectra_say(mut pen, spectra_nm_text(at), f.l + ((at - f.lo) / (f.hi - f.lo)) * f.iw, f.h - 20.0, if f.hi - at < (f.hi - f.lo) / 20.0 { "right" } else { "center" }, "top", c.soft) }
+}
+
+/// The stretch of time being dragged, or the crosshair with the spectrum under it and the trace at its wavelength.
+pub fn spectra_over(mut pen: Pen, seen: Seen, o: Spectra, c: SpectraInks, shape: J) -> J fails { SpectraWants } {
+    let f = spectra_shape(shape)
+    if o.look.t is .Some(t) {
+        let x = spectra_x(f, t)
+        let nm = spectra_nm_now(o)
+        let (s, one) = spectra_both(seen, o, spectra_peaks(seen, o), o.look.wave ?? nm, t)?
+        spectra_beside(mut pen, f, c, one, spectra_upright(f))
+        if o.look.wave is .Some(wave) { if wave != nm {
+            spectra_window(mut pen, f.l, f.t, f.iw, f.th)
+            pen_begin(mut pen)
+            let per = larger(1.0, std.f64.floor(((f.v1 - f.v0) / s.step) / f.iw))
+            let i = larger(0.0, std.f64.floor((f.v0 - s.start) / s.step))
+            let last = smaller(s.values.len().to_f64() - 1.0, std.f64.ceil((f.v1 - s.start) / s.step))
+            while i <= last {
+                let z = i.to_u64()
+                let j = i
+                while j < smaller(i + per, last + 1.0) {
+                    if s.values[j.to_u64()] > s.values[z] { z = j.to_u64() }
+                    j += 1.0
+                }
+                pen_line(mut pen, spectra_x(f, s.start + z.to_f64() * s.step), spectra_v(f, s.values[z]))
+                i += per
+            }
+            spectra_stroke(mut pen, spectra_colour(wave), 2.0)
+            pen_stroke(mut pen)
+            pen_restore(mut pen)
+        } }
+        pen_line_ink(mut pen, c.ink)
+        pen_alpha(mut pen, 0.5)
+        pen_width(mut pen, 1.0)
+        spectra_line(mut pen, x, f.t, x, f.mt + f.mh)
+        if o.look.wave is .Some(wave) { spectra_line(mut pen, f.l, spectra_y(f, wave), f.l + f.iw + (if f.wide { 18.0 + f.sw } else { 0.0 }), spectra_y(f, wave)) }
+        pen_alpha(mut pen, 1.0)
+    }
+    .Null
+}
+
+/// The words of the crosshair, and the stretch of time being dragged. A drawing of its own: the words are new
+/// at every step of the pointer, and only this little has to wait for their width.
+pub fn spectra_words_over(mut pen: Pen, seen: Seen, o: Spectra, c: SpectraInks, shape: J) -> J fails { SpectraWants } {
+    let f = spectra_shape(shape)
+    if o.look.t is .Some(t) {
+        let nm = o.look.wave ?? spectra_nm_now(o)
+        let s = spectra_trace(seen, o, nm)?
+        spectra_font(mut pen, "600 11px")
+        let text = "${spectra_places(t, 3)} min   ${spectra_nm_text(nm)} nm   ${fixed(spectra_value(s, t), 2)} ${s.units}"
+        let wide = pen_wide(mut pen, seen, text)
+        pen_ink(mut pen, c.card)
+        pen_fill_rect(mut pen, f.l + f.iw - wide - 6.0, 4.0, wide + 8.0, 18.0)
+        spectra_say(mut pen, text, f.l + f.iw, 16.0, "right", "alphabetic", c.ink)
+    }
+    if o.look.drag is .Some(d) {
+        let box = spectra_numbers(d.box)
+        if box.len() == 2 {
+            pen_ink(mut pen, c.focus)
+            pen_alpha(mut pen, 0.13)
+            pen_fill_rect(mut pen, smaller(box[0], box[1]), f.t, std.f64.abs(box[1] - box[0]), f.mt + f.mh - f.t)
+            pen_alpha(mut pen, 1.0)
+        }
+    }
+    .Null
+}
+
+/// The peak the side panel is about, as the engine answered it.
+pub fn spectra_judged(seen: Seen, o: Spectra) -> Option<J> {
+    let .Some(i) = spectra_chosen(o, spectra_peaks(seen, o)) else { return .None }
+    if spectra_judgement(seen, o, i) is .Some(p) { .Some(whole_of(p)) } else { .None }
+}
+
+/// How much of the signal does not match, beside what noise alone would give.
+pub fn spectra_scale(mut pen: Pen, seen: Seen, o: Spectra, w: f64, c: SpectraInks) -> J {
+    let .Some(p) = spectra_judged(seen, o) else { return .Null }
+    let y = 24.0
+    spectra_font(mut pen, "400 11px")
+    pen_ink(mut pen, c.grid)
+    pen_fill_rect(mut pen, 0.0, y - 4.0, w, 8.0)
+    pen_ink(mut pen, c.plain)
+    pen_alpha(mut pen, 0.65)
+    pen_fill_rect(mut pen, 0.0, y - 4.0, spectra_part(counted(p, "noise_percent")) * w, 8.0)
+    pen_alpha(mut pen, 1.0)
+    pen_ink(mut pen, c.soft)
+    pen_baseline(mut pen, "alphabetic")
+    pen_align(mut pen, "left")
+    pen_text(mut pen, "noise", 0.0, y - 10.0)
+    for v in [0.01f64, 0.1, 1.0, 10.0, 100.0] {
+        pen_align(mut pen, if v == 0.01 { "left" } else if v == 100.0 { "right" } else { "center" })
+        pen_text(mut pen, "${number_text(v)}%", spectra_part(v) * w, y + 22.0)
+    }
+    let word = told(p, "word")
+    let tone = if word == "Even" { c.good } else if word == "Uneven" { c.warn } else if word == "Mixed" { c.bad } else { c.plain }
+    for rim in [true, false] {
+        pen_begin(mut pen)
+        pen_arc(mut pen, spectra_within(spectra_part(counted(p, "mismatch_percent")) * w, 8.0, w - 8.0), y, if rim { 8.0 } else { 6.0 }, 0.0, 7.0)
+        pen_ink(mut pen, if rim { c.card } else { tone })
+        pen_fill(mut pen)
+    }
+    .Null
+}
+
+/// Where a percentage stands between 0.01 and 100, by its power of ten.
+priv fn spectra_part(v: f64) -> f64 { spectra_within((iso.maths.log10(larger(v, 1e-3)) + 2.0) / 4.0, 0.0, 1.0) }
+
+/// Front, top and tail of a peak over each other, drawn to one height.
+pub fn spectra_proof(mut pen: Pen, seen: Seen, o: Spectra, w: f64, h: f64, c: SpectraInks) -> J {
+    let .Some(p) = spectra_judged(seen, o) else { return .Null }
+    let judged = spectra_numbers(spectra_even(seen, o, "judged_nm"))
+    let a = judged[0]
+    let b = judged[1]
+    let j0 = spectra_column(o.head, a).to_u64()
+    let j1 = spectra_column(o.head, b).to_u64()
+    let base = h - 20.0
+    spectra_font(mut pen, "400 11px")
+    for t in ticks(a, b, w / 62.0) {
+        let x = 1.0 + ((t - a) / (b - a)) * (w - 2.0)
+        if x > w - 34.0 || x < 8.0 { continue }
+        spectra_stroke(mut pen, c.grid, 1.0)
+        spectra_line(mut pen, x, 24.0, x, base)
+        pen_ink(mut pen, c.soft)
+        pen_align(mut pen, "center")
+        pen_text(mut pen, spectra_nm_text(t), x, h - 4.0)
+    }
+    pen_align(mut pen, "right")
+    pen_ink(mut pen, c.soft)
+    pen_text(mut pen, "nm", w, h - 4.0)
+    let from = 0.0
+    for name in ["front", "tail", "top"] {
+        let y = spectra_numbers(under(under(p, name), "values"))
+        let most = 1e-9
+        for j in j0..j1 + 1 { if j < y.len() { most = larger(most, y[j]) } }
+        if name == "front" { pen_dash(mut pen, [6.0f64, 4.0]) } else if name == "tail" { pen_dash(mut pen, [1.5f64, 3.5]) } else { pen_dash(mut pen, []) }
+        pen_cap(mut pen, "round")
+        pen_join(mut pen, "round")
+        spectra_stroke(mut pen, if name == "top" { c.ink } else { c.focus }, if name == "tail" { 2.2 } else { 2.0 })
+        pen_begin(mut pen)
+        for j in j0..j1 + 1 { if j < y.len() { pen_line(mut pen, 1.0 + ((spectra_nm(o.head, j.to_f64()) - a) / (b - a)) * (w - 2.0), base - 2.0 - spectra_within(y[j] / most, -0.06, 1.0) * (base - 34.0)) } }
+        pen_stroke(mut pen)
+        spectra_line(mut pen, from + 1.0, 8.0, from + 22.0, 8.0)
+        pen_dash(mut pen, [])
+        pen_cap(mut pen, "butt")
+        pen_align(mut pen, "left")
+        pen_ink(mut pen, c.ink)
+        pen_text(mut pen, name, from + 28.0, 12.0)
+        from += 28.0 + pen_wide(mut pen, seen, name) + 18.0
+    }
+    .Null
+}

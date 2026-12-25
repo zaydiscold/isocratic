@@ -1,0 +1,208 @@
+// What a person does on the Calculate page, and how its state stands after it. The page sends the state
+// along with every deed and keeps what comes back, so nothing is remembered in here.
+// Part: tools
+namespace page
+
+/// The deed `calc`: the state, the engine's answer on screen, then what was done.
+pub fn calc_do(mut seen: Seen, name: str, args: [J], value: J) -> Option<J> fails { Refused } {
+    if name != "calc" { return .None }
+    let state = given(args, 0)
+    let does = said_at(args, 2)
+    let path = said_at(args, 3)
+    if does == "home" { return .Some(.List([.List([.Str("go"), .Str("Review")])])) }
+    if does == "trail" { return .Some(.List([.List([.Str("go"), .Str("Audit trail")])])) }
+    if does == "use" {
+        let .Some(e) = calc_entry(calc_told(state, "op")) else { return .Some(no_acts()) }
+        let ctx = calc_context(seen, .Null)
+        let reply = under(given(args, 1), "ok")
+        if calc_changes(path) {
+            let u = calc_use(seen, e, state, calc_build(e, state, ctx).params, reply, path)?
+            let acts = calc_all(changed(u.action, u.detail, u.patches.clone()))
+            // A form that the Method page opened leads back there, once the change was made.
+            if calc_told(state, "for") == "method" {
+                acts.push(.List([.Str("set"), .List([.List([.List([.Str("calc")]), calc_less(calc_less(state, "for"), "had")])])]))
+                acts.push(.List([.Str("go"), .Str("Method")]))
+            }
+            return .Some(.List(acts))
+        }
+        let next = if path == "confirm" { calc_set(state, "confirm", under(reply, "confirm_with"), "") } else { calc_next(seen, ctx, reply, path)? }
+        let set: Vec<J> = []
+        put_at(mut set, [.Str("calc")], next)
+        return .Some(.List([.List([.Str("set"), .List(set)]), .List([.Str("go"), .Str("Calculate")])]))
+    }
+    if does == "copy" || does == "save" || does == "text" || does == "line" || does == "request" { return .Some(calc_give(seen, state, given(args, 1), does)) }
+    let to = calc_after(seen, state, does, path, args, value)?
+    let patches: Vec<J> = []
+    put_at(mut patches, [.Str("calc")], to)
+    let acts: Vec<J> = [.List([.Str("set"), .List(patches)])]
+    // Another calculation starts at its top.
+    if does == "open" || does == "back" { acts.push(.List([.Str("go"), .Str("Calculate")])) }
+    .Some(.List(acts))
+}
+
+priv fn calc_fresh(op: str, how: str) -> J {
+    calc_with(calc_with(calc_with(calc_with(calc_map(), "op", .Str(op.clone())), "v", calc_map()), "from", calc_map()), "how", .Str(how.clone()))
+}
+
+/// A form as it stands when its numbers come from `how`.
+priv fn calc_start(seen: Seen, e: CalcEntry, ctx: J, how: str) -> J {
+    if how == "example" { return calc_filled_with(e, calc_example(e), "example") }
+    let s = calc_fresh(e.op, how)
+    if how == "open" { calc_from_open(seen, e, ctx, s, "") } else { s }
+}
+
+priv fn calc_after(seen: Seen, state: J, does: str, path: str, args: [J], value: J) -> J fails { Refused } {
+    let ctx = calc_context(seen, .Null)
+    if does == "find" { return calc_with(calc_map(), "q", .Str(value.said())) }
+    if does == "back" { return calc_with(calc_map(), "q", .Str(calc_told(state, "q"))) }
+    if does == "open" {
+        let .Some(e) = calc_entry(path) else { fail Refused { why: "There is no calculation called $path" } }
+        return calc_with(calc_start(seen, e, ctx, if calc_open(ctx) && calc_starts(e) { "open" } else { "own" }), "q", .Str(calc_told(state, "q")))
+    }
+    let .Some(e) = calc_entry(calc_told(state, "op")) else { return state.clone() }
+    if does == "how" { return calc_with(calc_start(seen, e, ctx, path), "q", .Str(calc_told(state, "q"))) }
+    if does == "more" {
+        let more = listed(state, "more")
+        more.push(.Str(path.clone()))
+        return calc_with(state, "more", .List(more))
+    }
+    if does == "clear" { return calc_set(state, path, .Null, "") }
+    if does == "type" {
+        let next = calc_set(state, path, if value is .Bool(b) { .Str(if b { "yes" } else { "no" }) } else { value }, "")
+        // Another compound, run or peak brings its own numbers with it, and so does a choice that shows other boxes.
+        let shows = false
+        for f in e.fields { if std.text.contains("&${std.text.replace(f.when, "!", "")}", "&$path=") { shows = true } }
+        if (shows || path == calc_field_of(e, "compound") || path == calc_field_of(e, "run") || path == calc_field_of(e, "peak") || (path.ends_with(".name") && calc_named_from(e, path))) && calc_told(state, "how") == "open" { return calc_from_open(seen, e, ctx, next, path) }
+        return next
+    }
+    if does == "run" {
+        let ids: Vec<J> = []
+        let id = given(args, 4)
+        let on = calc_all(calc_value(state, path))
+        for r in listed(ctx, "runs") {
+            let one = under(r, "id")
+            let has = false
+            for o in on { if o.said() == one.said() { has = true } }
+            if one.said() == id.said() { has = value.truthy() }
+            if has { ids.push(one) }
+        }
+        return calc_set(state, path, if ids.len() == 0 { .Null } else { .List(ids) }, "")
+    }
+    // The rest changes a table.
+    let table = calc_value(state, path)
+    let heads = listed(table, "h")
+    let rows = listed(table, "r")
+    let r = place_at(args, 4) ?? 0
+    let c = place_at(args, 5) ?? 0
+    if does == "cell" { calc_put(mut rows, r, c, value.said()) }
+    if does == "head" { while heads.len() <= r { heads.push(.Str("")) }; heads[r] = .Str(value.said()) }
+    if does == "column" { heads.push(.Str("Column ${heads.len() + 1}")) }
+    if does == "drop" {
+        let left: Vec<J> = []
+        for i in 0..rows.len() { if i != r { left.push(rows[i].clone()) } }
+        rows = left
+    }
+    if does == "peak" {
+        let (id, k) = calc_halves(value.said(), "|")
+        for f in e.fields { if f.path == path && f.kind == "table" { if calc_place(k) is .Some(n) { rows.push(calc_peak_row(seen, calc_cols(f.opts), id, n)) } } }
+    }
+    if does == "paste" {
+        for f in e.fields { if f.path == path && f.kind == "table" && calc_stands(e, state, f.when) { calc_paste(f, mut heads, mut rows, r, c, value.said()) } }
+    }
+    let next = calc_with(calc_with(calc_map(), "h", .List(heads)), "r", .List(rows))
+    calc_set(state, path, next, "")
+}
+
+priv fn calc_put(mut rows: Vec<J>, r: u64, c: u64, text: str) {
+    if r > 100000 || c > 1000 { return }
+    while rows.len() <= r { rows.push(.List([])) }
+    let cells = calc_all(rows[r])
+    while cells.len() <= c { cells.push(.Str("")) }
+    cells[c] = .Str(text.clone())
+    rows[r] = .List(cells)
+}
+
+/// Cells from a spreadsheet, from the cell they were pasted into on. A first row of names is taken as
+/// the headings: names of the table's own columns are left out, and others name the columns added.
+priv fn calc_paste(f: CalcField, mut heads: Vec<J>, mut rows: Vec<J>, r: u64, c: u64, text: str) {
+    let cols = calc_cols(f.opts)
+    let cells = read_cells(text)
+    let from: u64 = 0
+    if cells.len() > 1 && r == 0 && calc_heading(cells[0], cells[1], cols, c) {
+        from = 1
+        if calc_grows(f.mode) { for t in cells[0] {
+            let known = trim(t) == ""
+            for col in cols { if calc_same_head(col.label, trim(t)) { known = true } }
+            for h in heads { if h.said() == trim(t) { known = true } }
+            if !known { heads.push(.Str(trim(t))) }
+        } }
+    }
+    // Put in all at once: one row after the other would copy the table for each.
+    let width: u64 = cols.len() + heads.len()
+    // Pasted cells go into the columns as they stand on the page, or by their names where there are any.
+    let order = calc_order(f, heads.len())
+    let start: u64 = 0
+    for k in 0..order.len() { if order[k] == c { start = k } }
+    let into: Vec<u64> = []
+    let most: u64 = 0
+    for row in cells { if row.len() > most { most = row.len() } }
+    for k in 0..most { into.push(if start + k < order.len() { order[start + k] } else { width + start + k - order.len() }) }
+    if from == 1 && calc_grows(f.mode) {
+        for k in 0..cells[0].len() {
+            let name = trim(cells[0][k])
+            for i in 0..cols.len() { if calc_same_head(cols[i].label, name) { into[k] = i } }
+        }
+    }
+    for i in from..cells.len() {
+        let at = r + i - from
+        let row: Vec<J> = if at < rows.len() { calc_all(rows[at]) } else { [] }
+        for k in 0..cells[i].len() {
+            if into[k] > 1000 { break }
+            while row.len() <= into[k] { row.push(.Str("")) }
+            row[into[k]] = .Str(trim(cells[i][k]))
+            if into[k] + 1 > width { width = into[k] + 1 }
+        }
+        if at < rows.len() { rows[at] = .List(row) } else { rows.push(.List(row)) }
+    }
+    if calc_grows(f.mode) { while cols.len() + heads.len() < width { heads.push(.Str("Column ${heads.len() + 1}")) } }
+}
+
+/// Whether a pasted heading names a column, with or without its unit.
+priv fn calc_same_head(label: str, typed: str) -> bool {
+    let (word, _) = calc_halves(std.text.lower(typed), " (")
+    word != "" && word == std.text.lower(label)
+}
+
+/// Whether the first pasted row holds names: nothing in it is a number where the row below has one.
+priv fn calc_heading(first: [str], second: [str], cols: [CalcCol], c: u64) -> bool {
+    let words = false
+    for i in 0..first.len() {
+        let t = trim(first[i])
+        if t == "" { continue }
+        if read_number(t) is .Some(_) || t.starts_with("<") { return false }
+        if i < second.len() && read_number(trim(second[i])) is .Some(_) { words = true }
+        if c + i < cols.len() && calc_same_head(cols[c + i].label, t) { words = true }
+    }
+    words
+}
+
+/// What leaves the page: the tables for a spreadsheet, or the line for a terminal.
+priv fn calc_give(seen: Seen, state: J, got: J, does: str) -> J {
+    let .Some(e) = calc_entry(calc_told(state, "op")) else { return no_acts() }
+    let ctx = calc_context(seen, .Null)
+    let ask = calc_build(e, state, ctx)
+    if does == "line" { return .List([.List([.Str("copy"), .Str(calc_command(e, ask, state, ctx).line), .Str("Copied the line")])]) }
+    if does == "request" { return .List([.List([.Str("save"), .Str("request.json"), .Str(write(calc_placed(got, ask.params, if calc_told(state, "how") == "example" { calc_with(ctx, "example", .Bool(true)) } else { ctx.clone() }))), .Str("application/json")])]) }
+    let t = calc_said(e, state, ctx, ask, got)
+    if does == "text" { for l in e.lines { if l.kind == "text" { return .List([.List([.Str("save"), .Str(calc_part(l.parts, 2)), calc_pick(t, .None, calc_part(l.parts, 1)).0, .Str("text/plain")])]) } } }
+    let rows: Vec<J> = []
+    let first = true
+    for s in calc_sheets(t) {
+        if !first { rows.push(.List([])) }
+        first = false
+        rows.push(.List([.Str(s.title.clone())]))
+        for r in calc_all(calc_sheet_rows(s)) { rows.push(r.clone()) }
+    }
+    if does == "copy" { return .List([.List([.Str("copy"), .Str(to_tabs(.List(rows))), .Str("Copied. Paste it into a spreadsheet")])]) }
+    .List([.List([.Str("save"), .Str("${e.title}.csv"), .Str("\u{feff}${to_csv(.List(rows))}"), .Str("text/csv")])])
+}

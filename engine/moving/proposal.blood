@@ -1,0 +1,190 @@
+namespace iso.moving
+
+priv fn role_of(value: str) -> Option<str> {
+    match value.ascii_lower_str() {
+        "standard" | "standard sample role" => .Some("standard"),
+        "blank" | "blank role" => .Some("blank"),
+        "unknown" | "unknown sample role" => .Some("unknown"),
+        "check" => .Some("check"),
+        _ => .None,
+    }
+}
+
+priv fn amounts_at(compounds: [iso.json.Value], level: str) -> Option<iso.json.Value> {
+    if level.is_empty() || compounds.is_empty() { return .None }
+    let out = iso.json.Object.new()
+    for c in compounds {
+        let name = c.str_at("name")?
+        for q in list(c,"levels") {
+            if q.str_at("level") != .Some(level.clone()) { continue }
+            if out.has(name) { return .None }
+            out.put(name.clone(),.Float(number(q,"amount")?))
+        }
+        if !out.has(name) { return .None }
+    }
+    .Some(.Object(move out))
+}
+
+priv fn linked_run(e: iso.engine.Engine, link: iso.json.Value) -> u64 fails { iso.engine.Refused } {
+    if (link.u64_at("run") ?? std.u64.MAX) > 4294967295 { fail refuse("Give the number of an open run.") }
+    e.run_of(link,"run")?
+}
+
+// Keep only settings with an explicit interpretation. Never bind by a similar name.
+pub fn proposal(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let source = get(p,"source")
+    let sequence = list(source,"sequence")
+    let methods = list(source,"methods")
+    let selected = p.str_at("method") ?? ""
+    let compounds = list(source,"compounds")
+    let notes = list(source,"notes")
+    let blocked = false
+    let chosen = false
+    for m in methods {
+        let name = m.str_at("name") ?? ""
+        if name == selected && !name.is_empty() {
+            if chosen { fail refuse("Two methods have that name.") }
+            chosen = true
+            compounds = list(m,"compounds")
+        } else { notes.push(.Str("Method '$name' was not selected.")) }
+    }
+    if !selected.is_empty() && !chosen { fail refuse("The selected method is absent.") }
+    if sequence.is_empty() && compounds.is_empty() { fail refuse("Supply a sequence or a compound table to propose.") }
+    if compounds.len() > 2048 || sequence.len() > 5000 { fail refuse("Split the proposal into smaller batches.") }
+    let proposed: Vec<iso.json.Value> = []
+    let windows = get(p,"windows")
+    if !windows.is_null() && windows.as_object().is_none() { fail refuse("Give windows by compound name.") }
+    let unit = ""
+    let levels: u64 = 0
+    for i in 0..compounds.len() {
+        let c = compounds[i]
+        let name = c.str_at("name") ?? ""
+        if name.trim().is_empty() || name.len() > 1024 { fail refuse("Check compound name ${i+1}.") }
+        let .Some(time) = number(c,"time") else { fail refuse("Supply the retention time of $name.") }
+        if !c.null_at("time_type") && c.str_at("time_type") != .Some("AbsoluteTime") { fail refuse("Convert the time of $name to absolute minutes first.") }
+        if !c.null_at("time_unit") && c.str_at("time_unit") != .Some("min") {
+            fail refuse("Convert the time of $name to minutes first.")
+        }
+        let width = number(windows,name)
+        if windows.get(name).is_none() && c.null_at("window_type") &&
+            (c.null_at("window_unit") || c.str_at("window_unit") == .Some("min")) {
+            width = number(c,"window")
+        }
+        if (width ?? 0.0) <= 0.0 {
+            notes.push(.Str("$name needs an explicit positive tolerance in minutes in windows."))
+            blocked = true
+        }
+        let row = iso.json.Object.new()
+        row.put("name",.Str(name.clone()))
+        row.put("retention_min",.Float(time))
+        row.put("window_min",iso.numbers.support.jopt_f(width))
+        proposed.push(.Object(move row))
+        let label = c.str_at("unit") ?? ""
+        if i == 0 { unit = label.clone() }
+        if unit != label {
+            notes.push(.Str("$name has a different unit. Separate or convert the table before confirmation."))
+            blocked = true
+        }
+        levels += list(c,"levels").len()
+        if !c.null_at("curve") || !c.null_at("curve_code") || !c.null_at("amount_slots") {
+            notes.push(.Str("$name retains its original curve, response, weights, origin and any unassigned slots in the source only."))
+        }
+    }
+    if windows.as_object() is .Some(overrides) {
+        for entry in overrides.members {
+            let found = false
+            for row in proposed {
+                if row.str_at("name") == .Some(entry.key.clone()) { found = true; break }
+            }
+            if !found { fail refuse("No compound matches the window for '${entry.key}'.") }
+        }
+    }
+    let method = iso.json.Object.new()
+    method.put("compounds",.Array(move proposed))
+    if !p.null_at("calibration") {
+        let calibration = get(p,"calibration")
+        if !unit.is_empty() && calibration.str_at("unit") != .Some(unit.clone()) { fail refuse("The chosen calibration must use the compound unit $unit.") }
+        method.put("calibration",move calibration)
+    } else if !compounds.is_empty() {
+        notes.push(.Str("Only times and windows are proposed. Choose calibration explicitly before importing standards."))
+    }
+    let links = list(p,"links")
+    if !links.is_empty() && links.len() != sequence.len() { fail refuse("Supply one link per sequence row, in order, or null for an omitted row.") }
+    if (levels+compounds.len())*sequence.len() > 1000000 { fail refuse("Split this many amounts into smaller proposals.") }
+    let runs: Vec<iso.json.Value> = []
+    let files: Vec<iso.json.Value> = []
+    let assigned: Vec<(u64,u64)> = []
+    for i in 0..sequence.len() {
+        let s = sequence[i]
+        let label = s.str_at("name") ?? ""
+        let prefix = "Row ${i+1} '$label'"
+        if links.is_empty() || links[i].is_null() {
+            notes.push(.Str("$prefix has no open run assigned and is omitted."))
+            continue
+        }
+        let link = links[i]
+        let at = linked_run(e,link)?
+        if e.runs[at].signals.len() > 1 && link.null_at("signal") { fail refuse("$prefix needs an explicit signal.") }
+        let k = e.signal_in(at,link,"signal")?
+        if assigned.contains((at,k)) { fail refuse("$prefix repeats an already linked run and signal.") }
+        assigned.push((at,k))
+        if !compounds.is_empty() && e.runs[at].signals[k].axis.is_some() { fail refuse("$prefix cannot use retention times in minutes on a different axis.") }
+        if chosen && s.str_at("method") != .Some(selected.clone()) { fail refuse("$prefix is not linked to the chosen method.") }
+        for key in ["role","level"] {
+            if link.get(key).is_some() && link.str_at(key).is_none() {
+                fail refuse("$prefix needs a text $key override.")
+            }
+        }
+        let kind = link.str_at("role") ?? (s.str_at("type") ?? "")
+        let .Some(role) = role_of(kind) else { fail refuse("$prefix needs an explicit role.") }
+        let row = iso.json.Object.new()
+        row.put("id",.Uint(e.runs[at].id.to_u64()))
+        row.put("signal",.Uint(k))
+        row.put("role",.Str(role.clone()))
+        if !label.is_empty() { row.put("sample",.Str(label.clone())) }
+        if !s.null_at("dilution") { row.put("dilution",get(s,"dilution")) }
+        if role == "standard" || role == "check" {
+            let level = link.str_at("level") ?? (s.str_at("level") ?? "")
+            if get(p,"calibration").str_at("curve").is_none() {
+                blocked = true
+                notes.push(.Str("$prefix needs an explicit calibration curve."))
+            }
+            if amounts_at(compounds,level) is .Some(amounts) { row.put("amounts",move amounts) }
+            else { blocked = true; notes.push(.Str("$prefix needs a level with a stated amount for every compound.")) }
+        }
+        runs.push(.Object(move row))
+        files.push(.Str(e.runs[at].sha256.clone()))
+    }
+    notes.push(.Str("Vials, injection volumes, weights, original identifiers, unmatched levels, peak results and instrument settings remain in the source. No preparation is inferred."))
+    notes.push(.Str("Review the proposed method defaults, including integration. Only linked runs are included."))
+    if runs.is_empty() && !sequence.is_empty() { blocked = true }
+    let request = iso.json.Object.new()
+    request.put("method",.Object(move method))
+    request.put("runs",.Array(move runs))
+    let draft = iso.json.Value.Object(move request)
+    let batch = draft.clone()
+    if !blocked {
+        let parsed = iso.engine.checked_batch(draft)?
+        e.sensible(parsed.method)?
+        for item in parsed.runs {
+            let .Some(at) = e.at(item.id) else { fail refuse("A linked run has closed.") }
+            match iso.numbers.parts.item_sensible(parsed.method,item,e.runs[at],item.role,false) {
+                .Err(why) => fail refuse(why),
+                .Ok(warnings) => for w in warnings { notes.push(.Str(w.clone())) },
+            }
+        }
+        batch = parsed.to_json()
+    }
+    let review = iso.json.Object.new()
+    review.put("proposal",batch.clone())
+    review.put("files",.Array(move files))
+    review.put("unmapped",.Array(move notes))
+    review.put("source_digest",.Str(iso.engine.hex(iso.json.write(source))))
+    let digest = iso.engine.hex(iso.json.write(.Object(review.clone())))
+    if !p.null_at("confirm") {
+        if blocked || p.str_at("confirm") != .Some(digest.clone()) { fail refuse("The proposal is incomplete or changed. Review it again before confirmation.") }
+        return iso.engine.one("batch",move batch)
+    }
+    review.put("confirm_with",if blocked { .Null } else { .Str(move digest) })
+    .Object(move review)
+}

@@ -1,0 +1,302 @@
+// What to run next ("plan_next"). With no runs: the scouting design, two gradients about three times
+// apart at two temperatures 30 C apart, crossed with three blends or three pH values 0.6 apart when
+// those are wanted (the design DryLab's makers give). With some runs: the ones still missing, by
+// name. With a whole study: the run that would teach most, where the two models disagree.
+namespace iso.plan
+
+priv const NEXT_KEYS: [str; 8] = ["study", "temp_c", "blend_pct", "ph", "gradient_min", "start", "end", "dead_min"]
+/// Below this many minutes between the two models, a run teaches little.
+priv const AGREE: f64 = 0.01
+priv const EACH: u64 = 5
+
+/// The levels asked for a factor. Nothing when the question does not say; empty to leave it out.
+priv fn asked_levels(top: iso.json.Object, k: u64) -> Option<Vec<f64>> fails { Refused } {
+    let out: Vec<f64> = []
+    match part_of(top, FACTORS[k]) {
+        .Null => { return .None },
+        .Bool(on) => {
+            if !on { return .Some(out) }
+            if k == 1 {
+                out = [0.0, 50.0, 100.0]
+            } else if k == 0 {
+                out = [30.0, 60.0]
+            } else {
+                fail no("Give ph as the value in the middle, or a list of values")
+            }
+        },
+        .Array(a) => {
+            if a.len() < 1 || a.len() > 5 { fail no("${FACTORS[k]} takes from 1 to 5 values") }
+            for v in a {
+                match v.as_f64() {
+                    .Some(x) => add_level(mut out, factor_value(k, x)?),
+                    .None => { fail no("${FACTORS[k]} must hold numbers") },
+                }
+            }
+        },
+        v => {
+            if k != 2 { fail no("${FACTORS[k]} takes a list of values, true or false") }
+            let middle_ = factor_value(2, v.as_f64() ?? -1.0)?
+            out = [factor_value(2, ((middle_ - 0.6) * 100.0).round() / 100.0)?, middle_, factor_value(2, ((middle_ + 0.6) * 100.0).round() / 100.0)?]
+        },
+    }
+    .Some(out)
+}
+
+priv fn run_value(program: [[f64; 2]], factor: [f64; 3], has: [bool; 3], minutes: f64) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    let said: Vec<str> = ["${in_words(minutes)} min"]
+    for k in 0..3 {
+        if has[k] {
+            said.push(setting_words(k, factor[k]))
+            o.put(FACTORS[k].clone(), num(factor[k]))
+        }
+    }
+    let name = std.text.join(said, ", ")
+    o.put("name", .Str(name))
+    o.put("program", iso.json.pairs(program))
+    .Object(o)
+}
+
+priv fn next_reply(design: str, runs: Vec<iso.json.Value>, why_: str, made: u64, notes: [str]) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("design", text(design))
+    o.put("made", count(made))
+    o.put("notes", word_list(notes))
+    o.put("runs", .Array(runs.clone()))
+    o.put("why", .Str(why_.clone()))
+    .Object(o)
+}
+
+/// How far apart the two models' times are at a condition, and for which compound.
+priv fn disagreement(s: Study, c: Condition) -> Option<(f64, u64)> {
+    let q = parts(c.percent)
+    let a = foretold(s, c, s.lead, q)?
+    let b = foretold(s, c, 1 - s.lead, q)?
+    let most = 0.0
+    let who: u64 = 0
+    for x in a {
+        if at_of(b, x.who) is .Some(t) {
+            let d = (x.at - t).abs()
+            if d > most {
+                most = d
+                who = x.who
+            }
+        }
+    }
+    .Some((most, who))
+}
+
+/// The run that teaches most, inside what was run and not one already made.
+priv fn teaching_run(s: Study) -> iso.json.Value fails { Refused } {
+    let minutes: Vec<f64> = []
+    for i in 0..EACH {
+        let part = i.to_f64() / (EACH - 1).to_f64()
+        let m = ((s.short * iso.maths.pow(s.long / s.short, part)) * 10.0).round() / 10.0
+        add_level(mut minutes, m)
+    }
+    let values: Vec<Vec<f64>> = []
+    for k in 0..3 {
+        let levels = s.levels[k].view_of()
+        let low = levels[0]
+        let high = levels[levels.len() - 1]
+        let mine: Vec<f64> = []
+        if levels.len() < 2 {
+            mine.push(low)
+        } else {
+            for i in 0..EACH { mine.push(((low + (high - low) * i.to_f64() / (EACH - 1).to_f64()) * 100.0).round() / 100.0) }
+        }
+        values.push(mine)
+    }
+    let base = read_wanted(.Null)?
+    let total_ = minutes.len() * values[0].len() * values[1].len() * values[2].len()
+    let widest: Option<(Wanted, f64, u64)> = .None
+    let clearest: Option<(Wanted, f64)> = .None
+    for i in 0..total_ {
+        let w = base.copied()
+        let rest = i
+        w.minutes = .Some(minutes[rest % minutes.len()])
+        rest = rest / minutes.len()
+        for k in 0..3 {
+            if s.has[k] { w.factor[k] = .Some(values[k][rest % values[k].len()]) }
+            rest = rest / values[k].len()
+        }
+        let c = condition(s, w.copied())?
+        let done = false
+        for r in s.runs {
+            if same_program(r.program, parts(c.percent)) && r.factor[0] == c.factor[0] && r.factor[1] == c.factor[1] && r.factor[2] == c.factor[2] {
+                done = true
+            }
+        }
+        if done { continue }
+        if disagreement(s, c) is .Some(d) {
+            let wider = match widest {
+                .Some(w_) => d.0 > w_.1,
+                .None => true,
+            }
+            if wider { widest = .Some((w.copied(), d.0, d.1)) }
+            if cell_of(s, c) is .Some(x) {
+                let better = match clearest {
+                    .Some(b) => x.low > b.1,
+                    .None => true,
+                }
+                if better { clearest = .Some((w.copied(), x.low)) }
+            }
+        }
+    }
+    let made = s.runs.len()
+    if widest is .Some(w) && w.1 >= AGREE {
+        let name = s.kept[w.2].name.clone()
+        let by = std.text.fmt_f64_fixed_ties_even(w.1, 3)
+        let c = condition(s, w.0.copied())?
+        let run = run_value(c.percent, c.factor, s.has, c.minutes)
+        return next_reply("teaches most", [run], "The two models disagree most here, by $by min for $name, so this run tells them apart", made, s.notes)
+    }
+    if clearest is .Some(b) {
+        let c = condition(s, b.0.copied())?
+        let run = run_value(c.percent, c.factor, s.has, c.minutes)
+        let resolution = std.text.fmt_f64_fixed_ties_even(b.1, 2)
+        return next_reply("confirm", [run], "The two models agree within $AGREE min everywhere. This is the best setting not yet run (resolution $resolution): run it to check the prediction", made, s.notes)
+    }
+    fail no("No setting that was not already run can be predicted")
+}
+
+priv fn next_(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the question", NEXT_KEYS)?
+    let given = part_of(top, "study")
+    let study = if given is .Null { iso.json.Object.new() } else { object_of(given, "the study", STUDY_KEYS)? }
+    let runs: Vec<Made1> = []
+    let has: [bool; 3] = [false, false, false]
+    if list_of(study, "runs", "the study")?.len() > 0 {
+        runs = read_runs(study, 1)?
+        has = factors_run(study, runs)?
+    }
+    let compounds = list_of(study, "compounds", "the study")?
+
+    let levels: Vec<Vec<f64>> = [[], [], []]
+    let varied: [bool; 3] = [false, false, false]
+    for k in 0..3 {
+        for r in runs {
+            if has[k] { add_level(mut levels[k], r.factor[k]) }
+        }
+        match asked_levels(top, k)? {
+            .Some(more) => {
+                if more.len() > 0 && runs.len() > 0 && !has[k] {
+                    fail no("The runs made do not give ${FACTORS[k]}. Add it to each of them")
+                }
+                for v in more { add_level(mut levels[k], v) }
+            },
+            .None => {
+                // With nothing run, temperature is part of the design unless it is turned off.
+                if k == 0 && runs.len() == 0 {
+                    levels[0].push(30.0)
+                    levels[0].push(60.0)
+                }
+            },
+        }
+        varied[k] = levels[k].len() > 0
+    }
+    // Three pH values are needed to tell where a compound changes.
+    if levels[2].len() == 2 {
+        let told = compounds.len() > 0
+        for c in compounds {
+            if !(c.get("pka") is .Some(x) && !(x is .Null)) { told = false }
+        }
+        if !told {
+            let between = ((levels[2][0] + levels[2][1]) * 5.0).round() / 10.0
+            add_level(mut levels[2], between)
+        }
+    }
+
+    let notes: Vec<str> = []
+    let short = 0.0
+    let long = 0.0
+    match part_of(top, "gradient_min") {
+        .Null => {
+            if runs.len() > 0 {
+                short = lasts(runs[0].percent)
+                long = short
+                for r in runs {
+                    short = iso.maths.min(short, lasts(r.percent))
+                    long = iso.maths.max(long, lasts(r.percent))
+                }
+            } else {
+                let dead = match maybe_number(top, "dead_min", "the question")? {
+                    .Some(d) => d,
+                    .None => maybe_number(study, "dead_min", "the study")? ?? 0.0,
+                }
+                if !(dead > 0.0 && dead <= 100.0) { fail no("Give dead_min or gradient_min, so the length of the gradients can be chosen") }
+                short = iso.maths.max((10.0 * dead).ceil(), 1.0)
+                notes.push("The short gradient is ten dead times and the long one three times that, a rule of thumb. Change gradient_min if the last compound is not out")
+            }
+        },
+        .Array(a) => {
+            if a.len() != 2 { fail no("gradient_min as a list holds the short and the long one") }
+            short = above_nought(a[0].as_f64() ?? -1.0, 10000.0, "gradient_min")?
+            long = above_nought(a[1].as_f64() ?? -1.0, 10000.0, "gradient_min")?
+            if !(long >= 1.5 * short) { fail no("The long gradient must be at least 1.5 times the short one, or they tell nothing apart") }
+        },
+        v => { short = above_nought(v.as_f64() ?? -1.0, 10000.0, "gradient_min")? },
+    }
+    if !(long >= 1.5 * short) { long = 3.0 * short }
+
+    let start = 5.0
+    let end = 95.0
+    if runs.len() > 0 {
+        start = runs[0].percent[0][1]
+        end = start
+        for r in runs {
+            start = iso.maths.min(start, r.percent[0][1])
+            for p in r.percent { end = iso.maths.max(end, p[1]) }
+        }
+    }
+    start = maybe_number(top, "start", "the question")? ?? start
+    end = maybe_number(top, "end", "the question")? ?? end
+    if !(start >= 0.0 && end <= 100.0 && end > start) { fail no("The gradient must rise from start to end, both between 0 and 100%") }
+
+    // Every setting of the design that does not yet have its two gradients.
+    let dims: [u64; 3] = [1, 1, 1]
+    for k in 0..3 {
+        if varied[k] { dims[k] = levels[k].len() }
+    }
+    let missing: Vec<iso.json.Value> = []
+    let lengths: [f64; 2] = [short, long]
+    for n in 0..dims[0] * dims[1] * dims[2] {
+        let at: [u64; 3] = [n % dims[0], (n / dims[0]) % dims[1], n / (dims[0] * dims[1])]
+        let factor: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3 {
+            if varied[k] { factor[k] = levels[k][at[k]] }
+        }
+        let here: Vec<u64> = []
+        for i in 0..runs.len() {
+            let same = true
+            for k in 0..3 {
+                if has[k] && runs[i].factor[k] != factor[k] { same = false }
+            }
+            if same { here.push(i) }
+        }
+        let got = different(runs, here)
+        if got >= 2 { continue }
+        if got == 0 {
+            for m in lengths { missing.push(run_value(ramp(m, start, end), factor, varied, m)) }
+        } else {
+            // The one that differs more from what is there.
+            let have = lasts(runs[here[0]].percent)
+            let m = if (iso.maths.log(long / have)).abs() >= (iso.maths.log(short / have)).abs() { long } else { short }
+            missing.push(run_value(ramp(m, start, end), factor, varied, m))
+        }
+    }
+    if missing.len() > 0 {
+        let design = if runs.len() == 0 { "scouting" } else { "complete the set" }
+        let many = missing.len()
+        let why_ = if runs.len() == 0 {
+            "$many runs: two gradients at every setting, which is what a prediction needs"
+        } else {
+            "$many runs are missing before every setting has its two gradients"
+        }
+        return next_reply(design, missing, why_, runs.len(), notes)
+    }
+    if compounds.len() == 0 {
+        return next_reply("measured", [], "Every setting has its two gradients. Give the compounds and their times to get a prediction and the next run", runs.len(), notes)
+    }
+    teaching_run(read_study(.Object(study.clone()))?)?
+}

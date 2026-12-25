@@ -1,0 +1,195 @@
+namespace iso.windows
+
+// Cholesky factor of W + lambda D'D for second differences.
+// Store only the diagonal and the two bands below it.
+@derive(Copy)
+priv struct Band { d: f64, near: f64, far: f64 }
+
+priv fn smooth(y: [f64], weights: [f64], lam: f64, mut bands: Vec<Band>, mut z: Vec<f64>) -> bool {
+    let n = y.len()
+    for i in 0..n {
+        let edge = i == 0 || i == n-1
+        let diag = if edge { 1.0 } else if i == 1 || i == n-2 { 5.0 } else { 6.0 }
+        let far = if i >= 2 { lam/bands[i-2].d } else { 0.0 }
+        let near = 0.0
+        let rhs = weights[i]*y[i]
+        if i >= 2 { rhs -= far*z[i-2] }
+        if i > 0 {
+            let sub = if i == 1 || i == n-1 { -2.0 } else { -4.0 }
+            near = (sub*lam-far*bands[i-1].near)/bands[i-1].d
+            rhs -= near*z[i-1]
+        }
+        let square = diag*lam+weights[i]-far*far-near*near
+        if !(square > 0.0) { return false }
+        let d = square.sqrt()
+        bands[i] = Band { d,near,far }
+        z[i] = rhs/d
+    }
+    for j in 0..n {
+        let i = n-1-j
+        let rhs = z[i]
+        if i+1 < n { rhs -= bands[i+1].near*z[i+1] }
+        if i+2 < n { rhs -= bands[i+2].far*z[i+2] }
+        z[i] = rhs/bands[i].d
+        if !z[i].is_finite() { return false }
+    }
+    true
+}
+
+priv struct Background {
+    name: str
+    settings: iso.json.Object
+    corrected: Trace
+    steps: u64 = 0
+    warning: str = ""
+}
+
+priv fn background(r: Trace, name: str) -> Background {
+    let settings = iso.json.Object.new()
+    settings.put("source",.Str("https://pybaselines.readthedocs.io/en/latest/generated/api/pybaselines.Baseline.$name.html"))
+    Background { name: name.clone(),settings,corrected: Trace { t: r.t.clone(),y: r.y.clone(),peaks: [],markers: iso.json.Object.new() } }
+}
+
+priv fn penalized(r: Trace, adaptive: bool, limit: u64) -> Background {
+    let fit = background(r,if adaptive { "arpls" } else { "asls" })
+    let lam = if adaptive { 1e5 } else { 1e6 }
+    fit.settings.put("lambda",.Float(lam))
+    fit.settings.put("diff_order",.Uint(2))
+    fit.settings.put("tol",.Float(0.001))
+    fit.settings.put("max_iter",.Uint(limit))
+    fit.settings.put("default_max_iter",.Uint(50))
+    fit.settings.put("initial_weight",.Float(1.0))
+    if !adaptive { fit.settings.put("p",.Float(0.01)) }
+    let n = r.y.len()
+    // Remove the chord, which is in the null space of D.
+    let y: Vec<f64> = []
+    let scale = 0.0
+    for i in 0..n {
+        let v = r.y[i]-mix(r.y[0],r.y[n-1],i.to_f64()/(n-1).to_f64())
+        y.push(v)
+        scale = iso.maths.max(scale,v.abs())
+    }
+    if scale == 0.0 { fit.corrected.y = y; return fit }
+    for i in 0..n { y[i] /= scale }
+    let bands = [Band { d: 0.0,near: 0.0,far: 0.0 } for v in y]
+    let weights = [1.0f64 for v in y]
+    let z = [0.0f64 for v in y]
+    for iteration in 1..=limit {
+        fit.steps = iteration
+        if !smooth(y,weights,lam,mut bands,mut z) {
+            fit.warning = "The weighted system lost precision. No area is available."
+            return fit
+        }
+        let mean = 0.0
+        let sd = 0.0
+        if adaptive {
+            let count: u64 = 0
+            for i in 0..n {
+                let d = y[i]-z[i]
+                if d >= 0.0 { continue }
+                count += 1
+                let diff = d-mean
+                mean += diff/count.to_f64()
+                sd += diff*(d-mean)
+            }
+            if count < 2 || !(sd > 0.0) {
+                fit.warning = "Too little scatter below the background to update arPLS."
+                return fit
+            }
+            sd = (sd/(count-1).to_f64()).sqrt()
+        }
+        let change = 0.0
+        let norm = 0.0
+        for i in 0..n {
+            let d = y[i]-z[i]
+            let next = if adaptive {
+                let a = 2.0*((d+mean)/sd-2.0)
+                if a > 700.0 { 0.0 } else { 1.0/(1.0+iso.maths.exp(a)) }
+            } else if d > 0.0 { 0.01 } else { 0.99 }
+            let diff = next-weights[i]
+            change += diff*diff
+            norm += weights[i]*weights[i]
+            weights[i] = next
+        }
+        if change < 1e-6*norm {
+            for i in 0..n { fit.corrected.y[i] = (y[i]-z[i])*scale }
+            return fit
+        }
+    }
+    fit.warning = "The weights did not settle within $limit iterations. No area is available."
+    fit
+}
+
+priv fn snip(r: Trace, width: u64) -> Background {
+    let fit = background(r,"snip")
+    fit.settings.put("max_half_window",.Uint(width))
+    fit.settings.put("published_default",.Str("Automatic in pybaselines. Here the default is min(40, floor((samples-1)/2))."))
+    fit.settings.put("decreasing",.Bool(false))
+    fit.settings.put("filter_order",.Uint(2))
+    fit.settings.put("smooth_half_window",.Null)
+    fit.settings.put("edges",.Str("Keep unpaired samples unchanged"))
+    fit.steps = width
+    let z = r.y.clone()
+    let next = z.clone()
+    let n = z.len()
+    for k in 1..=width {
+        for i in k..n-k { next[i] = iso.maths.min(z[i],0.5*(z[i-k]+z[i+k])) }
+        for i in k..n-k { z[i] = next[i] }
+    }
+    for i in 0..n { fit.corrected.y[i] -= z[i] }
+    fit
+}
+
+priv fn count_setting(v: iso.json.Value, key: str, fallback: u64, maximum: u64) -> u64 fails { Refused } {
+    let .Some(x) = v.get(key) else { return fallback }
+    let n = x.as_u64() ?? 0
+    if n == 0 || n > maximum { fail no("Give $key as a whole number from 1 to $maximum") }
+    n
+}
+
+priv fn supported_trace(r: Trace) fails { Refused } {
+    if r.t.len() < 4 { fail no("Give at least four readings") }
+    for i in 0..r.t.len() {
+        if r.y[i] != 0.0 && r.y[i].abs() < 1e-100 { fail no("Rescale very small readings before analysis") }
+        if i > 0 && r.t[i]-r.t[i-1] < 1e-12 { fail no("Sample times must be at least 1e-12 minutes apart") }
+    }
+}
+
+priv fn backgrounds(r: Trace, v: iso.json.Value) -> Vec<Background> fails { Refused } {
+    keys(v,["max_iter","snip_half_window"],"published backgrounds")?
+    supported_trace(r)?
+    let n = r.t.len()
+    let step = (r.t[n-1]-r.t[0])/(n-1).to_f64()
+    for i in 1..n {
+        if (r.t[i]-r.t[i-1]-step).abs() > 2e-4*step { fail no("Published backgrounds need evenly spaced readings") }
+    }
+    let most = std.num.min((n-1)/2,256)
+    let width = count_setting(v,"snip_half_window",std.num.min(most,40),most)?
+    let limit = count_setting(v,"max_iter",50,50)?
+    [penalized(r,true,limit),penalized(r,false,limit),snip(r,width)]
+}
+
+priv fn compare_areas(fits: [Background], spans: [Span], base: Line, blank: f64, reference: f64,
+                      mut cases: iso.json.Object, mut low: f64, mut high: f64) -> iso.json.Value {
+    let details = iso.json.Object.new()
+    let zero = Line { interval: base.interval,left: 0.0,right: 0.0 }
+    for fit in fits {
+        let row = fit.settings.clone()
+        row.put("steps",.Uint(fit.steps))
+        if fit.warning != "" {
+            row.put("warning",.Str(fit.warning.clone()))
+            cases.put(fit.name.clone(),.Null)
+        } else {
+            let area = total_area(fit.corrected,spans,zero,0.0)-blank
+            let delta = area-reference
+            low = iso.maths.min(low,area)
+            high = iso.maths.max(high,area)
+            cases.put(fit.name.clone(),.Float(area))
+            row.put("change",.Float(delta))
+            let pct = if reference == 0.0 { 0.0 } else { 100.0*delta/reference.abs() }
+            row.put("change_percent",if reference != 0.0 && pct.is_finite() { .Float(pct) } else { .Null })
+        }
+        details.put(fit.name.clone(),.Object(row))
+    }
+    .Object(details)
+}

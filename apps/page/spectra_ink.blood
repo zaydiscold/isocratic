@@ -1,0 +1,169 @@
+// The colours of the spectra. Hue says which wavelength, lightness says how much. Both ramps were
+// checked for colour-blind readers in the design report. The page colours the points of the map
+// itself, from what is worked out here: every shade there is, and where each begins.
+// Part: tools
+namespace page
+
+/// Lightness, colourfulness and hue as red, green and blue from 0 to 255.
+priv fn spectra_screen(l: f64, c: f64, hue: f64) -> [u8; 3] {
+    let a = (hue * std.f64.PI) / 180.0
+    let most = c
+    loop {
+        // Gives up colourfulness before leaving what a screen can show.
+        let x = most * iso.maths.cos(a)
+        let y = most * iso.maths.sin(a)
+        let p = cubed(l + 0.3963377774 * x + 0.2158037573 * y)
+        let q = cubed(l - 0.1055613458 * x - 0.0638541728 * y)
+        let r = cubed(l - 0.0894841775 * x - 1.291485548 * y)
+        let v = [4.0767416621 * p - 3.3077115913 * q + 0.2309699292 * r, -1.2684380046 * p + 2.6097574011 * q - 0.3413193965 * r, -0.0041960863 * p - 0.7034186147 * q + 1.707614701 * r]
+        let fits = true
+        for one in v { if !(one > -0.001 && one < 1.001) { fits = false } }
+        if fits || most < 0.002 { return [spectra_light(v[0]), spectra_light(v[1]), spectra_light(v[2])] }
+        most *= 0.95
+    }
+}
+
+priv fn cubed(x: f64) -> f64 { x * x * x }
+
+priv fn spectra_light(x: f64) -> u8 {
+    let y = spectra_within(x, 0.0, 1.0)
+    spectra_round(255.0 * (if y <= 0.0031308 { 12.92 * y } else { 1.055 * iso.maths.pow(y, 1.0 / 2.4) - 0.055 })).to_u8()
+}
+
+priv const HUE_AT: [f64; 6] = [0.0, 0.2, 0.4, 0.58, 0.76, 1.0]
+priv const HUE: [f64; 6] = [300.0, 268.0, 235.0, 182.0, 138.0, 96.0]
+priv const FULLNESS: [f64; 6] = [0.17, 0.17, 0.13, 0.12, 0.15, 0.17]
+
+priv fn spectra_along(x: f64, ys: [f64; 6]) -> f64 {
+    let i: u64 = 1
+    while i < 5 && x > HUE_AT[i] { i += 1 }
+    ys[i - 1] + (ys[i] - ys[i - 1]) * spectra_within((x - HUE_AT[i - 1]) / (HUE_AT[i] - HUE_AT[i - 1]), 0.0, 1.0)
+}
+
+/// Where a wavelength stands between 240 and 410 nm, from 0 to 1.
+priv fn spectra_place(nm: f64) -> f64 { spectra_within((nm - 240.0) / 170.0, 0.0, 1.0) }
+
+priv fn spectra_rgb(c: [u8; 3]) -> str { "rgb(${c[0]},${c[1]},${c[2]})" }
+
+pub fn spectra_colour(nm: f64) -> str {
+    let x = spectra_round(spectra_place(nm) * 255.0) / 255.0
+    spectra_rgb(spectra_screen(0.33 + 0.55 * x, spectra_along(x, FULLNESS), spectra_along(x, HUE)))
+}
+
+priv const STEPS: f64 = 128.0
+priv const HUES: f64 = 64.0
+
+/// One shade of the map: of 64 hues one, from nothing (the colour of the card) to the most in 128 steps.
+priv fn spectra_shade(dark: bool, h: f64, k: f64) -> [u8; 3] {
+    if k == 0.0 { return if dark { [22, 28, 32] } else { [255, 255, 255] } }
+    let v = k / (STEPS - 1.0)
+    let from = if dark { 0.22 } else { 1.0 }
+    let to = if dark { 0.93 } else { 0.3 }
+    spectra_screen(from + (to - from) * v, 0.19 * iso.maths.sin(std.f64.PI * smaller(1.0, v * 0.86 + 0.03)), spectra_along(h / (HUES - 1.0), HUE))
+}
+
+/// Every shade the map can take, each as the one number a picture holds.
+pub fn spectra_shades(dark: bool) -> J {
+    let out: Vec<J> = []
+    for h in 0..64 { for k in 0..128 {
+        let c = spectra_shade(dark, h.to_f64(), k.to_f64())
+        out.push(.Num(4278190080.0 + c[2].to_f64() * 65536.0 + c[1].to_f64() * 256.0 + c[0].to_f64()))
+    } }
+    .List(out)
+}
+
+/// `Math.asinh` for what is not below zero.
+priv fn spectra_asinh(x: f64) -> f64 {
+    if x > 2.0 { return iso.maths.log(2.0 * x + 1.0 / (std.f64.sqrt(x * x + 1.0) + x)) }
+    let t = x * x
+    std.f64.log1p(x + t / (1.0 + std.f64.sqrt(1.0 + t)))
+}
+
+/// How dark an amount looks, 0 to 1. Even steps for small amounts, ever closer ones for large.
+pub fn spectra_depth(v: f64, most: f64, soft: f64) -> f64 { spectra_within(spectra_asinh(larger(0.0, v - soft / 4.0) / soft) / spectra_asinh(most / soft), 0.0, 1.0) }
+
+/// The colour of the scale beside the map at a part of its length.
+pub fn spectra_scale_colour(dark: bool, part: f64) -> str { spectra_rgb(spectra_shade(dark, spectra_round((HUES - 1.0) * 0.4), spectra_round(part * (STEPS - 1.0)))) }
+
+/// How the page colours a picture of the engine: the amounts from `lowest` to `highest` in 65536 steps,
+/// `most` the amount that gets the darkest shade, the rows from `from` to `to` nm, `rows` of them.
+/// Answers from which step on each shade is taken, and where the shades of each row begin.
+pub fn spectra_tints(seen: Seen, o: Spectra, args: [J]) -> J {
+    let lowest = number_at(args, 0)
+    let unit = (number_at(args, 1) - lowest) / 65535.0
+    let most = number_at(args, 2)
+    let from = number_at(args, 3)
+    let to = number_at(args, 4)
+    let rows = number_at(args, 5)
+    let noise = under_number(spectra_even(seen, o, "noise"))
+    let soft = larger(larger(most / 160.0, 10.0 * noise), 1e-9)
+    let steps: Vec<J> = []
+    let low: u64 = 0
+    for k in 0..128 {
+        // Shades only get darker with the amount, so each begins past the one before it.
+        let high: u64 = 65536
+        while low < high {
+            let mid = (low + high) / 2
+            if spectra_round(spectra_depth(lowest + mid.to_f64() * unit, most, soft) * (STEPS - 1.0)) >= k.to_f64() { high = mid } else { low = mid + 1 }
+        }
+        steps.push(.Num(low.to_f64()))
+    }
+    let hues: Vec<J> = []
+    let j = 0.0
+    while j < rows {
+        hues.push(.Num(spectra_round(spectra_place(to - ((j + 0.5) / rows) * (to - from)) * (HUES - 1.0)) * STEPS))
+        j += 1.0
+    }
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "soft", .Num(soft))
+    spectra_put(mut out, "steps", .List(steps))
+    spectra_put(mut out, "rows", .List(hues))
+    .Map(out)
+}
+
+/// A number, and nothing where there is none.
+priv fn under_number(v: J) -> f64 { v.number() ?? 0.0 }
+
+/// The colours a peak absorbs from front to tail. Grey where they are only noise.
+pub fn spectra_colours(p: SpectraPeak) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.word == "Too small to say" {
+        out.push("rgb(140,151,157)")
+        out.push("rgb(140,151,157)")
+        return out
+    }
+    let every = p.centres.len() / 12
+    if every < 1 { every = 1 }
+    for k in 0..p.centres.len() { if k % every == 0 || k == p.centres.len() - 1 { out.push(spectra_colour(p.centres[k].1)) } }
+    if out.len() == 1 { out.push(out[0].clone()) }
+    out
+}
+
+/// A colour that changes along a line, as the page reads it: the line, then each place on it with its colour.
+priv fn spectra_blend(x0: f64, y0: f64, x1: f64, y1: f64, colours: [str]) -> str {
+    let out: Vec<J> = []
+    for v in [x0, y0, x1, y1] { out.push(.Num(v)) }
+    for k in 0..colours.len() {
+        let stop: Vec<J> = []
+        stop.push(.Num(if colours.len() < 2 { 0.0 } else { k.to_f64() / (colours.len() - 1).to_f64() }))
+        stop.push(.Str(colours[k].clone()))
+        out.push(.List(stop))
+    }
+    write(.List(out))
+}
+
+/// The blend of a peak between its ends.
+pub fn spectra_peak_blend(p: SpectraPeak, xa: f64, xb: f64) -> str { spectra_blend(xa, 0.0, larger(xa + 1.0, xb), 0.0, spectra_colours(p)) }
+
+/// The blend of the axis of wavelengths from `lo` to `hi`, along a line across the picture.
+pub fn spectra_strip(x0: f64, y0: f64, x1: f64, y1: f64, lo: f64, hi: f64) -> str {
+    let out: Vec<str> = []
+    for k in 0..25 { out.push(spectra_colour(lo + ((hi - lo) * k.to_f64()) / 24.0)) }
+    spectra_blend(x0, y0, x1, y1, out)
+}
+
+test "a shade begins where the one before it ends, and a wavelength keeps its colour" {
+    assert spectra_colour(240.0) == spectra_colour(100.0) && spectra_colour(254.0) != spectra_colour(300.0)
+    assert spectra_rgb(spectra_shade(false, 0.0, 0.0)) == "rgb(255,255,255)"
+    assert spectra_depth(0.0, 100.0, 1.0) == 0.0 && spectra_depth(200.0, 100.0, 1.0) == 1.0
+}

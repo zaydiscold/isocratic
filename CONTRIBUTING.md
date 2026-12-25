@@ -15,12 +15,14 @@ Say which number, what you expected and why. `isocratic explain project.isocrati
 ## Code
 
 ```sh
-npm install && npx playwright install chromium-headless-shell
-npm test                                      # everything
+blood test                                    # the engine, the command line and the page's own rules
+blood build iso.cli.main -o bin/isocratic     # what the scripts below measure
 python3 scripts/truth.py 300 --check          # accuracy on peaks of known area, needs numpy and scipy
 python3 scripts/hard.py --check               # the cases that go wrong
 python3 scripts/plan.py 240 5000 --check      # planned gradients against the exact answer
 ```
+
+Some comments and notes name proving scripts (`tools/prove_*`, `tools/finder1`, `tests/*.rs`). They held each part to version 1.0 while it was being converted, and needed 1.0 beside them to run. The code they compared with is at the tag [v1.0.0](https://github.com/zaydiscold/isocratic/tree/v1.0.0), and what they found is written down where they are named.
 
 Four rules explain most decisions in here:
 
@@ -29,6 +31,6 @@ Four rules explain most decisions in here:
 3. **A file is read with certainty or refused.** What it holds and we do not show is named in a note.
 4. **The page stays one file that works offline.** No framework, no fonts or scripts from elsewhere, no tracking.
 
-A new reader needs a small file that may lie in this repository, with its source and licence in `crates/core/tests/fixtures/README.md`, a value-by-value comparison with another program, and the damaged-file test the others go through. Learn a format from files and published descriptions. Do not copy code from projects under the GPL.
+A new reader needs a small file that may lie in this repository, with its source and licence in `docs/readers.md`, a value-by-value comparison with another program, and the damaged-file test the others go through. Learn a format from files and published descriptions. Do not copy code from projects under the GPL.
 
 A change to peak finding needs the accuracy scripts before and after. Many ideas that sound right made things worse. The ones we tried and dropped are in [docs/methods.md](docs/methods.md).

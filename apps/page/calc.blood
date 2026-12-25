@@ -1,0 +1,728 @@
+// The Calculate page: every calculation of the engine, found by the job it is for. The page keeps its
+// state as one value that only this file and its neighbours read:
+//   {"op", "how", "v": box by box, "from": where a box was filled from, "q": the search, "more": tables shown whole}
+// The page asks `calcWant` what to put to the engine, hands the answer to `calcPage`, and sends what a
+// person does back as the deed `calc` (apps/web/page/calc.js). docs/inside/calculate.md tells the whole.
+// Part: tools
+namespace page
+
+/// How many rows of a table stand on the page before a button shows the rest.
+priv const CALC_ROWS: u64 = 40
+
+pub fn calc_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "calcWant" { return .Some(calc_want(seen, given(args, 0), given(args, 1))) }
+    if name == "calcPage" { return .Some(calc_page(seen, given(args, 0), given(args, 1), given(args, 2))) }
+    if name == "calcWrong" { return .Some(.Str(calc_wrong())) }
+    if name == "calcMissed" {
+        let out: Vec<J> = []
+        if calc_entry(said_at(args, 0)) is .Some(e) { for m in calc_missed(e, given(args, 1)) { out.push(.Str(m.clone())) } }
+        return .Some(.List(out))
+    }
+    if name == "calcElsewhere" {
+        // For the tests too: what stands without an entry, with the reason.
+        let out: Vec<J> = []
+        for one in calc_elsewhere() { out.push(.List([.Str(one[0].clone()), .Str(one[2].clone())])) }
+        return .Some(.List(out))
+    }
+    if name == "calcEntries" {
+        // For the tests: what there is an entry for.
+        let out: Vec<J> = []
+        for e in calc_entries("*") { out.push(calc_with(calc_with(calc_map(), "op", .Str(e.op.clone())), "example", calc_example(e))) }
+        return .Some(.List(out))
+    }
+    .None
+}
+
+// The question -------------------------------------------------------------------------
+
+/// What the engine shall be asked for the form as it stands: the operation, the request, the runs an
+/// example needs, and more questions of the same kind for a line in a chart. Nothing while something is missing.
+priv fn calc_want(seen: Seen, state: J, signals: J) -> J {
+    let .Some(e) = calc_entry(calc_told(state, "op")) else { return .Null }
+    let ctx = calc_context(seen, signals)
+    let ask = calc_build(e, state, ctx)
+    if ask.missing.len() > 0 { return .Null }
+    for f in ask.faults { if !f.soft { return .Null } }
+    let out = calc_with(calc_with(calc_map(), "op", .Str(e.op.clone())), "params", ask.params.clone())
+    if e.stage != "" && calc_told(state, "how") == "example" { out = calc_with(out, "stage", .Str(e.stage.clone())) }
+    if e.before != "" && calc_told(state, "how") == "example" { out = calc_with(out, "before", read(e.before) catch { BadWire { .. } => .Null }) }
+    if ask.file != "" { out = calc_with(out, "file", .Str(ask.file.clone())) }
+    let more: Vec<J> = []
+    for l in e.lines { if l.kind == "sweep" {
+        for x in calc_swept(l, ask.params) { more.push(calc_with(ask.params, calc_part(l.parts, 0), .Num(x))) }
+    } }
+    if more.len() > 0 { out = calc_with(out, "more", .List(more)) }
+    // A chart draws the readings of one run too, which only the page holds.
+    for f in e.fields { if f.kind == "trace" && calc_stands(e, state, f.when) && calc_text(e, state, f.path) != "" { out = calc_with(out, "back", .Bool(true)) } }
+    out
+}
+
+/// The values a line in a chart is asked for: evenly from the smallest to the largest of a column.
+priv fn calc_swept(l: CalcLine, params: J) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let lo = std.f64.INFINITY
+    let hi = std.f64.NEG_INFINITY
+    for r in calc_all(calc_at(params, calc_part(l.parts, 1)[1..].clone())) {
+        if calc_at(r, calc_part(l.parts, 2)) is .Num(x) {
+            if x < lo { lo = x }
+            if x > hi { hi = x }
+        }
+    }
+    if !(lo < hi) { return out }
+    for i in 0..13 { out.push(lo + (hi - lo) * i.to_f64() / 12.0) }
+    out
+}
+
+/// The answers to those, as points: the response stands upward, and what the engine said across.
+priv fn calc_sweep_of(e: CalcEntry, params: J, got: J) -> J {
+    let out: Vec<J> = []
+    let replies = listed(got, "more")
+    for l in e.lines { if l.kind == "sweep" {
+        let xs = calc_swept(l, params)
+        for i in 0..xs.len() {
+            let r = given(replies, i)
+            if under(r, "amount") is .Null { continue }
+            out.push(calc_with(calc_with(calc_with(calc_with(calc_map(), "x", under(r, "amount")), "y", .Num(xs[i])), "low", under(r, "low")), "high", under(r, "high")))
+        }
+    } }
+    .List(out)
+}
+
+// The page ------------------------------------------------------------------------------
+
+priv fn calc_do_of(words: [J]) -> str {
+    let all: Vec<J> = []
+    for w in words { all.push(w.clone()) }
+    write(.List(all))
+}
+
+/// A button of this page. What it does stands in it as data, and one listener hears them all.
+priv fn calc_button(text: str, class: str, does: [J], more: [Pair]) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "type", "button")
+    say(mut props, "className", class)
+    say(mut props, "data-do", calc_do_of(does))
+    for p in more { props.push(p.clone()) }
+    let e = element("button", move props)
+    put_text(mut e, text)
+    .List(e)
+}
+
+priv fn calc_page(seen: Seen, state: J, got: J, signals: J) -> J {
+    let out = calc_map()
+    let ctx = calc_context(seen, signals)
+    let charts: Vec<J> = []
+    let page = bare("")
+    put_list(mut page, [.Str("style"), calc_map(), .Str(CALC_STYLE)])
+    if calc_entry(calc_told(state, "op")) is .Some(e) { calc_one(seen, e, state, ctx, got, mut page, mut charts) } else { calc_front(state, ctx, mut page) }
+    calc_with(calc_with(out, "tree", .List(page)), "charts", .List(charts))
+}
+
+/// The list by job, and what the search leaves of it.
+priv fn calc_front(state: J, ctx: J, mut page: Vec<J>) {
+    let typed = calc_told(state, "q")
+    let none: Vec<Pair> = []
+    let q: Vec<J> = [if calc_open(ctx) { .Null } else { calc_button("‹ Start", "btn quiet", [.Str("home")], none) }, .Str(typed.clone()), .Str(calc_do_of([.Str("find")]))]
+    put(mut page, fill("div.bar ($ h1 ('Calculate') input.ca-find id=calc-find type=search placeholder='Search: Westgard, Bland-Altman, SEC, ee' aria-label='Search the calculations' autocomplete=off value=$ data-do=$)", q))
+    let body = classed("div", "page")
+    let any = false
+    if typed == "" { put(mut body, worded_element("p", "lead", if calc_open(ctx) { "What do you want to know? A calculation with a dot can start from the runs that are open. Every other one starts from numbers you type or paste, or from an example." } else { "What do you want to know? Each calculation takes numbers you type or paste from a spreadsheet, and each has an example to try. With runs open, many fill themselves in." })) }
+    let jobs = classed("div", "ca-jobs")
+    let all = calc_entries("*")
+    // A short word that somewhere stands by itself, as SEC or ee, is not looked for inside of others.
+    let short_word = false
+    if typed.len() < 4 { for e in all { if calc_whole_word(e, typed) { short_word = true } } }
+    for job in calc_jobs() {
+        let part = classed("section", "ca-job")
+        put(mut part, worded_element("h2", "", job[1]))
+        let n: u64 = 0
+        for e in all {
+            if e.group != job[0] || !calc_matches(e, job[1], typed) || (short_word && !calc_whole_word(e, typed)) { continue }
+            n += 1
+            let from = calc_open(ctx) && calc_starts(e)
+            let h: Vec<J> = [.Str(calc_do_of([.Str("open"), .Str(e.op.clone())])), .Str(e.title.clone()), if from { fixed_pattern("i.ca-dot title='Can start from the runs that are open' role=img aria-label='Can start from the runs that are open'") } else { .Null }, .Str(e.line.clone())]
+            put(mut part, fill("button.ca-entry type=button data-do=$ (b($ $) span($))", h))
+        }
+        if n > 0 {
+            any = true
+            put_list(mut jobs, move part)
+        }
+    }
+    let rest = classed("section", "ca-rest")
+    put(mut rest, worded_element("h2", "", if calc_open(ctx) { "On the Audit trail page" } else { "On the Audit trail page, once runs are open" }))
+    let nobody: Vec<Pair> = if calc_open(ctx) { [] } else { [Pair { key: "disabled", value: .Bool(true) }] }
+    let n: u64 = 0
+    for one in calc_elsewhere() {
+        if !calc_words_in("${one[0]} ${one[1]} ${one[2]} audit trail signature", typed) { continue }
+        n += 1
+        put(mut rest, fill("p ($ span($))", [calc_button(one[1], "link", [.Str("trail")], nobody), .Str(one[2].clone())]))
+    }
+    if !any && n == 0 { put(mut body, fill("p.lead ('Nothing here is called ' b($) '. Try a word for what you want to know, such as recovery, limit or gradient.')", [.Str(typed)])) }
+    put_list(mut body, move jobs)
+    if n > 0 { put_list(mut body, move rest) }
+    put_list(mut page, move body)
+}
+
+/// One calculation: what it needs, its form, and the answer beside it.
+priv fn calc_one(seen: Seen, e: CalcEntry, state: J, ctx: J, got: J, mut page: Vec<J>, mut charts: Vec<J>) {
+    let how = calc_told(state, "how")
+    let none: Vec<Pair> = []
+    let bar = classed("div", "bar")
+    put(mut bar, calc_button("‹ All calculations", "btn quiet", [.Str("back")], none))
+    put(mut bar, worded_element("h1", "", e.title))
+    let seg = element("div", [Pair { key: "className", value: .Str("seg") }, Pair { key: "role", value: .Str("group") }, Pair { key: "aria-label", value: .Str("Where the numbers come from") }])
+    for one in calc_choices("open=From the open runs,example=Example,own=My numbers") {
+        let key = one.value.clone()
+        let text = one.text.clone()
+        if key == "open" && (!calc_open(ctx) || !calc_starts(e)) { continue }
+        put(mut seg, calc_button(text, "", [.Str("how"), .Str(key.clone())], [Pair { key: "aria-pressed", value: .Str(if how == key { "true" } else { "false" }) }]))
+    }
+    put_list(mut bar, move seg)
+    put_list(mut page, move bar)
+    let ask = calc_build(e, state, ctx)
+    let body = classed("div", "page ca")
+    let form = classed("section", "ca-form")
+    put(mut form, worded_element("p", "ca-line", e.line))
+    put(mut form, worded_element("p", "small soft", e.needs))
+    if how == "example" { put(mut form, worded_element("p", "ca-said", "These are the numbers of an example, not yours. Type over them, or start from your own.")) }
+    if how == "open" { put(mut form, worded_element("p", "ca-said", "Filled from the open runs. A box with a dot holds what they say, and you can type over it.")) }
+    // Settings that belong together stand side by side under their heading.
+    let set = classed("div", "ca-set")
+    let within = false
+    for i in 0..e.fields.len() {
+        let f = e.fields[i]
+        if !calc_stands(e, state, f.when) { continue }
+        if f.kind == "part" || f.kind == "table" {
+            if set.len() > 2 { put_list(mut form, move set) }
+            set = classed("div", "ca-set")
+            within = f.kind == "part" && f.label != ""
+            if within { put(mut form, worded_element("h3", "ca-part", f.label)) }
+            if f.kind == "part" { continue }
+        }
+        let box = calc_box(seen, e, i, state, ctx, ask)
+        if within { put(mut set, box) } else { put(mut form, box) }
+    }
+    if set.len() > 2 { put_list(mut form, move set) }
+    put_list(mut body, move form)
+    put(mut body, calc_answer(seen, e, state, ctx, ask, got, mut charts))
+    put_list(mut page, move body)
+}
+
+// The form --------------------------------------------------------------------------------
+
+priv fn calc_faults(ask: CalcAsk, path: str) -> Vec<CalcFault> {
+    let out: Vec<CalcFault> = []
+    for f in ask.faults { if f.path == path { out.push(f.clone()) } }
+    out
+}
+
+priv fn calc_before(first: Choice, rest: [Choice]) -> Vec<Choice> {
+    let out: Vec<Choice> = [first.clone()]
+    for o in rest { out.push(o.clone()) }
+    out
+}
+
+/// The choices of a field that names something open.
+priv fn calc_named(seen: Seen, e: CalcEntry, f: CalcField, state: J, ctx: J) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if calc_told(state, "how") == "example" {
+        // An example has runs and names of its own, whatever is open.
+        if calc_among(f.kind, "run trace row") { for i in 1..15 { out.push(choice("$i", "Run $i of the example")) } }
+        if calc_among(f.kind, "run trace row compound signal name") { return if calc_text(e, state, f.path) == "" { [] } else { out } }
+    }
+    if f.kind == "compound" || (f.kind == "name" && calc_told(state, "how") == "open") { for n in calc_compounds(seen) { out.push(choice(n, n)) } }
+    if f.kind == "peak" { out = calc_peaks_of(seen, e, f, state) }
+    if calc_among(f.kind, "run trace row") { for r in listed(ctx, "runs") { out.push(choice(under(r, "id").said(), calc_told(r, "name"))) } }
+    if f.kind == "signal" { for r in listed(ctx, "runs") { for s in listed(r, "signals") {
+        let have = false
+        for o in out { if o.value == s.said() { have = true } }
+        if !have { out.push(choice(s.said(), s.said())) }
+    } } }
+    if f.kind == "pick" { for h in listed(calc_value(state, f.opts), "h") { if h.said() != "" { out.push(choice(h.said(), h.said())) } } }
+    if f.kind == "choice" { out = calc_choices(f.opts) }
+    if out.len() == 0 { return out }
+    let now = calc_text(e, state, f.path)
+    if now == "" { now = calc_signal_of(e, f, state, ctx) }
+    let usual = if f.kind == "choice" { f.usual.clone() } else { "" }
+    if now == "" && usual == "" { out = calc_before(choice("", if f.need { "Choose one" } else { "Not chosen" }), out) }
+    // A name that stands in the box stays in it, whatever is open.
+    let have = now == ""
+    for o in out { if o.value == now { have = true } }
+    if !have { out = calc_before(choice(now, now), out) }
+    out
+}
+
+/// One field with its label, what it holds, where that came from, and what is wrong with it.
+priv fn calc_box(seen: Seen, e: CalcEntry, i: u64, state: J, ctx: J, ask: CalcAsk) -> J {
+    let f = e.fields[i]
+    let id = "calc-$i"
+    if f.kind == "table" { return calc_grid(seen, e, i, state, ctx, ask) }
+    let faults = calc_faults(ask, f.path)
+    let has = calc_text(e, state, f.path)
+    let missing = f.need && ask.missing.contains(f.label) && has == ""
+    let from = under(under(state, "from"), f.path).said()
+    let box = classed("div", if faults.len() > 0 { "ca-field wrong" } else { "ca-field" })
+    let label = element("label", [Pair { key: "htmlFor", value: .Str(id.clone()) }])
+    put_text(mut label, f.label)
+    if from == "open" { put(mut label, fixed_pattern("i.ca-dot title='From the open runs' role=img aria-label='From the open runs'")) }
+    let unit = calc_unit(e, state, if calc_among(f.kind, "choice data trace pick file") { "" } else { f.opts })
+    let props: Vec<Pair> = []
+    say(mut props, "id", id)
+    say(mut props, "data-do", calc_do_of([.Str("type"), .Str(f.path.clone())]))
+    if faults.len() > 0 { say(mut props, "aria-invalid", "true") }
+    if faults.len() > 0 || missing || f.hint != "" { say(mut props, "aria-describedby", "$id-says") }
+    let choices = calc_named(seen, e, f, state, ctx)
+    if f.kind == "data" {
+        put_list(mut box, move label)
+        put(mut box, worded_element("span", if has == "" { "soft" } else { "" }, if has == "" { "None" } else if from == "example" { "Of the example" } else { "Taken as open" }))
+    } else if f.kind == "file" {
+        say(mut props, "type", "file")
+        put_list(mut box, move label)
+        put_list(mut box, element("input", move props))
+        if has != "" { put(mut box, worded_element("p", "ca-says", if from == "example" { "A small file made for the example" } else { has })) }
+    } else if f.kind == "runs" {
+        return calc_runs(e, i, state, ctx, missing)
+    } else if f.kind == "yes" {
+        say(mut props, "type", "checkbox")
+        props.push(Pair { key: "checked", value: .Bool(has == "yes" || has == "true") })
+        put_list(mut box, move label)
+        put_list(mut box, element("input", move props))
+    } else if choices.len() > 0 {
+        let now = if has == "" { "${f.usual}${calc_signal_of(e, f, state, ctx)}" } else { has.clone() }
+        let sel = element("select", move props)
+        for o in choices { put(mut sel, fill("option value=$ selected=$ ($)", [.Str(o.value.clone()), .Bool(o.value == now), .Str(o.text.clone())])) }
+        put_list(mut box, move label)
+        put_list(mut box, move sel)
+    } else {
+        say(mut props, "value", has)
+        say(mut props, "autocomplete", "off")
+        if f.kind == "number" || f.kind == "whole" || f.kind == "amount" { say(mut props, "inputMode", "decimal") }
+        if f.usual != "" { say(mut props, "placeholder", if f.need { "such as ${f.usual}" } else { f.usual }) }
+        put_list(mut box, move label)
+        let line = classed("span", "ca-in")
+        put_list(mut line, element("input", move props))
+        if unit != "" { put(mut line, worded_element("span", "soft", unit)) }
+        put_list(mut box, move line)
+    }
+    let says = bare("")
+    for w in faults { put_text(mut says, "${w.text}. ") }
+    if faults.len() > 0 { put(mut box, fill("p.ca-says.no id=$ ($)", [.Str("$id-says"), .List(says)])) } else if missing { put(mut box, fill("p.ca-says.care id=$ ($)", [.Str("$id-says"), .Str(if f.hint == "" { "Still needed" } else { "Still needed. ${f.hint}" })])) } else if f.hint != "" { put(mut box, fill("p.ca-says id=$ ($)", [.Str("$id-says"), .Str(f.hint.clone())])) }
+    .List(box)
+}
+
+priv fn calc_runs(e: CalcEntry, i: u64, state: J, ctx: J, missing: bool) -> J {
+    let f = e.fields[i]
+    let on: Vec<str> = []
+    for id in calc_all(calc_value(state, f.path)) { on.push(id.said()) }
+    let list = element("fieldset", [Pair { key: "className", value: .Str("ca-runs") }])
+    put(mut list, worded_element("legend", "", f.label))
+    let runs = listed(ctx, "runs")
+    for r in runs {
+        let id = under(r, "id")
+        put(mut list, fill("label.tick (input type=checkbox checked=$ data-do=$ ' ' span($))", [.Bool(on.contains(id.said())), .Str(calc_do_of([.Str("run"), .Str(f.path.clone()), id.clone()])), .Str(calc_told(r, "name"))]))
+    }
+    if runs.len() == 0 { put(mut list, worded_element("p", "ca-says", "${on.len()} of the example. Open runs of your own to choose from them.")) }
+    if missing { put(mut list, worded_element("p", "ca-says care", "Choose at least one run")) }
+    if f.hint != "" { put(mut list, worded_element("p", "ca-says", f.hint)) }
+    .List(list)
+}
+
+/// Whether a table takes columns of its own: one for each compound, or for each number a formula reads.
+pub fn calc_grows(mode: str) -> bool { calc_among(calc_halves(mode, " ").0, "wide study studies traces") }
+
+/// The columns as they stand: what every row needs, then those a person added, then what may stay empty.
+pub fn calc_order(f: CalcField, added: u64) -> Vec<u64> {
+    let cols = calc_cols(f.opts)
+    let first: Vec<u64> = []
+    let last: Vec<u64> = []
+    for i in 0..cols.len() { if added == 0 || cols[i].need || calc_among(cols[i].kind, "text name") { first.push(i) } else { last.push(i) } }
+    for i in 0..added { first.push(cols.len() + i) }
+    for i in last { first.push(i) }
+    first
+}
+
+/// What a cell can be chosen from, if it is not typed: a run or a signal that is open, or a word the engine knows.
+priv fn calc_cell_choices(c: CalcCol, state: J, ctx: J, has: str) -> Vec<Choice> {
+    if c.kind == "yes" { return calc_choices("yes,no") }
+    if c.kind == "choice" { return calc_choices(c.opts) }
+    let out: Vec<Choice> = []
+    if calc_told(state, "how") == "example" { return out }
+    if c.kind == "name" { for n in listed(ctx, "compounds") { out.push(choice(n.said(), n.said())) } }
+    for r in listed(ctx, "runs") {
+        if c.kind == "run" { out.push(choice(under(r, "id").said(), calc_told(r, "name"))) }
+        if c.kind == "signal" { for s in listed(r, "signals") {
+            let have = false
+            for o in out { if o.value == s.said() { have = true } }
+            if !have { out.push(choice(s.said(), s.said())) }
+        } }
+    }
+    let have = has == "" || out.len() == 0
+    for o in out { if o.value == has { have = true } }
+    if !have { out.push(choice(has, has)) }
+    out
+}
+
+/// For a table of peaks, a list of those that are open: choosing one adds its row.
+priv fn calc_peak_list(seen: Seen, f: CalcField, cols: [CalcCol], id: str) -> Option<J> {
+    let have: u64 = 0
+    for c in cols { if calc_among(c.key, "run start_min end_min") { have += 1 } }
+    if have < 3 || !seen.known { return .None }
+    let sel = element("select", [Pair { key: "id", value: .Str("$id-peak") }, Pair { key: "className", value: .Str("ca-add") }, Pair { key: "aria-label", value: .Str("Add a peak to ${f.label}") }, Pair { key: "data-do", value: .Str(calc_do_of([.Str("peak"), .Str(f.path.clone())])) }])
+    put(mut sel, fixed_pattern("option value='' selected=true ('Add a peak of an open run')"))
+    let shown = listed(seen.shown, "runs")
+    let some = false
+    for ri in 0..seen.runs.len() {
+        let peaks = calc_peaks_in(seen, ri, false)
+        if peaks.len() == 0 { continue }
+        some = true
+        let group = element("optgroup", [Pair { key: "label", value: .Str(calc_told(given(shown, ri), "name")) }])
+        for p in peaks { put(mut group, fill("option value=$ ($)", [.Str("${seen.runs[ri].id.said()}|${p.value}"), .Str(p.text.clone())])) }
+        put_list(mut sel, move group)
+    }
+    if some { .Some(.List(sel)) } else { .None }
+}
+
+/// A table to type or paste into. An empty row stands at its end, and a new one comes when it is used.
+priv fn calc_grid(seen: Seen, e: CalcEntry, i: u64, state: J, ctx: J, ask: CalcAsk) -> J {
+    let f = e.fields[i]
+    let id = "calc-$i"
+    let cols = calc_cols(f.opts)
+    let table = calc_value(state, f.path)
+    let heads = listed(table, "h")
+    let rows = listed(table, "r")
+    let faults = calc_faults(ask, f.path)
+    let from = under(under(state, "from"), f.path).said()
+    let whole = listed(state, "more").len() > 0 && write(under(state, "more")).contains("\"$id\"")
+    let count: u64 = if whole || rows.len() <= CALC_ROWS + 5 { rows.len() } else { CALC_ROWS }
+    let part = element("div", [Pair { key: "className", value: .Str("ca-grid${if cols.len() + heads.len() == 1 && !calc_grows(f.mode) { " slim" } else { "" }}${if faults.len() > 0 { " wrong" } else { "" }}") }, Pair { key: "role", value: .Str("group") }, Pair { key: "aria-labelledby", value: .Str("$id-name") }])
+    let none: Vec<Pair> = []
+    let name = element("h3", [Pair { key: "id", value: .Str("$id-name") }])
+    put_text(mut name, f.label)
+    if from == "open" { put(mut name, fixed_pattern("i.ca-dot title='From the open runs' role=img aria-label='From the open runs'")) }
+    let top = classed("div", "ca-top")
+    put_list(mut top, move name)
+    if calc_filled(table) { put(mut top, calc_button("Clear", "link small", [.Str("clear"), .Str(f.path.clone())], [Pair { key: "aria-label", value: .Str("Clear ${f.label}") }])) }
+    put_list(mut part, move top)
+    let grid = classed("table", "grid snug")
+    let row = bare("tr")
+    let order = calc_order(f, heads.len())
+    for ci in order {
+        if ci >= cols.len() {
+            let h = ci - cols.len()
+            put(mut row, fill("th scope=col (input.ca-head id=$ value=$ aria-label=$ autocomplete=off data-do=$)", [.Str("$id-h-$h"), heads[h].clone(), .Str("Name of column ${ci + 1}"), .Str(calc_do_of([.Str("head"), .Str(f.path.clone()), .Num(h.to_f64())]))]))
+            continue
+        }
+        let c = cols[ci]
+        let unit = calc_unit(e, state, c.unit)
+        let label = calc_unit(e, state, c.label)
+        put(mut row, fill("th scope=col class=$ ($)", [.Str(if calc_leftly(c.kind) { "l" } else { "" }), .Str(if unit == "" { label } else { "$label ($unit)" })]))
+    }
+    if calc_grows(f.mode) { put(mut row, fill("th ($)", [calc_button("+ Column", "link small", [.Str("column"), .Str(f.path.clone())], none)])) }
+    put(mut row, worded_element("th", "", ""))
+    put(mut grid, fill("thead($)", [.List(row)]))
+    let body = bare("tbody")
+    for r in 0..count + 1 {
+        let ri = if r == count { rows.len() } else { r }
+        let cells = if ri < rows.len() { calc_all(rows[ri]) } else { [] }
+        let line = bare("tr")
+        for c in order {
+            let wrong = false
+            let why = ""
+            for w in faults { if w.row == ri && w.col == c { wrong = true; why = w.text.clone() } }
+            let label = if c < cols.len() { calc_unit(e, state, cols[c].label) } else { heads[c - cols.len()].said() }
+            let props: Vec<Pair> = []
+            say(mut props, "id", "$id-$ri-$c")
+            say(mut props, "aria-label", "${if label == "" { "Column ${c + 1}" } else { label }}, row ${ri + 1}")
+            say(mut props, "data-do", calc_do_of([.Str("cell"), .Str(f.path.clone()), .Num(ri.to_f64()), .Num(c.to_f64())]))
+            if wrong {
+                say(mut props, "aria-invalid", "true")
+                say(mut props, "title", why)
+            }
+            let has = given(cells, c).said()
+            let cell = element("td", if c < cols.len() && calc_leftly(cols[c].kind) { [Pair { key: "className", value: .Str("l") }] } else { none.clone() })
+            let options = if c < cols.len() { calc_cell_choices(cols[c], state, ctx, has) } else { [] }
+            if options.len() > 0 {
+                let sel = element("select", move props)
+                put(mut sel, fixed_pattern("option value='' (' ')"))
+                for o in options { put(mut sel, fill("option value=$ selected=$ ($)", [.Str(o.value.clone()), .Bool(o.value == has), .Str(o.text.clone())])) }
+                put_list(mut cell, move sel)
+            } else {
+                say(mut props, "value", has)
+                say(mut props, "autocomplete", "off")
+                if !calc_leftly(cols[if c < cols.len() { c } else { 0 }].kind) || c >= cols.len() { say(mut props, "inputMode", "decimal") }
+                put_list(mut cell, element("input", move props))
+            }
+            put_list(mut line, move cell)
+        }
+        if calc_grows(f.mode) { put(mut line, worded_element("td", "", "")) }
+        put(mut line, if ri < rows.len() { fill("td($)", [calc_button("×", "btn quiet", [.Str("drop"), .Str(f.path.clone()), .Num(ri.to_f64())], [Pair { key: "aria-label", value: .Str("Take row ${ri + 1} away") }, Pair { key: "title", value: .Str("Take this row away") }])]) } else { worded_element("td", "", "") })
+        put_list(mut body, move line)
+        if r + 1 == count && count < rows.len() { put(mut body, fill("tr(td.l colSpan=$ ($ ' ' $))", [.Num((cols.len() + heads.len() + 2).to_f64()), .Str("${rows.len() - count} more rows, all of them in the calculation."), calc_button("Show them", "link", [.Str("more"), .Str(id.clone())], none)])) }
+    }
+    put_list(mut grid, move body)
+    put(mut part, fill("div.ca-wide($)", [.List(grid)]))
+    if calc_told(state, "how") != "example" { if calc_peak_list(seen, f, cols, id) is .Some(list) { put(mut part, list) } }
+    // What was not understood, by cell. The first few say it all when a whole column is of the wrong kind.
+    let hard: u64 = 0
+    for w in faults { if !w.soft { hard += 1 } }
+    let says = classed("div", "ca-says")
+    let said: u64 = 0
+    for hardest in [true, false] { for w in faults { if w.soft != hardest && said < 4 {
+        said += 1
+        put(mut says, worded_element("p", if w.soft { "care" } else { "no" }, w.text))
+    } } }
+    if faults.len() > said { put(mut says, worded_element("p", if hard > said { "no" } else { "care" }, "And ${faults.len() - said} more rows or cells")) }
+    if f.need && ask.missing.contains(f.label) && faults.len() == 0 { put(mut says, worded_element("p", "care", "Still needed. Type, or paste cells from a spreadsheet")) }
+    if f.hint != "" { put(mut says, worded_element("p", "", f.hint)) }
+    if says.len() > 2 { put_list(mut part, move says) }
+    .List(part)
+}
+
+priv fn calc_leftly(kind: str) -> bool { calc_among(kind, "text name texts choice yes numbers lists run signal") }
+
+// The answer ---------------------------------------------------------------------------------
+
+priv fn calc_said(e: CalcEntry, state: J, ctx: J, ask: CalcAsk, got: J) -> CalcSaid {
+    let runs = if under(got, "runs") is .Null { under(ctx, "runs") } else { under(got, "runs") }
+    CalcSaid { e: e.clone(), state: state.clone(), params: if under(got, "asked") is .Null { ask.params.clone() } else { under(got, "asked") }, reply: under(got, "ok"), runs }
+}
+
+priv fn calc_stands_there(seen: Seen, t: CalcSaid, what: str) -> bool {
+    let u = calc_use(seen, t.e, t.state, t.params, t.reply, what) catch { Refused { .. } => { return false } }
+    u.done
+}
+
+priv fn calc_answer(seen: Seen, e: CalcEntry, state: J, ctx: J, ask: CalcAsk, got: J, mut charts: Vec<J>) -> J {
+    let none: Vec<Pair> = []
+    let out = element("section", [Pair { key: "className", value: .Str("ca-answer") }, Pair { key: "aria-label", value: .Str("Answer") }])
+    let hard: u64 = 0
+    for f in ask.faults { if !f.soft { hard += 1 } }
+    if ask.missing.len() > 0 || hard > 0 {
+        let list = ""
+        for i in 0..ask.missing.len() {
+            if list.contains("“${ask.missing[i]}”") { continue }
+            if i > 0 { list.push(if i + 1 == ask.missing.len() { " and " } else { ", " }) }
+            list.push("“${ask.missing[i]}”")
+        }
+        let says = if hard > 0 { "${if hard == 1 { "One box holds" } else { "$hard boxes hold" }} something that cannot be read. It is marked, and the answer comes back when it is put right." } else { "The answer comes as soon as there is something under $list." }
+        put(mut out, fill("div.ca-wait role=status (p($))", [.Str(says)]))
+        if calc_told(state, "how") != "example" && hard == 0 { put(mut out, calc_button("Try it with an example", "btn", [.Str("how"), .Str("example")], none)) }
+        return .List(out)
+    }
+    if !(under(got, "no") is .Null) {
+        put(mut out, fill("div.ca-no role=status (b('✗ No answer') p($))", [.Str(calc_in_words(e, calc_told(got, "no")))]))
+        return .List(out)
+    }
+    if under(got, "ok") is .Null { return .List(out) }
+    let t = calc_said(e, state, ctx, ask, got)
+    if calc_told(state, "how") == "example" { put(mut out, worded_element("p", "ca-tag", "Example")) }
+    for l in e.lines { if l.kind == "say" && calc_holds(t, .None, calc_part(l.parts, 0)) {
+        let h = element("h2", [Pair { key: "role", value: .Str("status") }])
+        for x in calc_sentence(t, .None, calc_part(l.parts, 1)) { put(mut h, x.clone()) }
+        put_list(mut out, move h)
+        break
+    } }
+    for l in e.lines { if l.kind == "also" && calc_holds(t, .None, calc_part(l.parts, 0)) {
+        let p = classed("p", "ca-also")
+        for x in calc_sentence(t, .None, calc_part(l.parts, 1)) { put(mut p, x.clone()) }
+        put_list(mut out, move p)
+    } }
+    // What the engine warns of is never left out.
+    for l in e.lines { if l.kind == "warn" {
+        let v = calc_pick(t, .None, calc_part(l.parts, 0)).0
+        let all = calc_all(if v is .Str(_) { .List([v.clone()]) } else { v })
+        // Many stand in one box, each on a line of its own.
+        let note = classed("div", "note")
+        for w in all { if w.said() != "" { put(mut note, fill("p(b('⚠ ') $)", [.Str(calc_in_words(e, w.said()))])) } }
+        if note.len() > 2 { put_list(mut out, move note) }
+    } }
+    for l in e.lines { if l.kind == "use" && calc_holds(t, .None, calc_part(l.parts, 0)) {
+        let what = calc_part(l.parts, 2)
+        // An example is nobody's result, so nothing of it goes into the method.
+        if calc_changes(what) && calc_told(state, "how") != "open" { continue }
+        let row = classed("div", "ca-use")
+        if calc_changes(what) && calc_stands_there(seen, t, what) { put(mut row, worded_element("p", "yes", "✓ The method holds this now")) } else {
+            put(mut row, calc_button(calc_part(l.parts, 1), "btn", [.Str("use"), .Str(what)], none))
+            put(mut row, worded_element("p", "ca-says", calc_part(l.parts, 3)))
+        }
+        put_list(mut out, move row)
+    } }
+    let figs = classed("dl", "ca-figs")
+    for l in e.lines { if l.kind == "fig" && calc_holds(t, .None, calc_part(l.parts, 4)) {
+        let (v, at) = calc_pick(t, .None, calc_part(l.parts, 1))
+        if v is .Null || v.said() == "" { continue }
+        let unit = calc_unit(t.e, t.state, calc_part(l.parts, 3))
+        put(mut figs, fill("div(dt($) dd($ $))", [.Str(calc_part(l.parts, 0)), calc_element(v, at, calc_part(l.parts, 2), t.runs), if unit == "" { .Null } else { worded_element("small", "", " $unit") }]))
+    } }
+    if figs.len() > 2 { put_list(mut out, move figs) }
+    let swept = calc_sweep_of(e, ask.params, got)
+    for l in e.lines { if l.kind == "chart" {
+        let c = calc_chart(t, swept, l)
+        if c is .Null { continue }
+        put(mut out, calc_picture(c, charts.len()))
+        charts.push(c)
+    } }
+    let n: u64 = 0
+    for l in e.lines { if l.kind == "table" {
+        let s = calc_sheet(t, l)
+        if s.cells.len() > 0 {
+            put(mut out, calc_shown(s, n, listed(state, "more")))
+            n += 1
+        }
+    } }
+    for l in e.lines { if l.kind == "text" {
+        put(mut out, fill("div.ca-table.ca-line-of(h3($) pre($) $)", [.Str(calc_part(l.parts, 0)), .Str(calc_pick(t, .None, calc_part(l.parts, 1)).0.said()), calc_button("Save ${calc_part(l.parts, 2)}", "btn", [.Str("text")], none)]))
+    } }
+    let how = classed("details", "ca-line-of")
+    put(mut how, worded_element("summary", "", "How this was worked out"))
+    for l in e.lines { if l.kind == "how" {
+        let p = classed("p", "ca-also")
+        let text = ""
+        for x in calc_sentence(t, .None, calc_part(l.parts, 0)) { text.push(calc_plain(x)) }
+        put_text(mut p, calc_in_words(e, text))
+        if text != "" { put_list(mut how, move p) }
+    } }
+    if how.len() > 3 { put_list(mut out, move how) }
+    put(mut out, calc_foot(e, ask, state, ctx, calc_sheets(t)))
+    .List(out)
+}
+
+/// A drawing with the names of what is in it below.
+priv fn calc_picture(c: J, i: u64) -> J {
+    let part = classed("figure", "ca-chart")
+    let kind = calc_told(c, "kind")
+    put(mut part, fill("div(canvas id=$ class=$ role=img aria-label=$ output.ca-tip id=$ hidden=$)", [.Str("calc-chart-$i"), .Str(kind.clone()), .Str("Chart of ${calc_told(c, "upward")} against ${calc_told(c, "across")}. The tables hold the same numbers"), .Str("calc-tip-$i"), .Bool(true)]))
+    let key = classed("figcaption", "ca-key")
+    let items = listed(c, "items")
+    for k in 0..items.len() {
+        let as_what = calc_told(items[k], "as")
+        let label = calc_told(items[k], "label")
+        if label == "" { continue }
+        put(mut key, fill("span(i class=$ data-ink=$ $)", [.Str("ca-$as_what"), .Num(calc_series(items, k).to_f64()), .Str(label)]))
+    }
+    let names = calc_names(c)
+    for k in 0..names.len() { put(mut key, fill("span(i.ca-bars data-ink=$ $)", [.Num(k.to_f64()), .Str(names[k].clone())])) }
+    if kind == "map" { for word in listed(c, "words") {
+        let m = calc_mark(word.said())
+        let have = false
+        for i in 2..key.len() { if calc_plain(key[i]).ends_with(m[1]) { have = true } }
+        if !have { put(mut key, worded_element("span", "", "${m[0]} ${m[1]}")) }
+    } }
+    if kind == "control" { key = [.Str("figcaption"), calc_with(calc_map(), "className", .Str("ca-key")), fixed_pattern("span(i.ca-hollow 'Baseline')"), fixed_pattern("span(i.ca-dots data-ink=0 'Result')"), fixed_pattern("span(i.ca-caught 'Breaks a rule')")] }
+    if key.len() > 2 { put_list(mut part, move key) }
+    .List(part)
+}
+
+/// A table of the answer, the first rows of it where it is long.
+priv fn calc_shown(s: CalcSheet, n: u64, more: [J]) -> J {
+    let part = classed("div", "ca-table")
+    let none: Vec<Pair> = []
+    let whole = false
+    for m in more { if m.said() == "table-$n" { whole = true } }
+    let count = if whole || s.cells.len() <= CALC_ROWS + 5 { s.cells.len() } else { CALC_ROWS }
+    put(mut part, worded_element("h3", "", s.title))
+    let head = bare("tr")
+    for i in 0..s.heads.len() { put(mut head, fill("th scope=col class=$ ($)", [.Str(if s.left[i] { "l" } else { "" }), .Str(s.heads[i].clone())])) }
+    let body = bare("tbody")
+    for r in 0..count {
+        let line = bare("tr")
+        for i in 0..s.heads.len() { put(mut line, fill("td class=$ ($)", [.Str(if s.left[i] { if calc_plain(s.cells[r][i]).len() > 40 { "l long" } else { "l" } } else { "" }), s.cells[r][i].clone()])) }
+        put_list(mut body, move line)
+    }
+    put(mut part, fill("div.ca-wide(table.snug(thead($) $))", [.List(head), .List(body)]))
+    if count < s.cells.len() { put(mut part, calc_button("Show all ${s.cells.len()} rows", "link", [.Str("more"), .Str("table-$n")], none)) }
+    .List(part)
+}
+
+/// What can be done with the answer, and the line that gives the same one in a terminal.
+priv fn calc_foot(e: CalcEntry, ask: CalcAsk, state: J, ctx: J, sheets: [CalcSheet]) -> J {
+    let part = classed("div", "ca-foot")
+    let none: Vec<Pair> = []
+    let row = classed("div", "row")
+    if sheets.len() > 0 {
+        put(mut row, calc_button("Copy", "btn", [.Str("copy")], [Pair { key: "title", value: .Str("The numbers and tables above, for a spreadsheet") }]))
+        put(mut row, calc_button("Save as CSV", "btn", [.Str("save")], none))
+    }
+    put_list(mut part, move row)
+    let to = calc_command(e, ask, state, ctx)
+    let more = classed("div", "row")
+    put(mut more, calc_button("Copy the line", "btn", [.Str("line")], none))
+    if to.filed { put(mut more, calc_button("Save request.json", "btn", [.Str("request")], none)) }
+    let says = if to.filed && to.line.contains(" --project sequence.isocratic") { "The request is long, so it stands in a file beside the line. Save the sequence too, and put its name in the place of sequence.isocratic." } else if to.filed { "The request holds whole traces, so it stands in a file beside the line." } else if e.before != "" && calc_told(state, "how") == "example" { "The example first adds signals to its runs, which one line cannot do. With a sequence that holds them the line works as it is." } else if to.line.contains(" --project sequence.isocratic") { "Save the sequence first and put its name in the place of sequence.isocratic." } else if to.line.contains(" --file example") { "The example is a file made for this page. Put the name of yours in its place." } else { "" }
+    put(mut part, fill("details.ca-line-of(summary('Do this from the command line') pre(code($)) $ $)", [.Str(to.line), if says == "" { .Null } else { worded_element("p", "ca-says", says) }, .List(more)]))
+    .List(part)
+}
+
+/// The line a terminal takes for what is on screen. Where the request holds whole traces it stands in a
+/// file, which the page can save, and the line names it. Runs go by their place in the sequence there.
+pub struct CalcTerminal { line: str, filed: bool }
+
+priv fn calc_plain_ids(v: J, ctx: J) -> J {
+    match v {
+        .List(all) => {
+            let out: Vec<J> = []
+            for x in all { out.push(calc_plain_ids(x, ctx)) }
+            .List(out)
+        }
+        .Map(all) => {
+            if calc_told(v, "$") == "id" {
+                if under(ctx, "example").truthy() { return under(v, "run") }
+                let runs = listed(ctx, "runs")
+                for i in 0..runs.len() { if under(runs[i], "id").said() == under(v, "run").said() { return .Num((i + 1).to_f64()) } }
+            }
+            let out: Vec<Pair> = []
+            for p in all { out.push(Pair { key: p.key.clone(), value: calc_plain_ids(p.value, ctx) }) }
+            .Map(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+/// Whether a request names runs, so that a terminal has to open them, and does not only hold their readings.
+priv fn calc_names_runs(params: str) -> bool {
+    for what in ["id", "whole", "runs", "method"] { if params.contains("{\"$\":\"$what\"") { return true } }
+    false
+}
+
+/// The request as it was asked, with the place of every run in the sequence where the page has a number of its own.
+pub fn calc_placed(asked: J, params: J, ctx: J) -> J {
+    let what = calc_told(params, "$")
+    if what == "id" { return calc_plain_ids(params, ctx) }
+    if what == "whole" { return calc_with(asked, "id", calc_plain_ids(calc_with(params, "$", .Str("id")), ctx)) }
+    let out: Vec<J> = []
+    if asked is .List(all) {
+        for i in 0..all.len() { out.push(if what == "runs" { calc_with(all[i], "id", .Num((i + 1).to_f64())) } else { calc_placed(all[i], given(calc_all(params), i), ctx) }) }
+        return .List(out)
+    }
+    if what != "" { return asked.clone() }
+    let pairs: Vec<Pair> = []
+    if asked is .Map(all) { for p in all { pairs.push(Pair { key: p.key.clone(), value: calc_placed(p.value, under(params, p.key), ctx) }) } } else { return asked.clone() }
+    .Map(pairs)
+}
+
+pub fn calc_command(e: CalcEntry, ask: CalcAsk, state: J, open: J) -> CalcTerminal {
+    let example = calc_told(state, "how") == "example"
+    let ctx = if example { calc_with(open, "example", .Bool(true)) } else { open.clone() }
+    let had = write(ask.params)
+    let project = if e.stage == "demo" && example { " --project demo" } else if had.contains("{\"$\":") { " --project sequence.isocratic" } else { "" }
+    let rest: Vec<Pair> = []
+    let large = false
+    if calc_plain_ids(ask.params, ctx) is .Map(all) { for p in all {
+        let text = write(p.value)
+        if text.contains("{\"$\":\"method\"") || text.contains("{\"$\":\"runs\"") {
+            continue
+        }
+        if p.key == "$" || text.contains("{\"$\":") { large = true }
+        rest.push(p.clone())
+    } }
+    // A project puts its method where a request has none, and the example was worked out without one.
+    let takes = false
+    for f in e.fields { if f.path == "method" { takes = true } }
+    if example && e.stage == "demo" && takes && !had.contains("\"method\":") { rest.push(Pair { key: "method", value: calc_map() }) }
+    let some = rest.len() > 0
+    let text = write(.Map(rest))
+    if text.len() > 6000 { large = true }
+    let given = if large { " request.json" } else if !some { "" } else { " '${std.text.replace(text, "'", "'\\''")}'" }
+    let file = if ask.file == "" { "" } else if example { " --file example" } else { " --file '${std.text.replace(ask.file, "'", "'\\''")}'" }
+    CalcTerminal { line: "isocratic calculate ${e.op}${if large && !calc_names_runs(had) { "" } else { project }}$given$file", filed: large }
+}

@@ -1,0 +1,26 @@
+// A line of JSON per question for the independent checks in tools/prove_windows.py.
+namespace windows_replay
+
+priv fn answer(line: str) -> str {
+    let question = try { iso.json.read_exact(line)? } catch { b => return iso.json.write(.Str(b.text())) }
+    let op = question.str_at("op") ?? ""
+    let .Some(v) = question.get("params") else { return "null" }
+    try {
+        let .Some(reply) = iso.windows.call(op,v)? else { return "null" }
+        iso.json.write(reply)
+    } catch { err => iso.json.write(.Str(err.why.clone())) }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(file) = std.sys.Env.arg(0) else { return 2 }
+    try {
+        let data = std.sys.Fs.read_text(file)?
+        for line in data.split("\n") {
+            if line.len() > 0 { std.sys.Stdio.write_out("${answer(line)}\n")? }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 2,
+        std.Malformed { .. } => 2,
+    }
+}

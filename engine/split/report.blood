@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+/// Times by wavelength, flattened in row order. Each reference spans all wavelengths.
+/// Positive channel offsets mean the channel sampled later than the recorded time.
+pub fn split(times: [f64], wavelengths: [f64], data: [f64], references: [f64], settings: Settings) -> Report {
+    let .Some(win) = prepare(times, wavelengths, data, references, settings) else {
+        return Report { warning: "Check dimensions, increasing axes, detector noise and clipping. Use a wider, evenly sampled window or a lower injection." }
+    }
+    if win.masked > 0 {
+        return Report { masked: win.masked, warning: "The detector clipped. Individual areas are withheld. Dilute and repeat the injection." }
+    }
+    if !references.is_empty() || !settings.blind_ranges { return shaped(win, settings) }
+    let result = uncalibrated(mut win, times, wavelengths, data, settings)
+    if result.peaks.len() == 2 && result.share.is_none() {
+        // Conditional covariance cannot detect a fixed detector response bias.
+        for q in mut result.peaks {
+            q.lower = std.num.min(q.lower, 0.96 * q.area)
+            q.upper = std.num.max(q.upper, 1.04 * q.area)
+        }
+    }
+    // A half-channel shift at an unresolved band edge would change the
+    // channel mean by more than the reporting tolerance.
+    if result.peaks.len() == 2 && win.m >= 3 {
+        for q in mut result.peaks {
+            let a = q.spectrum.clone()
+            let k = win.m - 1
+            let shift = 0.5 * std.num.max(a[0] - a[1], a[k] - a[k - 1]) / win.m.to_f64()
+            if shift > 0.10 {
+                q.lower = std.num.min(q.lower, (1.0 - shift) * q.area)
+                q.upper = std.num.max(q.upper, (1.0 + shift) * q.area)
+                result.share = .None
+                if result.warning.is_empty() {
+                    result.warning = "A steep UV band ends at the detector boundary. Extend the wavelength range or check a standard."
+                }
+            }
+        }
+    }
+    if result.share.is_none() && result.peaks.len() == 2 {
+        let a = result.peaks[0]
+        let b = result.peaks[1]
+        if a.lower + b.upper > 0.0 && a.upper + b.lower > 0.0 {
+            result.share = .Some(Share { low: a.lower / (a.lower + b.upper), high: a.upper / (a.upper + b.lower) })
+        }
+    }
+    move result
+}
+
+priv fn uncalibrated(mut win: Window, times: [f64], wavelengths: [f64], data: [f64], settings: Settings) -> Report {
+    let auto = settings.noise.is_empty() && settings.baseline_degree == 1 &&
+               settings.drift_cycles == 0.0 && settings.offsets.is_empty() && win.n >= 70
+    let inflation = if auto { adjust(mut win) } else { 1.0 }
+    let estimate = shaped(win, settings)
+    if inflation > 1.0 {
+        for q in mut estimate.peaks {
+            q.lower = std.num.max(0.0, q.area - inflation * (q.area - q.lower))
+            q.upper = q.area + inflation * (q.upper - q.area)
+            if estimate.warning.is_empty() && (q.lower < 0.90 * q.area || q.upper > 1.10 * q.area) {
+                estimate.warning = "Detector noise persists across scans. Repeat the injection or use a standard."
+            }
+        }
+    } else if auto && !estimate.warning.is_empty() && curved(win, win.n / 5) {
+        let opt = settings.clone()
+        opt.baseline_degree = 3
+        if prepare(times, wavelengths, data, [], opt) is .Some(second) {
+            let retry = shaped(second, opt)
+            if retry.warning.is_empty() && retry.peaks.len() == 2 && retry.reduced_chi_square < 1.18 &&
+                retry.reduced_chi_square < estimate.reduced_chi_square {
+                return move retry
+            }
+        }
+    }
+    if estimate.warning.is_empty() || settings.max_peaks < 2 || settings.baseline_degree != 1 ||
+        settings.drift_cycles != 0.0 || !settings.offsets.is_empty() || win.m < 3 || win.m > 128 || win.n > 512 {
+        return move estimate
+    }
+    let .Some(p) = plane(data, win.n, win.m, win.n / 5) else { return move estimate }
+    if p.rank_error > 0.4 { return move estimate }
+    let .Some(r) = band(win, p) else { return move estimate }
+    if estimate.warning.starts_with("One peak with") {
+        r.warning = estimate.warning.clone()
+        r.share = .Some(Share { low: 0.0, high: 1.0 })
+        for q in mut r.peaks {
+            q.lower = 0.0
+            q.upper = p.total * win.step
+        }
+    }
+    if estimate.warning.starts_with("Plausible peak") && estimate.peaks.len() == 2 {
+        for j in 0..2u64 {
+            r.peaks[j].lower = std.num.min(r.peaks[j].lower, estimate.peaks[j].lower)
+            r.peaks[j].upper = std.num.max(r.peaks[j].upper, estimate.peaks[j].upper)
+        }
+        r.share = .None
+        r.warning = estimate.warning.clone()
+    }
+    if estimate.peaks.len() > 2 && separated_front(estimate) {
+        r.warning = "An isolated early signal could be the solvent front. Measure a blank or supply the void time."
+    }
+    check_front(mut r, settings.void_until, true)
+    move r
+}
+
+priv fn separated_front(r: Report) -> bool {
+    let a = r.peaks[0]
+    let b = r.peaks[1]
+    let largest = 0.0f64
+    for q in r.peaks { largest = std.num.max(largest, q.area / q.sigma) }
+    b.apex - a.apex > 2.2 * (a.sigma + b.sigma) && a.area / a.sigma > 0.04 * largest
+}
+
+priv fn shaped(win: Window, settings: Settings) -> Report {
+    let fit = if win.refs.is_empty() { blind(win) } else { known(win) }
+    let .Some(f) = fit else {
+        return Report { masked: win.masked, warning: "The spectra or profiles cannot be separated. Supply distinct reference spectra or try a longer gradient." }
+    }
+    let .Some(bounds) = evidence(win, mut f, settings.check_tails) else {
+        return Report { warning: "The fitted areas are unstable. Supply reference spectra or improve separation." }
+    }
+    let chi = f.loss / dof(win, f)
+    let scale = std.num.max(1.0, chi)
+    let result = Report { reduced_chi_square: chi, masked: win.masked }
+    let p = f.gradient.len()
+    if bounds.unstable {
+        result.warning = "The area interval extends beyond 10%. Check the peak shape, improve separation or supply reference spectra."
+    }
+    let independent = win.refs.is_empty() && f.area.len() == 2 && !insufficient_contrast(win, f) && !one_profile(win, f)
+    let spaced = independent && (f.apex[0] - f.apex[1]).abs() >= 1.25 * (f.shapes[0].width + f.shapes[1].width)
+    let ordinary = settings.blind_ranges && chi < 1.14 && independent
+    for j in 0..f.area.len() {
+        let a = f.area[j]
+        let q = f.shapes[j]
+        let rank = position(win, f, j)
+        if q.centre < 2.5 * q.width + 3.0 * std.num.max(0.0, -q.tail) || q.centre + 2.5 * q.width + 3.0 * std.num.max(q.slow, q.tail) > win.n.to_f64() || q.width <= 1.01 {
+            result.warning = "Too few samples cover a peak. Widen the window or sample faster."
+        }
+        if q.load > 0.0 && (!ordinary || !spaced && q.load > 0.1) {
+            result.warning = "A flattened peak suggests overload. Dilute and compare the injection before reporting separate areas."
+        }
+        if q.tail < 0.0 && !ordinary {
+            result.warning = "A peak fronts. Check for overload and compare a more dilute injection."
+        }
+        let spectrum = Vec.from_fn(win.m) { w => f.spectra[j][w] / a }
+        result.peaks.push(Peak {
+            area: a * win.step, lower: bounds.lower[rank] * win.step, upper: bounds.upper[rank] * win.step,
+            apex: win.origin + f.apex[j] * win.step, sigma: q.width * win.step, tau: q.tail * win.step, slow_tau: q.slow * win.step, slow_fraction: q.fraction, load: q.load, skew: q.skew, spectrum
+        })
+    }
+    for a in 0..p {
+        let g = f.gradient[a]
+        let cutoff = if ordinary { 2.25 } else { 0.25 }
+        if g * g > cutoff * f.h.data[a * p + a] * scale {
+            result.warning = "The shape fit has not settled. Check the peak window and try better separation."
+        }
+    }
+    let (_, z) = remainder(win, f)
+    if chi > 1.32 || z > 5.5 * std.num.max(0.5, scale).sqrt() || structured(win, f) > 4.0 {
+        result.warning = "Signal remains after fitting. Check baseline drift, channel timing and references, or try a longer gradient."
+    }
+    if win.refs.is_empty() && f.shapes.len() == 1 && result.warning.is_empty() &&
+        (!settings.blind_ranges || f.shapes[0].tail != 0.0 || f.shapes[0].slow > 0.0 || chi < 0.6 || chi > 1.12 ||
+        bounds.upper[0] - bounds.lower[0] > 0.03 * f.area[0]) {
+        result.warning = "Only one profile is supported. Treat this as a combined area. To test for a hidden partner, supply its spectrum or lengthen the gradient."
+    }
+    if win.refs.is_empty() && f.area.len() > 1 && !independent {
+        if insufficient_contrast(win, f) {
+            result.warning = "The UV spectra do not independently support this many compounds. Check overload or supply a reference."
+        } else if one_profile(win, f) {
+            result.warning = "One peak with a changing UV spectrum could explain this signal. Check a standard before splitting."
+        }
+    }
+    if bounds.disagreement {
+        result.warning = "Plausible peak shapes disagree by over 10%. Use the reported range and confirm with a standard or longer gradient."
+    }
+    if win.refs.is_empty() {
+        result.peaks.sort_by { a, b => if a.apex < b.apex { .Less } else if a.apex > b.apex { .Greater } else { .Equal } }
+    }
+    check_front(mut result, settings.void_until, win.refs.is_empty())
+    move result
+}
+
+// A positive injection front can have exactly the spectrum and shape of
+// a third compound. A window alone cannot assign its chemical origin.
+priv fn check_front(mut result: Report, void_until: Option<f64>, blind_fit: bool) {
+    if void_until is .Some(end) {
+        for p in result.peaks {
+            if p.apex - 2.0 * p.sigma <= end {
+                result.warning = "A peak overlaps the solvent front. Check a blank and repeat with more retention."
+                return
+            }
+        }
+    } else if blind_fit && result.peaks.len() > 2 && result.warning.is_empty() {
+        result.warning = "An extra profile could be the solvent front. Measure the void time in a blank or supply reference spectra."
+    }
+}

@@ -1,0 +1,401 @@
+// Replays the recorded stage calls of the pure number functions against the port, byte for byte
+// as JSON text, refusals included. The full tape is made by tools/recorder.py; the committed
+// slice is chosen by tools/make_stage_fixture.py.
+namespace iso.numbers.support
+
+priv fn ok(move v: iso.json.Value) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("ok", v)
+    .Object(o)
+}
+
+priv fn err(text: str) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("error", .Str(text.clone()))
+    .Object(o)
+}
+
+priv fn parse_matches(v: iso.json.Value) -> iso.numbers.identify.Matches fails { iso.json.Bad } {
+    let peaks: Vec<Option<u64>> = Vec.new()
+    for x in jvals(jget(v, "peaks")) {
+        match x {
+            .Null => peaks.push(.None),
+            _ => peaks.push(.Some(iso.json.to_u64(x)?)),
+        }
+    }
+    let at = iso.json.to_f64s(jget(v, "at"))?
+    let follows = iso.json.to_bool(jget(v, "follows"))?
+    iso.numbers.identify.Matches { peaks, at, follows }
+}
+
+priv fn parse_opt_u64(v: iso.json.Value) -> Option<u64> fails { iso.json.Bad } {
+    match v {
+        .Null => .None,
+        _ => .Some(iso.json.to_u64(v)?),
+    }
+}
+
+priv fn parse_sets(v: iso.json.Value) -> Vec<Vec<u64>> fails { iso.json.Bad } {
+    let out: Vec<Vec<u64>> = Vec.new()
+    for row in jvals(v) {
+        let one: Vec<u64> = Vec.new()
+        for x in jvals(row) { one.push(iso.json.to_u64(x)?) }
+        out.push(one)
+    }
+    out
+}
+
+priv fn parse_compounds(v: iso.json.Value) -> Vec<iso.model.Compound> fails { iso.json.Bad } {
+    let out: Vec<iso.model.Compound> = Vec.new()
+    for x in jvals(v) { out.push(iso.model.Compound.from_json(x)?) }
+    out
+}
+
+priv fn parse_peaks(v: iso.json.Value) -> Vec<iso.model.Peak> fails { iso.json.Bad } {
+    let out: Vec<iso.model.Peak> = Vec.new()
+    for x in jvals(v) { out.push(iso.model.Peak.from_json(x)?) }
+    out
+}
+
+priv fn sample_of(v: iso.json.Value) -> iso.numbers.related.Sample fails { iso.json.Bad } {
+    let peaks = parse_peaks(jget(v, "peaks"))?
+    let found: Vec<Option<u64>> = Vec.new()
+    for x in jvals(jget(v, "found")) { found.push(parse_opt_u64(x)?) }
+    let blanks: Vec<iso.numbers.related.Blank> = Vec.new()
+    for b in jvals(jget(v, "blanks")) {
+        blanks.push(iso.numbers.related.Blank { name: iso.json.to_str(jget(b, "name"))?, peaks: parse_peaks(jget(b, "peaks"))? })
+    }
+    let reference: Option<(f64, Option<f64>)> = match jget(v, "reference") {
+        .Null => .None,
+        .Array(items) => {
+            let q = iso.json.to_f64(items[0].clone())?
+            let sn = parse_opt_f(items[1].clone())?
+            .Some((q, sn))
+        }
+        _ => fail iso.json.Bad { why: "reference", line: 0, column: 0 },
+    }
+    let height = iso.json.to_bool(jget(v, "height"))?
+    let internal = parse_opt_u64(jget(v, "internal"))?
+    let along = iso.json.to_str(jget(v, "along"))?
+    iso.numbers.related.Sample { peaks, found, blanks, later: [], units: v.str_at("units") ?? "", reference, height, internal, along }
+}
+
+priv fn parse_opt_f(v: iso.json.Value) -> Option<f64> fails { iso.json.Bad } {
+    match v {
+        .Null => .None,
+        _ => .Some(iso.json.to_f64(v)?),
+    }
+}
+
+priv fn demo_run_of(v: iso.json.Value) -> iso.numbers.demo.DemoRun fails { iso.json.Bad } {
+    let file = iso.json.to_str(jget(v, "file"))?
+    let role = iso.json.to_str(jget(v, "role"))?
+    let amount = parse_opt_f(jget(v, "amount"))?
+    let xs = iso.json.to_f64s(jget(v, "amounts"))?
+    let amounts: [f64; 4] = [xs[0], xs[1], xs[2], xs[3]]
+    let seed = iso.json.to_u64(jget(v, "seed"))?
+    iso.numbers.demo.DemoRun { file, role, amount, amounts, seed }
+}
+
+priv fn num_loose(v: iso.json.Value) -> f64 fails { iso.json.Bad } {
+    match v {
+        .Null => std.f64.from_bits(0x7ff8000000000000),
+        _ => iso.json.to_f64(v)?,
+    }
+}
+
+priv fn floats_loose(v: iso.json.Value) -> Vec<f64> fails { iso.json.Bad } {
+    let out: Vec<f64> = Vec.new()
+    for x in jvals(v) { out.push(num_loose(x)?) }
+    out
+}
+
+priv fn pairs_loose(v: iso.json.Value) -> Vec<[f64; 2]> fails { iso.json.Bad } {
+    let out: Vec<[f64; 2]> = Vec.new()
+    for x in jvals(v) {
+        let items = jvals(x)
+        out.push([num_loose(items[0].clone())?, num_loose(items[1].clone())?])
+    }
+    out
+}
+
+priv fn run_op(op: str, params: iso.json.Value) -> iso.json.Value fails { iso.json.Bad } {
+    match op {
+        "calibrate.fit" => {
+            let points = pairs_loose(jget(params, "points"))?
+            let curve = iso.model.Curve.from_json(jget(params, "curve"))?
+            let weight = iso.model.Weight.from_json(jget(params, "weight"))?
+            try {
+                let f = iso.numbers.calibrate.fit(points, curve, weight)?
+                ok(iso.model.Fit.to_json(f))
+            } catch { e => err(e.text) }
+        }
+        "calibrate.response" => {
+            let f = iso.model.Fit.from_json(jget(params, "fit"))?
+            let x = iso.json.to_f64(jget(params, "x"))?
+            ok(jf(iso.numbers.calibrate.response(f, x)))
+        }
+        "calibrate.amount" => {
+            let f = iso.model.Fit.from_json(jget(params, "fit"))?
+            let y = iso.json.to_f64(jget(params, "y"))?
+            ok(jopt_f(iso.numbers.calibrate.amount(f, y)))
+        }
+        "calibrate.turns" => {
+            let f = iso.model.Fit.from_json(jget(params, "fit"))?
+            ok(jb(iso.numbers.calibrate.turns(f)))
+        }
+        "calibrate.bend" => {
+            let f = iso.model.Fit.from_json(jget(params, "fit"))?
+            ok(jopt_str(iso.numbers.calibrate.bend(f)))
+        }
+        "assay.exact" => ok(js(iso.numbers.assay.exact(iso.json.to_f64(jget(params, "v"))?))),
+        "assay.digits" => ok(js(iso.numbers.assay.digits(iso.json.to_f64(jget(params, "v"))?))),
+        "assay.Prep.sound" => {
+            let p = iso.model.Prep.from_json(jget(params, "prep"))?
+            try {
+                iso.numbers.assay.Prep.sound(p)?
+                ok(.Null)
+            } catch { e => err(e.text) }
+        }
+        "assay.Prep.dilutes" => {
+            let p = iso.model.Prep.from_json(jget(params, "prep"))?
+            ok(jb(iso.numbers.assay.Prep.dilutes(p)))
+        }
+        "assay.Prep.concentration" => {
+            let p = iso.model.Prep.from_json(jget(params, "prep"))?
+            let r = iso.numbers.assay.Prep.concentration(p)
+            match r {
+                .Some((c, sum)) => ok(.Array([jf(c), js(sum)])),
+                .None => ok(.Null),
+            }
+        }
+        "assay.Prep.factor" => {
+            let p = iso.model.Prep.from_json(jget(params, "prep"))?
+            ok(js(iso.numbers.assay.Prep.factor(p)))
+        }
+        "assay.Prep.content" => {
+            let p = iso.model.Prep.from_json(jget(params, "prep"))?
+            let compound = iso.json.to_str(jget(params, "compound"))?
+            let found = iso.json.to_f64(jget(params, "found"))?
+            ok(jopt_owned(iso.numbers.assay.Prep.content(p, compound, found)))
+        }
+        "assay.sets_of" => {
+            let roles = jstrs(jget(params, "roles"))
+            let sets = iso.numbers.assay.sets_of(roles)
+            let out: Vec<iso.json.Value> = Vec.new()
+            for s in sets {
+                let inner: Vec<iso.json.Value> = Vec.new()
+                for x in s { inner.push(.Uint(x)) }
+                out.push(.Array(inner))
+            }
+            ok(.Array(out))
+        }
+        "assay.between" => {
+            let sets = parse_sets(jget(params, "sets"))?
+            let i = iso.json.to_u64(jget(params, "i"))?
+            let (a, b) = iso.numbers.assay.between(sets, i)
+            ok(.Array([jopt_u(a), jopt_u(b)]))
+        }
+        "assay.mean" => {
+            let v = floats_loose(jget(params, "v"))?
+            ok(jf(iso.numbers.assay.mean(v)))
+        }
+        "assay.deviation" => {
+            let v = floats_loose(jget(params, "v"))?
+            ok(jf(iso.numbers.assay.deviation(v)))
+        }
+        "assay.acceptance" => {
+            let v = floats_loose(jget(params, "units"))?
+            let target = iso.json.to_f64(jget(params, "target"))?
+            ok(iso.numbers.assay.acceptance(v, target))
+        }
+        "identify.identify" => {
+            let compounds = parse_compounds(jget(params, "compounds"))?
+            let peaks = parse_peaks(jget(params, "peaks"))?
+            let fixed = iso.json.to_bool(jget(params, "fixed"))?
+            let m = iso.numbers.identify.identify(compounds, peaks, fixed)
+            let o = iso.json.Object.new()
+            let ps: Vec<iso.json.Value> = Vec.new()
+            for p in m.peaks { ps.push(jopt_u(p)) }
+            o.put("peaks", .Array(ps))
+            o.put("at", iso.json.floats(m.at))
+            o.put("follows", .Bool(m.follows))
+            ok(.Object(o))
+        }
+        "identify.Matches.moved" => {
+            let m = parse_matches(jget(params, "matches"))?
+            let compounds = parse_compounds(jget(params, "compounds"))?
+            let along = iso.json.to_str(jget(params, "along"))?
+            ok(jopt_str(iso.numbers.identify.Matches.moved(m, compounds, along)))
+        }
+        "identify.rival" => {
+            let c = iso.json.to_u64(jget(params, "c"))?
+            let compounds = parse_compounds(jget(params, "compounds"))?
+            let peaks = parse_peaks(jget(params, "peaks"))?
+            let m = parse_matches(jget(params, "matches"))?
+            match iso.numbers.identify.rival(c, compounds, peaks, m) {
+                .Some(p) => ok(iso.model.Peak.to_json(p)),
+                .None => ok(.Null),
+            }
+        }
+        "related.round" => {
+            let v = iso.json.to_f64(jget(params, "v"))?
+            let places = iso.json.to_i64(jget(params, "places"))?.to_i32()
+            ok(jf(iso.numbers.related.round(v, places)))
+        }
+        "related.Related.places" => {
+            let r = iso.model.Related.from_json(jget(params, "related"))?
+            ok(iso.json.int(iso.numbers.related.Related.places(r).to_i64()))
+        }
+        "related.Related.rounded" => {
+            let r = iso.model.Related.from_json(jget(params, "related"))?
+            let p = iso.json.to_f64(jget(params, "percent"))?
+            ok(jf(iso.numbers.related.Related.rounded(r, p)))
+        }
+        "related.Related.sound" => {
+            let r = iso.model.Related.from_json(jget(params, "related"))?
+            let compounds = parse_compounds(jget(params, "compounds"))?
+            try {
+                iso.numbers.related.Related.sound(r, compounds)?
+                ok(.Null)
+            } catch { e => err(e.text) }
+        }
+        "related.table" => {
+            let r = iso.model.Related.from_json(jget(params, "related"))?
+            let compounds = parse_compounds(jget(params, "compounds"))?
+            let s = sample_of(jget(params, "sample"))?
+            ok(iso.numbers.related.table(r, compounds, s))
+        }
+        "demo.runs" => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for d in iso.numbers.demo.runs() {
+                let o = iso.json.Object.new()
+                o.put("file", js(d.file))
+                o.put("role", js(d.role))
+                o.put("amount", jopt_f(d.amount))
+                o.put("amounts", iso.json.floats(d.amounts))
+                o.put("seed", .Uint(d.seed))
+                out.push(.Object(o))
+            }
+            ok(.Array(out))
+        }
+        "demo.DemoRun.signal" => {
+            let d = demo_run_of(params)?
+            ok(iso.model.Signal.to_json(iso.numbers.demo.DemoRun.signal(d)))
+        }
+        "sums.sensible" => {
+            let method = iso.model.Method.from_json(jget(params, "method"))?
+            let item = iso.model.Item.from_json(jget(params, "item"))?
+            let run = iso.model.Run.from_json(jget(params, "run"))?
+            let role = iso.json.to_str(jget(params, "role"))?
+            let saved = iso.json.to_bool(jget(params, "saved"))?
+            try {
+                let notes = iso.numbers.sums.sensible(method, item, run, role, saved)?
+                ok(iso.json.strs(notes))
+            } catch { e => err(e.text) }
+        }
+        "sums.work_out" => {
+            let method = iso.model.Method.from_json(jget(params, "method"))?
+            let rows: Vec<iso.numbers.sums.Row> = Vec.new()
+            for x in jvals(jget(params, "rows")) {
+                rows.push(iso.numbers.sums.Row.from_json(x)?)
+            }
+            try {
+                let out = iso.numbers.sums.work_out(method, rows)?
+                ok(out)
+            } catch { e => err(e.text) }
+        }
+        "together.cosine" => {
+            let x = floats_loose(jget(params, "x"))?
+            let y = floats_loose(jget(params, "y"))?
+            ok(jopt_f(iso.numbers.together.cosine(x, y)))
+        }
+        "together.correlation" => {
+            let x = floats_loose(jget(params, "x"))?
+            let y = floats_loose(jget(params, "y"))?
+            ok(jopt_f(iso.numbers.together.correlation(x, y)))
+        }
+        "together.match_peaks" => {
+            let x = pairs_loose(jget(params, "x"))?
+            let y = pairs_loose(jget(params, "y"))?
+            let tol = num_loose(jget(params, "tolerance"))?
+            let out: Vec<iso.json.Value> = Vec.new()
+            for p in iso.numbers.together.match_peaks(x, y, tol) {
+                out.push(.Array([.Uint(p.0), .Uint(p.1)]))
+            }
+            ok(.Array(out))
+        }
+        "together.drift" => {
+            let v = pairs_loose(jget(params, "v"))?
+            match iso.numbers.together.drift(v) {
+                .Some((a, b)) => ok(.Array([jf(a), jf(b)])),
+                .None => ok(.Null),
+            }
+        }
+        "together.thirty" => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in iso.numbers.together.thirty() {
+                out.push(.Array([js(x.0), js(x.1)]))
+            }
+            ok(.Array(out))
+        }
+        _ => ok(.Null),
+    }
+}
+
+priv fn jopt_owned(move v: Option<iso.json.Value>) -> iso.json.Value {
+    match v {
+        .Some(x) => x,
+        .None => .Null,
+    }
+}
+
+priv fn expected(line: iso.json.Value) -> iso.json.Value {
+    let e = jget(line, "error")
+    if !jis_null(e) {
+        err(iso.json.Value.as_str(e) ?? "")
+    } else {
+        ok(jget(line, "ok"))
+    }
+}
+
+test "stage records match byte for byte" {
+    provide { std.sys.Host } {
+        let path = match std.sys.Env.var("ISO_STAGE_FILE") {
+            .Some(p) => p,
+            .None => "engine/numbers/stage/records.jsonl",
+        }
+        let text = std.sys.Fs.read_text(path)?
+        let n: u64 = 0
+        for line in text.lines() {
+            if line.trim().len() == 0 { continue }
+            let rec = iso.json.read_exact(std.bytes.of_str(line))?
+            let op = iso.json.to_str(jget(rec, "op"))?
+            let params = jget(rec, "params")
+            let got = match try { run_op(op, params)? } {
+                .Ok(v) => v,
+                .Err(b) => {
+                    let msg = "bad parse at line ${n + 1} $op: ${b.text()}"
+                    std.test.fail_msg(msg)
+                    iso.json.Value.Null
+                }
+            }
+            let want = expected(rec)
+            let a = iso.json.write(got)
+            let b = iso.json.write(want)
+            if a != b {
+                match std.sys.Env.var("ISO_STAGE_DUMP") {
+                    .Some(dir) => {
+                        std.sys.write_text("${dir}/got.json", a)?
+                        std.sys.write_text("${dir}/want.json", b)?
+                    }
+                    .None => {}
+                }
+                let msg = "stage mismatch for $op line ${n + 1}\n got: $a\nwant: $b"
+                std.test.fail_msg(msg)
+            }
+            n += 1
+        }
+        assert n > 0
+    }
+}

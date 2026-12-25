@@ -1,0 +1,188 @@
+namespace iso.io
+
+priv const CONVERT: str = "Convert the run again with msconvert, or export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal"
+
+priv fn term(e: str, id: str) -> Option<str> {
+    let at: u64 = 0
+    while element(e,"cvParam",mut at) is .Some(p) {
+        if (attribute(p,"accession") ?? "") == id { return .Some(p.to_owned()) }
+    }
+    .None
+}
+
+priv fn mz_has(e: str, id: str) -> bool { term(e,id).is_some() }
+
+priv fn mz_about(e: str, end: str, groups: [(str,str)]) -> str fails { ReadError } {
+    let stop = e.find(end) ?? e.len()
+    let out = e[0..stop].clone()
+    if groups.is_empty() { return out }
+    let at: u64 = 0
+    while element(e[0..stop],"referenceableParamGroupRef",mut at) is .Some(p) {
+        let .Some(id) = attribute(p,"ref") else { continue }
+        for g in groups {
+            if g.0 == id {
+                if out.len()+g.1.len() > 67108864 { fail unsupported("is larger than any trace") }
+                out.push(g.1)
+            }
+        }
+    }
+    out
+}
+
+priv fn mz_per(p: str) -> Option<f64> {
+    let unit = attribute(p,"unitAccession") ?? (attribute(p,"unitName") ?? "")
+    if one_of(unit,["UO:0000031","MS:1000038","minute"]) { return .Some(1.0) }
+    if one_of(unit,["UO:0000010","MS:1000039","second"]) { return .Some(60.0) }
+    if one_of(unit,["UO:0000028","millisecond"]) { return .Some(60000.0) }
+    if one_of(unit,["UO:0000032","hour"]) { return .Some(1.0/60.0) }
+    .None
+}
+
+priv fn mz_rank(e: str) -> u64 {
+    if mz_has(e,"MS:1000812") || mz_has(e,"MS:1000813") { return 0 }
+    if mz_has(e,"MS:1000235") { return 2 }
+    if mz_has(e,"MS:1000628") { return 3 }
+    if mz_has(e,"MS:1000627") || mz_has(e,"MS:1001472") || mz_has(e,"MS:1001473") { return 4 }
+    1
+}
+
+priv fn mz_short(id: str) -> str {
+    let out: str = ""
+    if (try id.find(" name=")) is .Ok(i) { out.push(id[i+6..id.len()]); out.push(" ") }
+    let end = id.len()
+    for key in [" start="," sample="," function="] { end = std.num.min(end,id.find(key) ?? id.len()) }
+    out.push(id[0..end])
+    out
+}
+
+priv fn mz_count(e: str, key: str, fallback: u64) -> u64 {
+    std.num.parse_u64(attribute(e,key) ?? "") ?? fallback
+}
+
+priv fn mz_one(e: str, groups: [(str,str)], mut room: u64) -> (iso.model.Signal,bool) fails { ReadError } {
+    let count = mz_count(e,"defaultArrayLength",0)
+    let at: u64 = 0
+    let time: Vec<f64> = []
+    let level: Vec<f64> = []
+    let per: f64 = 0.0
+    let units: str = ""
+    while element(e,"binaryDataArray",mut at) is .Some(a) {
+        let say = mz_about(a,"<binary>",groups)?
+        let n = mz_count(a,"arrayLength",count)
+        if term(say,"MS:1000595") is .Some(p) {
+            per = mz_per(p) ?? 0.0
+            if per == 0.0 { fail unsupported("does not say whether its times are minutes or seconds") }
+            time = mz_numbers(a,say,n,mut room)?
+        } else if term(say,"MS:1000515") is .Some(p) {
+            level = mz_numbers(a,say,n,mut room)?
+            units = attribute(p,"unitName") ?? ""
+            if units.is_empty() { units = "units" }
+            else if units == "number of detector counts" || units == "number of counts" { units = "counts" }
+            else if units == "absorbance unit" { units = "AU" }
+        }
+    }
+    if per == 0.0 || units.is_empty() { fail unsupported("has no times or no signal") }
+    let s = drawn(time,level,per) catch {
+        ReadError { message } => { fail unsupported(message.split(". ")[0].replace("this file has","has")) },
+    }
+    let moved = s.gaps.is_empty() && s.values != level
+    s.units = move units
+    (move s,moved)
+}
+
+priv fn mz_value(p: str) -> Option<f64> { reported(attribute(p,"value")?) }
+
+priv fn mz_total(x: str, groups: [(str,str)]) -> Option<iso.model.Signal> {
+    let time: Vec<f64> = []
+    let level: Vec<f64> = []
+    let at: u64 = 0
+    while element(x,"spectrum",mut at) is .Some(e) {
+        let .Ok(say) = try mz_about(e,"<binaryDataArrayList",groups) else { return .None }
+        if mz_has(say,"MS:1000580") { continue }
+        if term(say,"MS:1000511") is .Some(p) && (mz_value(p) ?? 0.0) > 1.0 { continue }
+        let t = term(say,"MS:1000016")?
+        time.push(mz_value(t)?/mz_per(t)?)
+        level.push(mz_value(term(say,"MS:1000285")?)?)
+    }
+    let .Ok(s) = try drawn(time,level,1.0) else { return .None }
+    s.name = "TIC"
+    s.units = "counts"
+    .Some(move s)
+}
+
+pub fn read_mzml(b: [u8]) -> Read fails { ReadError } {
+    let x = xml_decode(b)
+    if !x.contains("</mzML>") { fail damaged("this mzML file is cut short. Copy or convert it again") }
+    let at: u64 = 0
+    let groups: Vec<(str,str)> = []
+    while element(x,"referenceableParamGroup",mut at) is .Some(g) {
+        if attribute(g,"id") is .Some(id) { groups.push((move id,inner(g).to_owned())) }
+    }
+    let run = first_xml(x,"run") ?? ""
+    let list = first_xml(run,"chromatogramList") ?? ""
+    let out = Read { format: "mzML", acquired: attribute(run,"startTimeStamp") ?? "" }
+    let found: Vec<(u64,str,iso.model.Signal)> = []
+    let bad: Vec<str> = []
+    let machine: Vec<str> = []
+    let uneven: Vec<str> = []
+    let room: u64 = 536870912
+    at = 0
+    while element(list,"chromatogram",mut at) is .Some(e) {
+        let id = attribute(e,"id") ?? ""
+        let say = mz_about(e,"<binaryDataArrayList",groups)?
+        if mz_has(say,"MS:1003019") || mz_has(say,"MS:1003020") || mz_has(say,"MS:1002715") {
+            machine.push(move id)
+            continue
+        }
+        match try mz_one(e,groups,mut room) {
+            .Ok((s,moved)) => {
+                if moved { uneven.push(mz_short(id)) }
+                found.push((mz_rank(say),move id,move s))
+            },
+            .Err(err) => bad.push("${mz_short(id)} ${err.message}"),
+        }
+    }
+    if found.is_empty() && mz_total(run,groups) is .Some(tic) {
+        out.notes.push("This file lists no chromatogram that can be read. The total ion current was put together from its spectra.")
+        found.push((2,"TIC",move tic))
+    }
+    if found.is_empty() {
+        if bad.is_empty() { fail unsupported("this mzML file holds no chromatogram. $CONVERT") }
+        fail none_read("no chromatogram in this mzML file could be read",bad,CONVERT)
+    }
+    found.sort_by_key({ item => item.0 })
+    let names: Vec<(str,u64)> = []
+    for i in 0..found.len() { names.push((mz_short(found[i].1),i)) }
+    names.sort()
+    for i in 0..names.len() {
+        let name = names[i].0.clone()
+        let k = names[i].1
+        let duplicate = i > 0 && names[i-1].0 == name || i+1 < names.len() && names[i+1].0 == name
+        let chosen = if name.trim().is_empty() { "Signal" } else if duplicate { found[k].1.clone() } else { name.clone() }
+        found[k].2.name = move chosen
+    }
+    for item in mut found { out.signals.push(std.mem.replace(mut item.2,iso.model.Signal.default())) }
+    let spectra = mz_count(first_xml(run,"spectrumList") ?? "","count",0)
+    if spectra > 0 { out.notes.push("The file also holds $spectra spectra, which are not shown.") }
+    if !uneven.is_empty() { out.notes.push("Measured at uneven times, and drawn again at even steps: ${listed(uneven)}. The top of a narrow peak can come out a little lower.") }
+    if !machine.is_empty() { out.notes.push("Traces of the instrument itself are not shown: ${listed(machine)}.") }
+    if !bad.is_empty() { out.notes.push("Not read: ${listed(bad)}.") }
+    at = 0
+    while element(x,"sample",mut at) is .Some(p) {
+        if attribute(p,"name") is .Some(s) {
+            if !s.trim().is_empty() { out.sample = move s }
+            break
+        }
+    }
+    out
+}
+
+test "total ion current skips MSn scans and accepts hours named in words" {
+    let x: str = "<mzML><run><spectrumList count='41'>"
+    for i in 0u64..40 {
+        x.push("<spectrum><cvParam accession='MS:1000016' value='$i' unitName='hour'/><cvParam accession='MS:1000285' value='10'/></spectrum>")
+    }
+    x.push("<spectrum><cvParam accession='MS:1000580'/></spectrum></spectrumList></run></mzML>")
+    let r = read_mzml(x)?
+    assert r.signals.len() == 1 && r.signals[0].values.len() == 40 && r.signals[0].step_min == 60.0
+}

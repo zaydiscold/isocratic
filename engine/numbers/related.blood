@@ -1,0 +1,443 @@
+// Related substances: every other peak as a percentage, corrected for its own response.
+namespace iso.numbers.related
+
+/// A blank peak of at least this part of a peak's area takes it out of the sum.
+priv const FROM_BLANK: f64 = 0.5
+/// A smaller one is worth a word from this part on.
+priv const SOME_BLANK: f64 = 0.05
+
+/// Digits behind the point of a number as it was typed.
+priv fn places_of(v: f64) -> i32 {
+    let s = iso.numbers.support.shortest(v)
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        if bytes[i] == '.' { return (bytes.len() - i - 1).to_i32() }
+    }
+    0
+}
+
+/// Rounds halves up as they look on paper. In binary 0.075 is a little less than that, and would go down.
+pub fn round(v: f64, places: i32) -> f64 {
+    let scale = iso.maths.powi(10.0, iso.maths.clamp(places.to_f64(), 0.0, 9.0).to_i32())
+    let shifted = v.abs() * scale
+    let up = iso.maths.max(shifted, 1.0)
+    let moved = ((shifted + 0.5 + 1e-9 * up).floor() / scale)
+    std.f64.copysign(moved, v)
+}
+
+/// Places behind the point that a percentage below 1% is given with.
+pub fn Related.places(r: iso.model.Related) -> i32 {
+    match r.decimals {
+        .Some(d) => d,
+        .None => {
+            let m = 2
+            if r.threshold_percent < 1.0 { m = max_i32(m, places_of(r.threshold_percent)) }
+            match r.limit_percent {
+                .Some(v) => {
+                    if v < 1.0 { m = max_i32(m, places_of(v)) }
+                }
+                .None => {}
+            }
+            match r.limit_total_percent {
+                .Some(v) => {
+                    if v < 1.0 { m = max_i32(m, places_of(v)) }
+                }
+                .None => {}
+            }
+            m
+        }
+    }
+}
+
+pub fn max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+/// Below 1% with those places, from there on with one (ICH Q3A, Q3B).
+pub fn Related.rounded(r: iso.model.Related, percent: f64) -> f64 {
+    round(percent, if percent < 1.0 { Related.places(r) } else { 1 })
+}
+
+pub fn Related.sound(r: iso.model.Related, compounds: [iso.model.Compound]) -> () fails { iso.numbers.support.Fault } {
+    let present = false
+    for c in compounds { if c.name == r.main { present = true } }
+    if !present {
+        fail iso.numbers.support.Fault { text: "Related substances: the main compound ${r.main} is not in the list of compounds" }
+    }
+    let bad = !(r.threshold_percent >= 0.0)
+    match r.limit_percent {
+        .Some(l) => {
+            if !(l >= 0.0) { bad = true }
+        }
+        .None => {}
+    }
+    match r.limit_total_percent {
+        .Some(l) => {
+            if !(l >= 0.0) { bad = true }
+        }
+        .None => {}
+    }
+    if bad {
+        fail iso.numbers.support.Fault { text: "Related substances: a percentage cannot be below zero" }
+    }
+    match r.decimals {
+        .Some(d) => {
+            if !(d >= 0 && d <= 6) {
+                fail iso.numbers.support.Fault { text: "Related substances: decimals goes from 0 to 6" }
+            }
+        }
+        .None => {}
+    }
+    match r.reference {
+        .Some(q) => {
+            if !(q.percent > 0.0) {
+                fail iso.numbers.support.Fault { text: "Related substances: the reference solution must stand for more than 0%" }
+            }
+        }
+        .None => {}
+    }
+}
+
+pub struct Blank {
+    pub name: str,
+    pub peaks: Vec<iso.model.Peak>
+}
+
+/// What a run of related substances needs to know about itself and the runs around it.
+pub struct Sample {
+    pub peaks: Vec<iso.model.Peak>
+    /// The peak of each compound, in the order of the method.
+    pub found: Vec<Option<u64>>
+    /// Only earlier blanks show what was already present.
+    pub blanks: Vec<Blank>
+    pub later: Vec<Blank>
+    pub units: str
+    /// Mean response of the reference solution, and its signal to noise.
+    pub reference: Option<(f64, Option<f64>)>
+    pub height: bool
+    /// The compound added to every run on purpose. It is no impurity.
+    pub internal: Option<u64>
+    /// What stands behind a place in the run, such as "min".
+    pub along: str
+}
+
+priv fn size_of(p: iso.model.Peak, height: bool) -> f64 {
+    if height { p.height } else { p.area }
+}
+
+priv fn factor_of(k: u64, who_of: [Option<u64>], compounds: [iso.model.Compound], main: u64) -> f64 {
+    match who_of[k] {
+        .Some(c) => {
+            if k != main {
+                match compounds[c].relative_response {
+                    .Some(v) => v,
+                    .None => 1.0,
+                }
+            } else { 1.0 }
+        }
+        .None => 1.0,
+    }
+}
+
+/// The largest blank peak whose top lies within half a width: (name, size).
+priv fn blank_of(blanks: [Blank], height: bool, p: iso.model.Peak) -> Option<(str, f64)> {
+    let near = {
+        match p.width_half_min {
+            .Some(w) => w,
+            .None => 0.04,
+        }
+    } / 2.0
+    let best: Option<(str, f64)> = .None
+    let best_size = 0.0f64
+    for blank in blanks {
+        for b in blank.peaks {
+            let bs = size_of(b, height)
+            if (b.retention_min - p.retention_min).abs() <= near && bs > 0.0 {
+                if best is .None || iso.numbers.support.total_cmp(bs, best_size) is .Greater || iso.numbers.support.total_cmp(bs, best_size) is .Equal {
+                    best = .Some((blank.name.clone(), bs))
+                    best_size = bs
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The table of one run: every peak with its percentage, or the reason why it does not count.
+pub fn table(r: iso.model.Related, compounds: [iso.model.Compound], s: Sample) -> iso.json.Value {
+    let main_c: Option<u64> = .None
+    for c in 0..compounds.len() {
+        if compounds[c].name == r.main { main_c = .Some(c); break }
+    }
+    let main_k: Option<u64> = .None
+    match main_c {
+        .Some(c) => {
+            match s.found[c] {
+                .Some(k) => if size_of(s.peaks[k], s.height) > 0.0 { main_k = .Some(k) },
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    let main = match main_k {
+        .Some(k) => k,
+        .None => {
+            let o = iso.json.Object.new()
+            o.put("problem", .Str("${r.main} was not found in this run, so there is nothing to compare with"))
+            o.put("peaks", .Array(Vec.new()))
+            o.put("total", .Null)
+            o.put("pass", .Bool(false))
+            return .Object(o)
+        }
+    }
+    let top = s.peaks[main]
+    // The compound of a peak, by its place in the list.
+    let who_of: Vec<Option<u64>> = Vec.new()
+    for k in 0..s.peaks.len() {
+        let found = false
+        for c in 0..s.found.len() {
+            match s.found[c] {
+                .Some(v) => if v == k { who_of.push(.Some(c)); found = true; break },
+                .None => {}
+            }
+        }
+        if !found { who_of.push(.None) }
+    }
+    let notes: Vec<str> = Vec.new()
+    let ignored: Vec<Option<str>> = Vec.new()
+    for k in 0..s.peaks.len() {
+        let p = s.peaks[k]
+        if k == main {
+            ignored.push(.None)
+        } else if match s.internal {
+            .Some(i) => match s.found[i] {
+                .Some(f) => f == k,
+                .None => false,
+            },
+            .None => false,
+        } {
+            ignored.push(.Some("internal standard"))
+        } else if size_of(p, s.height) <= 0.0 {
+            ignored.push(.Some("nothing above the baseline"))
+        } else if match r.ignore_before_min {
+            .Some(t) => p.retention_min < t,
+            .None => false,
+        } {
+            match r.ignore_before_min {
+                .Some(t) => ignored.push(.Some("before ${iso.numbers.support.shortest(t)} ${s.along}")),
+                .None => ignored.push(.None),
+            }
+        } else {
+            let bopt = blank_of(s.blanks, s.height, p)
+            let matched = false
+            match bopt {
+                .Some(b) => {
+                    if b.1 >= FROM_BLANK * size_of(p, s.height) {
+                        ignored.push(.Some("also in the blank ${b.0}"))
+                        matched = true
+                    }
+                }
+                .None => {}
+            }
+            if !matched { ignored.push(.None) }
+        }
+    }
+    let all = 0.0f64
+    for k in 0..s.peaks.len() {
+        match ignored[k] {
+            .None => { all += size_of(s.peaks[k], s.height) / factor_of(k, who_of, compounds, main) }
+            .Some(_) => {}
+        }
+    }
+    let full = 0.0f64
+    let stands_for = 100.0f64
+    match r.against {
+        .Total => {
+            full = all
+            stands_for = 100.0
+        }
+        .Main => {
+            full = size_of(top, s.height)
+            stands_for = 100.0
+        }
+        .Reference => {
+            let ok = false
+            match s.reference {
+                .Some(mean_noise) => {
+                    match r.reference {
+                        .Some(q) => {
+                            full = mean_noise.0
+                            stands_for = q.percent
+                            ok = true
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+            if !ok {
+                let o = iso.json.Object.new()
+                o.put("problem", .Str("there is no reference solution to compare with"))
+                o.put("peaks", .Array(Vec.new()))
+                o.put("total", .Null)
+                o.put("pass", .Bool(false))
+                return .Object(o)
+            }
+        }
+    }
+    let total = 0.0f64
+    let good = true
+    let rows: Vec<iso.json.Value> = Vec.new()
+    for k in 0..s.peaks.len() {
+        let p = s.peaks[k]
+        let percent: Option<f64> = match ignored[k] {
+            .None => .Some(stands_for * (size_of(p, s.height) / factor_of(k, who_of, compounds, main)) / full),
+            .Some(_) => .None,
+        }
+        let rounded: Option<f64> = match percent {
+            .Some(v) => .Some(Related.rounded(r, v)),
+            .None => .None,
+        }
+        let above = false
+        match percent {
+            .Some(v) => match rounded {
+                .Some(w) => {
+                    if r.round_first {
+                        above = w > r.threshold_percent + 1e-12
+                    } else {
+                        above = v > r.threshold_percent * (1.0 + 1e-12)
+                    }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        let reported = k != main && above
+        let limit: Option<f64> = .None
+        let pass: Option<bool> = .None
+        if reported {
+            match percent {
+                .Some(v) => { total += v }
+                .None => {}
+            }
+            limit = match who_of[k] {
+                .Some(c) => match compounds[c].limit_percent {
+                    .Some(l) => .Some(l),
+                    .None => r.limit_percent,
+                }
+                .None => r.limit_percent,
+            }
+            match limit {
+                .Some(l) => match rounded {
+                    .Some(w) => {
+                        let ok = w <= l + 1e-12
+                        pass = .Some(ok)
+                        if !ok { good = false }
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+        }
+        match blank_of(s.blanks, s.height, p) {
+            .Some(b) => {
+                if ignored[k] is .None && b.1 >= SOME_BLANK * size_of(p, s.height) {
+                    notes.push("The blank ${b.0} holds ${iso.numbers.support.fixed(100.0 * b.1 / size_of(p, s.height), 0)}% of the peak at ${iso.numbers.support.fixed(p.retention_min, 3)} ${s.along}. It still counts here")
+                }
+            }
+            .None => {}
+        }
+        let o = iso.json.Object.new()
+        o.put("peak", .Uint(k))
+        o.put("compound", match who_of[k] { .Some(c) => .Str(compounds[c].name.clone()), .None => .Null })
+        o.put("main", .Bool(k == main))
+        o.put("retention_min", iso.numbers.support.jf(p.retention_min))
+        o.put("relative_retention", iso.numbers.support.jf(p.retention_min / top.retention_min))
+        o.put("area", iso.numbers.support.jf(p.area))
+        o.put("height", iso.numbers.support.jf(p.height))
+        o.put("response", iso.numbers.support.jf(size_of(p, s.height)))
+        o.put("relative_response", iso.numbers.support.jf(factor_of(k, who_of, compounds, main)))
+        o.put("percent", iso.numbers.support.jopt_f(percent))
+        o.put("rounded", iso.numbers.support.jopt_f(rounded))
+        o.put("reported", .Bool(reported))
+        o.put("ignored", iso.numbers.support.jopt_str(ignored[k]))
+        o.put("limit", iso.numbers.support.jopt_f(limit))
+        o.put("pass", iso.numbers.support.jopt_b(pass))
+        o.put("warnings", iso.json.strs(p.warnings))
+        if k != main && ignored[k] is .None {
+            if blank_of(s.later, s.height, p) is .Some(b) {
+                if b.1 >= SOME_BLANK * size_of(p, s.height) {
+                    let part = 100.0 * b.1 / size_of(p, s.height)
+                    notes.push("The blank ${b.0}, run after this sample, holds ${iso.numbers.support.fixed(part, 0)}% of the peak at ${iso.numbers.support.fixed(p.retention_min, 3)} ${s.along}. That can be carryover as well as background, so it still counts here")
+                    o.put("later_blank", .Str(b.0.clone()))
+                    o.put("later_blank_percent", iso.json.float(part))
+                }
+            }
+        }
+        if ignored[k] is .Some(reason) {
+            if reason.starts_with("also in the blank") {
+                let due = r.limit_percent
+                if who_of[k] is .Some(c) {
+                    if compounds[c].limit_percent is .Some(l) { due = .Some(l) }
+                }
+                if due is .Some(l) { o.put("limit_not_tested", iso.json.float(l)) }
+            }
+        }
+        rows.push(.Object(o))
+    }
+    let rounded_total = Related.rounded(r, total)
+    let total_pass: Option<bool> = match r.limit_total_percent {
+        .Some(l) => .Some(rounded_total <= l + 1e-12),
+        .None => .None,
+    }
+    match total_pass {
+        .Some(false) => { good = false }
+        _ => {}
+    }
+    let at_threshold: Option<f64> = match r.against {
+        .Reference => {
+            match s.reference {
+                .Some(q) => match q.1 {
+                    .Some(sn) => .Some(sn * r.threshold_percent / stands_for),
+                    .None => .None,
+                }
+                .None => .None,
+            }
+        }
+        _ => match top.signal_to_noise {
+            .Some(sn) => .Some(sn * r.threshold_percent / 100.0),
+            .None => .None,
+        },
+    }
+    match at_threshold {
+        .Some(sn) => {
+            if r.threshold_percent > 0.0 && sn < 10.0 {
+                notes.push("A peak right at the threshold would stand only ${iso.numbers.support.fixed(sn, 1)} times above the noise. At least 10 is usual, so small impurities may be missing")
+            }
+        }
+        .None => {}
+    }
+    if !(r.against is .Reference) {
+        let flat = false
+        for w in top.warnings { if w.starts_with("Flat top") { flat = true } }
+        if flat {
+            notes.push("The main peak is cut off at the detector's limit, so every percentage is too high")
+        }
+    }
+    let o = iso.json.Object.new()
+    let units = if s.units.is_empty() { "signal" } else { s.units.clone() }
+    let axis = if s.along == "min" { "s" } else { s.along.clone() }
+    o.put("response_kind", .Str(if s.height { "height" } else { "area" }))
+    o.put("response_unit", .Str(if s.height { units.clone() } else { "$units x $axis" }))
+    o.put("problem", .Null)
+    o.put("compared_with", iso.numbers.support.jf(full))
+    o.put("stands_for_percent", iso.numbers.support.jf(stands_for))
+    o.put("places", iso.json.int(Related.places(r).to_i64()))
+    o.put("peaks", .Array(rows))
+    o.put("total", iso.numbers.support.jf(total))
+    o.put("total_rounded", iso.numbers.support.jf(rounded_total))
+    o.put("total_limit", iso.numbers.support.jopt_f(r.limit_total_percent))
+    o.put("total_pass", iso.numbers.support.jopt_b(total_pass))
+    o.put("threshold_signal_to_noise", iso.numbers.support.jopt_f(at_threshold))
+    o.put("pass", .Bool(good))
+    o.put("notes", iso.json.strs(notes))
+    .Object(o)
+}

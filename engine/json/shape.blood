@@ -1,0 +1,246 @@
+// A value into a number, a string, a choice: the small steps every type is read with, refusing in
+// the words serde 1.0.230 and serde_json 1.0.157 use when a value does not fit a type.
+//
+// These refusals have no line or column: `Bad.text()` is then the words alone, as in the reference.
+namespace iso.json
+
+/// What a value is called when it turns up where it does not fit.
+pub fn unexpected(v: Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "boolean `true`" } else { "boolean `false`" },
+        .Uint(n) => "integer `$n`",
+        .Int(n) => "integer `$n`",
+        .Float(x) => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("floating point `")
+            push_f64(mut out, x)
+            out.push_byte('`')
+            std.bytes.Bytes.into_str_lossy(move out)
+        }
+        .Str(s) => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("string ")
+            push_debug(mut out, s)
+            std.bytes.Bytes.into_str_lossy(move out)
+        }
+        .Array(_) => "sequence",
+        .Object(_) => "map",
+    }
+}
+
+/// A string the way Rust shows one with `{:?}`. Rust also escapes the unprintable characters past
+/// U+00A0; here those go out as they are.
+priv fn push_debug(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if c == '"' { out.push_str("\\\"") }
+        else if c == '\\' { out.push_str("\\\\") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c == 0 { out.push_str("\\0") }
+        else if c < 0x20 || c == 0x7f {
+            out.push_str("\\u{")
+            out.push_hex(c.to_u64(), 1, .Lower)
+            out.push_byte('}')
+        } else if c == 0xc2 && i < s.len() && s[i] < 0xa0 {
+            // U+0080 to U+009F: control characters too.
+            out.push_str("\\u{")
+            out.push_hex(s[i].to_u64(), 1, .Lower)
+            out.push_byte('}')
+            i += 1
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn refuse(move why: str) -> Bad { Bad { why, line: 0, column: 0 } }
+
+pub fn wrong_type(v: Value, want: str) -> Bad { refuse("invalid type: ${unexpected(v)}, expected $want") }
+
+pub fn wrong_value(v: Value, want: str) -> Bad { refuse("invalid value: ${unexpected(v)}, expected $want") }
+
+pub fn wrong_length(n: u64, want: str) -> Bad { refuse("invalid length $n, expected $want") }
+
+pub fn missing(field: str) -> Bad { refuse("missing field `$field`") }
+
+/// One name, two names, or a list: how serde says what it would have taken.
+priv fn one_of(names: [str]) -> str {
+    if names.len() == 1 { return "`${names[0]}`" }
+    if names.len() == 2 { return "`${names[0]}` or `${names[1]}`" }
+    let out = "one of "
+    for i in 0..names.len() {
+        if i > 0 { out.push(", ") }
+        out.push("`${names[i]}`")
+    }
+    out
+}
+
+pub fn unknown_field(name: str, known: [str]) -> Bad {
+    if known.len() == 0 { return refuse("unknown field `$name`, there are no fields") }
+    refuse("unknown field `$name`, expected ${one_of(known)}")
+}
+
+pub fn unknown_variant(name: str, known: [str]) -> Bad {
+    if known.len() == 0 { return refuse("unknown variant `$name`, there are no variants") }
+    refuse("unknown variant `$name`, expected ${one_of(known)}")
+}
+
+/// Any number as a double. Whole numbers count.
+pub fn to_f64(v: Value) -> f64 fails { Bad } {
+    match v {
+        .Uint(n) => n.to_f64(),
+        .Int(n) => n.to_f64(),
+        .Float(x) => x,
+        _ => fail wrong_type(v, "f64"),
+    }
+}
+
+/// A whole number from `low` to `high`. A number with a point is the wrong type, even 1.0; a whole
+/// number out of range is the wrong value.
+priv fn whole(v: Value, low: i64, high: u64, want: str) -> u64 fails { Bad } {
+    match v {
+        .Uint(n) => if n <= high { n } else { fail wrong_value(v, want) },
+        .Int(n) => if n >= low { n.to_u64() } else { fail wrong_value(v, want) },
+        _ => fail wrong_type(v, want),
+    }
+}
+
+pub fn to_u32(v: Value) -> u32 fails { Bad } { whole(v, 0, 0xffffffff, "u32")?.to_u32() }
+
+/// Rust's usize on the 64-bit machines the reference ran on.
+pub fn to_usize(v: Value) -> u64 fails { Bad } { whole(v, 0, 0xffffffffffffffff, "usize")? }
+
+pub fn to_u64(v: Value) -> u64 fails { Bad } { whole(v, 0, 0xffffffffffffffff, "u64")? }
+
+pub fn to_i32(v: Value) -> i32 fails { Bad } { whole(v, -2147483648, 0x7fffffff, "i32")?.to_i32() }
+
+pub fn to_i64(v: Value) -> i64 fails { Bad } { whole(v, -9223372036854775807 - 1, 0x7fffffffffffffff, "i64")?.to_i64() }
+
+pub fn to_bool(v: Value) -> bool fails { Bad } {
+    match v {
+        .Bool(b) => b,
+        _ => fail wrong_type(v, "a boolean"),
+    }
+}
+
+pub fn to_str(v: Value) -> str fails { Bad } {
+    match v {
+        .Str(s) => s.clone(),
+        _ => fail wrong_type(v, "a string"),
+    }
+}
+
+/// A list of numbers.
+pub fn to_f64s(v: Value) -> Vec<f64> fails { Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<f64> = Vec.with_capacity(items.len())
+            for item in items { out.push(to_f64(item)?) }
+            out
+        }
+        _ => fail wrong_type(v, "a sequence"),
+    }
+}
+
+/// Two numbers, no more and no fewer.
+pub fn to_pair(v: Value) -> [f64; 2] fails { Bad } {
+    match v {
+        .Array(items) => {
+            let out: [f64; 2] = [0.0, 0.0]
+            for i in 0..2 {
+                if i >= items.len() { fail wrong_length(i, "an array of length 2") }
+                out[i] = to_f64(items[i])?
+            }
+            if items.len() > 2 { fail wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail wrong_type(v, "an array of length 2"),
+    }
+}
+
+/// A list of pairs of numbers, such as points of a line.
+pub fn to_pairs(v: Value) -> Vec<[f64; 2]> fails { Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<[f64; 2]> = Vec.with_capacity(items.len())
+            for item in items { out.push(to_pair(item)?) }
+            out
+        }
+        _ => fail wrong_type(v, "a sequence"),
+    }
+}
+
+/// A list of strings.
+pub fn to_strs(v: Value) -> Vec<str> fails { Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<str> = Vec.with_capacity(items.len())
+            for item in items { out.push(to_str(item)?) }
+            out
+        }
+        _ => fail wrong_type(v, "a sequence"),
+    }
+}
+
+/// Numbers as a JSON list. One that is not finite goes out as null.
+pub fn floats(xs: [f64]) -> Value {
+    let out: Vec<Value> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(float(x)) }
+    .Array(out)
+}
+
+/// Pairs of numbers as a JSON list of two-number lists.
+pub fn pairs(xs: [[f64; 2]]) -> Value {
+    let out: Vec<Value> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(.Array([float(x[0]), float(x[1])])) }
+    .Array(out)
+}
+
+/// Strings as a JSON list.
+pub fn strs(xs: [str]) -> Value {
+    let out: Vec<Value> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(.Str(x.clone())) }
+    .Array(out)
+}
+
+/// Which of the named choices a value picks, counted from 0. A choice is its name as a string; serde
+/// also takes an object with that one name as its key and null under it.
+pub fn variant(v: Value, names: [str]) -> u64 fails { Bad } {
+    match v {
+        .Str(s) => named(s, names)?,
+        .Object(o) => {
+            if o.members.len() != 1 { fail wrong_value(v, "map with a single key") }
+            let at = named(o.members[0].key, names)?
+            if !(o.members[0].value is .Null) { fail wrong_type(o.members[0].value, "unit") }
+            at
+        }
+        _ => fail wrong_type(v, "string or map"),
+    }
+}
+
+priv fn named(name: str, names: [str]) -> u64 fails { Bad } {
+    for i in 0..names.len() {
+        if names[i] == name { return i }
+    }
+    fail unknown_variant(name, names)
+}
+
+test "refusals in serde's words" {
+    assert wrong_type(.Float(1.5), "u32").text() == "invalid type: floating point `1.5`, expected u32"
+    assert wrong_type(.Str("a\"b\n"), "f64").text() == "invalid type: string \"a\\\"b\\n\", expected f64"
+    assert wrong_type(.Null, "struct Band").text() == "invalid type: null, expected struct Band"
+    assert unknown_field("x", ["a"]).text() == "unknown field `x`, expected `a`"
+    assert unknown_field("x", ["a", "b"]).text() == "unknown field `x`, expected `a` or `b`"
+    assert unknown_variant("x", ["a", "b", "c"]).text() == "unknown variant `x`, expected one of `a`, `b`, `c`"
+    let why = try { "${to_u32(.Int(-1))?}" } catch { b => b.text() }
+    assert why == "invalid value: integer `-1`, expected u32"
+    assert to_u32(.Uint(7))? == 7
+    assert variant(.Str("b"), ["a", "b"])? == 1
+}

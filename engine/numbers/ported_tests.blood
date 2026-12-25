@@ -1,0 +1,250 @@
+// The tests of 1.0 that call the functions of this package directly and so never reach the tape.
+// Each has the name of the Rust test it was ported from, with the file it stands in, and the same
+// expected values.
+namespace iso.numbers.ported
+
+/// The next number of the generator the Rust tests use.
+@overflow(wrap)
+priv fn next(r: u64) -> u64 { r * 6364136223846793005 + 1442695040888963407 }
+
+priv fn near(got: f64, want: f64, by: f64) {
+    assert (got - want).abs() <= by
+}
+
+priv fn number(v: iso.json.Value, key: str) -> f64 {
+    match iso.numbers.support.jnum(iso.numbers.support.jget(v, key)) {
+        .Some(x) => x,
+        .None => std.f64.from_bits(0x7ff8000000000000),
+    }
+}
+
+priv fn says(v: iso.json.Value, words: str) -> bool { iso.json.write(v).contains(words) }
+
+priv fn none(x: Option<f64>) -> bool {
+    match x {
+        .Some(_) => false,
+        .None => true,
+    }
+}
+
+priv fn value(x: Option<f64>) -> f64 {
+    match x {
+        .Some(v) => v,
+        .None => std.f64.from_bits(0x7ff8000000000000),
+    }
+}
+
+// sums.rs ---------------------------------------------------------------
+
+test "sums.a_fast_detector_that_writes_whole_numbers_has_noise" {
+    // Steps of one, most of them repeats, as a GC-FID writes at 50 points a second.
+    let r: u64 = 7
+    let slow: f64 = 0.0
+    let y: Vec<f64> = Vec.with_capacity(30000)
+    for _ in 0..30000 {
+        r = next(r)
+        slow = 0.9 * slow + 0.1 * ((r >> 33).to_f64() / 2147483648.0 - 0.5) * 3.0
+        y.push((659.4 + slow).round())
+    }
+    let same: u64 = 0
+    for i in 1..y.len() {
+        if y[i - 1] == y[i] { same += 1 }
+    }
+    assert same * 2 > y.len()
+    assert iso.numbers.sums.noise(y) > 0.05
+    let flat: Vec<f64> = Vec.with_capacity(3000)
+    for _ in 0..3000 { flat.push(5.0) }
+    assert iso.numbers.sums.noise(flat) == 0.0
+}
+
+priv fn accepted(units: [f64], want: f64, outside: u64, verdict: str) {
+    let a = iso.numbers.assay.acceptance(units, 100.0)
+    near(number(a, "acceptance_value"), want, 0.005)
+    assert (a.u64_at("outside") ?? 99) == outside
+    assert (a.str_at("verdict") ?? "") == verdict
+}
+
+test "sums.acceptance_values_from_the_usp_questions" {
+    // USP <905> frequently asked questions, the sets worked again with NumPy by the chemist.
+    let d1: [f64; 10] = [93.23, 96.79, 94.84, 93.98, 104.42, 111.78, 100.33, 102.06, 104.58, 101.98]
+    let d2: [f64; 10] = [101.58, 91.28, 103.95, 104.70, 93.25, 103.68, 86.04, 101.97, 105.06, 99.44]
+    let e2: [f64; 20] = [96.95, 103.50, 92.73, 95.76, 96.32, 102.28, 101.98, 103.42, 99.11, 89.25, 90.27, 92.17, 106.26, 99.47, 100.77, 104.39, 97.72, 96.04, 99.05, 95.54]
+    let d3: [f64; 10] = [103.40, 101.67, 101.60, 102.08, 96.10, 101.78, 96.74, 99.17, 105.00, 82.26]
+    let e3: [f64; 20] = [102.28, 73.80, 90.11, 93.47, 99.41, 97.10, 101.20, 96.20, 98.10, 100.74, 99.35, 94.78, 109.12, 98.94, 95.66, 100.30, 113.63, 95.21, 94.06, 106.05]
+    let both2: Vec<f64> = Vec.new()
+    for v in d2 { both2.push(v) }
+    for v in e2 { both2.push(v) }
+    let both3: Vec<f64> = Vec.new()
+    for v in d3 { both3.push(v) }
+    for v in e3 { both3.push(v) }
+    accepted(d1, 13.97, 0, "pass")
+    accepted(d2, 15.84, 0, "test 20 more")
+    accepted(both2, 10.73, 0, "pass")
+    accepted(d3, 15.60, 0, "test 20 more")
+    accepted(both3, 14.94, 1, "fail")
+    let nine: Vec<f64> = Vec.new()
+    for _ in 0..9 { nine.push(100.0) }
+    let nothing: Vec<f64> = Vec.new()
+    assert says(iso.numbers.assay.acceptance(nine, 100.0), "10 units")
+    assert says(iso.numbers.assay.acceptance(nothing, 100.0), "10 units")
+}
+
+test "sums.rounding_goes_the_way_it_does_on_paper" {
+    assert iso.numbers.related.round(0.075, 2) == 0.08
+    assert iso.numbers.related.round(0.045, 2) == 0.05
+    assert iso.numbers.related.round(0.0449999, 2) == 0.04
+    assert iso.numbers.related.round(0.054, 2) == 0.05
+    assert iso.numbers.related.round(1.005, 2) == 1.01
+    assert iso.numbers.related.round(2.35, 1) == 2.4
+    assert iso.numbers.related.round(-0.075, 2) == -0.08
+    assert iso.numbers.related.round(0.0, 2) == 0.0
+}
+
+priv fn lies(sets: Vec<Vec<u64>>, i: u64, before: i64, after: i64) -> bool {
+    let got = iso.numbers.assay.between(sets, i)
+    let a: i64 = match got.0 {
+        .Some(n) => n.to_i64(),
+        .None => -1,
+    }
+    let b: i64 = match got.1 {
+        .Some(n) => n.to_i64(),
+        .None => -1,
+    }
+    a == before && b == after
+}
+
+test "sums.sets_of_standards" {
+    let s = iso.numbers.assay.sets_of(["blank", "standard", "blank", "standard", "unknown", "standard", "check", "unknown"])
+    assert s.len() == 2
+    assert s[0].len() == 2 && s[0][0] == 1 && s[0][1] == 3
+    assert s[1].len() == 1 && s[1][0] == 5
+    // -1 stands for no set on that side.
+    assert lies(s, 0, -1, 0) && lies(s, 4, 0, 1) && lies(s, 7, 1, -1)
+    assert lies(s, 3, 0, 1) && lies(s, 5, 0, 1)
+    let empty: Vec<Vec<u64>> = Vec.new()
+    assert lies(empty, 2, -1, -1)
+}
+
+// sequence.rs -----------------------------------------------------------
+
+priv fn fails_to_fit(points: [[f64; 2]], curve: iso.model.Curve, weight: iso.model.Weight) -> bool {
+    match try { iso.numbers.calibrate.fit(points, curve, weight)? } {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+test "sequence.a_response_above_the_top_of_a_curve_has_no_amount" {
+    let f = iso.numbers.calibrate.fit([[1.0, 9.0], [2.0, 16.0], [3.0, 21.0], [4.0, 24.0]], iso.model.Curve.Quadratic, iso.model.Weight.None)?
+    assert (value(iso.numbers.calibrate.amount(f, 21.0)) - 3.0).abs() < 1e-9
+    assert none(iso.numbers.calibrate.amount(f, 30.0))
+    assert !iso.numbers.calibrate.turns(f)
+    // Falling at first, so the usual form of the root would give the wrong one.
+    let g = iso.numbers.calibrate.fit([[1.0, 1.0], [2.0, 2.0], [3.0, 5.0], [4.0, 10.0]], iso.model.Curve.Quadratic, iso.model.Weight.None)?
+    assert (value(iso.numbers.calibrate.amount(g, 5.0)) - 3.0).abs() < 1e-9
+    assert fails_to_fit([[1.0, 9.0], [2.0, 5.0], [3.0, 1.0]], iso.model.Curve.Linear, iso.model.Weight.None)
+}
+
+// together.rs -----------------------------------------------------------
+
+test "together.likeness_is_exact" {
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let inf = std.f64.from_bits(0x7ff0000000000000)
+    let x: [f64; 4] = [1.0, 2.0, 3.0, 0.0]
+    let y: [f64; 4] = [2.0, 4.0, 7.0, 1.0]
+    near(value(iso.numbers.together.cosine(x, y)), 0.9902586757, 5e-11)
+    near(value(iso.numbers.together.correlation(x, y)), 0.9759000729, 5e-11)
+    // A missing point is left out, and nothing is like nothing.
+    near(value(iso.numbers.together.cosine([1.0, 2.0, nan, 3.0, 0.0], [2.0, 4.0, 9.0, 7.0, 1.0])), 0.9902586757, 5e-11)
+    let empty: Vec<f64> = Vec.new()
+    assert none(iso.numbers.together.cosine(empty, empty))
+    assert none(iso.numbers.together.cosine([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    assert none(iso.numbers.together.cosine([inf, 1.0], [0.0, 0.0]))
+    assert none(iso.numbers.together.correlation([2.0, 2.0], [1.0, 3.0]))
+}
+
+priv fn pairs_are(got: Vec<(u64, u64)>, want: [[u64; 2]]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if got[i].0 != want[i][0] || got[i].1 != want[i][1] { return false }
+    }
+    true
+}
+
+/// Some peaks at chance, sorted by time, and the generator as it stands after them.
+priv fn any(n: u64, seed: u64) -> (Vec<[f64; 2]>, u64) {
+    let r = seed
+    let v: Vec<[f64; 2]> = Vec.with_capacity(n)
+    for _ in 0..n {
+        r = next(r)
+        v.push([(r >> 40).to_f64() / 1e6, ((r >> 20) & 1023).to_f64()])
+    }
+    v.sort_by { a, b => iso.maths.total_cmp(a[0], b[0]) }
+    (v, r)
+}
+
+test "together.peaks_pair_up_in_order_and_one_to_one" {
+    let x: [[f64; 2]; 3] = [[1.0, 1.0], [2.0, 5.0], [3.0, 1.0]]
+    // 2.08 is as tall as 2.00 is. 1.96 is nearer, and tiny.
+    assert pairs_are(iso.numbers.together.match_peaks(x, [[1.04, 1.0], [1.96, 0.2], [2.08, 5.0], [3.3, 1.0]], 0.10), [[0, 0], [1, 1]])
+    assert pairs_are(iso.numbers.together.match_peaks(x, [[1.04, 1.0], [1.93, 0.01], [2.05, 5.0], [3.3, 1.0]], 0.10), [[0, 0], [1, 2]])
+    // Two that would have to cross.
+    assert pairs_are(iso.numbers.together.match_peaks([[1.0, 1.0], [1.05, 1.0]], [[1.0, 1.0], [1.05, 1.0]], 0.1), [[0, 0], [1, 1]])
+    let empty: Vec<[f64; 2]> = Vec.new()
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    assert iso.numbers.together.match_peaks(empty, x, 0.1).len() == 0
+    assert iso.numbers.together.match_peaks(x, empty, 0.1).len() == 0
+    assert iso.numbers.together.match_peaks(x, x, 0.0).len() == 0
+    assert iso.numbers.together.match_peaks(x, x, nan).len() == 0
+    // Never two for one, and always in order, whatever comes.
+    let r: u64 = 7
+    for n in 1..60 {
+        let first = any(n, r)
+        let second = any(61 - n, first.1)
+        r = second.1
+        let m = iso.numbers.together.match_peaks(first.0, second.0, 0.8)
+        for i in 1..m.len() {
+            assert m[i - 1].0 < m[i].0 && m[i - 1].1 < m[i].1
+        }
+        for p in m {
+            assert (first.0[p.0][0] - second.0[p.1][0]).abs() <= 0.8
+        }
+    }
+}
+
+test "together.drift_is_what_scipy_says_and_chance_rarely_passes" {
+    // Slope from scipy.stats.theilslopes, chance from the tie-corrected Mann-Kendall formula: S 35, variance 123.
+    let at: [f64; 10] = [0.0, 1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    let size: [f64; 10] = [3.1, 3.0, 3.3, 3.3, 3.5, 3.4, 3.8, 3.7, 3.7, 4.1]
+    let v: Vec<[f64; 2]> = Vec.new()
+    for i in 0..10 { v.push([at[i], size[i]]) }
+    let .Some(got) = iso.numbers.together.drift(v) else {
+        assert false
+        return
+    }
+    near(got.0, 0.1, 1e-12)
+    near(got.1, 0.002171779655698856, 1e-12)
+    assert iso.numbers.together.drift([v[0], v[1]]) is .None
+    assert iso.numbers.together.drift([[1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]) is .None
+    let .Some(flat) = iso.numbers.together.drift([[1.0, 4.0], [2.0, 4.0], [3.0, 4.0]]) else {
+        assert false
+        return
+    }
+    assert flat.0 == 0.0 && flat.1 == 1.0
+    // Shuffled values have no trend. The page speaks at 0.0033, which should come up about 3 times in 1000.
+    let r: u64 = 99
+    let hits: u64 = 0
+    for _ in 0..4000 {
+        let w: Vec<[f64; 2]> = Vec.with_capacity(30)
+        for i in 0..30 {
+            r = next(r)
+            w.push([i.to_f64(), (r >> 30).to_f64()])
+        }
+        let .Some(d) = iso.numbers.together.drift(w) else {
+            assert false
+            return
+        }
+        if d.1 < 0.0033 { hits += 1 }
+    }
+    assert hits >= 2 && hits <= 24
+}

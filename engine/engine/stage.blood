@@ -1,0 +1,256 @@
+// The stage tape: what each part answered in 1.0 on the way to a reply, written down by a recorder,
+// so that one part can be built and checked before the others are there.
+//
+// A record is one line beside the tape: {"call": n, "part": "complete", "run": id, "signal": k, ...}.
+// `call` is the line of the tape the record belongs to, counted from 0. Records come in the order
+// the engine asked its parts, and the engine here asks in the same order. A part that is not
+// plugged in gets the record's answer. A part that is plugged in answers itself, and its answer is
+// held against the record: where they differ, a line goes into `stage.unlike`, so a reply that
+// comes out wrong can be traced to the first part that went wrong.
+//
+//   related_sound  {"error": null or the refusal}
+//   item_sensible  {"notes": [...]} or {"error": the refusal}
+//   comparable     {"same": true or false}
+//   widths         {"narrowest": x, "widening": y}
+//   complete       {"peaks": [...], "notes": [...], "done": [...]}
+//   identify       {"peaks": [n or null, ...], "at": [...], "follows": true or false}
+//   moved          {"note": null or the note}
+//   work_out       {"ok": the result} or {"error": the refusal}
+//
+// `find` has no record: what it finds only goes into `complete`.
+namespace iso.engine
+
+pub struct Stage {
+    /// Whether recorded answers stand in for the peak finder.
+    on: bool,
+    records: Vec<iso.json.Value>,
+    /// The next record to hand out.
+    at: u64,
+    /// The line of the tape now being answered.
+    call: u64,
+    /// Every answer of a plugged part that was not the recorded one, in the order they came.
+    unlike: Vec<Unlike>,
+}
+
+/// An answer of a plugged part that was not the recorded one: which, and the first key that differs.
+pub struct Unlike { call: u64, part: str, run: u32, signal: u64, key: str }
+
+pub fn Unlike.text(u: Unlike) -> str { "call ${u.call}: ${u.part} of run ${u.run} signal ${u.signal} gave another `${u.key}` than 1.0 did" }
+
+pub fn Stage.none() -> Stage { Stage { on: false, records: Vec.new(), at: 0, call: 0, unlike: Vec.new() } }
+
+/// Lets recorded answers stand in for the parts that are not plugged in.
+pub fn Engine.feed(mut e: Engine, move records: Vec<iso.json.Value>) {
+    e.stage = Stage { on: true, records: move records, at: 0, call: 0, unlike: Vec.new() }
+}
+
+/// Says which line of the tape is answered next, and moves to its first record.
+pub fn Engine.stage_call(mut e: Engine, call: u64) {
+    e.stage.call = call
+    while e.stage.at < e.stage.records.len() && (e.stage.records[e.stage.at].u64_at("call") ?? 0) < call { e.stage.at += 1 }
+}
+
+/// How many records of the line being answered were not asked for.
+pub fn Engine.stage_left(e: Engine) -> u64 {
+    let n: u64 = 0
+    let i = e.stage.at
+    while i < e.stage.records.len() && (e.stage.records[i].u64_at("call") ?? 0) == e.stage.call {
+        n += 1
+        i += 1
+    }
+    n
+}
+
+/// The next record, which must be of this part for this run and signal.
+priv fn staged(mut e: Engine, part: str, run: u32, signal: u64) -> u64 fails { Refused } {
+    let at = e.stage.at
+    if at >= e.stage.records.len() || (e.stage.records[at].u64_at("call") ?? 0) != e.stage.call {
+        fail Refused { why: "the stage tape has no more records for call ${e.stage.call}, and the engine asked for $part of run $run signal $signal" }
+    }
+    let has = e.stage.records[at].str_at("part") ?? ""
+    let of = e.stage.records[at].u64_at("run") ?? 0
+    let k = e.stage.records[at].u64_at("signal") ?? 0
+    if has != part || of != run.to_u64() || k != signal {
+        fail Refused { why: "the stage tape is out of step in call ${e.stage.call}: it holds $has of run $of signal $k, and the engine asked for $part of run $run signal $signal" }
+    }
+    e.stage.at += 1
+    at
+}
+
+priv fn unreadable(b: iso.json.Bad) -> Refused { Refused { why: "a record of the stage tape cannot be read: ${b.text()}" } }
+
+/// A number of a record. The recorder writes what is not a number as null.
+priv fn number(v: iso.json.Value, key: str) -> f64 {
+    match v.get(key) {
+        .Some(x) => x.as_f64() ?? std.f64.from_bits(0x7ff8000000000000),
+        .None => std.f64.from_bits(0x7ff8000000000000),
+    }
+}
+
+priv fn staged_widths(mut e: Engine, run: u32, signal: u64) -> iso.model.Widths fails { Refused } {
+    let at = staged(mut e, "widths", run, signal)?
+    iso.model.Widths { narrowest: number(e.stage.records[at], "narrowest"), widening: number(e.stage.records[at], "widening") }
+}
+
+priv fn staged_complete(mut e: Engine, run: u32, signal: u64) -> iso.model.Found fails { Refused } {
+    let at = staged(mut e, "complete", run, signal)?
+    let out = iso.model.Found.default()
+    try {
+        if e.stage.records[at].get("peaks") is .Some(v) { out.peaks = iso.model.peaks_from_json(v)? }
+        if e.stage.records[at].get("notes") is .Some(v) { out.notes = iso.json.to_strs(v)? }
+        if e.stage.records[at].get("done") is .Some(v) { out.done = iso.model.dones_from_json(v)? }
+    } catch { b => fail unreadable(b) }
+    out
+}
+
+/// The refusal in a record, if it holds one.
+priv fn staged_error(v: iso.json.Value) -> Option<str> {
+    match v.get("error") {
+        .Some(x) => match x {
+            .Str(s) => .Some(s.clone()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn staged_sound(mut e: Engine) -> Option<str> fails { Refused } {
+    let at = staged(mut e, "related_sound", 0, 0)?
+    staged_error(e.stage.records[at])
+}
+
+priv fn staged_item(mut e: Engine, run: u32) -> std.Result<Vec<str>, str> fails { Refused } {
+    let at = staged(mut e, "item_sensible", run, 0)?
+    if staged_error(e.stage.records[at]) is .Some(why) { return .Err(why) }
+    let notes: Vec<str> = Vec.new()
+    if e.stage.records[at].get("notes") is .Some(v) { notes = try { iso.json.to_strs(v)? } catch { b => fail unreadable(b) } }
+    .Ok(move notes)
+}
+
+priv fn staged_same(mut e: Engine, run: u32, signal: u64) -> bool fails { Refused } {
+    let at = staged(mut e, "comparable", run, signal)?
+    match e.stage.records[at].get("same") {
+        .Some(v) => v.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn staged_matches(mut e: Engine, run: u32, signal: u64) -> Matches fails { Refused } {
+    let at = staged(mut e, "identify", run, signal)?
+    let m = Matches.default()
+    if e.stage.records[at].get("peaks") is .Some(v) {
+        if v is .Array(list) {
+            for x in list { m.peaks.push(x.as_u64()) }
+        }
+    }
+    if e.stage.records[at].get("at") is .Some(v) {
+        if v is .Array(list) {
+            for x in list { m.at.push(x.as_f64() ?? std.f64.from_bits(0x7ff8000000000000)) }
+        }
+    }
+    if e.stage.records[at].get("follows") is .Some(v) { m.follows = v.as_bool() ?? false }
+    m
+}
+
+priv fn staged_moved(mut e: Engine, run: u32, signal: u64) -> Option<str> fails { Refused } {
+    let at = staged(mut e, "moved", run, signal)?
+    e.stage.records[at].str_at("note")
+}
+
+priv fn staged_work_out(mut e: Engine) -> std.Result<iso.json.Value, str> fails { Refused } {
+    let at = staged(mut e, "work_out", 0, 0)?
+    if staged_error(e.stage.records[at]) is .Some(why) { return .Err(why) }
+    match e.stage.records[at].get("ok") {
+        .Some(v) => .Ok(v.to_owned()),
+        .None => .Ok(.Null),
+    }
+}
+
+/// Holds what a plugged part answered against its record, and passes the record over.
+priv fn passed(mut e: Engine, part: str, run: u32, signal: u64, move answer: iso.json.Object) fails { Refused } {
+    let at = staged(mut e, part, run, signal)?
+    for m in answer.members {
+        let same = match e.stage.records[at].get(m.key) {
+            .Some(v) => iso.json.write(v) == iso.json.write(m.value),
+            .None => false,
+        }
+        if !same {
+            e.stage.unlike.push(Unlike { call: e.stage.call, part: part.clone(), run, signal, key: m.key.clone() })
+            return
+        }
+    }
+}
+
+priv fn said_sound(wrong: Option<str>) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    match wrong {
+        .Some(why) => o.put("error", .Str(why.clone())),
+        .None => o.put("error", .Null),
+    }
+    o
+}
+
+priv fn said_result(key: str, r: std.Result<iso.json.Value, str>) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    match r {
+        .Ok(v) => o.put(key.clone(), v.clone()),
+        .Err(why) => o.put("error", .Str(why.clone())),
+    }
+    o
+}
+
+priv fn said_item(r: std.Result<Vec<str>, str>) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    match r {
+        .Ok(notes) => o.put("notes", iso.json.strs(notes)),
+        .Err(why) => o.put("error", .Str(why.clone())),
+    }
+    o
+}
+
+priv fn said_same(same: bool) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    o.put("same", .Bool(same))
+    o
+}
+
+priv fn said_widths(w: iso.model.Widths) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    o.put("narrowest", iso.json.float(w.narrowest))
+    o.put("widening", iso.json.float(w.widening))
+    o
+}
+
+priv fn said_found(f: iso.model.Found) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    o.put("peaks", iso.model.peaks_to_json(f.peaks))
+    o.put("notes", iso.json.strs(f.notes))
+    let done: Vec<iso.json.Value> = Vec.with_capacity(f.done.len())
+    for d in f.done { done.push(d.to_json()) }
+    o.put("done", .Array(move done))
+    o
+}
+
+priv fn said_matches(m: Matches) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    let peaks: Vec<iso.json.Value> = Vec.with_capacity(m.peaks.len())
+    for p in m.peaks {
+        match p {
+            .Some(k) => peaks.push(.Uint(k)),
+            .None => peaks.push(.Null),
+        }
+    }
+    o.put("peaks", .Array(move peaks))
+    o.put("at", iso.json.floats(m.at))
+    o.put("follows", .Bool(m.follows))
+    o
+}
+
+priv fn said_moved(note: Option<str>) -> iso.json.Object {
+    let o = iso.json.Object.new()
+    match note {
+        .Some(text) => o.put("note", .Str(text.clone())),
+        .None => o.put("note", .Null),
+    }
+    o
+}

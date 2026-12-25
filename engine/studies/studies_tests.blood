@@ -1,0 +1,198 @@
+namespace iso.studies
+
+priv fn parsed(s: str) -> iso.json.Value {
+    iso.json.read(s) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+}
+
+priv fn get(v: iso.json.Value, name: str) -> iso.json.Value { iso.numbers.support.jget(v, name) }
+priv fn at(v: iso.json.Value, i: u64) -> iso.json.Value { iso.numbers.support.jidx(v, i) }
+
+priv fn check_value(v: iso.json.Value, expected: f64) needs { std.test.Asserts } {
+    let x = v.as_f64() ?? 1e100
+    if !((x - expected).abs() <= 1e-8 * iso.maths.max(1.0, expected.abs())) { std.test.fail_msg("Expected $expected, got $x.") }
+}
+
+test "study rejects nonfinite and extreme readings" {
+    for x in [std.f64.from_bits(0x7ff8000000000000), std.f64.from_bits(0x7ff0000000000000), std.f64.from_bits(0xfff0000000000000), 1e300, 1e-300] {
+        assert (try number(.Float(x), "area")).is_err()
+    }
+}
+
+priv const LEVELS: str = """
+[{"amount":10,"responses":[21,22],"found":[9,10,11],"groups":[[9,11],[10,12,11],[13,12,14,13]]},{"amount":20,"responses":[39,42]},{"amount":30,"responses":[59,60,61],"found":[29,30,31],"groups":[[29,31],[28,32],[29,31]]},{"amount":40,"responses":[83,81]},{"amount":50,"responses":[100,101],"found":[49,50,51],"groups":[[48,49],[50,51],[52,53]]}]
+"""
+
+test "validation: SciPy for unequal sizes, negative component and a balanced design" {
+    let request = iso.engine.one("levels", parsed(LEVELS))
+    let got = validation(request)?
+    assert got.get("meets_supplied_limits").is_none()
+    let l = get(got, "linearity")
+    check_value(get(l, "slope"), 1.995)
+    check_value(get(l, "r2"), 0.9980457529749692)
+    check_value(get(l, "f"), 1.2813397129186506)
+    check_value(get(l, "p"), 0.3629158806711775)
+    check_value(get(l, "dl"), 2.1768183375076493)
+    check_value(get(l, "ql"), 6.596419204568634)
+    check_value(at(get(l, "residuals"), 2), -1.86818181818)
+    let rows = get(got, "levels")
+    let first = at(rows, 0)
+    check_value(at(get(get(first, "accuracy"), "ci95"), 0), 75.1586228824967)
+    let p = get(first, "precision")
+    check_value(get(p, "between_variance"), 2.076923076923077)
+    check_value(get(p, "intermediate_sd"), 1.7541160386140584)
+    check_value(at(get(p, "intermediate_sd_ci95_approx"), 1), 6.22729732)
+    check_value(at(get(p, "repeat_sd_ci95"), 0), 0.64439341)
+    check_value(get(get(at(rows, 1), "precision"), "between_variance"), 0.0)
+    check_value(get(get(at(rows, 2), "precision"), "intermediate_rsd"), 4.082282797641248)
+    let limited = iso.numbers.support.jset(request, "limits", parsed("{\"min_p\":0.05,\"min_recovery\":90,\"range_low\":10,\"range_high\":50}"))
+    let verdict = validation(limited)?
+    assert get(verdict, "meets_supplied_limits").as_bool() == .Some(false)
+    assert get(get(verdict, "checks"), "min_p").as_bool() == .Some(true)
+    let blank = iso.numbers.support.jset(request, "blanks", parsed("[1,2,3]"))
+    check_value(get(get(validation(blank)?, "linearity"), "sigma"), 1.0)
+    assert iso.json.write(validation(request)?) == iso.json.write(got)
+}
+
+test "validation: no test on one concentration or with no pure error" {
+    let constant = LEVELS.replace("21,22", "21,21").replace("39,42", "39,39").replace("59,60,61", "60,60,60").replace("83,81", "81,81").replace("100,101", "100,100")
+    for s in [constant, "[{\"amount\":1,\"responses\":[1]}]", LEVELS.replace("20,", "10,"), LEVELS.replace("[9,11],[10,12,11],[13,12,14,13]", "[9,9],[9,9]"), LEVELS.replace("39,42","1e300,2")] {
+        assert (try validation(iso.engine.one("levels", parsed(s)))).is_err()
+    }
+}
+
+priv const METHODS: str = """
+{"variance_y_over_x":2,"margin":1,"pairs":[[7,7.9],[8.3,8.2],[10.5,9.6],[9,9],[5.1,6.5],[8.2,7.3],[10.2,10.2],[10.3,10.6]]}
+"""
+
+test "paired comparison: NIST program 1, SciPy paired tests and orthogonal fit" {
+    let p = parsed(METHODS)
+    let got = compare_methods(p)?
+    let ba = get(got, "bland_altman")
+    check_value(get(ba, "bias"), 0.0875)
+    check_value(at(get(ba, "bias_ci95"), 0), -0.5774801913147198)
+    check_value(at(get(ba, "low_ci95"), 1), -0.28284522238674503)
+    check_value(at(get(ba, "high_ci95"), 0), 0.4578452223867444)
+    check_value(get(get(got, "deming"), "slope"), 0.7341976687566287)
+    check_value(get(get(got, "deming"), "intercept"), 2.366754990411909)
+    let pb = get(got, "passing_bablok")
+    assert ((get(pb, "slope").as_f64() ?? 0.0) - 0.80332).abs() < 0.000005
+    assert ((get(pb, "intercept").as_f64() ?? 0.0) - 1.88811).abs() < 0.000005
+    check_value(at(get(pb, "slope_ci95"), 0), 0.55)
+    check_value(at(get(pb, "slope_ci95"), 1), 1.45)
+    check_value(at(get(pb, "intercept_ci95"), 0), -4.1925)
+    check_value(at(get(pb, "intercept_ci95"), 1), 3.9375)
+    check_value(get(get(pb, "cusum"), "statistic"), 0.8944271909999159)
+    let t = get(got, "tost")
+    check_value(get(t, "p_lower"), 0.00307745302273358)
+    check_value(get(t, "p_upper"), 0.007079480958309261)
+    assert get(t, "equivalent_mean").as_bool() == .Some(true)
+    let narrow = compare_methods(iso.numbers.support.jset(p, "margin", .Float(0.2)))?
+    assert get(get(narrow, "tost"), "equivalent_mean").as_bool() == .Some(false)
+    let swap = compare_methods(parsed(METHODS.replace("[7,7.9],[8.3,8.2]", "[8.3,8.2],[7,7.9]")))?
+    assert iso.json.write(get(swap, "passing_bablok")) == iso.json.write(pb)
+    assert iso.json.write(compare_methods(p)?) == iso.json.write(got)
+}
+
+test "paired comparison refuses uninformative and ambiguous specimens" {
+    for s in ["[[1,2]]","[[1,1],[1,1],[1,1],[1,1],[1,1]]","[[1,2],[2,3],[3,4],[4,5],[5,6]]","[[1,2],[2,4],[3,6],[4,8],[5,10]]","[{\"name\":\"A\",\"x\":1,\"y\":2},{\"name\":\"A\",\"x\":2,\"y\":3},[3,3],[4,4],[5,6]]"] {
+        let p = iso.numbers.support.jset(parsed(METHODS), "pairs", parsed(s))
+        assert (try compare_methods(p)).is_err()
+    }
+}
+
+test "CUSUM detects a systematic change of sign" {
+    let x: Vec<f64> = []
+    let y: Vec<f64> = []
+    for i in 0..20u64 {
+        x.push(i.to_f64())
+        y.push(i.to_f64() + if i < 10 { 0.1 } else { -0.1 })
+    }
+    let got = cusum(x, y, 0.0, 1.0)?
+    check_value(get(got, "statistic"), 10.0 / 11.0f64.sqrt())
+    assert get(got, "reject_linearity").as_bool() == .Some(true)
+}
+
+priv const FLOW: str = """
+{"chart":"individuals","baseline":[49.6,47.6,49.9,51.3,47.8,51.2,52.6,52.4,53.6,52.1],"results":[60,51,55,54,54,54,54,54]}
+"""
+
+test "trends: NIST flow rates, all four Western Electric rules and a frozen baseline" {
+    let p = parsed(FLOW)
+    let got = trends(p)?
+    let lim = get(got, "limits")
+    check_value(get(lim, "center"), 50.81)
+    check_value(get(lim, "mr_center"), 1.8777777777777784)
+    check_value(at(get(lim, "mr_limits"), 1), 6.1347)
+    check_value(at(get(lim, "three_sigma"), 0), 45.81591017)
+    check_value(at(get(lim, "three_sigma"), 1), 55.80408983)
+    let pts = get(got, "points")
+    check_value(get(at(pts, 0), "moving_range"), 7.9)
+    for (i, key) in [(0u64,"WE1"),(0,"MR:"),(2,"WE2"),(4,"WE3"),(7,"WE4")] {
+        assert iso.json.write(get(at(pts, i), "rules")).contains(key)
+    }
+    let more = trends(parsed(FLOW.replace("54]", "54,-1e25]")))?
+    assert iso.json.write(get(more, "limits")) == iso.json.write(lim)
+    for i in 0..8u64 { assert iso.json.write(at(get(more, "points"), i)) == iso.json.write(at(pts, i)) }
+    let reversed = trends(parsed(FLOW.replace("60,51", "51,60")))?
+    assert iso.json.write(get(reversed, "limits")) == iso.json.write(lim)
+    assert iso.json.write(trends(p)?) == iso.json.write(got)
+}
+
+test "trends: Xbar uses within-group scatter only" {
+    let p = """
+    {"chart":"xbar","baseline":[[9,11,13],[8,10,13],[9,10,11],[9,12,14]],"results":[[15,16,17],[7,8,9]]}
+    """
+    let got = trends(parsed(p))?
+    let lim = get(got, "limits")
+    check_value(get(lim, "center"), 10.75)
+    check_value(get(lim, "sigma"), 1.3083509717972426)
+    check_value(at(get(lim, "three_sigma"), 1), 14.67505292)
+    assert iso.json.write(at(get(got, "points"), 0)).contains("WE1")
+    assert (try trends(parsed(p.replace("7,8,9", "7,8")))).is_err()
+    assert (try trends(iso.numbers.support.jset(parsed(p), "baseline", parsed("[[0.1,0.1,0.1],[-0.1,-0.1,-0.1]]")))).is_err()
+    for v in ["[1]","[1,1]","[1e-300,2]","[0,1e300]"] {
+        assert (try trends(iso.numbers.support.jset(parsed(FLOW), "baseline", parsed(v)))).is_err()
+    }
+}
+
+test "trends: opposite sides never combine, equality does not exceed limits" {
+    let c = Chart { center: 0.0, sigma: 1.0, last: 0.0, size: 1, mr: 1.128 }
+    assert rules([3.0,-3.0,0.0], c).len() == 0
+    assert rules([1.0,1.0,1.0,1.0,1.0], c).len() == 0
+    assert rules([0.0,-1.0,-1.0,-1.0,-1.0,-1.0,-1.0,-1.0], c).len() == 0
+    assert rules([-3.0,0.0,-3.0], c).len() == 1
+}
+
+priv const PROJECTS: str = """
+{"settings":{"chart":"individuals","baseline":[9,10,11],"metric":"area","compound":"X","role":"check"},"projects":[
+{"name":"one","result":{"runs":[{"role":"check","sample":"A","signal":"UV","area_unit":"mAU s","amounts":[{"compound":"X","peak":2}],"peaks":[{"peak":1,"area":1},{"peak":2,"area":12}]}]}},
+{"name":"two","result":{"runs":[{"role":"check","sample":"A","signal":"UV","area_unit":"mAU s","amounts":[{"compound":"X","peak":1}],"peaks":[{"peak":1,"area":14}]}]}}]}
+"""
+
+test "project trends select the compound's peak and preserve repeated sample names" {
+    let got = project_trends(parsed(PROJECTS))?
+    check_value(get(at(get(got, "points"), 0), "value"), 12.0)
+    check_value(get(at(get(got, "points"), 1), "value"), 14.0)
+    assert at(get(got, "sources"), 1).str_at("project") == .Some("two")
+    assert iso.json.write(project_trends(parsed(PROJECTS))?) == iso.json.write(got)
+    for s in [PROJECTS.replace("two", "one"), PROJECTS.replace("14}", "null}"), PROJECTS.replace("mAU s\",\"amounts\":[{\"compound\":\"X\",\"peak\":1", "AU s\",\"amounts\":[{\"compound\":\"X\",\"peak\":1"), PROJECTS.replace("\"peak\":2}]", "\"peak\":3}]")] {
+        assert (try project_trends(parsed(s))).is_err()
+    }
+}
+
+test "project time metrics require minutes even for a single project" {
+    let row = parsed("""
+    {"measured_in":"ml","amounts":[{"compound":"X","peak":1}],"peaks":[{"peak":1,"retention_min":3,"width_half_min":1}]}
+    """)
+    for metric in ["retention_min", "width_half_min"] {
+        assert (try reading(row, "X", metric, "")).is_err()
+    }
+}
+
+test "validation: each requested endpoint must lie in the studied range" {
+    for limit in ["\"range_low\":51", "\"range_high\":9"] {
+        let request = parsed("{\"levels\":$LEVELS,\"limits\":{$limit}}")
+        let result = validation(request)?
+        assert get(result, "meets_supplied_limits").as_bool() == .Some(false)
+    }
+}

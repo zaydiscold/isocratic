@@ -1,0 +1,17 @@
+namespace iso.calibration
+
+test "calibration: reject nonfinite and extreme values before arithmetic" {
+    for x in [std.f64.NAN,std.f64.INFINITY,-std.f64.INFINITY,1e300,1e-300] {
+        assert (try checked(x,"area")) is .Err(_)
+    }
+}
+
+test "calibration: shifting the first replicate mean preserves R squared" {
+    let points: Vec<Point> = []
+    for x in [1.0f64,2.0,3.0] {
+        points.push(Point { x, y: 10.0*x-1.0 })
+        points.push(Point { x, y: 10.0*x+1.0 })
+    }
+    let .Ok(got) = try fit_points(move points,"inverse_variance","means") else { assert false; return }
+    assert got.r2 == 1.0
+}

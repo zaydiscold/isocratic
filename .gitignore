@@ -1,9 +1,7 @@
 target/
 node_modules/
 dist/
-.DS_Store
-.data/
-apps/web/isocratic.wasm
-apps/desktop/ui/
-apps/desktop/gen/
+.blood/
+/bin/
 __pycache__/
+.DS_Store

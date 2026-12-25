@@ -1,0 +1,130 @@
+namespace desktop
+
+priv fn asked(line: str) -> str { try { question(std.bytes.of_str(line), 7)? } catch { Refused { why } => why } }
+
+test "a question carries only what is known" {
+    assert asked("{\"ask\":\"show\",\"args\":{\"run\":2},\"evil\":1,\"agent\":{\"name\":\"a\\nb\",\"x\":1}}") == "{\"id\":7,\"ask\":\"show\",\"args\":{\"run\":2},\"agent\":{\"name\":\"ab\",\"version\":\"\"}}"
+    assert asked("{\"ask\":\"status\",\"id\":99}") == "{\"id\":7,\"ask\":\"status\",\"args\":{},\"agent\":{\"name\":\"\",\"version\":\"\"}}"
+    assert asked("status") == "this is not a question in JSON"
+    for odd in ["{}", "[]", "1", "{\"ask\":\"eval\"}", "{\"ask\":[\"status\"]}"] { assert asked(odd) == "a question is status, show, look, propose, proposal" }
+    assert asked("{\"ask\":\"look\",\"args\":[1]}") == "args must be an object"
+}
+
+test "a name is cut at sixty" {
+    let long = ""
+    for _ in 0..80 { long.push("ä") }
+    let q = asked("{\"ask\":\"status\",\"agent\":{\"name\":\"$long\"}}")
+    let n: u64 = 0
+    for c in q.chars() { if c == 228 { n += 1 } }
+    assert n == 60
+}
+
+test "at most twenty questions in a second" {
+    let d = Door.none()
+    for i in 0..20u64 { assert !d.too_fast(1000 + i) }
+    assert d.too_fast(1500)
+    assert !d.too_fast(2002)
+}
+
+/// A program at the other end, as a bare number so that a failed test needs no tidying.
+priv fn dial(path: str) -> i32 needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    let _easy = try std.sys.Net.set_nonblocking(fd, true)
+    std.os.into_raw(move fd)
+}
+priv fn tell(c: i32, words: str) -> u64 needs { std.sys.Net } {
+    let fd = std.os.from_raw(c)
+    let sent = try std.sys.Net.send_from(fd, std.bytes.Bytes.from_vec(std.bytes.of_str(words)), 0)
+    let _still = std.os.into_raw(move fd)
+    sent.ok() ?? 0
+}
+priv fn heard(c: i32) -> str needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    let fd = std.os.from_raw(c)
+    let _n = try std.sys.Net.recv_upto(fd, mut into, 100000)
+    let _still = std.os.into_raw(move fd)
+    into.to_str() ?? ""
+}
+
+test "a program asks, the page answers, and the door shuts" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
+        let folder = std.path.join(dir, "in/live")
+        let s = Shell.new(folder, true)
+        let opened = s.take("{\"id\":1,\"call\":\"let_agents_in\",\"args\":{\"on\":true}}")
+        assert opened[0] is .Listen(_) && js(opened, 1) == "__shell.tell(1,true,null)"
+        let path = s.door.path.clone()
+        assert std.sys.Fs.stat(folder)?.mode & 0o777 == 0o700 && std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+        let c = dial(path)?
+        let _sent = tell(c, "{\"ask\":\"status\"}\nnonsense\n")
+        let acts = s.door.turn(1000)
+        assert acts.len() == 1 && js(acts, 0).starts_with("__shell.hear(\"agent-ask\",{\"id\":1,\"ask\":\"status\"")
+        assert heard(c) == ""
+        let _ok = s.take("{\"id\":2,\"call\":\"agent_reply\",\"args\":{\"id\":1,\"ok\":{\"run\":3}}}")
+        assert s.door.turn(1010).len() == 0
+        assert heard(c) == "{\"ok\":{\"run\":3}}\n{\"error\":\"this is not a question in JSON\"}\n"
+        // Too late an answer reaches nobody.
+        let _sent = tell(c, "{\"ask\":\"look\"}\n")
+        assert s.door.turn(2000).len() == 1
+        assert s.door.turn(12001).len() == 0
+        assert heard(c).starts_with("{\"error\":\"the window did not answer in time")
+        let _late = s.take("{\"id\":2,\"call\":\"agent_reply\",\"args\":{\"id\":2,\"ok\":1}}")
+        let _turn = s.door.turn(12002)
+        assert heard(c) == ""
+        // Four are welcome, a fifth is told so.
+        let more: Vec<i32> = []
+        for _ in 0..4 { more.push(dial(path)?) }
+        let _in = s.door.turn(12003)
+        assert heard(more[3]) == "{\"error\":\"too many programs are talking to this window\"}\n"
+        close_socket(more[3])
+        let shut = s.take("{\"id\":3,\"call\":\"let_agents_in\",\"args\":{\"on\":false}}")
+        assert shut[0] is .Unlisten(_) && !std.sys.Fs.exists(path)?
+        if shut[0] is .Unlisten(fd) { close_socket(fd) }
+        let _sent = tell(c, "{\"ask\":\"status\"}\n")
+        assert s.door.turn(12004).len() == 0
+        assert heard(c) == "{\"error\":\"the person has shut agents out\"}\n"
+        assert s.door.busy()
+        // Whoever stays silent has to go.
+        let _slow = s.door.turn(18000)
+        assert !s.door.busy()
+        for i in 0..3u64 { close_socket(more[i]) }
+        close_socket(c)
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a line without an end is not listened to for ever" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
+        let s = Shell.new(dir, true)
+        let _on = s.take("{\"id\":1,\"call\":\"let_agents_in\",\"args\":{\"on\":true}}")
+        let c = dial(s.door.path)?
+        let part = ""
+        for _ in 0..4096 { part.push("xxxxxxxxxxxxxxxx") }
+        let at: u64 = 0
+        for round in 0..2000u64 {
+            if at >= 1200000 { break }
+            at += tell(c, part)
+            let _t = s.door.turn(1000 + round)
+            if !s.door.busy() { break }
+        }
+        assert heard(c) == "{\"error\":\"this question is longer than 1 MB\"}\n"
+        assert !s.door.busy()
+        close_socket(c)
+        let _off = s.shut_door()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a saved file can be read by others, and an old one is replaced whole" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
+        let s = Shell.new("", true)
+        let path = std.path.join(dir, "a b.csv")
+        std.sys.Fs.write(path, std.bytes.of_str("a much longer text from before"))?
+        let _p = s.picked(1, .Some(path.clone()))
+        assert js(s.take("{\"id\":2,\"call\":\"save_text\",\"args\":{\"id\":0,\"body\":\"x\"}}"), 0) == "__shell.tell(2,true,null)"
+        assert std.sys.Fs.read_text(path)? == "x" && std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

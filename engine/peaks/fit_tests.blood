@@ -1,0 +1,47 @@
+// The tests inside fit.rs of Isocratic 1.0, with the same expected values.
+namespace iso.peaks
+
+// Values from SciPy's erfcx.
+test "matches scipy" {
+    let want: [(f64, f64); 12] = [(0.0, 1.0), (0.5, 0.6156903441929259), (1.0, 0.427583576155807), (2.4999, 0.21081379904521053), (2.5, 0.2108063640611436), (3.0, 0.17900115118138998), (4.0, 0.1369994576250614), (5.0, 0.11070463773306861), (0.99999, 0.42758630829139194), (7.9999, 0.06998602786220023), (8.0, 0.06998516620088094), (30.0, 0.018795888861416751)]
+    for w in want { assert (erfcx(w.0) / w.1 - 1.0).abs() < 1e-14 }
+}
+
+test "slopes match small steps" {
+    for tau in [0.004f64, 0.03, 0.2] {
+        let c = Curve { area: 3.0, centre: 2.0, sigma: 0.05, tau }
+        let p = c.numbers()
+        for i in 0..60u64 {
+            let t = 1.8 + i.to_f64() * 0.01
+            let got = c.slopes(t, c.at(t))
+            for j in 0..4u64 {
+                let (a, b) = (p, p)
+                a[j] = a[j] - 1e-5
+                b[j] = b[j] + 1e-5
+                let want = (curve_from(b, 0).at(t) - curve_from(a, 0).at(t)) / 2e-5
+                assert (got[j] - want).abs() < 1e-4 * c.top().1 * (if j == 1 { 20.0 } else { 1.0 })
+            }
+        }
+    }
+}
+
+test "finds two merged peaks again" {
+    let truth = [Curve { area: 5.0, centre: 4.0, sigma: 0.05, tau: 0.04 }, Curve { area: 0.4, centre: 4.22, sigma: 0.055, tau: 0.03 }]
+    let t: Vec<f64> = []
+    for i in 0..900u64 { t.push(3.6 + i.to_f64() / 600.0) }
+    let y: Vec<f64> = []
+    for x in t {
+        let sum = NEG_ZERO
+        for c in truth { sum += c.at(x) }
+        y.push(sum + 0.003 + 0.001 * (x - 3.6))
+    }
+    let guess = [Curve { area: 4.0, centre: 4.02, sigma: 0.06, tau: 0.03 }, Curve { area: 1.0, centre: 4.25, sigma: 0.06, tau: 0.03 }]
+    let .Some(fit) = separate(t, y, guess, 1e-6, 0.01) else {
+        assert false
+        return
+    }
+    for k in 0..2u64 {
+        let (a, b) = (fit.curves[k], truth[k])
+        assert (a.area / b.area - 1.0).abs() < 1e-4 && (a.centre - b.centre).abs() < 1e-5
+    }
+}

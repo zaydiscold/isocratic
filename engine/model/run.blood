@@ -1,0 +1,130 @@
+// What a trace and a set of spectra can say about themselves: the time of a point, the wavelength
+// of a column, and the row or column nearest to a time or a wavelength.
+namespace iso.model
+
+/// The time of point `i`.
+pub fn Signal.time(s: Signal, i: u64) -> f64 { s.start_min + i.to_f64() * s.step_min }
+
+/// An AIA attribute in minutes, for stretches with no measured points.
+pub const NO_POINTS: str = "no_points_measured_minutes"
+
+/// Endpoints of a gap are real readings. The interior points are for integration only.
+pub fn Signal.bridged(s: Signal, i: u64) -> bool {
+    let t = s.time(i)
+    for g in s.gaps {
+        if t > g[0] + s.step_min / 2.0 && t < g[1] - s.step_min / 2.0 { return true }
+    }
+    false
+}
+
+pub fn Signal.scale(mut s: Signal, by: f64) {
+    for v in mut s.values { v *= by }
+    if s.measured is .Some(m) {
+        let scaled = m.clone()
+        for v in mut scaled.values { v *= by }
+        s.measured = .Some(move scaled)
+    }
+}
+
+/// What the run is measured along, as it stands behind a number.
+pub fn Signal.along(s: Signal) -> str {
+    match s.axis {
+        .Some(a) => a.clone(),
+        .None => "min",
+    }
+}
+
+/// What makes an area out of signal times step: seconds in a minute, and nothing for a volume.
+pub fn Signal.area_factor(s: Signal) -> f64 {
+    if s.axis is .Some(_) { 1.0 } else { 60.0 }
+}
+
+/// The time of row `i`.
+pub fn Spectra.time(s: Spectra, i: u64) -> f64 {
+    if i < s.at.len() { s.at[i] } else { s.start_min + i.to_f64() * s.step_min }
+}
+
+/// The wavelength of column `j`.
+pub fn Spectra.nm(s: Spectra, j: u64) -> f64 {
+    if j < s.nms.len() { return s.nms[j] }
+    // 210.21 and 73 make 283.21, and not 283.21000000000004.
+    ((s.start_nm + j.to_f64() * s.step_nm) * 1e6).round() / 1e6
+}
+
+/// Where a wavelength falls among the columns, counted from 0. Between two of them it is a fraction.
+pub fn Spectra.column(s: Spectra, nm: f64) -> f64 {
+    let n = s.nms.len()
+    if n < 2 { return (nm - s.start_nm) / s.step_nm }
+    let i = iso.maths.first_above(s.nms, nm)
+    if i < 1 { i = 1 }
+    if i > n - 1 { i = n - 1 }
+    (i - 1).to_f64() + (nm - s.nms[i - 1]) / (s.nms[i] - s.nms[i - 1])
+}
+
+/// The row nearest to a time.
+pub fn Spectra.row_at(s: Spectra, t: f64) -> u64 {
+    let last = if s.times > 0 { s.times - 1 } else { 0 }
+    if s.at.len() == 0 {
+        let i = iso.maths.max(((t - s.start_min) / s.step_min).round(), 0.0).to_u64()
+        return if i < last { i } else { last }
+    }
+    let i = iso.maths.first_not_below(s.at, t)
+    if i > last { i = last }
+    if i > 0 && t - s.at[i - 1] <= s.at[i] - t { i - 1 } else { i }
+}
+
+/// The wavelength nearest to one asked for.
+pub fn Spectra.column_at(s: Spectra, nm: f64) -> u64 {
+    let i = iso.maths.max(s.column(nm).round(), 0.0).to_u64()
+    let last = if s.wavelengths > 0 { s.wavelengths - 1 } else { 0 }
+    if i < last { i } else { last }
+}
+
+/// Row `i`: one value for every wavelength.
+pub fn Spectra.row(s: Spectra, i: u64) -> [f32] { s.values[i * s.wavelengths..(i + 1) * s.wavelengths] }
+
+/// The width at half height to expect of a narrow peak at time `t`.
+pub fn Widths.at(w: Widths, t: f64) -> f64 { iso.maths.max(w.narrowest, w.widening * t) }
+
+test "times and wavelengths" {
+    let s = Spectra.default()
+    s.start_nm = 210.21
+    s.step_nm = 1.0
+    s.wavelengths = 100
+    s.times = 10
+    s.step_min = 0.5
+    assert s.nm(73) == 283.21
+    assert s.column(215.21) == 5.0 && s.column_at(215.7) == 5 && s.column_at(999.0) == 99 && s.column_at(-5.0) == 0
+    assert s.row_at(2.2) == 4 && s.row_at(99.0) == 9 && s.time(3) == 1.5
+    s.nms = [200.0, 210.0, 230.0]
+    assert s.column(220.0) == 1.5 && s.nm(2) == 230.0
+    s.at = [0.0, 1.0, 3.0]
+    s.times = 3
+    assert s.row_at(1.9) == 1 && s.row_at(2.0) == 1 && s.row_at(2.1) == 2 && s.time(2) == 3.0
+}
+
+test "edits and steps as serde reads them" {
+    let e = Edit.from_json(iso.json.read("{\"start_min\":1,\"kind\":\"set\",\"end_min\":2.5}")?)?
+    assert iso.json.write(e.to_json()) == "{\"end_min\":2.5,\"kind\":\"set\",\"start_min\":1.0}"
+    let why = try { iso.json.write(Edit.from_json(iso.json.read("{\"kind\":\"split\",\"at\":1}")?)?.to_json()) } catch { b => b.text() }
+    assert why == "unknown field `at`, expected `at_min`"
+    let p = Prep.from_json(iso.json.read("{\"volumes\":[50,[5,50]],\"label_claims\":{\"b\":2,\"a\":1}}")?)?
+    assert iso.json.write(p.to_json()) == "{\"label_claim\":null,\"label_claims\":{\"a\":1.0,\"b\":2.0},\"purity_percent\":null,\"recovery_percent\":null,\"unit_weight\":null,\"volumes\":[50.0,[5.0,50.0]],\"weight\":null}"
+}
+
+/// The short list used in reader notes and in AIA exports.
+pub fn listed(names: [str]) -> str {
+    let n = names.len()
+    if n == 0 { return "" }
+    if n == 1 { return names[0].clone() }
+    let count = std.num.min(5u64,n-1)
+    let out: str = ""
+    for i in 0..count {
+        if i > 0 { out.push(", ") }
+        out.push(names[i])
+    }
+    out.push(" and ")
+    if n > 6 { std.text.push_u64(mut out,n-5); out.push(" more") }
+    else { out.push(names[n-1]) }
+    out
+}

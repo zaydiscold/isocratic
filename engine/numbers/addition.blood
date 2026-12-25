@@ -1,0 +1,140 @@
+// The standard_addition operation: what a sample held, from the sample measured as it is and with
+// known amounts added. The points are given, or taken from a batch in which every run states the
+// amount added for the compound.
+namespace iso.numbers.addition
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+priv fn number(v: iso.json.Value, key: str) -> Option<f64> { iso.numbers.support.jnum(get(v, key)) }
+
+priv struct Solution { run: iso.json.Value, added: f64, response: f64, dilution: f64 }
+
+priv fn given(list: iso.json.Value) -> Vec<Solution> fails { iso.numbers.support.Fault } {
+    let out: Vec<Solution> = Vec.new()
+    for p in iso.numbers.support.jvals(list) {
+        let added: Option<f64> = .None
+        let response: Option<f64> = .None
+        let dilution: f64 = 1.0
+        match p {
+            .Array(pair) => if pair.len() == 2 {
+                added = iso.numbers.support.jnum(pair[0])
+                response = iso.numbers.support.jnum(pair[1])
+            },
+            _ => {
+                added = number(p, "added")
+                response = number(p, "response")
+                dilution = number(p, "dilution") ?? 1.0
+            }
+        }
+        match (added, response) {
+            (.Some(a), .Some(r)) => out.push(Solution { run: get(p, "run"), added: a, response: r, dilution }),
+            _ => fail refuse("Every solution is an amount added and a response"),
+        }
+    }
+    out
+}
+
+/// The responses of one compound in the runs that state what was added, and how many do not.
+priv fn measured(mut e: iso.engine.Engine, p: iso.json.Value, name: str) -> (Vec<Solution>, u64) fails { iso.numbers.support.Fault } {
+    let batch = iso.numbers.added.batch(mut e, p)?
+    let .Some(out) = batch.out else { fail refuse("Give the points, or the method and the runs as process takes them") }
+    let calibration = get(get(p, "method"), "calibration")
+    let what = if iso.numbers.support.jbool(get(calibration, "height")) ?? false { "height" } else { "area" }
+    let internal = iso.numbers.support.jstr(get(calibration, "internal"))
+    let solutions: Vec<Solution> = Vec.new()
+    let silent: u64 = 0
+    let known = false
+    for row in iso.numbers.support.jvals(get(out, "runs")) {
+        if (iso.numbers.support.jstr(get(row, "role")) ?? "") == "blank" { continue }
+        let here = seen(row, name, what)
+        if here.0 { known = true }
+        let .Some(added) = here.1 else { silent += 1; continue }
+        let .Some(response) = here.2 else { fail refuse("${name} was not found in a run that states an amount added") }
+        let against = response
+        if internal is .Some(standard) {
+            let .Some(beside) = seen(row, standard, what).2 else { fail refuse("The internal standard was not found in a run that states an amount added") }
+            if !(beside > 0.0) { fail refuse("The internal standard has no size in a run that states an amount added") }
+            against = response / beside
+        }
+        solutions.push(Solution { run: get(row, "id"), added, response: against, dilution: number(row, "dilution") ?? 1.0 })
+    }
+    if !known { fail refuse("The method has no compound called ${name}") }
+    (solutions, silent)
+}
+
+/// Whether a run of the reply lists a compound, the amount it states for it and the size of its peak.
+priv fn seen(row: iso.json.Value, name: str, what: str) -> (bool, Option<f64>, Option<f64>) {
+    for a in iso.numbers.support.jvals(get(row, "amounts")) {
+        if (iso.numbers.support.jstr(get(a, "compound")) ?? "") != name { continue }
+        let size: Option<f64> = match iso.numbers.support.ju64(get(a, "peak")) {
+            .Some(k) => number(iso.numbers.support.jidx(get(row, "peaks"), k), what),
+            .None => .None,
+        }
+        return (true, number(a, "stated"), size)
+    }
+    (false, .None, .None)
+}
+
+pub fn standard_addition(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let weight = get(p, "weight")
+    if !(weight is .Null) && (iso.numbers.support.jstr(weight) ?? "") != "none" {
+        fail refuse("Standard addition has a solution with nothing added, which a weight by amount cannot count. Leave the weight out")
+    }
+    let level = number(p, "level") ?? 0.95
+    if !(level > 0.0 && level < 1.0) { fail refuse("the level lies between 0 and 1, such as 0.95") }
+    let scale = number(p, "scale") ?? 1.0
+    if !(scale > 0.0) { fail refuse("the scale must be above zero") }
+    let compound = iso.numbers.support.jstr(get(p, "compound"))
+    let silent: u64 = 0
+    let solutions: Vec<Solution> = Vec.new()
+    if get(p, "points") is .Null {
+        let .Some(name) = compound else { fail refuse("Which compound? Give compound beside the runs") }
+        let found = measured(mut e, p, name)?
+        silent = found.1
+        solutions = found.0
+    } else {
+        solutions = given(get(p, "points"))?
+    }
+    let points: Vec<[f64; 2]> = Vec.new()
+    let most: f64 = 0.0
+    let least: f64 = std.f64.MAX
+    for s in solutions {
+        if !(s.dilution > 0.0) { fail refuse("A dilution must be above zero") }
+        points.push([s.added, s.response * s.dilution])
+        most = iso.maths.max(most, s.added)
+        least = iso.maths.min(least, s.added)
+    }
+    let line = match iso.curves.addition(points) {
+        .Ok(a) => a,
+        .Err(why) => fail refuse(why),
+    }
+    let .Some(t) = iso.numbers.interval.student(0.5 + 0.5 * level, line.spare) else { fail refuse("No interval can be worked out from these points") }
+    let notes: Vec<str> = Vec.new()
+    if line.amount > most { notes.push("The sample holds more than the largest amount added, so the line is carried a long way. Add more") }
+    if least > 0.0 { notes.push("No solution with nothing added was measured, which leaves the line further to carry back") }
+    if silent > 0 { notes.push("${silent} run(s) state no amount added and are left out") }
+    let table: Vec<iso.json.Value> = Vec.new()
+    for i in 0..solutions.len() {
+        let o = iso.json.Object.new()
+        if !(solutions[i].run is .Null) { o.put("run", solutions[i].run.clone()) }
+        o.put("added", iso.json.float(points[i][0]))
+        o.put("response", iso.json.float(points[i][1]))
+        table.push(.Object(o))
+    }
+    let o = iso.json.Object.new()
+    o.put("compound", iso.numbers.support.jopt_str(compound))
+    o.put("amount", iso.json.float(line.amount * scale))
+    o.put("low", iso.json.float((line.amount - t * line.error) * scale))
+    o.put("high", iso.json.float((line.amount + t * line.error) * scale))
+    o.put("standard_error", iso.json.float(line.error * scale))
+    o.put("level", iso.json.float(level))
+    o.put("t", iso.json.float(t))
+    o.put("intercept", iso.json.float(line.intercept))
+    o.put("slope", iso.json.float(line.slope))
+    o.put("r2", iso.json.float(line.r2))
+    o.put("points", .Array(table))
+    o.put("notes", iso.json.strs(notes))
+    .Object(o)
+}

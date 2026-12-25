@@ -1,0 +1,341 @@
+// The pass marks of D1 in docs/inside/numbers.md. Each expected value is a published one, with its source.
+namespace iso.numbers.interval
+
+/// Whether two numbers agree to so many digits.
+priv fn agree(got: f64, want: f64, digits: i32) -> bool {
+    (got - want).abs() <= want.abs() * iso.maths.powi(10.0, -digits)
+}
+
+/// The interval, or a refusal that fails the test.
+priv fn got(i: Option<Interval>) -> Interval fails { iso.numbers.support.Fault } {
+    match i {
+        .Some(v) => v,
+        .None => fail iso.numbers.support.Fault { text: "no interval" },
+    }
+}
+
+/// How many digits two numbers agree to, for the words of a failed test.
+priv fn digits(got: f64, want: f64) -> str {
+    if got == want { return "all" }
+    iso.numbers.support.fixed(-iso.maths.log10((got - want).abs() / want.abs()), 1)
+}
+
+// NIST/SEMATECH e-Handbook 1.3.6.7.2, critical values of Student's t for 1 to 100 degrees of
+// freedom. Columns: probability 0.90, 0.95, 0.975, 0.99, 0.995, 0.999.
+// https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm
+priv fn table() -> Vec<[f64; 6]> {
+    [
+        [3.078, 6.314, 12.706, 31.821, 63.657, 318.309],
+        [1.886, 2.920, 4.303, 6.965, 9.925, 22.327],
+        [1.638, 2.353, 3.182, 4.541, 5.841, 10.215],
+        [1.533, 2.132, 2.776, 3.747, 4.604, 7.173],
+        [1.476, 2.015, 2.571, 3.365, 4.032, 5.893],
+        [1.440, 1.943, 2.447, 3.143, 3.707, 5.208],
+        [1.415, 1.895, 2.365, 2.998, 3.499, 4.785],
+        [1.397, 1.860, 2.306, 2.896, 3.355, 4.501],
+        [1.383, 1.833, 2.262, 2.821, 3.250, 4.297],
+        [1.372, 1.812, 2.228, 2.764, 3.169, 4.144],
+        [1.363, 1.796, 2.201, 2.718, 3.106, 4.025],
+        [1.356, 1.782, 2.179, 2.681, 3.055, 3.930],
+        [1.350, 1.771, 2.160, 2.650, 3.012, 3.852],
+        [1.345, 1.761, 2.145, 2.624, 2.977, 3.787],
+        [1.341, 1.753, 2.131, 2.602, 2.947, 3.733],
+        [1.337, 1.746, 2.120, 2.583, 2.921, 3.686],
+        [1.333, 1.740, 2.110, 2.567, 2.898, 3.646],
+        [1.330, 1.734, 2.101, 2.552, 2.878, 3.610],
+        [1.328, 1.729, 2.093, 2.539, 2.861, 3.579],
+        [1.325, 1.725, 2.086, 2.528, 2.845, 3.552],
+        [1.323, 1.721, 2.080, 2.518, 2.831, 3.527],
+        [1.321, 1.717, 2.074, 2.508, 2.819, 3.505],
+        [1.319, 1.714, 2.069, 2.500, 2.807, 3.485],
+        [1.318, 1.711, 2.064, 2.492, 2.797, 3.467],
+        [1.316, 1.708, 2.060, 2.485, 2.787, 3.450],
+        [1.315, 1.706, 2.056, 2.479, 2.779, 3.435],
+        [1.314, 1.703, 2.052, 2.473, 2.771, 3.421],
+        [1.313, 1.701, 2.048, 2.467, 2.763, 3.408],
+        [1.311, 1.699, 2.045, 2.462, 2.756, 3.396],
+        [1.310, 1.697, 2.042, 2.457, 2.750, 3.385],
+        [1.309, 1.696, 2.040, 2.453, 2.744, 3.375],
+        [1.309, 1.694, 2.037, 2.449, 2.738, 3.365],
+        [1.308, 1.692, 2.035, 2.445, 2.733, 3.356],
+        [1.307, 1.691, 2.032, 2.441, 2.728, 3.348],
+        [1.306, 1.690, 2.030, 2.438, 2.724, 3.340],
+        [1.306, 1.688, 2.028, 2.434, 2.719, 3.333],
+        [1.305, 1.687, 2.026, 2.431, 2.715, 3.326],
+        [1.304, 1.686, 2.024, 2.429, 2.712, 3.319],
+        [1.304, 1.685, 2.023, 2.426, 2.708, 3.313],
+        [1.303, 1.684, 2.021, 2.423, 2.704, 3.307],
+        [1.303, 1.683, 2.020, 2.421, 2.701, 3.301],
+        [1.302, 1.682, 2.018, 2.418, 2.698, 3.296],
+        [1.302, 1.681, 2.017, 2.416, 2.695, 3.291],
+        [1.301, 1.680, 2.015, 2.414, 2.692, 3.286],
+        [1.301, 1.679, 2.014, 2.412, 2.690, 3.281],
+        [1.300, 1.679, 2.013, 2.410, 2.687, 3.277],
+        [1.300, 1.678, 2.012, 2.408, 2.685, 3.273],
+        [1.299, 1.677, 2.011, 2.407, 2.682, 3.269],
+        [1.299, 1.677, 2.010, 2.405, 2.680, 3.265],
+        [1.299, 1.676, 2.009, 2.403, 2.678, 3.261],
+        [1.298, 1.675, 2.008, 2.402, 2.676, 3.258],
+        [1.298, 1.675, 2.007, 2.400, 2.674, 3.255],
+        [1.298, 1.674, 2.006, 2.399, 2.672, 3.251],
+        [1.297, 1.674, 2.005, 2.397, 2.670, 3.248],
+        [1.297, 1.673, 2.004, 2.396, 2.668, 3.245],
+        [1.297, 1.673, 2.003, 2.395, 2.667, 3.242],
+        [1.297, 1.672, 2.002, 2.394, 2.665, 3.239],
+        [1.296, 1.672, 2.002, 2.392, 2.663, 3.237],
+        [1.296, 1.671, 2.001, 2.391, 2.662, 3.234],
+        [1.296, 1.671, 2.000, 2.390, 2.660, 3.232],
+        [1.296, 1.670, 2.000, 2.389, 2.659, 3.229],
+        [1.295, 1.670, 1.999, 2.388, 2.657, 3.227],
+        [1.295, 1.669, 1.998, 2.387, 2.656, 3.225],
+        [1.295, 1.669, 1.998, 2.386, 2.655, 3.223],
+        [1.295, 1.669, 1.997, 2.385, 2.654, 3.220],
+        [1.295, 1.668, 1.997, 2.384, 2.652, 3.218],
+        [1.294, 1.668, 1.996, 2.383, 2.651, 3.216],
+        [1.294, 1.668, 1.995, 2.382, 2.650, 3.214],
+        [1.294, 1.667, 1.995, 2.382, 2.649, 3.213],
+        [1.294, 1.667, 1.994, 2.381, 2.648, 3.211],
+        [1.294, 1.667, 1.994, 2.380, 2.647, 3.209],
+        [1.293, 1.666, 1.993, 2.379, 2.646, 3.207],
+        [1.293, 1.666, 1.993, 2.379, 2.645, 3.206],
+        [1.293, 1.666, 1.993, 2.378, 2.644, 3.204],
+        [1.293, 1.665, 1.992, 2.377, 2.643, 3.202],
+        [1.293, 1.665, 1.992, 2.376, 2.642, 3.201],
+        [1.293, 1.665, 1.991, 2.376, 2.641, 3.199],
+        [1.292, 1.665, 1.991, 2.375, 2.640, 3.198],
+        [1.292, 1.664, 1.990, 2.374, 2.640, 3.197],
+        [1.292, 1.664, 1.990, 2.374, 2.639, 3.195],
+        [1.292, 1.664, 1.990, 2.373, 2.638, 3.194],
+        [1.292, 1.664, 1.989, 2.373, 2.637, 3.193],
+        [1.292, 1.663, 1.989, 2.372, 2.636, 3.191],
+        [1.292, 1.663, 1.989, 2.372, 2.636, 3.190],
+        [1.292, 1.663, 1.988, 2.371, 2.635, 3.189],
+        [1.291, 1.663, 1.988, 2.370, 2.634, 3.188],
+        [1.291, 1.663, 1.988, 2.370, 2.634, 3.187],
+        [1.291, 1.662, 1.987, 2.369, 2.633, 3.185],
+        [1.291, 1.662, 1.987, 2.369, 2.632, 3.184],
+        [1.291, 1.662, 1.987, 2.368, 2.632, 3.183],
+        [1.291, 1.662, 1.986, 2.368, 2.631, 3.182],
+        [1.291, 1.662, 1.986, 2.368, 2.630, 3.181],
+        [1.291, 1.661, 1.986, 2.367, 2.630, 3.180],
+        [1.291, 1.661, 1.986, 2.367, 2.629, 3.179],
+        [1.291, 1.661, 1.985, 2.366, 2.629, 3.178],
+        [1.290, 1.661, 1.985, 2.366, 2.628, 3.177],
+        [1.290, 1.661, 1.985, 2.365, 2.627, 3.176],
+        [1.290, 1.661, 1.984, 2.365, 2.627, 3.175],
+        [1.290, 1.660, 1.984, 2.365, 2.626, 3.175],
+        [1.290, 1.660, 1.984, 2.364, 2.626, 3.174],
+    ]
+}
+
+test "interval: Student's t is the table of NIST" {
+    let chances: [f64; 6] = [0.90, 0.95, 0.975, 0.99, 0.995, 0.999]
+    let rows = table()
+    let wrong = ""
+    let seen: u64 = 0
+    for i in 0..rows.len() {
+        for j in 0..6 {
+            seen += 1
+            let got = student(chances[j], i + 1) ?? -1.0
+            if (got - rows[i][j]).abs() > 0.000501 { wrong.push("\n${i + 1} at ${chances[j]}: ${got}, and the table has ${rows[i][j]}") }
+        }
+    }
+    if wrong.len() > 0 { std.test.fail_msg(wrong) }
+    assert seen == 600
+}
+
+// NIST StRD, linear least squares, certified to 15 digits. Pairs are amount and response (the
+// files list the response first). https://www.itl.nist.gov/div898/strd/lls/lls.shtml
+priv fn norris() -> Vec<[f64; 2]> {
+    [
+        [0.2, 0.1], [337.4, 338.8], [118.2, 118.1], [884.6, 888.0], [10.1, 9.2], [226.5, 228.1],
+        [666.3, 668.5], [996.3, 998.5], [448.6, 449.1], [777.0, 778.9], [558.2, 559.2], [0.4, 0.3],
+        [0.6, 0.1], [775.5, 778.1], [666.9, 668.8], [338.0, 339.3], [447.5, 448.9], [11.6, 10.8],
+        [556.0, 557.7], [228.1, 228.3], [995.8, 998.0], [887.6, 888.8], [120.2, 119.6], [0.3, 0.3],
+        [0.3, 0.6], [556.8, 557.6], [339.1, 339.3], [887.2, 888.0], [999.0, 998.5], [779.0, 778.9],
+        [11.1, 10.2], [118.3, 117.6], [229.2, 228.9], [669.1, 668.4], [448.9, 449.2], [0.5, 0.2],
+    ]
+}
+
+priv fn pontius() -> Vec<[f64; 2]> {
+    [
+        [150000.0, 0.11019], [300000.0, 0.21956], [450000.0, 0.32949], [600000.0, 0.43899],
+        [750000.0, 0.54803], [900000.0, 0.65694], [1050000.0, 0.76562], [1200000.0, 0.87487],
+        [1350000.0, 0.98292], [1500000.0, 1.09146], [1650000.0, 1.20001], [1800000.0, 1.30822],
+        [1950000.0, 1.41599], [2100000.0, 1.52399], [2250000.0, 1.63194], [2400000.0, 1.73947],
+        [2550000.0, 1.84646], [2700000.0, 1.95392], [2850000.0, 2.06128], [3000000.0, 2.16844],
+        [150000.0, 0.11052], [300000.0, 0.22018], [450000.0, 0.32939], [600000.0, 0.43886],
+        [750000.0, 0.54798], [900000.0, 0.65739], [1050000.0, 0.76596], [1200000.0, 0.87474],
+        [1350000.0, 0.98300], [1500000.0, 1.09150], [1650000.0, 1.20004], [1800000.0, 1.30818],
+        [1950000.0, 1.41613], [2100000.0, 1.52408], [2250000.0, 1.63159], [2400000.0, 1.73965],
+        [2550000.0, 1.84696], [2700000.0, 1.95445], [2850000.0, 2.06177], [3000000.0, 2.16829],
+    ]
+}
+
+priv fn noint1() -> Vec<[f64; 2]> {
+    [
+        [60.0, 130.0], [61.0, 131.0], [62.0, 132.0], [63.0, 133.0], [64.0, 134.0], [65.0, 135.0],
+        [66.0, 136.0], [67.0, 137.0], [68.0, 138.0], [69.0, 139.0], [70.0, 140.0],
+    ]
+}
+
+priv fn noint2() -> Vec<[f64; 2]> {
+    [
+        [4.0, 3.0], [5.0, 4.0], [6.0, 4.0],
+    ]
+}
+
+/// One certified set: the scatter and the standard deviation of each term to nine digits. The
+/// terms themselves come from the fit of 1.0, and how far they reach is told, not asked.
+priv fn certified(name: str, points: [[f64; 2]], curve: iso.model.Curve, s: f64, errors: [f64], terms: [f64]) -> str {
+    let said = ""
+    match try { scatter(points, curve, iso.model.Weight.None)? } {
+        .Err(f) => said.push("\n${name}: ${f.text}"),
+        .Ok(sc) => {
+            if !agree(sc.s, s, 9) { said.push("\n${name}: scatter ${sc.s}, certified ${s}, ${digits(sc.s, s)} digits") }
+            if sc.errors.len() != errors.len() { said.push("\n${name}: ${sc.errors.len()} terms") } else {
+                for j in 0..errors.len() {
+                    if !agree(sc.errors[j], errors[j], 9) { said.push("\n${name}: term ${j} off by ${sc.errors[j]}, certified ${errors[j]}, ${digits(sc.errors[j], errors[j])} digits") }
+                }
+            }
+            let at: u64 = 0
+            for j in 0..3 {
+                if sc.fit.coefficients[j] == 0.0 && terms.len() < 3 && (j == 2 || terms.len() == 1 && j == 0) { continue }
+                if at < terms.len() {
+                    if !agree(sc.fit.coefficients[j], terms[at], 6) { said.push("\n${name}: the fit of 1.0 has ${sc.fit.coefficients[j]} for term ${j}, certified ${terms[at]}, ${digits(sc.fit.coefficients[j], terms[at])} digits") }
+                    at += 1
+                }
+            }
+        }
+    }
+    said
+}
+
+test "interval: scatter and standard errors are NIST's certified values" {
+    let said = ""
+    said.push(certified("Norris", norris(), iso.model.Curve.Linear, 0.884796396144373, [0.232818234301152, 0.429796848199937e-3], [-0.262323073774029, 1.00211681802045]))
+    said.push(certified("Pontius", pontius(), iso.model.Curve.Quadratic, 0.205177424076185e-3, [0.107938612033077e-3, 0.157817399981659e-9, 0.486652849992036e-16], [0.673565789473684e-3, 0.732059160401003e-6, -0.316081871345029e-14]))
+    said.push(certified("NoInt1", noint1(), iso.model.Curve.LinearZero, 3.56753034006338, [0.165289256198347e-1], [2.07438016528926]))
+    said.push(certified("NoInt2", noint2(), iso.model.Curve.LinearZero, 0.369274472937998, [0.420827318078432e-1], [0.727272727272727]))
+    if said.len() > 0 { std.test.fail_msg(said) }
+}
+
+// NIST/SEMATECH e-Handbook 4.6.1.10, Use of the Model for Calibration: a deflection of 1.239722
+// is a load of 1705106, the lower end of the 95 % interval is 1704513, and the interval is
+// written as 1705106 plus and minus 593.
+// https://www.itl.nist.gov/div898/handbook/pmd/section6/pmd61a.htm
+test "interval: the load cell of NIST" {
+    let sc = scatter(pontius(), iso.model.Curve.Quadratic, iso.model.Weight.None)?
+    assert sc.df == 37
+    let i = got(around(sc, 1.239722, 1, 0.95))?
+    let low = i.low ?? 0.0
+    let high = i.high ?? 0.0
+    let said = "load ${i.amount}, from ${low} to ${high}, t ${i.t}"
+    if (i.amount - 1705106.0).abs() > 0.5 { std.test.fail_msg(said) }
+    if (low - 1704513.0).abs() > 0.5 { std.test.fail_msg(said) }
+    if !(i.amount - low > 592.0 && i.amount - low < 593.0) { std.test.fail_msg(said) }
+    if !(high - i.amount > 592.0 && high - i.amount < 593.0) { std.test.fail_msg(said) }
+    assert (i.t - 2.026).abs() < 0.0005
+    assert !i.outside
+}
+
+test "interval: wider and flagged outside the standards" {
+    let sc = scatter(norris(), iso.model.Curve.Linear, iso.model.Weight.None)?
+    // The standards run from 0.2 to 999 and their middle is near 520.
+    let mid = got(around(sc, iso.numbers.calibrate.response(sc.fit, 520.0), 1, 0.95))?
+    let edge = got(around(sc, iso.numbers.calibrate.response(sc.fit, 990.0), 1, 0.95))?
+    let far = got(around(sc, iso.numbers.calibrate.response(sc.fit, 3000.0), 1, 0.95))?
+    let w_mid = (mid.high ?? 0.0) - (mid.low ?? 0.0)
+    let w_edge = (edge.high ?? 0.0) - (edge.low ?? 0.0)
+    let w_far = (far.high ?? 0.0) - (far.low ?? 0.0)
+    if !(w_mid > 0.0 && w_edge > w_mid && w_far > w_edge) { std.test.fail_msg("widths ${w_mid}, ${w_edge}, ${w_far}") }
+    assert !mid.outside && !edge.outside && far.outside
+    // More readings of the same sample narrow it, and never below what the curve itself allows.
+    let four = got(around(sc, iso.numbers.calibrate.response(sc.fit, 520.0), 4, 0.95))?
+    let w_four = (four.high ?? 0.0) - (four.low ?? 0.0)
+    if !(w_four < w_mid && w_four > 0.5 * w_mid) { std.test.fail_msg("one reading ${w_mid}, four ${w_four}") }
+    let shown_far = shown(far, sc, 1.0)
+    let words = iso.numbers.support.jstr(iso.numbers.support.jget(shown_far, "note")) ?? ""
+    if !words.starts_with("This amount lies outside the standards (0.2 to 999)") { std.test.fail_msg(words) }
+    assert iso.numbers.support.jget(shown(mid, sc, 1.0), "note") is .Null
+}
+
+// Review case 14: weights 1/x2. A reviewer's own sum, not a published one.
+test "interval: a weighted curve, as the review worked it out" {
+    let points: Vec<[f64; 2]> = [[0.5, 52.0], [1.0, 98.0], [2.0, 203.0], [5.0, 495.0], [10.0, 1005.0]]
+    let sc = scatter(points, iso.model.Curve.Linear, iso.model.Weight.X2)?
+    assert sc.df == 3
+    if !agree(sc.fit.coefficients[0], 1.79104, 5) || !agree(sc.fit.coefficients[1], 99.2388, 6) { std.test.fail_msg("terms ${sc.fit.coefficients[0]} and ${sc.fit.coefficients[1]}") }
+    if !agree(sc.s, 2.15737, 5) { std.test.fail_msg("scatter ${sc.s}") }
+    let t = student(0.975, 3) ?? 0.0
+    assert (t - 3.18245).abs() < 0.00001
+    let on = iso.numbers.calibrate.response(sc.fit, 0.75)
+    let mean = half(sc, 0.75, t, 0)
+    if (on - mean - 73.234).abs() > 0.001 || (on + mean - 79.206).abs() > 0.001 { std.test.fail_msg("mean response from ${on - mean} to ${on + mean}") }
+    // A new reading at 0.75 scatters as 0.75 squared under these weights, so the band is narrower
+    // than the review's, which gave the new reading a weight of one: 68.733 to 83.707.
+    let new = half(sc, 0.75, t, 1)
+    let plain = t * sc.s * (1.0 + leverage(sc, 0.75)).sqrt()
+    if (on - plain - 68.733).abs() > 0.001 || (on + plain - 83.707).abs() > 0.001 { std.test.fail_msg("with a weight of one, from ${on - plain} to ${on + plain}") }
+    assert new < plain && new > mean
+    let i = got(around(sc, on, 1, 0.95))?
+    let low = i.low ?? 0.0
+    let high = i.high ?? 0.0
+    if !(low > 0.6746 && low < 0.7202 && high < 0.8253 && high > 0.7804) { std.test.fail_msg("from ${low} to ${high}") }
+    // The ends are where the band passes through the reading.
+    assert (iso.numbers.calibrate.response(sc.fit, low) + half(sc, low, t, 1) - on).abs() < 1e-9
+    assert (iso.numbers.calibrate.response(sc.fit, high) - half(sc, high, t, 1) - on).abs() < 1e-9
+}
+
+test "interval: no standards to spare, no interval" {
+    // Two levels on a line: the fit of 1.0 refuses already, in its own words.
+    let two: Vec<[f64; 2]> = [[1.0, 10.0], [2.0, 20.5]]
+    let line = match try { scatter(two, iso.model.Curve.Linear, iso.model.Weight.None)? } {
+        .Ok(_) => "",
+        .Err(f) => f.text,
+    }
+    assert line == "This curve needs at least 3 different amounts"
+    let one: Vec<[f64; 2]> = [[5.0, 50.0]]
+    let single = match try { scatter(one, iso.model.Curve.OnePoint, iso.model.Weight.None)? } {
+        .Ok(_) => "",
+        .Err(f) => f.text,
+    }
+    assert single == "This curve has no standards to spare, so nothing says how far its amounts may be off"
+    // Three injections of one standard do have something to spare: the mean of response over
+    // amount, and the scatter of the three about it.
+    let three: Vec<[f64; 2]> = [[5.0, 50.0], [5.0, 51.0], [5.0, 49.0]]
+    let sc = scatter(three, iso.model.Curve.OnePoint, iso.model.Weight.None)?
+    assert sc.df == 2 && agree(sc.s, 0.2, 12) && agree(sc.errors[0], 0.2 / (3.0f64).sqrt(), 12)
+    let i = got(around(sc, 100.0, 1, 0.95))?
+    // Exact for this case: 100 over (10 plus and minus t 0.2 root(4/3)), t = 4.30265 for 2 to spare.
+    let t = student(0.975, 2) ?? 0.0
+    let reach = t * 0.2 * (4.0f64 / 3.0).sqrt()
+    if !agree(i.low ?? 0.0, 100.0 / (10.0 + reach), 9) || !agree(i.high ?? 0.0, 100.0 / (10.0 - reach), 9) { std.test.fail_msg("from ${i.low ?? 0.0} to ${i.high ?? 0.0}") }
+    assert i.outside
+}
+
+test "interval: every amount of a batch, times the dilution of its run" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("engine/numbers/stage/batch.json")?
+        let all = iso.json.read_exact(text)?
+        let reply = iso.numbers.support.jget(all, "reply")
+        let out = of_batch(reply, iso.numbers.support.jget(all, "calibration"), 0.95)?
+        let runs = iso.numbers.support.jvals(iso.numbers.support.jget(out, "runs"))
+        assert runs.len() == 4
+        // The same curve by hand: the points of the reply, a line with the weight 1.0 takes when none is named.
+        let points = points_of(iso.numbers.support.jget(iso.numbers.support.jidx(iso.numbers.support.jget(reply, "curves"), 0), "points"))?
+        let sc = scatter(points, iso.model.Curve.default(), iso.model.Weight.default())?
+        let alone = got(around(sc, iso.numbers.calibrate.response(sc.fit, 2.000000000004846), 1, 0.95))?
+        let second = iso.numbers.support.jidx(iso.numbers.support.jget(runs[1], "intervals"), 0)
+        let fourth = iso.numbers.support.jidx(iso.numbers.support.jget(runs[3], "intervals"), 0)
+        let low2 = iso.numbers.support.jnum(iso.numbers.support.jget(second, "low")) ?? 0.0
+        let low4 = iso.numbers.support.jnum(iso.numbers.support.jget(fourth, "low")) ?? 0.0
+        let high4 = iso.numbers.support.jnum(iso.numbers.support.jget(fourth, "high")) ?? 0.0
+        let amount4 = iso.numbers.support.jnum(iso.numbers.support.jget(fourth, "amount")) ?? 0.0
+        if !agree(low2, alone.low ?? 0.0, 12) { std.test.fail_msg("the standard: ${low2} against ${alone.low ?? 0.0}") }
+        // Run 4 was diluted ten times: 2 on the curve, 20 in the sample.
+        if !agree(amount4, 20.00000000004846, 12) || !agree(low4, 10.0 * (alone.low ?? 0.0), 9) || !agree(high4, 10.0 * (alone.high ?? 0.0), 9) { std.test.fail_msg("the sample: ${amount4} from ${low4} to ${high4}") }
+        assert low4 < amount4 && amount4 < high4
+        assert (iso.numbers.support.jstr(iso.numbers.support.jget(fourth, "compound")) ?? "") == "A"
+    }
+}

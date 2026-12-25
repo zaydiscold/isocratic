@@ -1,0 +1,141 @@
+namespace iso.plan
+
+// Guillarme, Heinisch and Rocca (2004), equations 26 and 27.
+// Log10 viscosity in cP is quadratic in organic volume fraction.
+@derive(Copy)
+priv struct Viscosity { a: f64, b: f64, c: f64 }
+
+priv fn liquid(solvent: str, temp: f64) -> Viscosity fails { Refused } {
+    if !(temp >= 25.0 && temp <= 180.0) {
+        fail no("The viscosity correlation covers 25 to 180 C. No estimate is available outside that range.")
+    }
+    let k = 1000.0/(temp+273.15)
+    if solvent == "methanol" {
+        return Viscosity { a: -2.429+0.714*k,b: -1.859+0.9117*k,c: 1.8586-0.9681*k }
+    }
+    if solvent == "acetonitrile" {
+        return Viscosity { a: -2.063+0.6019*k,b: 0.0709+0.062*k,c: 0.5043-0.3458*k }
+    }
+    fail no("Choose methanol or acetonitrile in water")
+}
+
+priv fn bounded_input(o: iso.json.Object, key: str, low: f64, high: f64) -> f64 fails { Refused } {
+    let x = number_of(o,key,"pressure estimate")?
+    if !(x >= low && x <= high) || (x != 0.0 && x.abs() < 1e-12) {
+        fail no("$key is outside the supported range for a column estimate")
+    }
+    x
+}
+
+@derive(Copy)
+priv struct Bed {
+    length: f64
+    speed: f64
+    flow: f64
+    pct: f64
+    viscosity: f64
+    bar: f64
+}
+
+priv fn bed(o: iso.json.Object, resistance: f64, reference: bool) -> Bed fails { Refused } {
+    let column = object_of(part_of(o,"column"),"column",["length_mm","id_mm","particle_um","porosity"])?
+    let length = bounded_input(column,"length_mm",0.01,5000.0)?
+    let bore = bounded_input(column,"id_mm",0.001,500.0)?
+    let particle = bounded_input(column,"particle_um",0.01,1000.0)?
+    let porosity = bounded_input(column,"porosity",0.01,0.99)?
+    if bore*1000.0 <= particle { fail no("The column bore must exceed the particle diameter") }
+    let flow = bounded_input(o,"flow_ml_min",1e-8,1000.0)?
+    let speed = length*flow/(60.0*column_ml(length,bore,porosity))
+    let law = liquid(name_of(o,"solvent","pressure estimate")?,number_of(o,"temperature_c","pressure estimate")?)?
+    let low = 100.0
+    let high = 0.0
+    if o.get("program") is .Some(program) {
+        if reference || o.get("organic_pct").is_some() {
+            fail no("Use one fixed composition for a measurement and one composition or program per method")
+        }
+        let steps = program_of(program,"pressure program")?
+        for step in steps {
+            low = iso.maths.min(low,step[1])
+            high = iso.maths.max(high,step[1])
+        }
+    } else {
+        low = bounded_input(o,"organic_pct",0.0,100.0)?
+        high = low
+    }
+    // The quadratic is concave throughout the supported temperature interval.
+    let pct = iso.maths.max(low,iso.maths.min(high,-50.0*law.b/law.c))
+    let f = pct/100.0
+    let viscosity = iso.maths.pow(10.0,law.a+f*(law.b+f*law.c))
+    let bar = 0.01*resistance*viscosity*length*speed/(particle*particle)
+    Bed { length,speed,flow,pct,viscosity,bar }
+}
+
+priv fn spreading(o: iso.json.Object, bed_: Bed, mut row: iso.json.Object) fails { Refused } {
+    let p = object_of(part_of(o,"spread"),"spread",["a_um","b_um_mm_s","c_um_s_mm","retention_min","extra_sd_ul"])?
+    let a = bounded_input(p,"a_um",0.0,1e6)?
+    let b = bounded_input(p,"b_um_mm_s",0.0,1e6)?
+    let c = bounded_input(p,"c_um_s_mm",0.0,1e6)?
+    let time = bounded_input(p,"retention_min",1e-8,1e6)?
+    let extra = bounded_input(p,"extra_sd_ul",0.0,1e9)?
+    let h = a+b/bed_.speed+c*bed_.speed
+    if !(h > 0.0) { fail no("At least one plate height coefficient must be positive") }
+    let plates = 1000.0*bed_.length/h
+    let sd = time/plates.sqrt()
+    let total = iso.maths.hypot(sd,extra/(1000.0*bed_.flow))
+    row.put("height_um",num(h))
+    row.put("column_plates",num(plates))
+    row.put("column_sd_min",num(sd))
+    row.put("total_sd_min",num(total))
+    row.put("observed_plates",num((time/total)*(time/total)))
+}
+
+priv fn pressure(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params,"pressure estimate",["methods","measured","limit_bar","resistance"])?
+    let resistance = maybe_number(top,"resistance","pressure estimate")? ?? 1000.0
+    if !(resistance >= 1.0 && resistance <= 1e6) { fail no("Give a flow resistance from 1 to 1000000") }
+    let limit = maybe_number(top,"limit_bar","pressure estimate")?
+    if limit is .Some(x) {
+        if !(x >= 1e-8 && x <= 1e6) { fail no("Give a positive pressure limit in bar from 1e-8 to 1000000") }
+    }
+    let measured = 1.0
+    let reference = 1.0
+    if top.get("measured") is .Some(m) {
+        let ref_data = object_of(m,"measured",["column","flow_ml_min","solvent","temperature_c","organic_pct","bar"])?
+        let ref_bed = bed(ref_data,resistance,true)?
+        measured = bounded_input(ref_data,"bar",1e-8,1e6)?
+        reference = ref_bed.bar
+    }
+    let methods = list_of(top,"methods","pressure estimate")?
+    if methods.len() == 0 || methods.len() > 1000 { fail no("Give 1 to 1000 planned methods") }
+    let rows: Vec<iso.json.Value> = []
+    let kept: Vec<iso.json.Value> = []
+    for i in 0..methods.len() {
+        let o = object_of(methods[i],"method",["column","flow_ml_min","solvent","temperature_c","organic_pct","program","spread"])?
+        let m = bed(o,resistance,false)?
+        let bar = (m.bar/reference)*measured
+        let row = iso.json.Object.new()
+        row.put("estimate",.Bool(true))
+        row.put("inputs",methods[i].clone())
+        row.put("speed_mm_s",num(m.speed))
+        row.put("worst_organic_pct",num(m.pct))
+        row.put("viscosity_cp",num(m.viscosity))
+        row.put("unscaled_bar",num(m.bar))
+        row.put("pressure_bar",num(bar))
+        let excluded = if limit is .Some(cap) { bar > cap } else { false }
+        row.put("excluded",if limit.is_some() { .Bool(excluded) } else { .Null })
+        if !excluded { kept.push(.Uint(i)) }
+        spreading(o,m,mut row)?
+        rows.push(.Object(row))
+    }
+    let out = iso.json.Object.new()
+    out.put("estimate",.Bool(true))
+    out.put("note",.Str("Column estimate only. A gradient uses the most viscous mixture. The viscosity fit can miss printed values by over 15%. Check actual system pressure and instrument limits."))
+    out.put("equations",.Str("Guillarme et al. 2004 (26, 27), Darcy, H = A + B/u + C u. Independent variances add."))
+    out.put("resistance",num(resistance))
+    out.put("scale",num(measured/reference))
+    out.put("measured",part_of(top,"measured"))
+    out.put("limit_bar",num_or_null(limit))
+    out.put("methods",.Array(rows))
+    out.put("kept",if limit.is_some() { .Array(kept) } else { .Null })
+    .Object(out)
+}

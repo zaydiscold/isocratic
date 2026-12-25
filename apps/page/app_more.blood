@@ -1,0 +1,81 @@
+// What the command palette and the menu under Figure list (app.js of 1.0). The palette itself is in app.js, with the
+// few commands that open something: it can be asked for before the engine is there. These are added when the tools are in.
+// Part: tools
+namespace page
+
+// A line for each command: how it reads, its deed, what the deed needs, and its key.
+const APP_COMMANDS: str = """
+Save project|save||⌘S
+Save project as|saveAs||⇧⌘S
+Print report|report||⌘P
+Ask a question|openAsk||
+Draw a baseline|Draw||I
+Split a peak|Split||S
+Remove selected peak|removePeak||Delete
+Show the whole run|home||F
+Zoom to the selected peak|near||Z
+Undo|undo||⌘Z
+Redo|redo||⇧⌘Z
+Copy picture of the chart|copyPng||
+Save figure as PNG|savePng||
+Save figure as SVG|saveSvg||
+Make a figure for a journal|figure||
+Copy amounts for a spreadsheet|copyTable|Amounts|
+Export amounts as CSV|saveTable|amounts|
+Export every peak as CSV|saveTable|peaks|
+Export an Excel workbook|takeAway|xlsx|
+Export one tidy table as CSV|takeAway|csv|
+Export this run as AIA|takeAway|aia|
+Save method|saveMethod||
+Remove this run|removeRun||
+Switch light or dark|theme||
+"""
+
+const APP_FIGURE: str = """
+Copy picture|copyPng||
+Save as PNG|savePng||for slides
+Save as SVG|saveSvg||as on screen
+Figure for a journal|figure||exact size
+Save the run|takeAway|aia|AIA .cdf
+"""
+
+/// A command: how it reads, its deed, and what stands small behind it.
+priv fn app_command(text: str, move does: J, note: str) -> J { .List([J.Str(text.clone()), does, .Str(note.clone())]) }
+
+/// The lines of a list above. A deed that Blood words itself is found by `seen` and the tool in hand.
+priv fn app_commands(seen: Seen, lines: str, tool: str, desktop: bool) -> Vec<J> {
+    let out: Vec<J> = []
+    let whole: Vec<Pair> = []
+    let home = app_see(move whole, "home")
+    for line in std.text.split(lines, "\n") {
+        let part = std.text.split(line, "|")
+        if part.len() < 4 { continue }
+        let name = part[1].clone()
+        if (name == "saveAs" && !desktop) || (name == "openAsk" && seen.runs.len() == 0) { continue }
+        let does: J = if name == "Draw" || name == "Split" { app_use(seen, tool, name) } else if name == "home" { home.clone() } else if name == "near" { app_near(seen) } else if part[2] == "" { .List([J.Str(name)]) } else { .List([J.Str(name), .Str(part[2].clone())]) }
+        out.push(app_command(part[0], does, part[3]))
+    }
+    out
+}
+
+/// Every command but those that open something: asked with the tool in hand, whether this is the desktop app, and
+/// whether a run has spectra.
+priv fn app_palette(seen: Seen, args: [J]) -> J {
+    let out = app_commands(seen, APP_COMMANDS, said_at(args, 0), given(args, 1).truthy())
+    for p in app_choices(APP_PAGES) { if app_has(seen, p.value, given(args, 2).truthy()) { out.push(app_command("Go to ${p.value}", .List([J.Str("go"), .Str(p.value.clone())]), "")) } }
+    for i in 0..seen.runs.len() { out.push(app_command("Open run ${i + 1}: ${seen.runs[i].name}", .List([J.Str("appRow"), .Num(i.to_f64())]), "")) }
+    .List(out)
+}
+
+/// The menu under Figure.
+priv fn app_figure_menu(seen: Seen) -> J { .List(app_commands(seen, APP_FIGURE, "", false)) }
+
+test "the palette lists what these runs and this program allow" {
+    let seen = app_page("{\"tab\":\"Review\",\"mode\":\"One\",\"at\":\"a\"}")
+    let web = answer(mut seen, "[\"appPalette\",\"Draw\",false,false]")
+    assert web.starts_with("[[\"Save project\",[\"save\"],\"⌘S\"],[\"Print report\"") && web.contains("\"Draw a baseline\",[\"see\",{\"tab\":\"Review\",\"mode\":\"One\",\"tool\":null},\"\"],\"I\"") && web.contains("[\"Export every peak as CSV\",[\"saveTable\",\"peaks\"],\"\"]")
+    assert web.contains("[\"Zoom to the selected peak\",[],\"Z\"]") && web.contains("[\"Show the whole run\",[\"see\",{},\"home\"],\"F\"]") && web.ends_with("[\"Open run 4: Water\",[\"appRow\",3],\"\"]]") && !web.contains("Go to Spectra") && web.contains("Go to Together")
+    let desktop = answer(mut seen, "[\"appPalette\",null,true,true]")
+    assert desktop.contains("Save project as") && desktop.contains("Go to Spectra")
+    assert answer(mut seen, "[\"appFigure\"]").starts_with("[[\"Copy picture\",[\"copyPng\"],\"\"],[\"Save as PNG\",[\"savePng\"],\"for slides\"]")
+}

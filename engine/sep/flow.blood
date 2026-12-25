@@ -1,0 +1,76 @@
+// The flow over a run, and the volume that has gone by at any time. Between two points the flow runs
+// on a straight line; two points at the same minute make a step; before the first and after the last
+// it holds still.
+namespace iso.sep
+
+priv struct Flow {
+    at: Vec<f64>,
+    rate: Vec<f64>,
+    volume: Vec<f64>,
+}
+
+priv fn flow_of(v: iso.json.Value) -> Flow fails { Refused } {
+    let rows = pairs_of(v, "flow", 100000)?
+    if rows.len() == 0 { fail no("flow needs at least one [minute, mL per minute] pair") }
+    let at: Vec<f64> = []
+    let rate: Vec<f64> = []
+    let volume: Vec<f64> = []
+    let some = false
+    for i in 0..rows.len() {
+        let t = rows[i][0]
+        let f = rows[i][1]
+        if !(f >= 0.0 && f <= 1.0e6) { fail no("flow, row ${i + 1}: the flow is from 0 to 1000000 mL per minute") }
+        if f > 0.0 { some = true }
+        if i == 0 {
+            volume.push(0.0)
+        } else {
+            if !(t >= at[i - 1]) { fail no("flow, row ${i + 1}: the minutes go backwards") }
+            volume.push(volume[i - 1] + (rate[i - 1] + f) / 2.0 * (t - at[i - 1]))
+        }
+        at.push(t)
+        rate.push(f)
+    }
+    if !some { fail no("The flow is nought throughout: nothing reaches the collector") }
+    Flow { at, rate, volume }
+}
+
+priv fn rate_at(f: Flow, t: f64) -> f64 {
+    let n = f.at.len()
+    if t < f.at[0] { return f.rate[0] }
+    if t >= f.at[n - 1] { return f.rate[n - 1] }
+    let i = iso.maths.first_above(f.at, t) - 1
+    f.rate[i] + (f.rate[i + 1] - f.rate[i]) * ((t - f.at[i]) / (f.at[i + 1] - f.at[i]))
+}
+
+/// The volume pumped by time `t`, counted from the first point.
+priv fn volume_at(f: Flow, t: f64) -> f64 {
+    let n = f.at.len()
+    if t <= f.at[0] { return f.rate[0] * (t - f.at[0]) }
+    if t >= f.at[n - 1] { return f.volume[n - 1] + f.rate[n - 1] * (t - f.at[n - 1]) }
+    let i = iso.maths.first_above(f.at, t) - 1
+    let h = f.at[i + 1] - f.at[i]
+    let s = t - f.at[i]
+    f.volume[i] + f.rate[i] * s + (f.rate[i + 1] - f.rate[i]) * s * s / (2.0 * h)
+}
+
+/// The first time the pumped volume reaches `v`, or nothing when that was before anything moved.
+priv fn time_of_volume(f: Flow, v: f64) -> Option<f64> {
+    let n = f.at.len()
+    if v <= 0.0 {
+        if f.rate[0] > 0.0 { return .Some(f.at[0] + v / f.rate[0]) }
+        return if v == 0.0 { .Some(f.at[0]) } else { .None }
+    }
+    if v > f.volume[n - 1] {
+        return .Some(f.at[n - 1] + (v - f.volume[n - 1]) / f.rate[n - 1])
+    }
+    let i = iso.maths.first_not_below(f.volume, v)
+    let h = f.at[i] - f.at[i - 1]
+    // A step, or as good as one.
+    if h < 1.0e-9 { return .Some(f.at[i]) }
+    let r = v - f.volume[i - 1]
+    let first = f.rate[i - 1]
+    let change = (f.rate[i] - first) / h
+    let under = first + iso.maths.max(0.0, first * first + 2.0 * change * r).sqrt()
+    let s = if under > 0.0 { iso.maths.clamp(2.0 * r / under, 0.0, h) } else { h }
+    .Some(f.at[i - 1] + s)
+}

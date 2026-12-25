@@ -54,6 +54,6 @@ Isocratic has one tab for looking at runs, one for each kind of calculation, and
 
 1. In a shell, use `isocratic folder data/` to list runs, `isocratic peaks data/ --csv > peaks.csv` for one table of peaks, and `isocratic peaks data/ --json` for one JSON object per run. `isocratic help scripts` gives the columns, exit codes and rules.
 2. Read the exit codes: 0 is fine, 1 is a run that could not be done, 2 is wrong usage, and 3 is `process` with failed checks. Errors go to standard error.
-3. Run `isocratic mcp` as a Model Context Protocol server, or register it with an agent as shown in [agents.md](agents.md). The 23 tools include `read_folder`, `read_run`, `find_peaks`, `process_sequence`, `try_changes`, `explain_result`, `save_project` and `plan_gradient`.
+3. Run `isocratic mcp` as a Model Context Protocol server, or register it with an agent as shown in [agents.md](agents.md). The 28 tools include `read_folder`, `read_run`, `find_peaks`, `process_sequence`, `try_changes`, `explain_result`, `save_project` and `plan_gradient`.
 4. In the Mac app, let an agent look at the open window with **Let agents in**. It can suggest changes with `app_propose`; only a person can accept them.
 5. To keep a sequence for the app, use `isocratic save demo new.isocratic`. An agent can do the same with `save_project`, and a person opens the file in the app to check and correct every baseline.

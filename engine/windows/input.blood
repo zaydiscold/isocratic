@@ -1,0 +1,154 @@
+namespace iso.windows
+
+pub struct Refused { pub why: str }
+priv fn no(move why: str) -> Refused { Refused { why } }
+
+priv fn keys(v: iso.json.Value, known: [str], what: str) fails { Refused } {
+    let .Some(o) = v.as_object() else { fail no("Give $what as an object") }
+    for m in o.members {
+        let found = false
+        for key in known { if key == m.key { found = true } }
+        if !found { fail no("Unknown field in $what: ${m.key}") }
+    }
+}
+
+priv fn field(v: iso.json.Value, name: str) -> view iso.json.Value from { v } fails { Refused } {
+    let .Some(x) = v.get(name) else { fail no("Please give $name") }
+    x
+}
+
+priv fn list(v: iso.json.Value, name: str, limit: u64) -> view Vec<iso.json.Value> from { v } fails { Refused } {
+    let .Some(xs) = field(v, name)?.as_array() else { fail no("$name must be a list") }
+    if xs.len() > limit { fail no("Give at most $limit entries in $name") }
+    xs
+}
+
+priv fn word(v: iso.json.Value, name: str) -> str fails { Refused } {
+    let .Some(s) = v.str_at(name) else { fail no("Give $name as text") }
+    if s.trim().len() == 0 || s.len() > 256 { fail no("Give a short, nonempty $name") }
+    s
+}
+
+priv fn checked(x: f64, name: str) -> f64 fails { Refused } {
+    if !(x.abs() <= 1e30) { fail no("$name is outside the supported range") }
+    x
+}
+
+priv fn number(v: iso.json.Value, name: str) -> f64 fails { Refused } {
+    let .Some(x) = v.as_f64() else { fail no("Give $name as a number") }
+    checked(x, name)?
+}
+
+priv fn optional(v: iso.json.Value, key: str, fallback: f64) -> f64 fails { Refused } {
+    if v.get(key) is .Some(x) { return number(x, key)? }
+    fallback
+}
+
+priv fn minute(t: f64) -> f64 fails { Refused } {
+    if !(t.abs() <= 1e9) { fail no("Time is outside the supported range in minutes") }
+    t
+}
+
+priv fn ordered(x: [f64], name: str) fails { Refused } {
+    for i in 0..x.len() {
+        minute(x[i])?
+        if i > 0 && !(x[i] > x[i-1]) { fail no("$name must increase without repeated times") }
+    }
+}
+
+priv fn vector(v: iso.json.Value, key: str) -> Vec<f64> fails { Refused } {
+    let items = list(v, key, 2000000)?
+    let xs: Vec<f64> = Vec.with_capacity(items.len())
+    for x in items[0..items.len()] { xs.push(number(x, key)?) }
+    xs
+}
+
+priv struct Trace {
+    t: Vec<f64>
+    y: Vec<f64>
+    peaks: Vec<iso.model.Peak>
+    markers: iso.json.Object
+}
+
+priv fn peak(v: iso.json.Value, lo: f64, hi: f64) -> iso.model.Peak fails { Refused } {
+    keys(v, ["start_min","retention_min","end_min","height","area","width_half_min","kind",
+        "baseline","baseline_curve","manual","plates","tailing","asymmetry","resolution",
+        "signal_to_noise","noise_widths","noise_span","retention_factor","peak_to_valley",
+        "shoulders","area_percent","dip","warnings","riders","outline"], "peak")?
+    let p = try { iso.model.Peak.from_json(v)? } catch { b => fail no("Peak: ${b.text()}") }
+    if !(lo <= p.start_min && p.start_min <= p.retention_min && p.retention_min <= p.end_min &&
+        p.end_min <= hi && p.start_min < p.end_min) { fail no("A peak must span its apex inside the trace") }
+    checked(p.area, "Peak area")?
+    checked(p.height, "Peak height")?
+    for y in p.baseline { checked(y, "Peak baseline")? }
+    if p.baseline_curve is .Some(c) {
+        if c.len() < 2 { fail no("A baseline curve needs at least two points") }
+        for i in 0..c.len() {
+            minute(c[i][0])?
+            checked(c[i][1], "Baseline level")?
+            if i > 0 && (c[i][0] < c[i-1][0] || (c[i][0] == c[i-1][0] && c[i][1] != c[i-1][1])) {
+                fail no("Baseline times must advance without conflicting levels")
+            }
+        }
+    }
+    p
+}
+
+priv fn trace(v: iso.json.Value, need_y: bool) -> Trace fails { Refused } {
+    let t = vector(v, "times")?
+    if t.len() < 2 { fail no("Give at least two sample times") }
+    ordered(t, "Sample times")?
+    let y: Vec<f64> = []
+    if need_y || v.get("values").is_some() {
+        y = vector(v, "values")?
+        if y.len() != t.len() { fail no("Give one signal value for each time") }
+    }
+    let peaks: Vec<iso.model.Peak> = []
+    let ps = list(v, "peaks", 50000)?
+    for item in ps[0..ps.len()] { peaks.push(peak(item, t[0], t[t.len()-1])?) }
+    let markers = iso.json.Object.new()
+    if v.get("markers") is .Some(m) {
+        let .Some(o) = m.as_object() else { fail no("Give marker names with their peak numbers") }
+        for pair in o.members {
+            if pair.key.trim().len() == 0 || pair.key.len() > 256 || (pair.value.as_u64() ?? peaks.len()) >= peaks.len() {
+                fail no("Each marker needs a name and a peak number starting at zero")
+            }
+        }
+        markers = o.to_owned()
+    }
+    Trace { t, y, peaks, markers }
+}
+
+priv struct Edge { marker: str = "", offset: f64 }
+
+priv fn edge(v: iso.json.Value) -> Edge fails { Refused } {
+    if v.as_f64() is .Some(t) { return Edge { offset: minute(t)? } }
+    keys(v, ["marker","offset_min"], "window edge")?
+    Edge { marker: word(v, "marker")?, offset: minute(optional(v, "offset_min", 0.0)?)? }
+}
+
+priv fn marker_id(r: Trace, name: str) -> u64 fails { Refused } {
+    let .Some(v) = r.markers.get(name) else { fail no("No peak was named $name in this run") }
+    let i = v.as_u64() ?? r.peaks.len()
+    if i >= r.peaks.len() { fail no("No peak was named $name in this run") }
+    i
+}
+
+priv fn locate(r: Trace, e: Edge) -> f64 fails { Refused } {
+    let t = e.offset
+    if e.marker != "" { t += r.peaks[marker_id(r, e.marker)?].retention_min }
+    if !(t >= r.t[0] && t <= r.t[r.t.len()-1]) { fail no("The requested time lies outside this run") }
+    t
+}
+
+@derive(Copy)
+priv struct Span { a: f64, b: f64 }
+
+priv fn span(a: f64, b: f64) -> Span fails { Refused } {
+    if !(b > a) { fail no("The end must be later than the start") }
+    Span { a, b }
+}
+
+priv fn inside(s: Span, x: f64) -> bool { x >= s.a && x <= s.b }
+
+priv fn pair(s: Span) -> iso.json.Value { iso.json.floats([s.a,s.b]) }

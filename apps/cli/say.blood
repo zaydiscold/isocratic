@@ -1,0 +1,193 @@
+// Words on their way out, names of files, and how the program stops.
+namespace iso.cli
+
+/// Why the program stops early: 1 when it could not be done, 2 for wrong usage.
+pub struct Stop { code: u8, why: str }
+
+/// It could not be done.
+pub fn no(why: str) -> Stop { Stop { code: 1, why: why.clone() } }
+
+/// Wrong usage.
+pub fn wrong(why: str) -> Stop { Stop { code: 2, why: why.clone() } }
+
+/// Control characters, and those that turn the reading direction around.
+pub fn steers(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x2028 || c == 0x2029
+}
+
+/// A text on one line with nothing in it that could steer a terminal.
+pub fn tidy(s: str) -> str {
+    let out = ""
+    for c in points(s) {
+        if c == '\n' || c == '\r' || c == '\t' {
+            std.text.push_scalar(mut out, ' ')
+        } else if steers(c) {
+            std.text.push_scalar(mut out, 0xfffd)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// A whole answer with nothing in it that could steer a terminal. Line ends stay.
+pub fn safe(text: str) -> str {
+    let out = ""
+    for c in points(text) {
+        if c != '\n' && steers(c) { std.text.push_scalar(mut out, 0xfffd) } else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+/// JSON in which no character can steer a terminal. They are written as codes, so nothing is lost.
+pub fn quiet(text: str) -> str {
+    // Printable ASCII cannot change the terminal state. Check every byte before
+    // skipping the allocation of a scalar list for a large sequence.
+    let plain = true
+    for i in 0..text.len() {
+        let b = std.text.byte(text, i)
+        if b < 0x20 || b >= 0x7f { plain = false; break }
+    }
+    if plain { return text.clone() }
+    let out = ""
+    for c in points(text) {
+        if steers(c) {
+            out.push("\\u")
+            std.text.push_hex_u64(mut out, c.to_u64(), 4)
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// A name as it has to be typed.
+pub fn quoted(name: str) -> str {
+    for c in points(name) {
+        let fine = std.text.is_alphanumeric(std.text.Char(c)) || c == '.' || c == '_' || c == '-' || c == '/' || c == '\\' || c == ':'
+        if !fine { return "\"$name\"" }
+    }
+    name.clone()
+}
+
+/// A text padded with spaces on the right to `width` characters.
+pub fn padded(x: str, width: u64) -> str {
+    let out = x.clone()
+    let n = std.text.char_count(x)
+    for _ in n..width { out.push(" ") }
+    out
+}
+
+/// Prints, and says whether whatever reads the output still listens.
+pub fn say(text: str) -> bool needs { std.sys.Host } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// Prints beside the output, where words for people go.
+pub fn beside(text: str) needs { std.sys.Host } {
+    std.sys.Stdio.write_err_bytes(text) ?? ()
+}
+
+// Names of files, as Rust's Path takes them apart ------------------------
+
+/// The parts of a path between the slashes. Empty ones and single dots do not count, but a dot
+/// that stands first does.
+priv fn parts_of(path: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let all = std.text.split(path, "/")
+    for i in 0..all.len() {
+        if all[i] == "" { continue }
+        if all[i] == "." && out.len() > 0 { continue }
+        if all[i] == "." && path.starts_with("/") { continue }
+        out.push(all[i].clone())
+    }
+    out
+}
+
+/// The last part of a path: the name of the file or folder. Nothing for "/", "..", or an empty path.
+pub fn file_name(path: str) -> Option<str> {
+    let parts = parts_of(path)
+    if parts.len() == 0 { return .None }
+    let last = parts[parts.len() - 1].clone()
+    if last == ".." || (last == "." && parts.len() == 1) { return .None }
+    .Some(last)
+}
+
+/// What comes before the last part. Nothing for "/" and for an empty path; empty for one name alone.
+pub fn parent(path: str) -> Option<str> {
+    let parts = parts_of(path)
+    if parts.len() == 0 { return .None }
+    let out = if path.starts_with("/") { "/" } else { "" }
+    for i in 0..parts.len() - 1 {
+        if i > 0 { out.push("/") }
+        out.push(parts[i])
+    }
+    .Some(out)
+}
+
+/// Where a project's file names start from.
+pub fn folder_of(file: str) -> str { parent(file) ?? "." }
+
+/// What follows the last dot of the name. A name that only starts with a dot has none.
+pub fn extension(path: str) -> Option<str> {
+    let name = file_name(path)?
+    let dot = std.text.rfind(name, ".") catch { std.NotFound { .. } => { return .None } }
+    if dot == 0 { return .None }
+    .Some(name[dot + 1..].clone())
+}
+
+/// The name without what follows its last dot.
+pub fn file_stem(path: str) -> Option<str> {
+    let name = file_name(path)?
+    let dot = std.text.rfind(name, ".") catch { std.NotFound { .. } => { return .Some(name) } }
+    if dot == 0 { return .Some(name) }
+    .Some(name[..dot].clone())
+}
+
+/// A name inside a folder.
+pub fn joined(folder: str, name: str) -> str {
+    if name.starts_with("/") || folder == "" { return name.clone() }
+    if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" }
+}
+
+/// Whether the ending of a name is one of these, whatever the case.
+pub fn ends_in(path: str, endings: [str]) -> bool {
+    let .Some(e) = extension(path) else { return false }
+    for w in endings { if std.text.eq_ignore_ascii_case(e, w) { return true } }
+    false
+}
+
+/// What a name leads to, with every link followed, as `fs::metadata` of Rust. The file service
+/// by itself tells about the link.
+pub fn stat_of(path: str) -> std.sys.Stat needs { std.sys.Host } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if !(st.kind is .Symlink) { return st }
+    std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+}
+
+/// Whether there is a file or folder of this name, with every link followed.
+pub fn exists(path: str) -> bool needs { std.sys.Host } {
+    let _st = stat_of(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Host } {
+    let st = stat_of(path) catch { std.sys.IoError { .. } => { return false } }
+    st.kind is .Dir
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Host } {
+    let st = stat_of(path) catch { std.sys.IoError { .. } => { return false } }
+    st.kind is .File
+}
+
+test "names of files come apart as in Rust" {
+    assert (file_name("a/b.cdf") ?? "") == "b.cdf" && (file_name("a/b/") ?? "") == "b" && file_name("/") is .None && file_name("a/..") is .None
+    assert (parent("a/b.cdf") ?? "x") == "a" && (parent("b.cdf") ?? "x") == "" && parent("") is .None && (parent("/a") ?? "x") == "/" && (parent("./a") ?? "x") == "."
+    assert (extension("a/b.tar.gz") ?? "") == "gz" && extension(".hidden") is .None && extension("a/b") is .None && (extension("run.D/") ?? "") == "D"
+    assert (file_stem("a/b.tar.gz") ?? "") == "b.tar" && (file_stem(".hidden") ?? "") == ".hidden"
+    assert folder_of("p.json") == "" && folder_of("x/p.json") == "x"
+    assert tidy("a\tb\u{1b}[0m") == "a b\u{fffd}[0m" && quiet("a\u{1b}\n") == "a\\u001b\\u000a" && quoted("a b") == "\"a b\"" && quoted("a/b-1.é") == "a/b-1.é"
+    assert padded("ab", 4) == "ab  " && padded("abcde", 4) == "abcde"
+}

@@ -1,45 +1,52 @@
 name: Tests
 on:
   push:
-    branches: [main]
+    branches: [main, blood]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/blood
+      - run: blood test --timeout 120
+      - run: blood build --release iso.cli.main -o bin/isocratic
+      - name: The command line, against answers put in beforehand
+        run: sh tools/cli/all.sh bin/isocratic
+  page:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium-headless-shell
-      - run: npm test
+      - run: brew install --quiet lld wabt binaryen brotli
+      - run: npm ci && npx playwright install chromium-headless-shell
+      - run: sh tools/pagegate.sh
+  accuracy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - run: blood build --release iso.cli.main -o bin/isocratic
       - name: Accuracy on peaks of known area
-        if: ${{ !cancelled() }}
         run: |
-          python3 -m pip install --quiet numpy scipy
+          python3 -m pip install --quiet --break-system-packages numpy scipy
           python3 scripts/truth.py 300 --check
           python3 scripts/truth.py 300 --fit --check
           python3 scripts/truth.py 300 --other --check
           python3 scripts/hard.py --check
           python3 scripts/broad.py --check
           python3 scripts/plan.py 240 5000 --check
-      - name: Licences of everything built in
-        if: ${{ !cancelled() }}
-        run: python3 scripts/notices.py > /dev/null
-  engine:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --release --no-fail-fast

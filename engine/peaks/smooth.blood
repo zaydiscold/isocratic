@@ -1,0 +1,200 @@
+// Smoothing. Ported from integrate.rs of Isocratic 1.0, every sum in the same order.
+namespace iso.peaks
+
+/// Quadratic Savitzky-Golay smoothing and slope per point. The window shrinks at the ends.
+///
+/// The fit at each point needs three sums over its window: the values, and the values times the
+/// distance to the centre and its square. Moving the centre by one updates them with a few
+/// additions, so the work does not grow with the window.
+///
+/// The sums start over every half window or so. Between two such places nothing depends on what
+/// came before, so away from the ends the stretches are worked out one after the other by a
+/// shorter loop that takes the very same steps.
+fn smooth(y: [f64], half: u64) -> (Vec<f64>, Vec<f64>) {
+    let n = y.len()
+    let s: Vec<f64> = Vec.filled(n, 0.0f64)
+    let d: Vec<f64> = Vec.filled(n, 0.0f64)
+    let first = one_by_one(y, half, 0, half, mut s, mut d)
+    let whole = SIDE * (half / 2 + 1)
+    let all = less(n, half + first) / whole * whole
+    if all > 0 { together(y[first - half..], half, mut s[first..first + all], mut d[first..first + all]) }
+    one_by_one(y, half, first + all, 0xffffffffffffffff, mut s, mut d)
+    (s, d)
+}
+
+/// Starts at `from` and ends where the sums would start over at or after `until`. Returns that place.
+fn one_by_one(y: [f64], half: u64, from: u64, until: u64, mut s: [f64], mut d: [f64]) -> u64 {
+    let n = y.len()
+    let (lo, hi) = (0u64, 0u64)
+    let (v0, v1, v2) = (0.0f64, 0.0f64, 0.0f64)
+    let fresh = from
+    let i = from
+    while i < n {
+        let m = least_of_two(least_of_two(half, i), n - 1 - i)
+        let (a, b) = (i - m, i + m)
+        // Starting over twice per window keeps rounding errors from building up, also at the ends
+        // where the window shrinks.
+        if i == fresh {
+            if i >= until { return i }
+            fresh = i + m / 2 + 1
+            v0 = 0.0
+            v1 = 0.0
+            v2 = 0.0
+            lo = a
+            hi = a
+        } else {
+            v2 += v0 - 2.0 * v1
+            v1 -= v0
+        }
+        let at = i.to_f64()
+        let k = hi
+        while k < b + 1 {
+            let x = k.to_f64() - at
+            v0 += 1.0 * y[k]
+            v1 += 1.0 * x * y[k]
+            v2 += 1.0 * x * x * y[k]
+            k += 1
+        }
+        k = lo
+        while k < a {
+            let x = k.to_f64() - at
+            v0 += -1.0 * y[k]
+            v1 += -1.0 * x * y[k]
+            v2 += -1.0 * x * x * y[k]
+            k += 1
+        }
+        lo = a
+        hi = b + 1
+        let mf = m.to_f64()
+        let norm = (2.0 * mf - 1.0) * (2.0 * mf + 1.0) * (2.0 * mf + 3.0) / 3.0
+        if m == 0 {
+            s[i] = y[i]
+            d[i] = 0.0
+        } else {
+            s[i] = ((3.0 * mf * mf + 3.0 * mf - 1.0) * v0 - 5.0 * v2) / norm
+            d[i] = v1 / (mf * (mf + 1.0) * (2.0 * mf + 1.0) / 3.0)
+        }
+        i += 1
+    }
+    n
+}
+
+/// How many stretches the original works out side by side. Only whole groups of them go the short way.
+const SIDE: u64 = 8
+
+/// The same sums for whole stretches, as often as they fit. `y` begins `half` points before the
+/// first. Every point takes the same steps as in `one_by_one`, in the same order.
+fn together(y: [f64], half: u64, mut s: [f64], mut d: [f64]) {
+    let long = half / 2 + 1
+    let mf = half.to_f64()
+    let top = 3.0 * mf * mf + 3.0 * mf - 1.0
+    let norm = (2.0 * mf - 1.0) * (2.0 * mf + 1.0) * (2.0 * mf + 3.0) / 3.0
+    let slope = mf * (mf + 1.0) * (2.0 * mf + 1.0) / 3.0
+    let wide = 2 * half
+    let (near, far) = (mf * mf, (mf + 1.0) * (mf + 1.0))
+    for stretch in 0..s.len() / long {
+        let base = stretch * long
+        let (v0, v1, v2) = (0.0f64, 0.0f64, 0.0f64)
+        for k in 0..wide + 1 {
+            let x = k.to_f64() - mf
+            let r = y[base + k]
+            v0 += r
+            v1 += x * r
+            v2 += x * x * r
+        }
+        s[base] = (top * v0 - 5.0 * v2) / norm
+        d[base] = v1 / slope
+        for t in 1..long {
+            let new = y[base + t + wide]
+            let old = y[base + t - 1]
+            v2 += v0 - 2.0 * v1
+            v1 -= v0
+            v0 += new
+            v1 += mf * new
+            v2 += near * new
+            v0 -= old
+            v1 += (mf + 1.0) * old
+            v2 -= far * old
+            s[base + t] = (top * v0 - 5.0 * v2) / norm
+            d[base + t] = v1 / slope
+        }
+    }
+}
+
+/// The trace smoothed as far as it allows, point by point. A wide window averages the noise away on
+/// flat ground, but it rounds off a front that rises within a few points. So every point takes the
+/// widest window that agrees with all the narrower ones, give or take the noise (Lepski's method,
+/// Theory Probab. Appl. 35, 1991, 454).
+///
+/// How much the noise is given grows with the number of points. Among a million of them some stand
+/// four or five times the noise away by chance. Those would stay as they are, and a foot that lands on
+/// one of them takes its baseline from a single reading.
+fn faithful(y: [f64], wide: [f64], half: u64, sigma: f64, calm: [bool]) -> Vec<f64> {
+    let halves: Vec<u64> = Vec.new()
+    let h = half / 2
+    while h >= 2 {
+        halves.push(h)
+        h /= 2
+    }
+    // From the raw trace up to the widest window.
+    let sizes: Vec<u64> = Vec.new()
+    let steps: Vec<Vec<f64>> = Vec.new()
+    sizes.push(0)
+    steps.push(copied(y))
+    let k = halves.len()
+    while k > 0 {
+        k -= 1
+        sizes.push(halves[k])
+        let (smoothed, _) = smooth(y, halves[k])
+        steps.push(move smoothed)
+    }
+    sizes.push(half)
+    steps.push(copied(wide))
+    // Noise that is not white from point to point differs by more than theory says. The calm
+    // stretches show by how much. They are the same for every pair, so they are picked only once.
+    let still: Vec<Vec<f64>> = Vec.new()
+    for one in steps { still.push(pick(copied(one), calm, 1)) }
+    let far = iso.maths.max((2.0 * iso.maths.log(y.len().to_f64())).sqrt(), 4.0)
+    let most: Vec<f64> = Vec.new()
+    let seen: Vec<f64> = Vec.filled(still[0].len(), 0.0f64)
+    for k in 1..steps.len() {
+        for g in 0..k {
+            let wide_by = if seen.len() > 100 { difference(mut seen, still[k], still[g]) } else { 0.0 }
+            most.push(far * iso.maths.max(wide_by, sigma * iso.maths.max(left(sizes[g]) - left(sizes[k]), 0.0).sqrt()))
+        }
+    }
+    // A few points at a time, so that all their smoothings stay close at hand.
+    let few: u64 = 512
+    let out = copied(y)
+    let open: Vec<bool> = Vec.filled(few, true)
+    let from: u64 = 0
+    while from < out.len() {
+        let to = least_of_two(from + few, out.len())
+        let m: u64 = 0
+        for i in 0..few { open[i] = true }
+        for k in 1..steps.len() {
+            for g in 0..k {
+                let limit = most[m]
+                m += 1
+                compare_widths(mut open, steps[k][from..to], steps[g][from..to], limit)
+            }
+            for i in from..to {
+                if open[i - from] { out[i] = steps[k][i] }
+            }
+        }
+        from = to
+    }
+    out
+}
+
+/// The same mask picked the same places from every smoothing.
+priv fn difference(mut seen: [f64], a: [f64], b: [f64]) -> f64 {
+    for i in 0..seen.len() { seen[i] = a[i] - b[i] }
+    spread_in(mut seen)
+}
+
+priv fn compare_widths(mut open: [bool], a: [f64], b: [f64], limit: f64) {
+    for i in 0..a.len() {
+        if !((a[i] - b[i]).abs() <= limit) { open[i] = false }
+    }
+}

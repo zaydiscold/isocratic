@@ -1,0 +1,798 @@
+// Ported tests of the output: the engine audit checks, the workbook helper checks, and the
+// export tests. Export tests take the process results recorded from the 1.0 tests as fixtures.
+namespace iso.output.tests
+
+priv fn tg(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v {
+        .Object(o) => match o.get(key) {
+            .Some(x) => x.to_owned(),
+            .None => .Null,
+        },
+        _ => .Null,
+    }
+}
+
+priv fn has_key(v: iso.json.Value, key: str) -> bool {
+    match v {
+        .Object(o) => match o.get(key) {
+            .Some(_) => true,
+            .None => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn ta(v: iso.json.Value) -> Vec<iso.json.Value> {
+    match v {
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = []
+            for x in a { out.push(x.clone()) }
+            out
+        },
+        _ => [],
+    }
+}
+
+priv fn ts(v: iso.json.Value) -> str {
+    match v.as_str() {
+        .Some(s) => s.to_owned(),
+        .None => "",
+    }
+}
+
+priv fn tf(v: iso.json.Value) -> f64 { v.as_f64() ?? 0.0 }
+
+priv fn ti(v: iso.json.Value) -> u64 { v.as_u64() ?? 0 }
+
+priv fn tb(v: iso.json.Value) -> bool {
+    match v { .Bool(b) => b, _ => false }
+}
+
+priv fn fail_text(what: str) -> iso.output.Error {
+    iso.output.Error { message: what.clone() }
+}
+
+priv fn tset(v: iso.json.Value, key: str, value: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Object(o) => {
+            let n = iso.json.Object.new()
+            for m in o.members { n.put(m.key.clone(), m.value.clone()) }
+            n.put(key.clone(), value.clone())
+            .Object(n)
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn tremove(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v {
+        .Object(o) => {
+            let n = iso.json.Object.new()
+            for m in o.members {
+                if m.key != key { n.put(m.key.clone(), m.value.clone()) }
+            }
+            .Object(n)
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn parse_run(v: iso.json.Value) -> iso.model.Run fails { iso.output.Error } {
+    match (try iso.model.Run.from_json(v)) {
+        .Ok(r) => r,
+        .Err(e) => { fail fail_text(e.text()) },
+    }
+}
+
+fn case_runs(c: iso.json.Value) -> Vec<iso.model.Run> fails { iso.output.Error } {
+    let out: Vec<iso.model.Run> = []
+    for r in ta(tg(c, "runs")) { out.push(parse_run(r)?) }
+    out
+}
+
+fn case_process(c: iso.json.Value) -> Result<iso.json.Value, iso.output.Error> {
+    let pv = tg(c, "process")
+    if has_key(pv, "ok") { return .Ok(tg(pv, "ok")) }
+    if has_key(pv, "error") { return .Err(fail_text(ts(tg(pv, "error")))) }
+    .Ok(.Null)
+}
+
+fn do_export(c: iso.json.Value) -> iso.json.Value fails { iso.output.Error } {
+    let params = tg(c, "params")
+    let runs = case_runs(c)?
+    let pr = case_process(c)
+    iso.output.from_result(params, runs, pr)?
+}
+
+fn load_cases() -> iso.json.Value needs { std.sys.Host } fails { iso.output.Error } {
+    let .Ok(rawb) = try std.sys.Fs.read("engine/output/testdata/export_cases.json") else { fail fail_text("cannot read test data") }
+    let .Ok(raw) = try std.text.from_utf8(rawb) else { fail fail_text("test data is not text") }
+    match (try iso.json.read_exact(raw)) {
+        .Ok(v) => v,
+        .Err(e) => { fail fail_text("test data is not JSON") },
+    }
+}
+
+priv fn base64_val(c: u8) -> u32 {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for i in 0..alpha.len() {
+        if alpha.byte(i) == c { return i.to_u32() }
+    }
+    0
+}
+
+fn b64dec(s: str) -> Vec<u8> {
+    let vals: Vec<u32> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '=' { vals.push(base64_val(c)) }
+    }
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < vals.len() {
+        let k = if vals.len() - at < 4 { vals.len() - at } else { 4 }
+        let n: u32 = 0
+        for j in 0..k { n = (n << 6) | vals[at + j] }
+        n = n << (6 * (4 - k).to_u32())
+        let idx: u64 = 1
+        while idx < k {
+            let shift = (24 - 8 * idx).to_u32()
+            out.push(((n >> shift) & 255).to_u8())
+            idx += 1
+        }
+        at += k
+    }
+    out
+}
+
+fn file_bytes(out: iso.json.Value, i: u64) -> Vec<u8> {
+    let files = ta(tg(out, "files"))
+    let data = ts(tg(files[i].clone(), "data"))
+    b64dec(data)
+}
+
+priv fn utf8(b: [u8]) -> str fails { iso.output.Error } {
+    match (try std.text.from_utf8(b.to_vec())) {
+        .Ok(s) => s,
+        .Err(_) => { fail fail_text("bytes are not UTF-8") },
+    }
+}
+
+priv fn bfind(h: [u8], n: [u8], from: u64) -> Option<u64> {
+    if n.len() == 0 { return .Some(from) }
+    if h.len() < n.len() || from > h.len() - n.len() { return .None }
+    let i = from
+    while i + n.len() <= h.len() {
+        let same = true
+        for j in 0..n.len() {
+            if h[i + j] != n[j] { same = false; break }
+        }
+        if same { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn sfind(h: str, n: str, from: u64) -> Option<u64> {
+    bfind(std.bytes.of_str(h), std.bytes.of_str(n), from)
+}
+
+fn contains(h: str, n: str) -> bool {
+    sfind(h, n, 0).is_some()
+}
+
+fn count_occ(h: str, n: str) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    while sfind(h, n, at) is .Some(k) {
+        count += 1
+        at = k + n.len()
+        if n.len() == 0 { break }
+    }
+    count
+}
+
+fn starts(h: str, n: str) -> bool {
+    if h.len() < n.len() { return false }
+    for i in 0..n.len() { if h.byte(i) != n.byte(i) { return false } }
+    true
+}
+
+fn utf8_slice(b: [u8], from: u64, to: u64) -> str fails { iso.output.Error } {
+    let part: Vec<u8> = []
+    for i in from..to { part.push(b[i]) }
+    utf8(part)?
+}
+
+priv fn u32le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn u16le(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+fn zip_parts(b: [u8]) -> Vec<(str, Vec<u8>)> fails { iso.output.Error } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at + 4 <= b.len() && b[at] == 80 && b[at + 1] == 75 && b[at + 2] == 3 && b[at + 3] == 4 {
+        let packed = u32le(b, at + 18).to_u64()
+        let size = u32le(b, at + 22).to_u64()
+        let nlen = u16le(b, at + 26)
+        let name = utf8_slice(b, at + 30, at + 30 + nlen)?
+        let body_start = at + 30 + nlen
+        let body: Vec<u8> = []
+        for i in body_start..body_start + packed { body.push(b[i]) }
+        match (try std.compress.deflate.inflate_raw(body, size)) {
+            .Ok(raw) => {
+                assert raw.len() == size
+                out.push((name, raw))
+            },
+            .Err(_) => { fail fail_text("a workbook part does not unpack") },
+        }
+        at = body_start + packed
+    }
+    out
+}
+
+fn part(parts: Vec<(str, Vec<u8>)>, name: str) -> Vec<u8> fails { iso.output.Error } {
+    for p in parts {
+        if p.0 == name { return p.1.clone() }
+    }
+    fail fail_text("no such workbook part")
+}
+
+fn part_text(parts: Vec<(str, Vec<u8>)>, name: str) -> str fails { iso.output.Error } {
+    let b = part(parts, name)?
+    utf8(b)?
+}
+
+priv fn cell_of(sheet: str, r: str) -> str {
+    let key = "<c r=\"${r}\""
+    match sfind(sheet, key, 0) {
+        .Some(a) => {
+            let rest = sheet[a..sheet.len()]
+            match sfind(rest, "</c>", 0) {
+                .Some(z) => rest[0..z].clone(),
+                .None => rest.clone(),
+            }
+        },
+        .None => "",
+    }
+}
+
+priv fn between(s: str, open: str, close: str, from: u64) -> Option<str> {
+    match sfind(s, open, from) {
+        .Some(a) => match sfind(s, close, a + open.len()) {
+            .Some(z) => .Some(s[a + open.len()..z].clone()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+fn formula_value(s: str) -> f64 {
+    match try std.num.parse_f64(s) {
+        .Ok(v) => v,
+        .Err(_) => -1e308,
+    }
+}
+
+fn formula_and_value(cell: str) -> (Option<str>, f64) fails { iso.output.Error } {
+    let f: Option<str> = between(cell, "<f>", "</f>", 0)
+    let .Some(v) = between(cell, "<v>", "</v>", 0) else { fail fail_text("missing cached result") }
+    (f, formula_value(v))
+}
+
+fn cell_value(sheet: str, r: str) -> f64 {
+    let cell = cell_of(sheet, r)
+    let (_, v) = formula_and_value(cell) ?? (.None, -1e308)
+    v
+}
+
+fn eval_formula(sheet: str, f: str) -> f64 {
+    let total: f64 = 0.0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= f.len() {
+        if i == f.len() || f.byte(i) == '+' {
+            let term = f[start..i]
+            let product: f64 = 1.0
+            let divisor: f64 = 1.0
+            let ti: u64 = 0
+            let ts: u64 = 0
+            let part_i: u64 = 0
+            while part_i <= term.len() {
+                if part_i == term.len() || term.byte(part_i) == '/' {
+                    let coord = term[ts..part_i]
+                    let val = cell_value(sheet, coord)
+                    if ti == 0 { product = val } else { divisor = divisor * val }
+                    ti += 1
+                    ts = part_i + 1
+                }
+                part_i += 1
+            }
+            total = total + product / divisor
+            start = i + 1
+        }
+        i += 1
+    }
+    total
+}
+
+fn value_in_sheet(sheet: str, formula: str) -> f64 {
+    let key = "<f>${formula}</f><v>"
+    match sfind(sheet, key, 0) {
+        .Some(a) => {
+            let rest = sheet[a + key.len()..sheet.len()]
+            match sfind(rest, "<", 0) {
+                .Some(z) => formula_value(rest[0..z].clone()),
+                .None => -1e308,
+            }
+        },
+        .None => -1e308,
+    }
+}
+
+fn replace_marker(v: iso.json.Value, odd: str) -> iso.json.Value {
+    match v {
+        .Str(s) => if s == "__ODD__" { .Str(odd.clone()) } else { .Str(s.clone()) },
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = []
+            for x in a { out.push(replace_marker(x, odd)) }
+            .Array(out)
+        },
+        .Object(o) => {
+            let n = iso.json.Object.new()
+            for m in o.members { n.put(m.key.clone(), replace_marker(m.value, odd)) }
+            .Object(n)
+        },
+        _ => v.clone(),
+    }
+}
+
+fn near(x: f64, y: f64, by: f64) -> bool {
+    (x - y).abs() <= by * if x.abs() > 1e-6 { x.abs() } else { 1e-6 }
+}
+
+
+priv fn audit(op: str, params: iso.json.Value) -> iso.json.Value fails { iso.output.Error } {
+    let e = iso.engine.Engine.new()
+    e.call(op, params, "") catch { iso.engine.Refused { why } => fail fail_text(why) }
+}
+
+priv fn rec(previous: str, entry: iso.json.Value) -> iso.json.Value fails { iso.output.Error } {
+    let o = iso.json.Object.new()
+    o.put("previous", .Str(previous.clone()))
+    o.put("entry", entry.clone())
+    audit("record", .Object(o))?
+}
+
+priv fn intact(q: iso.json.Value) -> bool fails { iso.output.Error } {
+    let r = audit("verify", q)?
+    tb(tg(r, "intact"))
+}
+
+// ---- engine audit and hash tests, as in tests/engine.rs ----
+
+test "a_changed_audit_entry_is_caught" {
+    let trail: Vec<iso.json.Value> = []
+    let last = ""
+    for n in 0..3 {
+        let p = iso.json.Object.new()
+        p.put("previous", .Str(last.clone()))
+        let entry = iso.json.Object.new()
+        entry.put("action", .Str("edit"))
+        entry.put("n", .Uint(n))
+        p.put("entry", .Object(entry))
+        let r = audit("record", .Object(p))?
+        last = ts(tg(r, "hash"))
+        trail.push(r)
+    }
+    let vp = iso.json.Object.new()
+    vp.put("trail", .Array(trail.clone()))
+    let r = audit("verify", .Object(vp))?
+    assert tb(tg(r, "intact")) == true
+    // change one value in the middle entry (one character in the canonical JSON)
+    let e1 = trail[1].clone()
+    let entry1 = tg(e1, "entry")
+    let entry1 = tset(entry1, "n", .Uint(9))
+    trail[1] = tset(e1, "entry", entry1)
+    let vp2 = iso.json.Object.new()
+    vp2.put("trail", .Array(trail))
+    let r2 = audit("verify", .Object(vp2))?
+    assert tb(tg(r2, "intact")) == false
+    assert ti(tg(r2, "first_problem")) == 1
+}
+
+test "a_project_changed_outside_the_app_is_caught" {
+    let start = "{\"method\":{\"integration\":{\"peak_width_min\":0.08}},\"runs\":[{\"file\":\"a.cdf\",\"sha256\":\"ab\",\"role\":\"standard\",\"amount\":10,\"edits\":[],\"data\":\"QQ==\",\"also\":[{\"file\":\"b.ch\",\"sha256\":\"cd\",\"data\":\"QQ==\"}]}]}"
+    let p0 = match (try iso.json.read(start)) { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+    let sealed = audit("seal", p0.clone())?
+    let sealed_s = ts(tg(sealed, "contents"))
+    let e1 = iso.json.Object.new()
+    e1.put("action", .Str("Open file"))
+    let one = rec("", .Object(e1))?
+    let e2 = iso.json.Object.new()
+    e2.put("action", .Str("Save project"))
+    e2.put("contents", .Str(sealed_s.clone()))
+    let two = rec(ts(tg(one, "hash")), .Object(e2))?
+    let p = tset(p0, "trail", .Array([one.clone(), two.clone()]))
+    assert intact(p)? == true
+    // the trail is gone
+    assert intact(tset(p, "trail", .Array([])))? == false
+    // the last entry is gone
+    let mut_trail = ta(tg(p, "trail"))
+    let last_trail: Vec<iso.json.Value> = []
+    for i in 0..mut_trail.len() - 1 { last_trail.push(mut_trail[i].clone()) }
+    assert intact(tset(p, "trail", .Array(last_trail)))? == false
+    // the method
+    let integration = tset(tg(tg(p, "method"), "integration"), "peak_width_min", .Float(0.2))
+    let method = tset(tg(p,"method"),"integration",integration)
+    assert intact(tset(p, "method", method))? == false
+    // an amount
+    let runs = ta(tg(p, "runs"))
+    runs[0] = tset(runs[0].clone(), "amount", .Uint(999))
+    assert intact(tset(p, "runs", .Array(runs)))? == false
+    // a hand edit
+    let runs2 = ta(tg(p, "runs"))
+    let edit = iso.json.Object.new()
+    edit.put("kind", .Str("split"))
+    edit.put("at_min", .Uint(3))
+    runs2[0] = tset(runs2[0].clone(), "edits", .Array([.Object(edit)]))
+    assert intact(tset(p, "runs", .Array(runs2)))? == false
+    // a fingerprint is gone
+    let runs3 = ta(tg(p, "runs"))
+    runs3[0] = tremove(runs3[0].clone(), "sha256")
+    assert intact(tset(p, "runs", .Array(runs3)))? == false
+    // a run is gone
+    assert intact(tset(p, "runs", .Array([])))? == false
+}
+
+test "hashes_do_not_depend_on_field_order" {
+    let want = "e1b9970e8c481623d56a126b1b65c88032e502206acf09b3f89db4ff6ca21cec"
+    let a = match (try iso.json.read("{\"who\":\"A\",\"action\":\"Save\",\"n\":0.1}")) { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+    let b = match (try iso.json.read("{\"action\":\"Save\",\"n\":0.1,\"who\":\"A\"}")) { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+    let ra = rec("", a)?
+    let rb = rec("", b)?
+    assert ts(tg(ra, "hash")) == want
+    assert ts(tg(rb, "hash")) == want
+}
+
+// ---- xlsx.rs known values ----
+
+test "xlsx columns and escaping known values" {
+    assert iso.output.column(0) == "A"
+    assert iso.output.column(25) == "Z"
+    assert iso.output.column(26) == "AA"
+    assert iso.output.column(51) == "AZ"
+    assert iso.output.column(52) == "BA"
+    assert iso.output.column(701) == "ZZ"
+    assert iso.output.column(702) == "AAA"
+    assert iso.output.escaped("a<b>&\"\u{1}\u{FFFF}_x0041_ _x") == "a&lt;b&gt;&amp;&quot;_x005F_x0041_ _x"
+    let many = ""
+    for _ in 0..40000 { many.push("é") }
+    let esc = iso.output.escaped(many)
+    let n: u64 = 0
+    for _ in esc.chars() { n += 1 }
+    assert n == 32767
+}
+
+// ---- tests/export.rs ----
+
+test "a date is written only when it means one day" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let arr = ta(tg(cases, "date"))
+    assert arr.len() == 7
+    let dates = ["2020-01-03 17:30:05", "03-Jan-20, 17:30:05", "13/1/2020 5:30:05 PM", "1/13/2020 12:30:05 AM", "3/1/2020 17:30:05", "soon", "99/99/9999 99:99:99"]
+    let wants = ["20200103173005+0000", "20200103173005+0000", "20200113173005+0000", "20200113003005+0000", "", "", ""]
+    for i in 0..arr.len() {
+        let opened = case_runs(arr[i])?
+        assert opened[opened.len()-1].acquired == dates[i]
+        let out = do_export(arr[i])?
+        let b = file_bytes(out, 0)
+        let needle = std.bytes.of_str("injection_date_time_stamp")
+        let got = ""
+        match bfind(b, needle, 0) {
+            .Some(a) => {
+                let stamp = utf8_slice(b, a + 36, a + 55)?
+                got = stamp
+            },
+            .None => {}
+        }
+        if wants[i].is_empty() {
+            assert got.is_empty()
+        } else {
+            assert got == wants[i]
+        }
+    }
+}
+
+test "a run without peaks still makes a sound file" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let out = do_export(tg(cases, "run_without_peaks"))?
+    let b = file_bytes(out, 0)
+    let r = iso.io.read_cdf(b)?
+    assert r.signals[0].values.len() == 2001
+    assert r.signals[0].vendor.len() == 0
+    let sj = iso.model.Signal.to_json(r.signals[0].clone())
+    assert !has_key(sj, "vendor")
+}
+
+test "an aia file comes back the same" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let c = tg(cases, "aia_roundtrip")
+    let runs = case_runs(c)?
+    let first = runs[0].clone()
+    let a = first.signals[0].clone()
+    let out = do_export(c)?
+    let steps = ta(tg(out, "files"))
+    assert ts(tg(steps[0].clone(), "name")) == "agilent_hplc.cdf"
+    let b = file_bytes(out, 0)
+    let again = iso.io.read_cdf(b)?
+    let back = again.signals[0].clone()
+    assert back.values.len() == a.values.len()
+    assert back.name == a.name
+    assert back.units == a.units
+    assert again.sample == first.sample
+    assert (back.step_min - a.step_min).abs() <= 1e-6 * if a.step_min.abs() > 1e-6 { a.step_min.abs() } else { 1e-6 }
+    assert back.values.len() == a.values.len()
+    for i in 0..a.values.len() {
+        assert near(back.values[i], a.values[i], 1e-6)
+    }
+    let proc = case_process(c)
+    let outv = match proc { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+    let ours = ta(tg(ta(tg(outv, "runs"))[0].clone(), "peaks"))
+    let theirs = back.vendor
+    assert theirs.len() == ours.len()
+    assert theirs.len() > 1
+    for i in 0..ours.len() {
+        let p = ours[i].clone()
+        assert near(tf(tg(p, "area")), theirs[i].area, 1e-6)
+        assert near(tf(tg(p, "retention_min")), theirs[i].retention_min, 1e-6)
+        assert near(tf(tg(p, "height")), theirs[i].height, 1e-6)
+    }
+}
+
+test "the workbook holds formulas and their results" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let c = tg(cases, "workbook")
+    let out = do_export(c)?
+    let made = file_bytes(out, 0)
+    let parts1 = zip_parts(made)?
+    let wb = part_text(parts1, "xl/workbook.xml")?
+    assert contains(wb, "fullCalcOnLoad=\"1\"")
+    let cal = part_text(parts1, "xl/worksheets/sheet3.xml")?
+    assert (value_in_sheet(cal, "SLOPE(C3:C6,B3:B6)") - 9.95306122449).abs() < 1e-5
+    assert (value_in_sheet(cal, "INTERCEPT(C3:C6,B3:B6)") - 0.36122448980).abs() < 1e-5
+    let res = part_text(parts1, "xl/worksheets/sheet1.xml")?
+    let rows = [6u64, 7, 8]
+    let wants = [1.41825f64, 2.32371, 27.78725]
+    for i in 0..3 {
+        let row = rows[i]
+        let f = "(H${row}-Calibration!$$B$$7)/Calibration!$$B$$8*I${row}"
+        assert (value_in_sheet(res, f) - wants[i]).abs() < 2e-5
+    }
+    for p in parts1.clone() {
+        let body = utf8(p.1)?
+        assert count_occ(body, "<f>") == count_occ(body, "</f><v>")
+    }
+    assert contains(res, "t=\"inlineStr\"><is><t xml:space=\"preserve\">=ba_1</t>")
+    assert !contains(res, "<f>=")
+    assert !contains(res, "<f>ba_1")
+    assert contains(res, "+1&amp;&lt;&quot;x&quot;&gt;")
+    let out2 = do_export(c)?
+    let made2 = file_bytes(out2, 0)
+    assert made.len() == made2.len()
+    for i in 0..made.len() { assert made[i] == made2[i] }
+}
+
+test "related substances denominator follows its area cells" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let arr = ta(tg(cases, "related"))
+    assert arr.len() == 3
+    let labels = ["main", "total", "reference"]
+    for idx in 0..3 {
+        let c = arr[idx].clone()
+        let out = do_export(c)?
+        let outv = match case_process(c) { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+        let rel: iso.json.Value = .Null
+        for r in ta(tg(outv, "runs")) {
+            if tg(r, "related") is .Object(_) { rel = tg(r, "related"); break }
+        }
+        assert has_key(rel, "compared_with")
+        let parts1 = zip_parts(file_bytes(out, 0))?
+        let sheet = ""
+        for p in parts1 {
+            let body = utf8(p.1)?
+            if contains(body, "Compared with") { sheet = body; break }
+        }
+        assert !sheet.is_empty()
+        let (formula_opt, cached) = formula_and_value(cell_of(sheet, "B2"))?
+        let want = tf(tg(rel, "compared_with"))
+        assert (cached - want).abs() <= 1e-9 * if want.abs() > 1.0 { want.abs() } else { 1.0 }
+        if labels[idx] == "main" {
+            match formula_opt.clone() {
+                .Some(f) => assert f == "D4",
+                .None => assert false,
+            }
+            let f2 = match formula_opt.clone() { .Some(f) => f, .None => "" }
+            assert (eval_formula(sheet, f2) - want).abs() < 1e-9 * want.abs()
+            let (f4, _) = formula_and_value(cell_of(sheet, "F4"))?
+            let (f5, _) = formula_and_value(cell_of(sheet, "F5"))?
+            match f4 { .Some(f) => assert f == "$$D$$2*D4/E4/$$B$$2", .None => assert false }
+            match f5 { .Some(f) => assert f == "$$D$$2*D5/E5/$$B$$2", .None => assert false }
+            let b_top = cell_value(sheet, "D4")
+            let d4 = cell_value(sheet, "D4")
+            let top = tf(tg(rel, "stands_for_percent"))
+            let main = top * (2.0 * d4) / 1.0 / (2.0 * b_top)
+            let imp = top * cell_value(sheet, "D5") / 1.0 / (2.0 * b_top)
+            let peaks = ta(tg(rel, "peaks"))
+            let pct = tf(tg(peaks[1].clone(), "percent"))
+            assert (main - 100.0).abs() < 1e-6 && (imp - 0.5 * pct).abs() < 1e-6
+        } else if labels[idx] == "total" {
+            match formula_opt.clone() {
+                .Some(f) => {
+                    assert f == "D4/E4+D5/E5"
+                    assert (eval_formula(sheet, f) - want).abs() < 1e-9 * want.abs()
+                },
+                .None => assert false,
+            }
+        } else {
+            assert formula_opt.is_none()
+        }
+    }
+}
+
+test "the plain table has one row per run and compound" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let out = do_export(tg(cases, "csv"))?
+    let b = file_bytes(out, 0)
+    let csv = utf8(b)?
+    let body = if starts(csv, "\u{feff}") { csv[3..csv.len()].clone() } else { csv.clone() }
+    // split lines, trimming a final empty line as Rust str::lines does
+    let lines: Vec<str> = []
+    let cur = ""
+    for i in 0..body.len() {
+        if body.byte(i) == '\n' {
+            let line = cur.clone()
+            if line.len() > 0 && line.byte(line.len() - 1) == '\r' { lines.push(line[0..line.len() - 1].clone()) }
+            else { lines.push(line) }
+            cur = ""
+        } else {
+            cur.push(body[i..i + 1])
+        }
+    }
+    if cur.len() > 0 { lines.push(cur) }
+    assert lines.len() == 8
+    assert starts(lines[0].clone(), "run,file,sample,role,signal,sha256,acquired,compound,")
+    assert starts(lines[5].clone(), "5,u.csv,'=ba_1,unknown,")
+    assert contains(lines[6].clone(), "\"'+1&<\"\"x\"\">\"")
+    assert contains(lines[7].clone(), ",-3,")
+    for line in lines {
+        // split on comma, no quoted commas in this data except the quoted cell with quotes and &
+        let fields: Vec<str> = []
+        let curf = ""
+        for i in 0..line.len() {
+            if line.byte(i) == ',' { fields.push(curf.clone()); curf = "" } else { curf.push(line[i..i + 1]) }
+        }
+        fields.push(curf)
+        for cell in fields { assert !starts(cell, "=") }
+    }
+}
+
+test "what cannot be exported is refused" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let refused = tg(cases, "refused")
+    let invalid = ta(tg(refused, "invalid"))
+    let wants = ["there is no export called \"pdf\". Use aia, xlsx or csv", "there is no run to export", "run 99 is not open"]
+    for i in 0..invalid.len() {
+        let c = invalid[i].clone()
+        let params = tg(c, "params")
+        let runs = case_runs(c)?
+        let pr = case_process(c)
+        let got = match (try iso.output.from_result(params, runs, pr)) {
+            .Ok(_) => "",
+            .Err(e) => e.message.clone(),
+        }
+        assert got == wants[i]
+    }
+    let one = do_export(tg(refused, "aia_one"))?
+    assert ta(tg(one, "files")).len() == 1
+    // all curve kinds, repeats and all, with a hostile sample name
+    let odd = ""
+    let base = "_x0041_\u{1}\u{FFFF}é"
+    for _ in 0..5000 { odd.push(base) }
+    let loop_cases = ta(tg(refused, "loop"))
+    assert loop_cases.len() == 12
+    for c in loop_cases {
+        let params = replace_marker(tg(c, "params"), odd)
+        let runs = case_runs(c)?
+        let proc_raw = replace_marker(tg(c, "process"), odd)
+        let pr: Result<iso.json.Value, iso.output.Error> = if has_key(proc_raw, "ok") {
+            .Ok(tg(proc_raw, "ok"))
+        } else {
+            .Err(fail_text(ts(tg(proc_raw, "error"))))
+        }
+        let out = iso.output.from_result(params, runs, pr)?
+        for p in zip_parts(file_bytes(out, 0))? {
+            let body = utf8(p.1)?
+            assert !contains(body, "\u{1}")
+            assert !contains(body, "\u{FFFF}")
+            assert !contains(body, "NaN")
+            assert !contains(body, "inf<")
+        }
+    }
+}
+
+test "a one point workbook uses only positive amounts" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let arr = ta(tg(cases, "one_point"))
+    assert arr.len() == 3
+    for c in arr {
+        let outv = match case_process(c) { .Ok(v) => v, .Err(_) => { assert false; iso.json.Value.Null } }
+        let curve = ta(tg(outv, "curves"))[0].clone()
+        let coeff = ta(tg(tg(curve, "fit"), "coefficients"))
+        assert (tf(coeff[1].clone()) - 10.0).abs() < 1e-5
+        let run3 = ta(tg(outv, "runs"))[3].clone()
+        let amount = ta(tg(run3, "amounts"))[0].clone()
+        assert (tf(tg(amount, "amount")) - 3.0).abs() < 1e-5
+        let out = do_export(c)?
+        let parts1 = zip_parts(file_bytes(out, 0))?
+        let sheet = part_text(parts1, "xl/worksheets/sheet3.xml")?
+        assert contains(sheet, "SUMPRODUCT(C3:C4/B3:B4)/COUNT(B3:B4)")
+        assert contains(sheet, "no, the amount is 0")
+        let pts = ta(tg(curve, "points"))
+        assert tb(tg(pts[0].clone(), "zero")) == true
+    }
+}
+
+test "an AIA export leaves the twenty missing readings out and names the gap" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let c = tg(cases, "aia_roundtrip")
+    let runs = case_runs(c)?
+    let s = iso.model.Signal.default()
+    s.step_min = 0.005
+    s.values = Vec.from_fn(1201, { i => i.to_f64() })
+    s.gaps.push([2.28, 2.385])
+    runs[0].signals[0] = move s
+    let out = iso.output.from_result(tg(c, "params"), runs, case_process(c))?
+    let b = file_bytes(out, 0)
+    assert iso.json.write(out).contains("no points were measured from 2.280 to 2.385 min")
+    let back = iso.io.read_cdf(b)?
+    assert back.signals[0].gaps.len() == 1 && back.signals[0].gaps[0][0] == 2.28
+    let at = bfind(b, "point_number", 0) ?? 0
+    assert std.bytes.load_u32_be(b, at + 12) == 1181
+}
+
+test "the workbook recalculates reported and rounded percentages" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let out = do_export(ta(tg(cases, "related"))[1])?
+    let parts = zip_parts(file_bytes(out, 0))?
+    for p in parts {
+        let body = utf8(p.1)?
+        if body.contains("Compared with") {
+            assert cell_of(body, "H5").contains("1+1E-12")
+            assert cell_of(body, "G5").contains("ROUND(F5,IF(F5")
+            assert cell_of(body, "G6").contains("ROUND(F6,IF(F6")
+            return
+        }
+    }
+    assert false
+}
+
+test "the workbook warns when the saved verdict no longer applies" {
+    let cases = provide { std.sys.Host } { load_cases()? }
+    let out = do_export(ta(tg(cases, "related"))[1])?
+    let parts = zip_parts(file_bytes(out, 0))?
+    let result = part_text(parts, "xl/worksheets/sheet1.xml")?
+    assert result.contains("When saved: ") && result.contains("Numbers have changed since")
+    for p in parts {
+        let body = utf8(p.1)?
+        if body.contains("About these numbers") {
+            assert cell_of(body, "B4").contains("ABS(SUMPRODUCT(") && body.contains("changed since this was saved")
+            return
+        }
+    }
+    assert false
+}

@@ -1,0 +1,257 @@
+// How wide the peaks of a run are, and the search through windows of several widths. Ported
+// from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// The chosen part of a trace.
+fn window(sig: iso.model.Signal, set: iso.model.Settings) -> Option<iso.model.Signal> {
+    let a = match set.from_min {
+        .Some(t) => index(sig, t),
+        .None => 0,
+    }
+    let b = match set.to_min {
+        .Some(t) => index(sig, t),
+        .None => less(sig.values.len(), 1),
+    }
+    if !(b > a) || b >= sig.values.len() { return .None }
+    let out = iso.model.Signal.default()
+    out.start_min = sig.time(a)
+    out.values = copied(sig.values[a..b + 1])
+    out.units = sig.units.clone()
+    out.step_min = sig.step_min
+    out.axis = sig.axis.clone()
+    .Some(out)
+}
+
+/// Points kept in half a peak width, at least. More of them say nothing new about a peak.
+const PLENTY: u64 = 100
+
+/// The trace with neighbouring points averaged where a detector took far more of them than a peak of
+/// this width needs. That loses nothing of the peak and evens out the noise. Without it a search among
+/// millions of points meets rare readings that look like the foot of a peak, and it takes long.
+/// Nothing where the trace can stay as it is.
+fn thinned(sig: iso.model.Signal, width_min: f64) -> Option<iso.model.Signal> {
+    let every = (width_min / sig.step_min / 2.0).to_u64() / PLENTY
+    if every < 2 { return .None }
+    let count = sig.values.len() / every
+    let values: Vec<f64> = Vec.with_capacity<f64>(count)
+    for c in 0..count {
+        let sum = NEG_ZERO
+        for i in c * every..(c + 1) * every { sum += sig.values[i] }
+        values.push(sum / every.to_f64())
+    }
+    let out = iso.model.Signal.default()
+    out.start_min = sig.start_min + (every - 1).to_f64() / 2.0 * sig.step_min
+    out.step_min = every.to_f64() * sig.step_min
+    out.values = values
+    out.units = sig.units.clone()
+    out.axis = sig.axis.clone()
+    .Some(out)
+}
+
+/// Ten steps to every factor of ten: 0.01, 0.0126, 0.0158 and so on. Runs alike then get the same number.
+fn step(v: f64) -> f64 {
+    let v = iso.maths.exp10((iso.maths.log10(v) * 10.0).round() / 10.0)
+    let digits = iso.maths.exp10(3.0 - iso.maths.log10(v).floor())
+    (v * digits).round() / digits
+}
+
+/// The width to start from: 0.08 minutes. Volumes come in every size, from a fraction of a
+/// millilitre to litres, so there it is a fixed part of the run.
+fn plain_width(sig: iso.model.Signal) -> f64 {
+    if sig.axis is .None { 0.08 } else { step(iso.maths.max(sig.step_min * sig.values.len().to_f64() / 200.0, 1e-9)) }
+}
+
+/// The peak widths these settings lead to in this trace.
+pub fn widths_for(sig: iso.model.Signal, set: iso.model.Settings) -> iso.model.Widths {
+    if set.peak_width_min is .Some(narrowest) && set.widening is .Some(widening) { return iso.model.Widths { narrowest, widening } }
+    let .Some(part) = window(sig, set) else {
+        return iso.model.Widths { narrowest: set.peak_width_min ?? plain_width(sig), widening: set.widening ?? 0.0 }
+    }
+    let seen = widths(part)
+    iso.model.Widths { narrowest: set.peak_width_min ?? seen.narrowest, widening: set.widening ?? seen.widening }
+}
+
+/// A peak too merged to have a width still has a distance to its valley.
+priv fn width_of(p: iso.model.Peak) -> f64 {
+    p.width_half_min ?? (1.2 * iso.maths.min(p.retention_min - p.start_min, p.end_min - p.retention_min))
+}
+
+/// No peak of this width stands higher than `least`.
+priv fn nothing(sig: iso.model.Signal, set: iso.model.Settings, width: f64, least: f64) -> bool {
+    for p in integrate(sig, set, width, 0.0).peaks {
+        if p.height > least { return false }
+    }
+    true
+}
+
+/// Noise that wanders slowly looks like a broad peak. How far the means of short stretches lie
+/// apart shows how much of it there is.
+priv fn slow_noise(sig: iso.model.Signal, width: f64) -> f64 {
+    let size = most_of_two((width / sig.step_min / 4.0).to_u64(), 1)
+    let count = sig.values.len() / size
+    let means: Vec<f64> = Vec.with_capacity<f64>(count)
+    for c in 0..count {
+        let sum = NEG_ZERO
+        for i in c * size..(c + 1) * size { sum += sig.values[i] }
+        means.push(sum / size.to_f64())
+    }
+    jitter(means)
+}
+
+/// The peak widths of a run, measured. The plain one when there is nothing to measure.
+fn widths(sig: iso.model.Signal) -> iso.model.Widths {
+    let set = iso.model.Settings.default()
+    set.overlap = .Drop
+    let sigma = noise(sig.values)
+    let width = plain_width(sig)
+    let seen: Vec<u64> = Vec.new()
+    // A window made for narrow peaks sees only noise where a protein takes a minute to come out. When
+    // it finds nothing at all, wider ones are tried, and a peak has to stand well out of the noise.
+    if nothing(sig, set, width, 0.0) {
+        let wider = 2.0 * width
+        while wider < 0.125 * sig.step_min * sig.values.len().to_f64() {
+            if !nothing(sig, set, wider, 10.0 * iso.maths.max(sigma, slow_noise(sig, wider))) {
+                width = wider
+                break
+            }
+            wider *= 2.0
+        }
+    }
+    for _ in 0..5u64 {
+        let found = match thinned(sig, width) {
+            .Some(thin) => integrate(thin, set, width, if thin.values.len() < sig.values.len() { 10.0 * sigma } else { 0.0 }),
+            .None => integrate(sig, set, width, 0.0),
+        }
+        let w: Vec<(f64, f64)> = Vec.new()
+        for p in found.peaks {
+            if p.height > 30.0 * sigma && width_of(p) >= 3.0 * sig.step_min { w.push((p.retention_min, width_of(p))) }
+        }
+        if w.len() == 0 {
+            for p in found.peaks {
+                if width_of(p) >= 3.0 * sig.step_min { w.push((p.retention_min, width_of(p))) }
+            }
+        }
+        if w.len() == 0 { break }
+        if widening(w) is .Some(widths) { return widths }
+        let all: Vec<f64> = Vec.with_capacity<f64>(w.len())
+        for one in w { all.push(one.1) }
+        let usual = nth(mut all, w.len() / 4)
+        // Whatever the many small ones are like, a peak that stands out has to fit.
+        let tall = 0.0f64
+        for p in found.peaks { tall = iso.maths.max(tall, p.height) }
+        let narrow = usual
+        for p in found.peaks {
+            if p.height > 0.05 * tall && p.height > 30.0 * sigma && width_of(p) >= 3.0 * sig.step_min { narrow = iso.maths.min(narrow, width_of(p)) }
+        }
+        let next = step(0.8 * narrow)
+        if seen.contains(next.to_bits()) || iso.maths.log(next / width).abs() < 0.2 { break }
+        seen.push(width.to_bits())
+        width = next
+    }
+    iso.model.Widths { narrowest: width, widening: 0.0 }
+}
+
+/// Under a constant solvent or temperature every peak has much the same plate count, so its width
+/// is a fixed part of its time. That holds when time explains most of the difference in width.
+fn widening(w: [(f64, f64)]) -> Option<iso.model.Widths> {
+    let (first, last) = (MOST, 0.0f64)
+    for one in w {
+        first = iso.maths.min(first, one.0)
+        last = iso.maths.max(last, one.0)
+    }
+    if w.len() < 4 || first <= 0.0 || last < 2.5 * first { return .None }
+    let logs: Vec<f64> = Vec.with_capacity<f64>(w.len())
+    let ratio: Vec<f64> = Vec.with_capacity<f64>(w.len())
+    for one in w {
+        logs.push(iso.maths.log(one.1))
+        ratio.push(iso.maths.log(one.1 / one.0))
+    }
+    let plain = spread(logs)
+    if spread(ratio) > 0.5 * plain { return .None }
+    let part = 0.8 * iso.maths.exp(nth(mut ratio, w.len() / 4))
+    .Some(iso.model.Widths { narrowest: step(part * first), widening: step(part) })
+}
+
+/// Sorts peaks by their time, those with the same time staying in the order they came.
+fn sort_by_time(mut peaks: Vec<iso.model.Peak>) {
+    for i in 1..peaks.len() {
+        let j = i
+        while j > 0 && below(peaks[j].retention_min, peaks[j - 1].retention_min) {
+            peaks.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+/// No peak of this list covers the time.
+priv fn clear_at(peaks: [iso.model.Peak], t: f64) -> bool {
+    for p in peaks {
+        if !(t <= p.start_min || t >= p.end_min) { return false }
+    }
+    true
+}
+
+/// Finds the peaks of a run whose peaks widen. The whole run is searched with a few windows, each
+/// twice as wide as the one before, and every stretch of time takes the result that suits it.
+/// The results are joined where neither has a peak.
+fn layers(part: iso.model.Signal, set: iso.model.Settings, w: iso.model.Widths, least: f64) -> Vec<iso.model.Found> {
+    let last = time_from_end(part, 1)
+    let out: Vec<iso.model.Found> = Vec.new()
+    out.push(integrate(part, set, w.narrowest, least))
+    let width = 2.0 * w.narrowest
+    let spare: Vec<iso.model.Peak> = Vec.new()
+    while width <= w.at(last) && part.values.len() >= 8 * half_window(part, width) {
+        let ideal = width / (2.0f64).sqrt() / w.widening
+        let top = out.len() - 1
+        // A wider window leaves less calm trace to learn from, but the run is as noisy as it was.
+        let next = integrate(part, set, width, out[top].clear)
+        let from = iso.maths.max(if out[top].peaks.len() > 0 { out[top].peaks[0].start_min } else { part.start_min }, ideal / 1.5)
+        // The place nearest the ideal one where neither has a peak. Of two as near, the first.
+        let places: Vec<f64> = Vec.new()
+        for p in out[top].peaks {
+            places.push(p.start_min)
+            places.push(p.end_min)
+        }
+        for p in next.peaks {
+            places.push(p.start_min)
+            places.push(p.end_min)
+        }
+        places.push(ideal)
+        let (cut, any) = (0.0f64, false)
+        for t in places {
+            if t >= from && t <= 1.5 * ideal && clear_at(out[top].peaks, t) && clear_at(next.peaks, t) {
+                if !any || below((t - ideal).abs(), (cut - ideal).abs()) {
+                    cut = t
+                    any = true
+                }
+            }
+        }
+        if any {
+            // A narrow window can miss a peak that is far wider than it. Then this one's stands.
+            for p in next.peaks {
+                if p.start_min < cut && p.height > 20.0 * next.clear { spare.push(p.clone()) }
+            }
+            next.peaks.retain { p => p.start_min >= cut }
+            next.unquiet.retain { u => u.1 > cut }
+            next.dips.retain { d => d.0 >= cut }
+            next.notes.retain { n => n.starts_with("The trace is still") }
+            out[top].peaks.retain { p => p.end_min <= cut }
+            out[top].unquiet.retain { u => u.0 < cut }
+            out[top].dips.retain { d => d.0 < cut }
+            out[top].notes.retain { n => !n.starts_with("The trace is still") }
+            out.push(move next)
+        }
+        width *= 2.0
+    }
+    for p in spare {
+        let free = true
+        for f in out {
+            for q in f.peaks {
+                if !(q.end_min <= p.start_min || q.start_min >= p.end_min) { free = false }
+            }
+        }
+        if free { out[0].peaks.push(p.clone()) }
+    }
+    sort_by_time(mut out[0].peaks)
+    out
+}

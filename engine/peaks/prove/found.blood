@@ -1,0 +1,135 @@
+// What the finder found, as the very text the stage recorder writes, and read back from it.
+namespace iso.peaks.prove
+
+fn pair_values(all: [(f64, f64)]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(all.len())
+    for p in all { out.push(iso.json.floats([p.0, p.1])) }
+    .Array(out)
+}
+
+fn peak_values(all: [iso.model.Peak]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(all.len())
+    for p in all { out.push(p.to_json()) }
+    .Array(out)
+}
+
+fn peaks_text(all: [iso.model.Peak]) -> str { iso.json.write(peak_values(all)) }
+
+/// Everything in a `Found`, also what the engine keeps to itself. Rust: `found_text` of the recorder.
+fn found_text(f: iso.model.Found) -> str {
+    let o = iso.json.Object.new()
+    let bare: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(f.bare.len())
+    for b in f.bare { bare.push(iso.json.floats([b[0], b[1], b[2], b[3]])) }
+    o.put("bare", .Array(bare))
+    o.put("clear", iso.json.float(f.clear))
+    o.put("dips", pair_values(f.dips))
+    let done: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(f.done.len())
+    for d in f.done { done.push(d.to_json()) }
+    o.put("done", .Array(done))
+    o.put("folded", match f.folded {
+        .Some(v) => iso.json.floats(v),
+        .None => .Null,
+    })
+    o.put("notes", iso.json.strs(f.notes))
+    o.put("peak_width_min", iso.json.float(f.peak_width_min))
+    o.put("peaks", peak_values(f.peaks))
+    o.put("sway", iso.json.float(f.sway))
+    o.put("unquiet", pair_values(f.unquiet))
+    o.put("widening", iso.json.float(f.widening))
+    iso.json.write(.Object(o))
+}
+
+/// A number that the text gives as null was not finite. Which of the three it was is lost.
+priv fn real(v: iso.json.Value) -> f64 fails { iso.json.Bad } {
+    if v is .Null { return std.f64.from_bits(0x7ff8000000000000) }
+    iso.json.to_f64(v)?
+}
+
+priv fn numbers(v: iso.json.Value) -> Vec<f64> fails { iso.json.Bad } {
+    let out: Vec<f64> = Vec.new()
+    match v {
+        .Array(items) => {
+            for x in items { out.push(real(x)?) }
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+    out
+}
+
+priv fn tuples(v: iso.json.Value) -> Vec<(f64, f64)> fails { iso.json.Bad } {
+    let out: Vec<(f64, f64)> = Vec.new()
+    match v {
+        .Array(items) => {
+            for x in items {
+                let p = numbers(x)?
+                if p.len() != 2 { fail iso.json.wrong_length(p.len(), "a pair") }
+                out.push((p[0], p[1]))
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+    out
+}
+
+fn peaks_from(v: iso.json.Value) -> Vec<iso.model.Peak> fails { iso.json.Bad } {
+    let out: Vec<iso.model.Peak> = Vec.new()
+    match v {
+        .Array(items) => {
+            for x in items { out.push(iso.model.Peak.from_json(x)?) }
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+    out
+}
+
+fn peaks_of(text: str) -> Vec<iso.model.Peak> fails { iso.json.Bad } { peaks_from(iso.json.read_exact(text)?)? }
+
+/// The `Found` that `found_text` wrote.
+fn found_of(text: str) -> iso.model.Found fails { iso.json.Bad } {
+    let v = iso.json.read_exact(text)?
+    let out = iso.model.Found.default()
+    match v {
+        .Object(o) => {
+            for m in o.members {
+                if m.key == "bare" {
+                    match m.value {
+                        .Array(items) => {
+                            for x in items {
+                                let b = numbers(x)?
+                                if b.len() != 4 { fail iso.json.wrong_length(b.len(), "four numbers") }
+                                out.bare.push([b[0], b[1], b[2], b[3]])
+                            }
+                        }
+                        _ => fail iso.json.wrong_type(m.value, "a sequence"),
+                    }
+                }
+                else if m.key == "clear" { out.clear = real(m.value)? }
+                else if m.key == "dips" { out.dips = tuples(m.value)? }
+                else if m.key == "done" {
+                    match m.value {
+                        .Array(items) => {
+                            for x in items { out.done.push(iso.model.Done.from_json(x)?) }
+                        }
+                        _ => fail iso.json.wrong_type(m.value, "a sequence"),
+                    }
+                }
+                else if m.key == "folded" {
+                    if !(m.value is .Null) { out.folded = .Some(numbers(m.value)?) }
+                }
+                else if m.key == "notes" { out.notes = iso.json.to_strs(m.value)? }
+                else if m.key == "peak_width_min" { out.peak_width_min = real(m.value)? }
+                else if m.key == "peaks" { out.peaks = peaks_from(m.value)? }
+                else if m.key == "sway" { out.sway = real(m.value)? }
+                else if m.key == "unquiet" { out.unquiet = tuples(m.value)? }
+                else if m.key == "widening" { out.widening = real(m.value)? }
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "a map"),
+    }
+    out
+}
+
+/// Settings as the recorder wrote them.
+fn settings_of(text: str) -> iso.model.Settings fails { iso.json.Bad } {
+    iso.model.Settings.from_json(iso.json.read_exact(text)?)?
+}

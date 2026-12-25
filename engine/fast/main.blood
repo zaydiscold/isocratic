@@ -1,0 +1,323 @@
+namespace iso.fast
+
+fn num(v: f64) -> str { if v.is_finite() { "${v}" } else { "null" } }
+
+fn opt(v: Option<f64>) -> str { if v is .Some(x) { num(x) } else { "null" } }
+
+fn pairs(mut out: std.bytes.Bytes, v: [(f64, f64)]) {
+    out.push_str("[")
+    for k in 0..v.len() {
+        if k > 0 { out.push_str(",") }
+        out.push_str("[${num(v[k].0)},${num(v[k].1)}]")
+    }
+    out.push_str("]")
+}
+
+/// The peak table as JSON, with the names 1.0 uses.
+fn table(mut out: std.bytes.Bytes, found: find.Found) {
+    out.push_str("[")
+    for k in 0..found.peaks.len() {
+        let p = found.peaks[k]
+        if k > 0 { out.push_str(",") }
+        out.push_str("{\"peak\":${k + 1},\"retention_min\":${num(p.top)},\"height\":${num(p.height)},\"area\":${num(p.area)},\"area_percent\":${num(p.area_percent)},\"start_min\":${num(p.start)},\"end_min\":${num(p.end)}")
+        out.push_str(",\"width_half_min\":${opt(p.width)},\"tailing\":${opt(p.tailing)},\"asymmetry\":${opt(p.asymmetry)},\"kind\":\"${p.kind}\",\"signal_to_noise\":${opt(p.signal_to_noise)},\"noise_widths\":${opt(p.noise_widths)}")
+        if p.noise_span is .Some(s) { out.push_str(",\"noise_span\":[${num(s.0)},${num(s.1)}]") } else { out.push_str(",\"noise_span\":null") }
+        out.push_str(",\"peak_to_valley\":${opt(p.peak_to_valley)},\"plates\":${opt(p.plates)},\"resolution\":${opt(p.resolution)},\"retention_factor\":${opt(p.retention_factor)},\"baseline\":[${num(p.base_start)},${num(p.base_end)}],\"shoulders\":[")
+        for j in 0..p.shoulders.len() {
+            if j > 0 { out.push_str(",") }
+            out.push_str(num(p.shoulders[j]))
+        }
+        out.push_str(if p.manual { "],\"manual\":true" } else { "],\"manual\":false" })
+        if p.dip { out.push_str(",\"dip\":true") }
+        if p.curve.len() > 0 {
+            out.push_str(",\"baseline_curve\":")
+            pairs(mut out, p.curve)
+        }
+        if p.outline.len() > 0 {
+            out.push_str(",\"outline\":")
+            pairs(mut out, p.outline)
+        }
+        out.push_str(",\"warnings\":")
+        out.push_str(std.json.encode(p.warnings))
+        out.push_str("}")
+    }
+    out.push_str("]")
+}
+
+fn holds(b: [u8], word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    if b.len() < w.len() { return false }
+    for i in 0..=b.len() - w.len() {
+        let k: u64 = 0
+        while k < w.len() && b[i + k] == w[k] { k += 1 }
+        if k == w.len() { return true }
+    }
+    false
+}
+
+/// Whether the first line of a file says that its times are in seconds.
+fn in_seconds(data: [u8]) -> bool {
+    let end: u64 = 0
+    while end < data.len() && data[end] != 10 { end += 1 }
+    let head = data[0..end]
+    holds(head, "(s)") || holds(head, "(sec") || holds(head, "(S)") || holds(head, "econds")
+}
+
+/// Reads one file, finds its peaks and writes them down as JSON.
+fn report(name: str, data: [u8], column: u64, set: find.Settings, edits: [find.Edit], void: Option<f64>) -> str needs { std.tasks.Tasks } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"file\":")
+    out.push_str(std.json.encode(name))
+    let notes: Vec<str> = []
+    let done = false
+    if read.table(data) is .Some(cells) {
+        let made = trace.from_table(cells, column, in_seconds(data))
+        for n in made.notes { notes.push(n.clone()) }
+        if made.trace is .Some(t) {
+            match find.peaks(t.y, t.start, t.step, set, edits, void) {
+                .Err(why) => notes.push(why),
+                .Ok(found) => {
+                    for n in found.notes { notes.push(n.clone()) }
+                    out.push_str(",\"points\":${t.y.len()},\"noise\":${num(found.noise)},\"peak_width_min\":${num(found.width)},\"widening\":${num(found.widening)},\"peaks\":")
+                    table(mut out, found)
+                    if found.done.len() > 0 {
+                        out.push_str(",\"edits\":[")
+                        for k in 0..found.done.len() {
+                            let d = found.done[k]
+                            if k > 0 { out.push_str(",") }
+                            out.push_str(if d.changed { "{\"changed\":true,\"text\":" } else { "{\"changed\":false,\"text\":" })
+                            out.push_str(std.json.encode(d.text))
+                            out.push_str(",\"area_before\":${num(d.area_before)},\"area_after\":${num(d.area_after)}}")
+                        }
+                        out.push_str("]")
+                    }
+                    done = true
+                }
+            }
+        }
+    } else {
+        notes.push("No table of numbers was found")
+    }
+    if !done { out.push_str(",\"peaks\":[]") }
+    out.push_str(",\"notes\":")
+    out.push_str(std.json.encode(notes))
+    out.push_str("}\n")
+    out.to_str() ?? ""
+}
+
+fn last_part(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47 { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+fn number(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
+
+/// What was asked for after the name of the file.
+struct Asked { set: find.Settings, edits: Vec<find.Edit>, void: Option<f64> }
+
+/// Settings, hand edits and the void time from the words after the file.
+fn asked(rest: [str]) -> Asked {
+    let out = Asked { set: find.Settings {}, edits: [], void: .None }
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    for k in 0..rest.len() {
+        let value: str = if k + 1 < rest.len() { rest[k + 1].clone() } else { "" }
+        let word = rest[k]
+        if word == "--overlap" { out.set.overlap = if value == "fit" { find.Overlap.Fit } else if value == "drop" { find.Overlap.Drop } else { find.Overlap.Auto } }
+        if word == "--width" { out.set.width = number(value) }
+        if word == "--widening" { out.set.widening = number(value) }
+        if word == "--min-height" { out.set.min_height = number(value) }
+        if word == "--slope" { out.set.slope = number(value) }
+        if word == "--from" { out.set.from = number(value) }
+        if word == "--to" { out.set.to = number(value) }
+        if word == "--void" { out.void = number(value) }
+        if word == "--dips" { out.set.dips = true }
+        if word == "--edit" {
+            let part = value.split(":")
+            let one = if part.len() > 1 { number(part[1]) ?? nan } else { nan }
+            let two = if part.len() > 2 { number(part[2]) ?? nan } else { nan }
+            if part[0] == "set" { out.edits.push(find.Edit.Set { start: one, end: two }) }
+            if part[0] == "remove" { out.edits.push(find.Edit.Remove { start: one, end: two }) }
+            if part[0] == "split" { out.edits.push(find.Edit.Split { at: one }) }
+        }
+    }
+    out
+}
+
+/// How many peaks an answer holds.
+fn peaks_in(f: Result<find.Found, str>) -> u64 {
+    match f {
+        .Ok(found) => found.peaks.len(),
+        .Err(why) => 0,
+    }
+}
+
+/// One run asked about again and again, to see what a question costs once the first answer is there.
+/// `fresh` keeps nothing between questions. The others keep the stages: `same` asks the first
+/// question again, `edit` takes one peak away by hand, another one each time, and `width` asks for
+/// another peak width each time.
+fn again(t: trace.Trace, mode: str, rounds: u64) -> str needs { std.sys.Host } {
+    let set = find.Settings {}
+    let memory = find.Memory {}
+    let tops: Vec<f64> = []
+    let width = 0.0f64
+    if memory.find(1, t.y, t.start, t.step, set, [], .None) is .Ok(f) {
+        for p in f.peaks { tops.push(p.top) }
+        width = f.width
+    }
+    if tops.len() == 0 { tops.push(t.start) }
+    let best: u64 = 18446744073709551615
+    let count: u64 = 0
+    for round in 0..rounds {
+        let t0 = std.perf.now_ns()
+        if mode == "fresh" {
+            count += peaks_in(find.peaks(t.y, t.start, t.step, set, [], .None))
+        } else if mode == "same" {
+            count += peaks_in(memory.find(1, t.y, t.start, t.step, set, [], .None))
+        } else if mode == "edit" {
+            let at = tops[round % tops.len()]
+            count += peaks_in(memory.find(1, t.y, t.start, t.step, set, [find.Edit.Remove { start: at - 1e-6, end: at + 1e-6 }], .None))
+        } else {
+            let other = find.Settings { width: .Some(width * (1.0 + 0.01 * (round + 1).to_f64())), widening: .Some(0.0) }
+            count += peaks_in(memory.find(1, t.y, t.start, t.step, other, [], .None))
+        }
+        best = std.num.min(best, std.perf.now_ns() - t0)
+    }
+    "${mode}: ${rounds} rounds, ${count} peaks in all, quickest ${best / 1000} us\n"
+}
+
+/// A mark of all values, to see at a glance whether two programs worked out the same.
+@overflow(wrap)
+fn mark(v: [f64]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in v { h = (h ^ x.to_bits()) * 1099511628211 }
+    h
+}
+
+fn curves(v: [f64]) -> Vec<emg.Curve> {
+    let out: Vec<emg.Curve> = []
+    for k in 0..v.len() / 4 { out.push(emg.Curve { area: v[4 * k], centre: v[4 * k + 1], sigma: v[4 * k + 2], tau: v[4 * k + 3] }) }
+    out
+}
+
+/// Fits every group of a file from tools/make_fits.py. Says how many
+/// settled, the summed rounds and a mark of the areas over the true ones.
+fn fit_all(b: [u8]) -> str {
+    let v: Vec<f64> = Vec.with_capacity<f64>(b.len() / 8)
+    for i in 0..b.len() / 8 { v.push(std.f64.from_bits(std.bytes.load_u64_le(b, i * 8))) }
+    let at: u64 = 1
+    let rounds: u64 = 0
+    let settled: u64 = 0
+    let off: Vec<f64> = []
+    for g in 0..v[0].to_u64() {
+        let n = v[at].to_u64()
+        let m = v[at + 1].to_u64()
+        let t = v[at + 4..at + 4 + n]
+        let y = v[at + 4 + n..at + 4 + 2 * n]
+        let rest = at + 4 + 2 * n
+        let truth = curves(v[rest..rest + 4 * m])
+        if emg.separate(t, y, curves(v[rest + 4 * m..rest + 8 * m]), v[at + 2], v[at + 3]) is .Some(fit) {
+            if fit.settled {
+                settled += 1
+                rounds += fit.rounds
+                for k in 0..m { off.push(fit.curves[k].area / truth[k].area) }
+            }
+        }
+        at = rest + 8 * m
+    }
+    "blood  settled ${settled}  rounds ${rounds}  mark ${mark(off)}\n"
+}
+
+/// What one search of a bare trace found, as JSON.
+fn found_text(points: u64, f: Result<find.Found, str>) -> str {
+    let out = std.bytes.Bytes.new()
+    let notes: Vec<str> = []
+    match f {
+        .Err(why) => {
+            notes.push(why.clone())
+            out.push_str("{\"points\":${points},\"peaks\":[]")
+        }
+        .Ok(found) => {
+            for n in found.notes { notes.push(n.clone()) }
+            out.push_str("{\"points\":${points},\"noise\":${num(found.noise)},\"peak_width_min\":${num(found.width)},\"widening\":${num(found.widening)},\"peaks\":")
+            table(mut out, found)
+        }
+    }
+    out.push_str(",\"notes\":")
+    out.push_str(std.json.encode(notes))
+    out.push_str("}\n")
+    out.to_str() ?? ""
+}
+
+fn copy_of(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    for x in b { out.push(x) }
+    out
+}
+
+/// A file of raw little-endian doubles. The bytes of the file are let go before the search starts,
+/// so that they are not counted as memory the search needs.
+fn doubles(file: str) -> Vec<f64> needs { std.sys.Host } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(file)?
+    let n = data.len() / 8
+    let values: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n { values.push(std.f64.from_bits(std.bytes.load_u64_le(data, 8 * i))) }
+    values
+}
+
+/// The race of tools/finder1_race.sh for this finder: raw little-endian doubles, searched `times`
+/// times with nothing kept in between. Prints the milliseconds each search took, without the
+/// reading and the writing, and writes what the last one found to `result`.
+fn race(file: str, step: f64, result: str, times: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let values = doubles(file)?
+    let n = values.len()
+    let set = find.Settings {}
+    let last: Option<Result<find.Found, str>> = .None
+    for k in 0..times {
+        let t0 = std.perf.now_ns()
+        let found = find.peaks(values, 0.0, step, set, [], .None)
+        let took = std.perf.now_ns() - t0
+        std.sys.Stdio.write_out("${find.fixed(took.to_f64() / 1000000.0, 3)}\n")?
+        last = .Some(move found)
+    }
+    // Written once, after the last search: a search more costs a search and nothing else.
+    let text = if last is .Some(found) { found_text(n, found) } else { "" }
+    std.sys.Fs.write(result, copy_of(text))?
+}
+
+const HELP: str = "iso.fast: the fast peak finder\n\n  fast peaks <file.csv> [column] [options]   the peaks of one run, as JSON\n  fast again <file.csv> fresh|same|edit|width <rounds>   one run asked about many times, for timing\n  fast race <file of doubles> <minutes between points> <result> [times]   the search alone, timed\n  fast fits <file.f64>   every group of curves from tools/make_fits.py fitted once, for timing\n\n  --overlap auto|drop|fit   how merged peaks are parted\n  --width MIN  --widening PART  --min-height H  --from MIN  --to MIN  --void MIN  --dips\n  --edit set:FROM:TO | remove:FROM:TO | split:AT   a change by hand, as often as needed\n"
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 2 || args[0] != "peaks" && args[0] != "fits" && (args[0] != "again" && args[0] != "race" || args.len() < 4) {
+        std.sys.Stdio.write_out(HELP)?
+        return 2
+    }
+    if args[0] == "race" {
+        race(args[1], number(args[2]) ?? 0.0, args[3], if args.len() > 4 { std.num.parse_u64(args[4]) ?? 1 } else { 1 })?
+        return 0
+    }
+    let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("The file cannot be read: ${args[1]}")
+        return 1
+    } }
+    if args[0] == "fits" {
+        std.sys.Stdio.write_out(fit_all(data))?
+        return 0
+    }
+    provide { std.tasks.Tasks.Deterministic } {
+        if args[0] == "again" {
+            let .Some(cells) = read.table(data) else { return 1 }
+            let made = trace.from_table(cells, 1, in_seconds(data))
+            let .Some(t) = made.trace else { return 1 }
+            std.sys.Stdio.write_out(again(t, args[2], std.num.parse_u64(args[3]) ?? 1))?
+            return 0
+        }
+        let rest: Vec<str> = []
+        for k in 2..args.len() { rest.push(args[k].clone()) }
+        let column = if rest.len() > 0 { std.num.parse_u64(rest[0]) ?? 1 } else { 1 }
+        let a = asked(rest)
+        std.sys.Stdio.write_out(report(last_part(args[1]), data, column, a.set, a.edits, a.void))?
+    }
+    0
+}

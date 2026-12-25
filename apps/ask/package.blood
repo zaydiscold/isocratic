@@ -1,0 +1,6 @@
+Package {
+    name: "ask"
+    version: "2.0.0"
+    entry: "ask.main"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.engine" }, Dep { name: "iso.all" }, Dep { name: "iso.numbers" }, Dep { name: "iso.model" }]
+}

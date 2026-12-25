@@ -1,0 +1,53 @@
+// The Blood side of the race: the same search as tools/finder1/race.rs, on the same file, with
+// the same result written out so that the two can be held against each other byte for byte.
+namespace iso.peaks.prove
+
+/// The number in a piece of text, read to the nearest double as Rust reads it.
+fn step_of(text: str) -> f64 {
+    let v = iso.json.read_exact(text) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    v.as_f64() ?? 0.0
+}
+
+fn copy_of(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    for x in b { out.push(x) }
+    out
+}
+
+/// What was found, with the keys the Rust side writes.
+fn race_text(f: iso.model.Found) -> str {
+    let o = iso.json.Object.new()
+    let done: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(f.done.len())
+    for d in f.done { done.push(d.to_json()) }
+    o.put("done", .Array(done))
+    o.put("notes", iso.json.strs(f.notes))
+    o.put("peak_width_min", iso.json.float(f.peak_width_min))
+    o.put("peaks", iso.model.peaks_to_json(f.peaks))
+    o.put("unquiet", pair_values(f.unquiet))
+    o.put("widening", iso.json.float(f.widening))
+    iso.json.write(.Object(move o))
+}
+
+/// Reads raw little-endian doubles, searches them `times` times and prints the milliseconds each
+/// search took, without the reading and the writing.
+fn race(file: str, step: str, result: str, times: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(file)?
+    let n = bytes.len() / 8
+    let values: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n { values.push(std.f64.from_bits(std.bytes.load_u64_le(bytes, 8 * i))) }
+    let signal = iso.model.Signal.default()
+    signal.units = "mAU"
+    signal.step_min = step_of(step)
+    signal.values = values
+    let set = iso.model.Settings.default()
+    let none: Vec<iso.model.Edit> = []
+    let text = ""
+    for k in 0..times {
+        let start = std.sys.Clock.now()
+        let found = iso.peaks.complete(signal, set, iso.peaks.find(signal, set), none, .None)
+        let took = std.sys.Clock.now() - start
+        std.sys.Stdio.write_out("${iso.peaks.fixed(took.to_f64() / 1000000.0, 3)}\n")?
+        text = race_text(found)
+    }
+    std.sys.Fs.write(result, copy_of(text))?
+}

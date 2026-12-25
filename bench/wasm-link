@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+flags=--compress-relocations
+# wasm-ld reports stale instruction offsets when relocation records are compressed.
+if [ "${ISO_RELOCS:-}" = 1 ]; then flags=--emit-relocs; fi
+exec "${WASM_LD:-wasm-ld}" "$@" --threads=3 --thinlto-jobs=3 "$flags" --Map="${ISO_MAP:?}"

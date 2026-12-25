@@ -1,0 +1,95 @@
+// The baseline a peak was drawn on, and measures taken close around one peak. Ported from
+// integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// A small peak that rides on the tail of a larger one.
+const RIDER: str = "TT"
+
+/// Where the first point of a curve stands whose time is `t` or later. Rust: `partition_point`.
+priv fn first_at(c: [[f64; 2]], t: f64) -> u64 {
+    let size = c.len()
+    if size == 0 { return 0 }
+    let base: u64 = 0
+    while size > 1 {
+        let half = size / 2
+        let mid = base + half
+        if c[mid][0] < t { base = mid }
+        size -= half
+    }
+    if c[base][0] < t { base + 1 } else { base }
+}
+
+/// The drawn baseline at any time, carried on straight beyond its ends.
+fn drawn(p: iso.model.Peak, t: f64) -> f64 {
+    if p.baseline_curve is .Some(c) {
+        let at = first_at(c, t)
+        let k = if at < 1 { 1 } else if at > c.len() - 1 { c.len() - 1 } else { at }
+        let (l, r) = (c[k - 1], c[k])
+        if r[0] <= l[0] { return r[1] }
+        return l[1] + (r[1] - l[1]) * (iso.maths.clamp(t, c[0][0], c[c.len() - 1][0]) - l[0]) / (r[0] - l[0])
+    }
+    p.baseline[0] + (p.baseline[1] - p.baseline[0]) * (t - p.start_min) / (p.end_min - p.start_min)
+}
+
+/// The width at half height above the line between two places close by on either side.
+fn width_above(sig: iso.model.Signal, p: iso.model.Peak) -> Option<f64> {
+    let (first, end) = (index(sig, p.start_min), index(sig, p.end_min))
+    let .Some(width) = p.width_half_min else { return .None }
+    let wide = width / sig.step_min
+    let by = (wide / 6.0).to_u64()
+    let (y, _) = smooth(sig.values[first..end + 1], if by < 1 { 1 } else if by > 1000 { 1000 } else { by })
+    let at_top = index(sig, p.retention_min)
+    let top = (if at_top < first { first } else if at_top > end { end } else { at_top }) - first
+    let b = end - first
+    for _ in 0..12u64 {
+        let reach = (1.5 * wide).ceil().to_u64()
+        let (l, r) = (less(top, reach), least_of_two(top + reach, b))
+        if l + 2 >= top || top + 2 >= r { return .None }
+        let across = (r - l).to_f64()
+        let half = (y[top] - (y[l] + (y[r] - y[l]) * (top - l).to_f64() / across)) / 2.0
+        if half <= 0.0 { return .None }
+        let (left, found) = (top, false)
+        while left > l {
+            left -= 1
+            if y[left] - (y[l] + (y[r] - y[l]) * (left - l).to_f64() / across) < half {
+                found = true
+                break
+            }
+        }
+        if !found { return .None }
+        let right = top + 1
+        found = false
+        while right <= r {
+            if y[right] - (y[l] + (y[r] - y[l]) * (right - l).to_f64() / across) < half {
+                found = true
+                break
+            }
+            right += 1
+        }
+        if !found { return .None }
+        let next = (right - left).to_f64() - 1.0
+        if (next / wide - 1.0).abs() < 0.05 {
+            wide = next
+            break
+        }
+        wide = iso.maths.max(next, 2.0)
+    }
+    .Some(wide * sig.step_min)
+}
+
+/// The noise near a stretch, from point to point. A sharp peak with few points bends enough to look
+/// like noise in second differences, and noise that is not white does in fourth ones, so it is the
+/// lesser of the two.
+fn noise_near(sig: iso.model.Signal, from: f64, to: f64) -> f64 {
+    let (mid, reach) = ((from + to) / 2.0, iso.maths.max((to - from) / 2.0, 30.0 * sig.step_min))
+    let part = sig.values[index(sig, mid - reach)..index(sig, mid + reach) + 1]
+    iso.maths.min(jitter(part), rough_of(part))
+}
+
+/// The noise of the whole trace as it comes in steps, worked out once however often it is asked for.
+fn grain_once(mut known: Option<f64>, y: [f64]) -> f64 {
+    if known is .Some(v) { return v }
+    let v = grain(y)
+    known = .Some(v)
+    v
+}

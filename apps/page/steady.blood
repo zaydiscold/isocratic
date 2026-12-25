@@ -1,0 +1,368 @@
+// How steady a result is, said in words and built as elements: the ring beside a result, the amount
+// in large with its loose digits, the part beside the chart and the page of sums behind a number.
+// The engine works the explanation out; this words what it answered, with the texts of 1.0.
+namespace page
+
+/// What stands under a key, and null where nothing does.
+@inline(never)
+priv fn under(v: J, key: str) -> J {
+    if v is .Map(pairs) { for i in 0..pairs.len() { if pairs[i].key == key { return pairs[i].value.clone() } } }
+    .Null
+}
+
+/// `String(v[key])`: a key that is missing reads "undefined".
+@inline(never)
+priv fn told(v: J, key: str) -> str {
+    if v is .Map(pairs) { for i in 0..pairs.len() { if pairs[i].key == key { return pairs[i].value.text() } } }
+    "undefined"
+}
+
+/// The list under a key, and an empty one where there is none.
+@inline(never)
+priv fn listed(v: J, key: str) -> Vec<J> {
+    let out: Vec<J> = []
+    if v is .Map(pairs) {
+        for i in 0..pairs.len() {
+            if pairs[i].key == key { if pairs[i].value is .List(all) { for k in 0..all.len() { out.push(all[k].clone()) } } }
+        }
+    }
+    out
+}
+
+/// `Number(v[key])`, and no number where the key is missing.
+@inline(never)
+priv fn counted(v: J, key: str) -> f64 {
+    if v is .Map(pairs) { for i in 0..pairs.len() { if pairs[i].key == key { return to_number(pairs[i].value) } } }
+    std.f64.NAN
+}
+
+/// The number under a key for the wording of numbers, which words nothing but a number.
+@inline(never)
+priv fn number_under(v: J, key: str) -> f64 {
+    if v is .Map(pairs) { for i in 0..pairs.len() { if pairs[i].key == key { return pairs[i].value.number() ?? std.f64.NAN } } }
+    std.f64.NAN
+}
+
+priv fn steady_word(s: str) -> str {
+    if s == "steady" { "Steady" } else if s == "moves" { "Moves a little" } else if s == "hangs" { "Depends on choices made" } else { "undefined" }
+}
+
+priv fn steady_mark(s: str) -> str { if s == "steady" { "●" } else if s == "moves" { "◐" } else if s == "hangs" { "○" } else { "" } }
+
+/// A quiet ring beside a result that hangs on choices. Nothing beside the others.
+pub fn word_mark(key: str, w: J) -> J {
+    let on = told(w, "steady") == "hangs"
+    let props: Vec<Pair> = []
+    say(mut props, "className", if on { "ring on" } else { "ring" })
+    say(mut props, "data-word", key)
+    if on {
+        let why = told(w, "why")
+        say(mut props, "title", "Depends on choices made. $why")
+        say(mut props, "role", "img")
+        say(mut props, "aria-label", "Depends on choices made")
+    }
+    let e = element("span", move props)
+    if on { put_text(mut e, " ○") }
+    .List(e)
+}
+
+/// Says under the table what the ring means, once there is one.
+pub fn ring_key(some: bool) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "id", "ringkey")
+    say(mut props, "className", "soft ringkey")
+    let e = element("p", move props)
+    if some {
+        let hidden: Vec<Pair> = []
+        say(mut hidden, "aria-hidden", "true")
+        let ring = element("span", move hidden)
+        put_text(mut ring, "○")
+        put_list(mut e, move ring)
+        put_text(mut e, " Depends on choices made: other reasonable ways to measure give another number. Click one to see which.")
+    }
+    .List(e)
+}
+
+/// Ten to a whole power, the nearest number there is.
+pub fn ten_to(p: i64) -> f64 {
+    let x: f64 = 1.0
+    let n = if p < 0 { 0 - p } else { p }
+    for i in 0..n { x = x * 10.0 }
+    if p < 0 { 1.0 / x } else { x }
+}
+
+/// The amount in large. Digits that change with the choices below it are lighter.
+pub fn amount_part(amount: J, v: J, bad: bool, unit: J) -> J {
+    let text = short(amount.number() ?? std.f64.NAN, 4)
+    let moves = under(v, "moves")
+    let wide = if moves.truthy() && told(v, "of") == "amount" { counted(moves, "high") - counted(moves, "low") } else { 0.0 }
+    let n = text.len()
+    let point = n
+    let has_e = false
+    for i in 0..n {
+        if text.byte(i) == '.' && point == n { point = i }
+        if text.byte(i) == 'e' || text.byte(i) == 'E' { has_e = true }
+    }
+    // The place of each digit: 0 for ones, -1 for tenths.
+    let place: i64 = 0
+    for i in 0..point { if text.byte(i) >= '0' && text.byte(i) <= '9' { place += 1 } }
+    let cut = n
+    let seen = false
+    if wide > 0.0 && !has_e {
+        let i: u64 = 0
+        while i < n {
+            let c = text.byte(i)
+            if c >= '0' && c <= '9' {
+                place -= 1
+                // The first digit always stands, or there would be no number left.
+                if seen && wide >= ten_to(place) {
+                    cut = i
+                    i = n
+                } else if c != '0' { seen = true }
+            }
+            i += 1
+        }
+    }
+    if cut > 0 && text.byte(cut - 1) == '.' { cut -= 1 }
+    let props: Vec<Pair> = []
+    say(mut props, "className", if bad { "big no" } else { "big" })
+    say(mut props, "id", "amount")
+    if cut < n { say(mut props, "title", "The lighter digits change with the choices listed below") }
+    let e = element("div", move props)
+    e.push(.Str(text[..cut].clone()))
+    if cut < n {
+        let loose = text[cut..].clone()
+        put(mut e, worded_element("span", "loose", loose))
+    }
+    let small = bare("small")
+    small.push(unit.clone())
+    put_list(mut e, move small)
+    .List(e)
+}
+
+/// The unit after a number, a space before it.
+priv fn unit_words(v: J) -> str {
+    let u = under(v, "unit")
+    if !u.truthy() { return "" }
+    let t = u.text()
+    let at = std.text.find(t, "·") catch { std.NotFound { .. } => { return " $t" } }
+    " ${t[..at]} × ${t[at + 2..]}"
+}
+
+/// By how much another choice moves the number.
+priv fn shift_text(c: J) -> str {
+    if c is .Null { return "not found" }
+    let x = to_number(c)
+    let far = std.f64.abs(x)
+    if far < 0.005 { return "0%" }
+    let t = signed(.Some(x), if far < 10.0 { 2 } else { 0 })
+    "$t%"
+}
+
+/// Two ends of a range with as many digits as it takes to tell them apart.
+priv fn ends_told(a: f64, b: f64) -> (str, str) {
+    let n: u64 = 2
+    while n < 6 && short(a, n) == short(b, n) { n += 1 }
+    if n < 6 || short(a, 6) != short(b, 6) {
+        let d: u64 = if n > 3 { n } else { 3 }
+        return (short(a, d), short(b, d))
+    }
+    (short(a, 4), short(a, 4))
+}
+
+/// Where a change stands on the line, in percent of its width.
+priv fn on_line(c: f64, far: f64) -> f64 {
+    let held = if std.f64.is_nan(c) { c } else if c > far { far } else if c < 0.0 - far { 0.0 - far } else { c }
+    50.0 + (held / far) * 50.0
+}
+
+/// Where the other choices fall. Never narrower than five percent to each side, so a steady result looks steady.
+priv fn strip_of(v: J) -> J {
+    let moves = under(v, "moves")
+    let all = listed(moves, "ways")
+    let most: f64 = 5.0
+    for i in 0..all.len() {
+        let c = under(all[i], "change_percent")
+        if !(c is .Null) && under(all[i], "counts").truthy() {
+            let size = std.f64.abs(to_number(c))
+            if size > most || std.f64.is_nan(size) { most = size }
+        }
+    }
+    let far = (if most > 100.0 { 100.0 } else { most }) * 1.08
+    let value = counted(v, "value")
+    let whole = !(value == 0.0 || std.f64.is_nan(value))
+    let a = on_line(if whole { 100.0 * (counted(moves, "low") / value - 1.0) } else { 0.0 }, far)
+    let b = on_line(if whole { 100.0 * (counted(moves, "high") / value - 1.0) } else { 0.0 }, far)
+    let (low, high) = ends_told(number_under(moves, "low"), number_under(moves, "high"))
+    let unit = unit_words(v)
+    let strip = classed("div", "strip")
+    let said = classed("p", "soft")
+    if low == high {
+        put_text(mut said, "Other reasonable choices give the same.")
+    } else {
+        put_text(mut said, "Other reasonable choices give ")
+        put(mut said, worded_element("b", "", "$low to $high"))
+        put_text(mut said, unit)
+    }
+    put_list(mut strip, move said)
+    let line_props: Vec<Pair> = []
+    say(mut line_props, "className", "line")
+    say(mut line_props, "role", "img")
+    say(mut line_props, "aria-label", "Other choices give $low to $high$unit")
+    let line = element("div", move line_props)
+    let width = b - a
+    let span_props: Vec<Pair> = []
+    say(mut span_props, "className", "span")
+    say(mut span_props, "style", "left:${number_text(a)}%;width:${number_text(if std.f64.is_nan(width) || width > 0.0 { width } else { 0.0 })}%")
+    put_list(mut line, element("i", move span_props))
+    for i in 0..all.len() {
+        let c = under(all[i], "change_percent")
+        if c is .Null { continue }
+        let tick: Vec<Pair> = []
+        say(mut tick, "className", if under(all[i], "counts").truthy() { "tick" } else { "tick aside" })
+        say(mut tick, "data-way", "$i")
+        say(mut tick, "style", "left:${number_text(on_line(to_number(c), far))}%")
+        let what = told(all[i], "what")
+        let gives = short(number_under(all[i], "value"), 4)
+        let shift = shift_text(c)
+        say(mut tick, "title", "$what: $gives, $shift")
+        put_list(mut line, element("i", move tick))
+    }
+    let here: Vec<Pair> = []
+    say(mut here, "className", "here")
+    say(mut here, "style", "left:50%")
+    put_list(mut line, element("i", move here))
+    put_list(mut strip, move line)
+    let ends = classed("div", "ends")
+    let edge = fixed(far, 0)
+    put(mut ends, worded_element("span", "", "−$edge%"))
+    put(mut ends, worded_element("span", "", "now"))
+    put(mut ends, worded_element("span", "", "+$edge%"))
+    put_list(mut strip, move ends)
+    .List(strip)
+}
+
+priv fn steady_head() -> Vec<J> {
+    let props: Vec<Pair> = []
+    say(mut props, "id", "steady")
+    let e = element("section", move props)
+    e
+}
+
+/// The part beside the chart about the selected peak: its word, why, and what other choices give.
+/// With nothing known yet it says that it is being measured, and with a failure it says which.
+pub fn steady_part(v: J, all_ways: bool) -> J {
+    let part = steady_head()
+    if !v.truthy() {
+        put(mut part, worded_element("h2", "", "How steady the peak is"))
+        let props: Vec<Pair> = []
+        say(mut props, "className", "soft")
+        say(mut props, "aria-live", "polite")
+        let p = element("p", move props)
+        put_text(mut p, "Measuring it in other ways")
+        put_list(mut part, move p)
+        put_list(mut part, classed("div", "wait"))
+        return .List(part)
+    }
+    if under(v, "failed").truthy() {
+        let why = told(v, "failed")
+        put(mut part, worded_element("h2", "", "How steady the peak is"))
+        put(mut part, worded_element("p", "soft", "This could not be worked out: $why."))
+        return .List(part)
+    }
+    let s = under(v, "steadiness")
+    let ways = listed(under(v, "moves"), "ways")
+    let label = under(v, "label")
+    let head = bare("h2")
+    put_text(mut head, "How steady the peak is")
+    let show: Vec<Pair> = []
+    say(mut show, "type", "button")
+    say(mut show, "className", "link right")
+    show.push(Pair { key: "onclick", value: .List(deed("sums")) })
+    say(mut show, "title", "Every step from the trace to this number")
+    let button = element("button", move show)
+    put_text(mut button, "Show the sums")
+    put_list(mut head, move button)
+    put_list(mut part, move head)
+    if label.truthy() { part.push(label_note(label)) }
+    let word = told(s, "steady")
+    let said = classed("p", "word $word")
+    let hidden: Vec<Pair> = []
+    say(mut hidden, "aria-hidden", "true")
+    let mark = element("span", move hidden)
+    mark.push(.Str(steady_mark(word)))
+    put_list(mut said, move mark)
+    put_text(mut said, " ${steady_word(word)}")
+    put_list(mut part, move said)
+    let why_props: Vec<Pair> = []
+    say(mut why_props, "className", "soft")
+    why_props.push(Pair { key: "title", value: under(v, "limits_of_this") })
+    let why = element("p", move why_props)
+    put(mut why, under(s, "why"))
+    let curve = under(v, "curve_moves")
+    if curve.truthy() && !label.truthy() { put_text(mut why, " ${curve.text()}") }
+    put_list(mut part, move why)
+    if ways.len() > 0 {
+        put(mut part, strip_of(v))
+        let list = classed("ul", "ways")
+        let shown = if all_ways || ways.len() < 4 { ways.len() } else { 4 }
+        for i in 0..shown {
+            let drawn = under(ways[i], "baseline").truthy()
+            let counts = under(ways[i], "counts").truthy()
+            let props: Vec<Pair> = []
+            say(mut props, "className", "way")
+            if drawn { say(mut props, "type", "button") }
+            say(mut props, "data-way", "$i")
+            if !counts { say(mut props, "title", "Shown, but not in the range: it cuts real area away") } else if drawn { say(mut props, "title", "Point here to see it on the chart") }
+            let way = element(if drawn { "button" } else { "div" }, move props)
+            let what = bare("span")
+            put(mut what, under(ways[i], "what"))
+            if !counts { what.push(worded_element("small", "", " loses area")) }
+            put_list(mut way, move what)
+            put(mut way, worded_element("span", "", shift_text(under(ways[i], "change_percent"))))
+            let item = bare("li")
+            put_list(mut item, move way)
+            put_list(mut list, move item)
+        }
+        put_list(mut part, move list)
+    }
+    if ways.len() > 4 {
+        let more: Vec<Pair> = []
+        say(mut more, "type", "button")
+        say(mut more, "className", "link")
+        say(mut more, "aria-expanded", if all_ways { "true" } else { "false" })
+        more.push(Pair { key: "onclick", value: .List(deed("allWays")) })
+        let fold = element("button", move more)
+        fold.push(.Str(if all_ways { "Fewer choices" } else { "All ${ways.len()} choices" }))
+        put_list(mut part, move fold)
+    }
+    .List(part)
+}
+
+/// What to do first where a standard may carry the wrong label.
+priv fn label_note(label: J) -> J {
+    let note = classed("div", "note")
+    put(mut note, worded_element("b", "", "Look at a standard first. "))
+    put(mut note, under(label, "text"))
+    .List(note)
+}
+
+test "a result that hangs on choices gets its ring, and the loose digits of an amount stand apart" {
+    let w = read("{\"steady\":\"hangs\",\"why\":\"The baseline decides.\"}") catch { BadWire { .. } => .Null }
+    assert write(word_mark("3:1", w)) == "[\"span\",{\"className\":\"ring on\",\"data-word\":\"3:1\",\"title\":\"Depends on choices made. The baseline decides.\",\"role\":\"img\",\"aria-label\":\"Depends on choices made\"},\" ○\"]"
+    assert write(word_mark("3:1", .Null)) == "[\"span\",{\"className\":\"ring\",\"data-word\":\"3:1\"}]"
+    let v = read("{\"of\":\"amount\",\"moves\":{\"low\":12.31,\"high\":12.39}}") catch { BadWire { .. } => .Null }
+    assert write(amount_part(.Num(12.345), v, false, .Str("mg/L"))) == "[\"div\",{\"className\":\"big\",\"id\":\"amount\",\"title\":\"The lighter digits change with the choices listed below\"},\"12.3\",[\"span\",{\"className\":\"loose\"},\"5\"],[\"small\",{},\"mg/L\"]]"
+    assert write(amount_part(.Num(12.345), .Null, true, .Str("mg/L"))) == "[\"div\",{\"className\":\"big no\",\"id\":\"amount\"},\"12.35\",[\"small\",{},\"mg/L\"]]"
+}
+
+test "the sums are titled, and other choices are worded by how far they move the number" {
+    let v = read("{\"compound\":null,\"retention_min\":2.5,\"sample\":\"Lot 7\",\"unit\":\"mAU·min\"}") catch { BadWire { .. } => .Null }
+    assert sums_title(v) == "Peak at 2.500 min in Lot 7" && unit_words(v) == " mAU × min"
+    assert shift_text(.Null) == "not found" && shift_text(.Num(0.004)) == "0%" && shift_text(.Num(-1.234)) == "−1.23%" && shift_text(.Num(12.5)) == "+13%"
+    let (low, high) = ends_told(1.2341, 1.2349)
+    assert low == "1.234" && high == "1.235"
+    let (one, other) = ends_told(5.0, 5.0)
+    assert one == "5.000" && other == "5.000"
+    assert ten_to(-4) == 0.0001 && ten_to(3) == 1000.0 && ten_to(0) == 1.0
+}

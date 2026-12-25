@@ -1,0 +1,6 @@
+namespace iso.plan
+
+test "review: without a pressure limit there is no screening decision" {
+    let v = answer("plan_pressure",column_case().replace("\"limit_bar\":100,",""))?
+    assert shown(v,"methods.0.excluded") == "null" && shown(v,"kept") == "null"
+}

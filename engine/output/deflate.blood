@@ -1,0 +1,870 @@
+// Port of miniz_oxide 0.8.9's raw deflate compressor as used by 1.0's zip writer:
+// compress_to_vec(body, 6). Same hash chains, lazy matching, block splitting and Huffman
+// tables, so the bytes are the same as the Rust ones.
+namespace iso.output
+
+priv const LEN_SYM: [u8; 256] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 20, 20, 20, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 23, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 29]
+
+priv const LEN_EXTRA: [u8; 256] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0]
+
+priv const SMALL_DIST_SYM: [u8; 512] = [0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17, 17]
+
+priv const SMALL_DIST_EXTRA: [u8; 512] = [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]
+
+priv const LARGE_DIST_SYM: [u8; 128] = [0, 0, 18, 19, 20, 20, 21, 21, 22, 22, 22, 22, 23, 23, 23, 23, 24, 24, 24, 24, 24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 25, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 26, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29]
+
+priv const LARGE_DIST_EXTRA: [u8; 128] = [0, 0, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13]
+
+priv const BITMASKS: [u32; 17] = [0x0000, 0x0001, 0x0003, 0x0007, 0x000F, 0x001F, 0x003F, 0x007F, 0x00FF, 0x01FF, 0x03FF, 0x07FF, 0x0FFF, 0x1FFF, 0x3FFF, 0x7FFF, 0xFFFF]
+
+priv const HUFFMAN_LENGTH_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+priv const DICT_SIZE: u64 = 32768
+priv const DICT_MASK: u64 = 32767
+priv const DICT_FULL: u64 = 33026
+priv const MAX_MATCH: u64 = 258
+priv const MIN_MATCH: u64 = 3
+priv const CODE_SIZE: u64 = 65536
+priv const HASH_SIZE: u64 = 32768
+priv const HASH_SHIFT: u32 = 5
+
+@derive(Copy)
+priv struct SavedOut { pos: u64, bit_buffer: u32, bits_in: u32 }
+
+priv struct Out {
+    bytes: Vec<u8>,
+    pos: u64,
+    bit_buffer: u32,
+    bits_in: u32,
+}
+
+fn Out.new() -> Out {
+    Out { bytes: Vec.new(), pos: 0, bit_buffer: 0, bits_in: 0 }
+}
+
+fn Out.put_byte(mut o: Out, b: u8) {
+    if o.pos < o.bytes.len() { o.bytes[o.pos] = b } else { o.bytes.push(b) }
+    o.pos += 1
+}
+
+fn Out.put_bits(mut o: Out, bits: u32, len: u32) {
+    o.bit_buffer = o.bit_buffer | (bits << o.bits_in)
+    o.bits_in += len
+    while o.bits_in >= 8 {
+        o.put_byte((o.bit_buffer & 255).to_u8())
+        o.bit_buffer = o.bit_buffer >> 8
+        o.bits_in -= 8
+    }
+}
+
+fn Out.put_bits_no_flush(mut o: Out, bits: u32, len: u32) {
+    o.bit_buffer = o.bit_buffer | (bits << o.bits_in)
+    o.bits_in += len
+}
+
+fn Out.save(o: Out) -> SavedOut {
+    SavedOut { pos: o.pos, bit_buffer: o.bit_buffer, bits_in: o.bits_in }
+}
+
+fn Out.load(mut o: Out, s: SavedOut) {
+    o.pos = s.pos
+    o.bit_buffer = s.bit_buffer
+    o.bits_in = s.bits_in
+}
+
+fn Out.pad_to_bytes(mut o: Out) {
+    if o.bits_in != 0 {
+        let len = 8 - o.bits_in
+        o.put_bits(0, len)
+    }
+}
+
+fn Out.write_bytes(mut o: Out, src: [u8]) {
+    for i in 0..src.len() {
+        o.put_byte(src[i])
+    }
+}
+
+@derive(Copy)
+priv struct SymFreq { key: u16, sym_index: u16 }
+
+@derive(Copy)
+priv struct BitBuf { bit_buffer: u64, bits_in: u32 }
+
+fn BitBuf.put_fast(mut b: BitBuf, bits: u64, len: u32) {
+    b.bit_buffer = b.bit_buffer | (bits << b.bits_in)
+    b.bits_in += len
+}
+
+fn BitBuf.flush(mut b: BitBuf, mut o: Out) {
+    while o.bytes.len() < o.pos + 8 { o.bytes.push(0) }
+    for k in 0..8 {
+        o.bytes[o.pos + k] = ((b.bit_buffer >> (k * 8)) & 255).to_u8()
+    }
+    let n = b.bits_in >> 3
+    o.pos += n.to_u64()
+    b.bit_buffer = b.bit_buffer >> (b.bits_in & 0xfffffff8)
+    b.bits_in = b.bits_in & 7
+}
+
+@derive(Copy)
+priv struct RleState { z_count: u32, repeat_count: u16, prev_code_size: u8 }
+
+priv struct Packer { packed: Vec<u8>, pos: u64 }
+
+priv struct Comp {
+    dict: Vec<u8>,
+    next: Vec<u16>,
+    hash: Vec<u16>,
+    counts: Vec<u16>,
+    codes: Vec<u16>,
+    code_sizes: Vec<u8>,
+    code_buf: Vec<u8>,
+    code_position: u64,
+    flag_position: u64,
+    total_bytes: u32,
+    num_flags_left: u32,
+    lookahead_size: u64,
+    lookahead_pos: u64,
+    dict_size: u64,
+    code_buf_dict_pos: u64,
+    max_probes0: u32,
+    max_probes1: u32,
+    saved_bit_buffer: u32,
+    saved_bits_in: u32,
+    loop_len: u64,
+    out: Out,
+}
+
+fn Comp.new() -> Comp {
+    let dict = Vec.with_capacity(DICT_FULL)
+    for _ in 0..DICT_FULL { dict.push(0u8) }
+    let next = Vec.with_capacity(DICT_SIZE)
+    for _ in 0..DICT_SIZE { next.push(0u16) }
+    let hash = Vec.with_capacity(DICT_SIZE)
+    for _ in 0..DICT_SIZE { hash.push(0u16) }
+    let counts = Vec.with_capacity(864)
+    for _ in 0..864 { counts.push(0u16) }
+    let codes = Vec.with_capacity(864)
+    for _ in 0..864 { codes.push(0u16) }
+    let code_sizes = Vec.with_capacity(864)
+    for _ in 0..864 { code_sizes.push(0u8) }
+    let code_buf = Vec.with_capacity(CODE_SIZE)
+    for _ in 0..CODE_SIZE { code_buf.push(0u8) }
+    Comp {
+        dict, next, hash, counts, codes, code_sizes, code_buf,
+        code_position: 1, flag_position: 0, total_bytes: 0, num_flags_left: 8,
+        lookahead_size: 0, lookahead_pos: 0, dict_size: 0, code_buf_dict_pos: 0,
+        max_probes0: 44, max_probes1: 12,
+        saved_bit_buffer: 0, saved_bits_in: 0, loop_len: 32,
+        out: Out.new(),
+    }
+}
+
+priv fn read16(c: Comp, pos: u64) -> u16 {
+    let a = c.dict[pos].to_u32()
+    let b = c.dict[pos + 1].to_u32()
+    (a | (b << 8)).to_u16()
+}
+
+priv fn read64_masked(c: Comp, pos: u64) -> u64 {
+    let p = pos & DICT_MASK
+    let v: u64 = 0
+    for k in 0..8 {
+        v = v | (c.dict[p + k].to_u64() << (k * 8))
+    }
+    v
+}
+
+priv fn update_hash(cur: u16, byte: u8) -> u16 {
+    let v = (cur.to_u32() << 5) ^ byte.to_u32()
+    (v & 32767).to_u16()
+}
+
+fn Comp.write_code(mut c: Comp, val: u8) {
+    c.code_buf[c.code_position & 65535] = val
+    c.code_position += 1
+}
+
+fn Comp.init_flag(mut c: Comp) {
+    if c.num_flags_left == 8 {
+        c.code_buf[c.flag_position & 65535] = 0
+        c.code_position -= 1
+    } else {
+        let f = c.code_buf[c.flag_position & 65535].to_u32() >> c.num_flags_left
+        c.code_buf[c.flag_position & 65535] = f.to_u8()
+    }
+}
+
+fn Comp.consume_flag(mut c: Comp) {
+    c.num_flags_left -= 1
+    if c.num_flags_left == 0 {
+        c.num_flags_left = 8
+        c.flag_position = c.code_position
+        c.code_position += 1
+    }
+}
+
+fn Comp.record_literal(mut c: Comp, lit: u8) {
+    c.total_bytes += 1
+    c.write_code(lit)
+    let f = c.code_buf[c.flag_position & 65535].to_u32() >> 1
+    c.code_buf[c.flag_position & 65535] = f.to_u8()
+    c.consume_flag()
+    let idx = lit.to_u64()
+    c.counts[idx] = c.counts[idx].wrapping_add(1)
+}
+
+fn Comp.record_match(mut c: Comp, match_len_in: u32, match_dist_in: u32) {
+    c.total_bytes += match_len_in
+    let md = match_dist_in - 1
+    let ml = (match_len_in - 3).to_u8()
+    c.write_code(ml)
+    c.write_code((md & 255).to_u8())
+    c.write_code(((md >> 8) & 255).to_u8())
+    let f = c.code_buf[c.flag_position & 65535].to_u32() >> 1
+    c.code_buf[c.flag_position & 65535] = (f | 128).to_u8()
+    c.consume_flag()
+    let symbol: u64 = if md < 512 { SMALL_DIST_SYM[md.to_u64()].to_u64() } else { LARGE_DIST_SYM[((md >> 8) & 127).to_u64()].to_u64() }
+    let di = 288 + symbol
+    c.counts[di] = c.counts[di].wrapping_add(1)
+    let li = 256 + (LEN_SYM[ml.to_u64()].to_u64() & 31)
+    c.counts[li] = c.counts[li].wrapping_add(1)
+}
+
+priv fn rle_prev(mut c: Comp, mut r: RleState, mut pk: Packer) {
+    if r.repeat_count != 0 {
+        if r.repeat_count < 3 {
+            let prev = r.prev_code_size
+            let idx = 576 + prev.to_u64()
+            c.counts[idx] = c.counts[idx].wrapping_add(r.repeat_count)
+            let k = 0
+            while k < r.repeat_count {
+                pk.packed.push(prev)
+                k += 1
+            }
+        } else {
+            c.counts[576 + 16] = c.counts[576 + 16].wrapping_add(1)
+            pk.packed.push(16)
+            pk.packed.push((r.repeat_count - 3).to_u8())
+        }
+        r.repeat_count = 0
+    }
+}
+
+priv fn rle_zero(mut c: Comp, mut r: RleState, mut pk: Packer) {
+    if r.z_count != 0 {
+        if r.z_count < 3 {
+            c.counts[576] = c.counts[576].wrapping_add(r.z_count.to_u16())
+            let k: u32 = 0
+            while k < r.z_count {
+                pk.packed.push(0)
+                k += 1
+            }
+        } else if r.z_count <= 10 {
+            c.counts[576 + 17] = c.counts[576 + 17].wrapping_add(1)
+            pk.packed.push(17)
+            pk.packed.push((r.z_count - 3).to_u8())
+        } else {
+            c.counts[576 + 18] = c.counts[576 + 18].wrapping_add(1)
+            pk.packed.push(18)
+            pk.packed.push((r.z_count - 11).to_u8())
+        }
+        r.z_count = 0
+    }
+}
+
+priv fn radix_sort(move symbols0: Vec<SymFreq>) -> Vec<SymFreq> {
+    let n = symbols0.len()
+    let hist0 = Vec.with_capacity(256)
+    for _ in 0..256 { hist0.push(0u64) }
+    let hist1 = Vec.with_capacity(256)
+    for _ in 0..256 { hist1.push(0u64) }
+    for s in symbols0 {
+        let lo = (s.key & 255).to_u64()
+        let hi = ((s.key.to_u32() >> 8) & 255).to_u64()
+        hist0[lo] += 1
+        hist1[hi] += 1
+    }
+    let passes: u64 = 2
+    if n == hist1[0] { passes = 1 }
+    let current = symbols0
+    let p: u64 = 0
+    while p < passes {
+        let hist = if p == 0 { hist0.view_of() } else { hist1.view_of() }
+        let offsets = Vec.with_capacity(256)
+        let off: u64 = 0
+        for i in 0..256 {
+            offsets.push(off)
+            off += hist[i]
+        }
+        let fresh = Vec.with_capacity(n)
+        for _ in 0..n { fresh.push(SymFreq { key: 0, sym_index: 0 }) }
+        for s in current {
+            let j = ((s.key.to_u32() >> (p * 8).to_u32()) & 255).to_u64()
+            fresh[offsets[j]] = s
+            offsets[j] += 1
+        }
+        current = fresh
+        p += 1
+    }
+    return current.clone()
+}
+
+priv fn calculate_minimum_redundancy(mut symbols: Vec<SymFreq>) {
+    let n = symbols.len()
+    if n == 0 { return }
+    if n == 1 {
+        symbols[0].key = 1
+        return
+    }
+    let k0 = symbols[0].key + symbols[1].key
+    symbols[0].key = k0
+    let root: u64 = 0
+    let leaf: u64 = 2
+    let next: u64 = 1
+    while next < n - 1 {
+        if leaf >= n || symbols[root].key < symbols[leaf].key {
+            symbols[next].key = symbols[root].key
+            symbols[root].key = next.to_u16()
+            root += 1
+        } else {
+            symbols[next].key = symbols[leaf].key
+            leaf += 1
+        }
+        if leaf >= n || (root < next && symbols[root].key < symbols[leaf].key) {
+            let v = symbols[next].key.wrapping_add(symbols[root].key)
+            symbols[next].key = v
+            symbols[root].key = next.to_u16()
+            root += 1
+        } else {
+            let v = symbols[next].key.wrapping_add(symbols[leaf].key)
+            symbols[next].key = v
+            leaf += 1
+        }
+        next += 1
+    }
+    symbols[n - 2].key = 0
+    let idx: i64 = n.to_i64() - 3
+    while idx >= 0 {
+        let parent = symbols[idx.to_u64()].key.to_u64()
+        symbols[idx.to_u64()].key = symbols[parent].key + 1
+        idx -= 1
+    }
+    let avbl: i64 = 1
+    let used: i64 = 0
+    let dpth: i64 = 0
+    let root2: i64 = (n - 2).to_i64()
+    let next2: i64 = (n - 1).to_i64()
+    while avbl > 0 {
+        while root2 >= 0 && symbols[root2.to_u64()].key.to_i64() == dpth {
+            used += 1
+            root2 -= 1
+        }
+        while avbl > used {
+            symbols[next2.to_u64()].key = dpth.to_u16()
+            next2 -= 1
+            avbl -= 1
+        }
+        avbl = 2 * used
+        dpth += 1
+        used = 0
+    }
+}
+
+priv fn enforce_max_code_size(mut num_codes: Vec<i64>, code_list_len: u64, max_code_size: u64) {
+    if code_list_len <= 1 { return }
+    let tail: i64 = 0
+    for i in max_code_size + 1..33 { tail += num_codes[i] }
+    num_codes[max_code_size] += tail
+    let total: u32 = 0
+    let shift: u32 = 0
+    let k = max_code_size.to_i64()
+    while k >= 1 {
+        let x = num_codes[k.to_u64()]
+        total += (x.to_u32() << shift)
+        shift += 1
+        k -= 1
+    }
+    let limit: u32 = 1 << max_code_size.to_u32()
+    let rounds: u32 = 0
+    if total > limit { rounds = total - limit }
+    let r: u32 = 0
+    while r < rounds {
+        num_codes[max_code_size] -= 1
+        let i = max_code_size - 1
+        while i >= 1 {
+            if num_codes[i] != 0 {
+                num_codes[i] -= 1
+                num_codes[i + 1] += 2
+                break
+            }
+            i -= 1
+        }
+        r += 1
+    }
+}
+
+fn Comp.optimize_table(mut c: Comp, table_num: u64, table_len: u64, code_size_limit: u64, static_table: bool) {
+    let num_codes = Vec.with_capacity(33)
+    for _ in 0..33 { num_codes.push(0i64) }
+    let next_code = Vec.with_capacity(16)
+    for _ in 0..16 { next_code.push(0u32) }
+    let base = table_num * 288
+    let symbols = Vec.new()
+    let num_used: u64 = 0
+    if static_table {
+        for i in 0..table_len {
+            let cs = c.code_sizes[base + i].to_u64()
+            num_codes[cs] += 1
+        }
+    } else {
+        let raw = Vec.with_capacity(table_len)
+        for i in 0..table_len {
+            let cnt = c.counts[base + i]
+            if cnt != 0 {
+                raw.push(SymFreq { key: cnt, sym_index: i.to_u16() })
+                num_used += 1
+            }
+        }
+        symbols = radix_sort(move raw)
+        calculate_minimum_redundancy(mut symbols)
+        for s in symbols {
+            let k = s.key.to_u64()
+            num_codes[k] += 1
+        }
+        enforce_max_code_size(mut num_codes, num_used, code_size_limit)
+        for i in 0..288 {
+            c.code_sizes[base + i] = 0
+            c.codes[base + i] = 0
+        }
+        let last = num_used
+        let i: u64 = 1
+        while i <= code_size_limit {
+            let cnt = num_codes[i].to_u64()
+            let first = last - cnt
+            let j = first
+            while j < last {
+                c.code_sizes[base + symbols[j].sym_index.to_u64()] = i.to_u8()
+                j += 1
+            }
+            last = first
+            i += 1
+        }
+    }
+    let j: i64 = 0
+    next_code[1] = 0
+    let i: u64 = 2
+    while i <= code_size_limit {
+        j = (j + num_codes[i - 1]) << 1
+        next_code[i] = j.to_u32()
+        i += 1
+    }
+    for idx in 0..table_len {
+        let cs = c.code_sizes[base + idx].to_u64()
+        if cs == 0 { continue }
+        let code = next_code[cs]
+        next_code[cs] = code + 1
+        let low = (code & 65535).to_u16()
+        let rv: u32 = std.u16.reverse_bits(low).to_u32()
+        let rev = (rv >> (16 - cs).to_u32()).to_u16()
+        c.codes[base + idx] = rev
+    }
+}
+
+fn Comp.start_static_block(mut c: Comp) {
+    for i in 0..144 { c.code_sizes[i] = 8 }
+    for i in 144..256 { c.code_sizes[i] = 9 }
+    for i in 256..280 { c.code_sizes[i] = 7 }
+    for i in 280..288 { c.code_sizes[i] = 8 }
+    for i in 0..32 { c.code_sizes[288 + i] = 5 }
+    c.optimize_table(0, 288, 15, true)
+    c.optimize_table(1, 32, 15, true)
+    c.out.put_bits(1, 2)
+}
+
+fn Comp.start_dynamic_block(mut c: Comp) -> bool {
+    c.counts[0 * 288 + 256] = 1
+    c.optimize_table(0, 288, 15, false)
+    c.optimize_table(1, 32, 15, false)
+    let trail: u64 = 0
+    let idx: i64 = 285
+    while idx >= 257 && c.code_sizes[idx.to_u64()] == 0 {
+        trail += 1
+        idx -= 1
+    }
+    let num_lit_codes: u64 = 286 - trail
+    trail = 0
+    idx = 29
+    while idx >= 1 && c.code_sizes[288 + idx.to_u64()] == 0 {
+        trail += 1
+        idx -= 1
+    }
+    let num_dist_codes: u64 = 30 - trail
+    let total_pack = num_lit_codes + num_dist_codes
+    let to_pack = Vec.with_capacity(total_pack)
+    for i in 0..num_lit_codes { to_pack.push(c.code_sizes[i]) }
+    for i in 0..num_dist_codes { to_pack.push(c.code_sizes[288 + i]) }
+    for i in 0..19 { c.counts[576 + i] = 0 }
+    let pk = Packer { packed: Vec.new(), pos: 0 }
+    let r = RleState { z_count: 0, repeat_count: 0, prev_code_size: 255 }
+    for cs in to_pack {
+        if cs == 0 {
+            rle_prev(mut c, mut r, mut pk)
+            r.z_count += 1
+            if r.z_count == 138 {
+                rle_zero(mut c, mut r, mut pk)
+            }
+        } else {
+            rle_zero(mut c, mut r, mut pk)
+            if cs != r.prev_code_size {
+                rle_prev(mut c, mut r, mut pk)
+                let ci = 576 + cs.to_u64()
+                c.counts[ci] = c.counts[ci].wrapping_add(1)
+                pk.packed.push(cs)
+            } else {
+                r.repeat_count += 1
+                if r.repeat_count == 6 {
+                    rle_prev(mut c, mut r, mut pk)
+                }
+            }
+        }
+        r.prev_code_size = cs
+    }
+    if r.repeat_count != 0 {
+        rle_prev(mut c, mut r, mut pk)
+    } else {
+        rle_zero(mut c, mut r, mut pk)
+    }
+    c.optimize_table(2, 19, 7, false)
+    c.out.put_bits_no_flush(2, 2)
+    c.out.put_bits_no_flush((num_lit_codes - 257).to_u32(), 5)
+    c.out.put_bits_no_flush((num_dist_codes - 1).to_u32(), 5)
+    let trail2: u64 = 0
+    let k: i64 = 18
+    while k >= 0 && c.code_sizes[576 + HUFFMAN_LENGTH_ORDER[k.to_u64()].to_u64()] == 0 {
+        trail2 += 1
+        k -= 1
+    }
+    let num_bit_lengths: i64 = 18 - trail2.to_i64()
+    num_bit_lengths += 1
+    if num_bit_lengths < 4 { num_bit_lengths = 4 }
+    let nbl = num_bit_lengths.to_u64()
+    c.out.put_bits((nbl - 4).to_u32(), 4)
+    for i in 0..nbl {
+        let sw = HUFFMAN_LENGTH_ORDER[i].to_u64()
+        c.out.put_bits(c.code_sizes[576 + sw].to_u32(), 3)
+    }
+    let pi: u64 = 0
+    while pi < pk.packed.len() {
+        let code = pk.packed[pi].to_u64()
+        pi += 1
+        c.out.put_bits(c.codes[576 + code].to_u32(), c.code_sizes[576 + code].to_u32())
+        if code >= 16 {
+            let extra: u32 = if code == 16 { 2 } else if code == 17 { 3 } else { 7 }
+            c.out.put_bits(pk.packed[pi].to_u32(), extra)
+            pi += 1
+        }
+    }
+    true
+}
+
+fn Comp.compress_lz_codes(mut c: Comp, used_in: u64) -> bool {
+    let flags: u32 = 1
+    let bb = BitBuf { bit_buffer: c.out.bit_buffer.to_u64(), bits_in: c.out.bits_in }
+    let used = if used_in < CODE_SIZE { used_in } else { CODE_SIZE }
+    let i: u64 = 0
+    while i < used {
+        if flags == 1 {
+            flags = c.code_buf[i & 65535].to_u32() | 0x100
+            i += 1
+        }
+        if (flags & 1) == 1 {
+            flags = flags >> 1
+            let match_len = c.code_buf[i & 65535].to_u64()
+            let lo = c.code_buf[(i + 1) & 65535].to_u32()
+            let hi = c.code_buf[(i + 2) & 65535].to_u32()
+            let match_dist: u32 = (lo | (hi << 8)).to_u16().to_u32()
+            i += 3
+            let len_sym = (LEN_SYM[match_len].to_u64() & 31) + 256
+            bb.put_fast(c.codes[len_sym].to_u64(), c.code_sizes[len_sym].to_u32())
+            let le = LEN_EXTRA[match_len]
+            bb.put_fast(match_len & BITMASKS[(le & 7).to_u64()].to_u64(), le.to_u32())
+            let sym: u64 = 0
+            let num_extra_bits: u64 = 0
+            if match_dist < 512 {
+                sym = SMALL_DIST_SYM[match_dist.to_u64()].to_u64()
+                num_extra_bits = SMALL_DIST_EXTRA[match_dist.to_u64()].to_u64()
+            } else {
+                sym = LARGE_DIST_SYM[(match_dist >> 8).to_u64()].to_u64()
+                num_extra_bits = LARGE_DIST_EXTRA[(match_dist >> 8).to_u64()].to_u64()
+            }
+            bb.put_fast(c.codes[288 + sym].to_u64(), c.code_sizes[288 + sym].to_u32())
+            bb.put_fast(match_dist.to_u64() & BITMASKS[num_extra_bits & 15].to_u64(), num_extra_bits.to_u32())
+        } else {
+            let k: u32 = 0
+            while k < 3 {
+                k += 1
+                flags = flags >> 1
+                let lit = c.code_buf[i & 65535].to_u64()
+                i += 1
+                bb.put_fast(c.codes[lit].to_u64(), c.code_sizes[lit].to_u32())
+                if (flags & 1) == 1 || i >= used { break }
+            }
+        }
+        bb.flush(mut c.out)
+    }
+    c.out.bits_in = 0
+    c.out.bit_buffer = 0
+    while bb.bits_in != 0 {
+        let n = if bb.bits_in < 16 { bb.bits_in } else { 16 }
+        c.out.put_bits((bb.bit_buffer & 0xffffffff).to_u32() & BITMASKS[n.to_u64()], n)
+        bb.bit_buffer = bb.bit_buffer >> n
+        bb.bits_in -= n
+    }
+    c.out.put_bits(c.codes[256].to_u32(), c.code_sizes[256].to_u32())
+    true
+}
+
+fn Comp.compress_block(mut c: Comp, static_block: bool) -> bool {
+    if static_block { c.start_static_block() } else { c.start_dynamic_block() }
+    let used = c.code_position
+    c.compress_lz_codes(used)
+}
+
+fn Comp.flush_block(mut c: Comp, finish: bool) {
+    c.out.bit_buffer = c.saved_bit_buffer
+    c.out.bits_in = c.saved_bits_in
+    c.init_flag()
+    c.out.put_bits(if finish { 1 } else { 0 }, 1)
+    let saved = c.out.save()
+    let use_static = c.total_bytes < 48
+    let comp_success = if !use_static { c.compress_block(false) } else { c.compress_block(true) }
+    let expanded = false
+    if c.total_bytes > 32 {
+        if c.out.pos - saved.pos + 1 >= c.total_bytes.to_u64() && c.lookahead_pos - c.code_buf_dict_pos <= c.dict_size {
+            expanded = true
+        }
+    }
+    if expanded {
+        c.out.load(saved)
+        c.out.put_bits(0, 2)
+        c.out.pad_to_bytes()
+        c.out.put_bits(c.total_bytes & 0xffff, 16)
+        c.out.put_bits(65535 - (c.total_bytes & 0xffff), 16)
+        let start = c.code_buf_dict_pos & DICT_MASK
+        let end = (c.code_buf_dict_pos + c.total_bytes.to_u64()) & DICT_MASK
+        if start < end {
+            let part = c.dict[start..end].clone()
+            c.out.write_bytes(part)
+        } else if c.total_bytes > 0 {
+            let first = c.dict[start..DICT_SIZE].clone()
+            c.out.write_bytes(first)
+            let second = c.dict[0..end].clone()
+            c.out.write_bytes(second)
+        }
+    } else if !comp_success {
+        c.out.load(saved)
+        c.compress_block(true)
+    }
+    if finish {
+        c.out.pad_to_bytes()
+    }
+    for i in 0..288 { c.counts[i] = 0 }
+    for i in 0..32 { c.counts[288 + i] = 0 }
+    c.code_position = 1
+    c.flag_position = 0
+    c.num_flags_left = 8
+    c.code_buf_dict_pos += c.total_bytes.to_u64()
+    c.total_bytes = 0
+    c.saved_bit_buffer = c.out.bit_buffer
+    c.saved_bits_in = c.out.bits_in
+}
+
+fn Comp.find_match(c: Comp, lookahead_pos: u64, max_dist: u64, max_match_len_in: u32, match_dist_in: u32, match_len_in: u32) -> (u32, u32) {
+    let match_dist = match_dist_in
+    let match_len = match_len_in
+    let max_match_len = if max_match_len_in > 258 { 258 } else { max_match_len_in }
+    if match_len < 1 { match_len = 1 }
+    if max_match_len <= match_len { return (match_dist, match_len) }
+    let pos = lookahead_pos & DICT_MASK
+    let probe_pos = pos
+    let num_probes_left: u32 = if match_len < 32 { c.max_probes0 } else { c.max_probes1 }
+    let c01: u16 = read16(c, pos + match_len.to_u64() - 1)
+    let s01: u16 = read16(c, pos)
+    while true {
+        let dist: u64 = 0
+        let found = false
+        while !found {
+            num_probes_left -= 1
+            if num_probes_left == 0 { return (match_dist, match_len) }
+            let k: u32 = 0
+            while k < 3 {
+                k += 1
+                let next_probe_pos = c.next[probe_pos].to_u64()
+                dist = (lookahead_pos + 65536 - next_probe_pos) & 0xffff
+                if next_probe_pos == 0 || dist > max_dist || match_len.to_u64() - 1 >= MAX_MATCH {
+                    return (match_dist, match_len)
+                }
+                probe_pos = next_probe_pos & DICT_MASK
+                if read16(c, probe_pos + match_len.to_u64() - 1) == c01 {
+                    found = true
+                    break
+                }
+            }
+        }
+        if dist == 0 { return (match_dist, match_len) }
+        if read16(c, probe_pos) != s01 { continue }
+        let p = pos + 2
+        let q = probe_pos + 2
+        let restart = false
+        let k: u64 = 0
+        while k < c.loop_len {
+            let p_data = read64_masked(c, p)
+            let q_data = read64_masked(c, q)
+            let xor_data = p_data ^ q_data
+            if xor_data == 0 {
+                p += 8
+                q += 8
+            } else {
+                let trailing = xor_data.trailing_zeros()
+                let probe_len = (p - pos) + (trailing >> 3)
+                if probe_len > match_len.to_u64() {
+                    match_dist = (dist & 0xffffffff).to_u32()
+                    let capped = if probe_len > max_match_len.to_u64() { max_match_len.to_u64() } else { probe_len }
+                    match_len = capped.to_u32()
+                    if match_len >= max_match_len { return (match_dist, match_len) }
+                    let idx = (pos + match_len.to_u64()).saturating_sub(1)
+                    c01 = read16(c, idx)
+                }
+                restart = true
+                break
+            }
+            k += 1
+        }
+        if restart { continue }
+        let cap = if max_match_len < 258 { max_match_len } else { 258 }
+        return ((dist & 0xffffffff).to_u32(), cap)
+    }
+    (match_dist, match_len)
+}
+
+fn Comp.compress_normal(mut c: Comp, input: [u8]) {
+    let src_pos: u64 = 0
+    let lookahead_size = c.lookahead_size
+    let lookahead_pos = c.lookahead_pos
+    let saved_lit: u8 = 0
+    let saved_match_dist: u32 = 0
+    let saved_match_len: u32 = 0
+    let n = input.len()
+    while src_pos < n || lookahead_size != 0 {
+        let src_left = n - src_pos
+        let room = MAX_MATCH - lookahead_size
+        let num_bytes = if src_left < room { src_left } else { room }
+        if lookahead_size + c.dict_size >= 2 && num_bytes > 0 {
+            let dst_pos = (lookahead_pos + lookahead_size) & DICT_MASK
+            let ins_pos = lookahead_pos + lookahead_size - 2
+            let h0 = update_hash(c.dict[ins_pos & DICT_MASK].to_u16(), c.dict[(ins_pos + 1) & DICT_MASK])
+            let h = h0
+            lookahead_size += num_bytes
+            let k: u64 = 0
+            while k < num_bytes {
+                let ch = input[src_pos + k]
+                c.dict[dst_pos] = ch
+                if dst_pos < 257 { c.dict[DICT_SIZE + dst_pos] = ch }
+                h = update_hash(h, ch)
+                c.next[ins_pos & DICT_MASK] = c.hash[h.to_u64()]
+                c.hash[h.to_u64()] = (ins_pos & 0xffff).to_u16()
+                dst_pos = (dst_pos + 1) & DICT_MASK
+                ins_pos += 1
+                k += 1
+            }
+            src_pos += num_bytes
+        } else {
+            let k: u64 = 0
+            while k < num_bytes {
+                let ch = input[src_pos + k]
+                let dst_pos = (lookahead_pos + lookahead_size) & DICT_MASK
+                c.dict[dst_pos] = ch
+                if dst_pos < 257 { c.dict[DICT_SIZE + dst_pos] = ch }
+                lookahead_size += 1
+                if lookahead_size + c.dict_size >= 3 {
+                    let ins_pos = lookahead_pos + lookahead_size - 3
+                    let hraw = (c.dict[ins_pos & DICT_MASK].to_u32() << 10) ^ (c.dict[(ins_pos + 1) & DICT_MASK].to_u32() << 5) ^ ch.to_u32()
+                    let h = hraw & 32767
+                    c.next[ins_pos & DICT_MASK] = c.hash[h.to_u64()]
+                    c.hash[h.to_u64()] = (ins_pos & 0xffff).to_u16()
+                }
+                k += 1
+            }
+            src_pos += num_bytes
+        }
+        let cap_dict = DICT_SIZE - lookahead_size
+        if cap_dict < c.dict_size { c.dict_size = cap_dict }
+        let len_to_move: u64 = 1
+        let cur_match_dist: u32 = 0
+        let cur_match_len: u32 = if saved_match_len != 0 { saved_match_len } else { 2 }
+        let cur_pos = lookahead_pos & DICT_MASK
+        let dl = c.find_match(lookahead_pos, c.dict_size, lookahead_size.to_u32(), cur_match_dist, cur_match_len)
+        cur_match_dist = dl.0
+        cur_match_len = dl.1
+        let far_and_small = cur_match_len == 3 && cur_match_dist >= 8192
+        if far_and_small || cur_pos == cur_match_dist.to_u64() {
+            cur_match_dist = 0
+            cur_match_len = 0
+        }
+        if saved_match_len != 0 {
+            if cur_match_len > saved_match_len {
+                c.record_literal(saved_lit)
+                if cur_match_len >= 128 {
+                    c.record_match(cur_match_len, cur_match_dist)
+                    saved_match_len = 0
+                    len_to_move = cur_match_len.to_u64()
+                } else {
+                    saved_lit = c.dict[cur_pos]
+                    saved_match_dist = cur_match_dist
+                    saved_match_len = cur_match_len
+                }
+            } else {
+                c.record_match(saved_match_len, saved_match_dist)
+                len_to_move = (saved_match_len - 1).to_u64()
+                saved_match_len = 0
+            }
+        } else if cur_match_dist == 0 {
+            let lit = c.dict[cur_pos]
+            c.record_literal(lit)
+        } else if cur_match_len >= 128 {
+            c.record_match(cur_match_len, cur_match_dist)
+            len_to_move = cur_match_len.to_u64()
+        } else {
+            saved_lit = c.dict[cur_pos]
+            saved_match_dist = cur_match_dist
+            saved_match_len = cur_match_len
+        }
+        lookahead_pos += len_to_move
+        lookahead_size -= len_to_move
+        let grown = c.dict_size + len_to_move
+        c.dict_size = if grown < DICT_SIZE { grown } else { DICT_SIZE }
+        let lz_buf_tight = c.code_position > CODE_SIZE - 8
+        let fat = ((c.code_position * 115) >> 7) >= c.total_bytes.to_u64()
+        let buf_fat = c.total_bytes > 31 * 1024 && fat
+        if lz_buf_tight || buf_fat {
+            c.lookahead_size = lookahead_size
+            c.lookahead_pos = lookahead_pos
+            c.flush_block(false)
+        }
+    }
+    c.lookahead_size = lookahead_size
+    c.lookahead_pos = lookahead_pos
+}
+
+/// Raw deflate bytes for `input`, exactly what miniz_oxide 0.8.9's compress_to_vec(input, 6) returns.
+pub fn compress_to_vec(input: [u8]) -> Vec<u8> {
+    let c = Comp.new()
+    c.compress_normal(input)
+    c.flush_block(true)
+    let n = c.out.pos
+    let result = Vec.with_capacity(n)
+    for i in 0..n { result.push(c.out.bytes[i]) }
+    result
+}

@@ -1,0 +1,555 @@
+// The report for paper or PDF: what was found, how far to trust it, and how it was measured. This is
+// the first part, with the results, and what is asked before it is printed. The leaves after it are
+// in report_leaves.blood. The page hands over what Blood does not see: the files, the hand edits,
+// the word for every peak and the state of the audit trail (`facts`). Drawings are left as empty
+// elements with a `data-draw` mark, and the page draws in them. From report.js of 1.0.
+// Part: tools
+namespace page
+
+/// What can be added, and whether it is ticked when nobody has chosen yet.
+const REPORT_PARTS: str = "[[\"curves\",\"Calibration curves\",true],[\"charts\",\"A chromatogram of every run\",true],[\"peaks\",\"Every peak of every run\",false],[\"method\",\"Method and limits\",true]]"
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn report_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "reportDialog" { return .Some(report_dialog(given(args, 0))) }
+    if name == "reportSaid" { return .Some(.Str(report_said(given(args, 0)))) }
+    if name == "reportPages" { return .Some(report_pages(seen, given(args, 0), given(args, 1))) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn report_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn report_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+/// Words that are data: a list written as JSON.
+priv fn report_data(text: str) -> Vec<J> {
+    let all = read(text) catch { BadWire { .. } => .Null }
+    if all is .List(list) { list.clone() } else { [] }
+}
+
+priv fn report_item(list: J, i: u64) -> J { if list is .List(all) { given(all, i) } else { .Null } }
+
+/// The box before printing: its title, what stands in it, the answers, and the keys of its ticks in their order.
+priv fn report_dialog(last: J) -> J {
+    let ticks = bare("")
+    let keys: Vec<J> = []
+    for part in report_data(REPORT_PARTS) {
+        let key = report_item(part, 0)
+        let was = under(last, key.said())
+        let h: Vec<J> = []
+        put(mut h, if was is .Null { report_item(part, 2) } else { was.clone() })
+        put(mut h, report_item(part, 1))
+        put(mut ticks, fill("label.tick(input type=checkbox checked=$ $)", h))
+        keys.push(key)
+    }
+    let h: Vec<J> = []
+    put_list(mut h, move ticks)
+    let out: Vec<J> = []
+    put_text(mut out, "Print or save as PDF")
+    put(mut out, fill("div.ticks(p('Results, notes and failed checks are always on it. Add:') $)", h))
+    put(mut out, .List(report_data("[\"Continue\",\"Cancel\"]")))
+    put(mut out, .List(keys))
+    .List(out)
+}
+
+/// The parts that were ticked, for the audit trail.
+priv fn report_said(want: J) -> str {
+    let out: Vec<str> = []
+    for part in report_data(REPORT_PARTS) { if under(want, report_item(part, 0).said()).truthy() { out.push(report_item(part, 1).said()) } }
+    joined_texts(out, ", ")
+}
+
+// Pieces ------------------------------------------------------------------
+
+/// A table whose heads are one text with `|` between them.
+priv fn report_table(heads: str, rows: [J], left: u64) -> J { report_headed(std.text.split(heads, "|"), rows, left) }
+
+/// A table with its heads. The first `left` columns stand left.
+priv fn report_headed(heads: [str], rows: [J], left: u64) -> J {
+    let top = bare("tr")
+    let i: u64 = 0
+    for head in heads {
+        let props: Vec<Pair> = []
+        say(mut props, "className", if i < left { "l" } else { "" })
+        say(mut props, "scope", "col")
+        let th = element("th", move props)
+        put_text(mut th, head)
+        put_list(mut top, move th)
+        i += 1
+    }
+    let body = bare("")
+    for row in rows {
+        let tr = bare("tr")
+        if row is .List(cells) {
+            for c in 0..cells.len() {
+                let td = classed("td", if c < left { "l" } else { "" })
+                put(mut td, cells[c].clone())
+                put_list(mut tr, move td)
+            }
+        }
+        put_list(mut body, move tr)
+    }
+    report_box("table", "", report_box("thead", "", .List(top), .Null), report_box("tbody", "", .List(body), .Null))
+}
+
+/// A row of texts, for a table.
+priv fn report_row(cells: [str]) -> J {
+    let out: Vec<J> = []
+    for c in cells { put_text(mut out, c) }
+    .List(out)
+}
+
+/// A title with what stands under it.
+priv fn report_part(title: str, move inside: J) -> J { report_box("div", "gap", worded_element("h2", "", title), move inside) }
+
+/// An element with two things in it, which are moved there. A gap of `fill` is copied, and a table is large.
+priv fn report_box(tag: str, class: str, move first: J, move second: J) -> J {
+    let e = if class == "" { bare(tag) } else { classed(tag, class) }
+    put(mut e, move first)
+    put(mut e, move second)
+    .List(e)
+}
+
+/// A list of lines, one under the other.
+priv fn report_lines(tag: str, lines: [str]) -> J {
+    let list = classed(tag, "notes")
+    for l in lines { put(mut list, worded_element("li", "", l)) }
+    .List(list)
+}
+
+/// `v.toFixed(places)`, which rounds the exact value. One that lies exactly between two goes up,
+/// where the library goes to the even one; it can only be there when twice as fine a power of two holds it whole.
+priv fn report_exact(v: f64, places: u64) -> str {
+    let fine = v
+    for i in 0..places + 1 { fine *= 2.0 }
+    let up = v
+    if std.f64.floor(fine) == fine && std.text.fmt_f64_fixed_ties_even(v, places + 1).ends_with("5") { up = std.f64.from_bits(v.to_bits() + 1) }
+    std.text.fmt_f64_fixed_ties_even(up, places)
+}
+
+priv fn report_role(role: str) -> str {
+    if role == "standard" { "Standard" } else if role == "check" { "Check" } else if role == "blank" { "Blank" } else { "Sample" }
+}
+
+/// What a run is counted along: minutes, or a volume.
+priv fn report_axis(run: J) -> str {
+    let axis = under(run, "axis")
+    if axis is .Null { "min" } else { axis.text() }
+}
+
+/// The unit behind the heading of areas, or of heights. Not every file names its unit.
+priv fn report_unit(run: J, height: bool) -> str {
+    let units = under(run, "units").said()
+    let plain_word = lower(units)
+    if plain_word == "unit" || plain_word == "units" { units = "" }
+    if height { return units }
+    let along = report_axis(run)
+    if units == "" { return if along == "min" { "" } else { along } }
+    "$units × ${if along == "min" { "s" } else { along }}"
+}
+
+priv fn report_bracketed(unit: str) -> str { if unit == "" { "" } else { " ($unit)" } }
+
+/// The unit of the amounts with a space in front, where there is one.
+priv fn report_amounts_in(seen: Seen) -> str {
+    let unit = under_k(under_k(seen.method, .calibration), .unit)
+    if unit.truthy() { " ${unit.text()}" } else { "" }
+}
+
+/// The place of the run that is looked at.
+priv fn report_now(seen: Seen) -> u64 {
+    let at = under(seen.view, "at")
+    for i in 0..seen.runs.len() { if alike(seen.runs[i].id, at) { return i } }
+    0
+}
+
+/// The names of runs, each once. A run that is gone is left out.
+priv fn report_names(seen: Seen, ids: J) -> Vec<str> {
+    let out: Vec<str> = []
+    if ids is .List(all) {
+        for id in all {
+            for i in 0..seen.runs.len() {
+                if !alike(seen.runs[i].id, id) { continue }
+                if place_of(out, seen.runs[i].name) == out.len() { out.push(seen.runs[i].name.clone()) }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The words for the peaks of a run as the engine gave them: how steady each is, and why.
+priv fn report_words(run: J) -> Vec<J> { listed(run, "words") }
+
+/// How steady one peak is, or nothing where there is no word for it. `part` 1 is why.
+priv fn report_word(words: [J], k: J, part: u64) -> str {
+    let .Num(x) = k else { return "" }
+    if x >= 0.0 && x.to_u64() < words.len() { report_item(words[x.to_u64()], part).said() } else { "" }
+}
+
+/// The mean of repeats, with what it counts: an amount where there is one, else an area or a height. `now` is the run
+/// that is looked at, for its units.
+priv fn report_mean(seen: Seen, now: J, g: J) -> str {
+    let mean = under_k(g, .mean)
+    if mean is .Null { return "" }
+    if told_k(g, .of) == "amount" { return "${short(to_number(mean), 4)}${report_amounts_in(seen)}" }
+    let height = under_k(under_k(seen.method, .calibration), .height).truthy()
+    let unit = report_unit(now, height)
+    "${size(to_number(mean))} ${if unit != "" { unit } else if height { "height" } else { "area" }}"
+}
+
+/// Brackets that failed on their own fit, once the engine says which runs they serve.
+priv fn report_failed_brackets(c: J) -> Vec<J> {
+    let out: Vec<J> = []
+    for b in listed_k(c, .brackets) {
+        let failed = if under_k(b, .pass) is .Bool(ok) { !ok } else { false }
+        if failed && !(under(under_k(b, .fit), "r2") is .Null) && under_k(b, .runs) is .List(_) { out.push(b.clone()) }
+    }
+    out
+}
+
+/// Why a curve did not pass.
+priv fn report_curve_fault(seen: Seen, c: J) -> str {
+    let who = told_k(c, .compound)
+    let problem = under_k(c, .problem).said()
+    if problem != "" { return if problem.starts_with(who) { problem } else { "$who: $problem" } }
+    let limit = plain(under(under(seen.method, "limits"), "min_r2"))
+    let bad = report_failed_brackets(c)
+    if bad.len() > 0 {
+        let out: Vec<str> = []
+        for b in bad {
+            let names = report_names(seen, under_k(b, .runs))
+            let runs = if names.len() == 0 { "its samples" } else if names.len() > 2 { "${names[0]} to ${names[names.len() - 1]}" } else { joined_texts(names, " and ") }
+            out.push("$who: R² is ${report_exact(to_number(under(under_k(b, .fit), "r2")), 5)} for the bracket serving $runs, below the limit of $limit")
+        }
+        return joined_texts(out, ". ")
+    }
+    let own = under(under_k(c, .fit), "r2")
+    let r = to_number(own)
+    if own is .Null {
+        r = 1.0
+        for b in listed_k(c, .brackets) {
+            let each = under(under_k(b, .fit), "r2")
+            let x = if each is .Null { 1.0 } else { to_number(each) }
+            if x < r { r = x }
+        }
+    }
+    // 1.0 took the least of nothing here and wrote that R² is Infinity.
+    if own is .Null && listed_k(c, .brackets).len() == 0 { return "$who: no curve could be fitted, so there is no R² to hold against the limit of $limit" }
+    "$who: R² is ${report_exact(r, 5)}, below the limit of $limit"
+}
+
+// The first leaf ----------------------------------------------------------
+
+/// Notes are numbered and spelled out under the table, since paper has nothing to hover over.
+priv fn report_mark(mut notes: Vec<str>, list: [str]) -> J {
+    let out: Vec<str> = []
+    for t in list {
+        let at = place_of(notes, t)
+        if at == notes.len() { notes.push(t.clone()) }
+        out.push("${at + 1}")
+    }
+    if out.len() == 0 { return .Null }
+    worded_element("sup", "", joined_texts(out, ", "))
+}
+
+/// The verdict on a run, with its causes as notes.
+priv fn report_verdict(seen: Seen, ri: u64, mut notes: Vec<str>) -> J {
+    let list: Vec<str> = []
+    if said_against(seen, ri, "") is .Some(causes) {
+        for c in causes { list.push(if c.detail == "" { c.text.clone() } else { "${c.text}. ${c.detail}" }) }
+    } else { return .Str("") }
+    let cell = bare("")
+    put_text(mut cell, verdict_words(run_part_k(seen, ri, .verdict)))
+    put(mut cell, report_mark(mut notes, list))
+    .List(cell)
+}
+
+/// An amount, with what is to be said about it as notes.
+priv fn report_amount(words: [J], a: J, mut notes: Vec<str>) -> J {
+    let peak = under_k(a, .peak)
+    if peak is .Null { return .Str("none") }
+    let list: Vec<str> = []
+    let note = under(a, "note")
+    if note.truthy() { list.push(note.text()) }
+    for f in listed(a, "flags") { if f.truthy() { list.push(f.text()) } }
+    if under(a, "manual").truthy() { list.push("Baseline set by hand") }
+    if report_word(words, peak, 0) == "hangs" {
+        let why = report_word(words, peak, 1)
+        list.push("Depends on choices made. ${if why.ends_with(".") { why[..why.len() - 1].clone() } else { why }}")
+    }
+    let amount = under_k(a, .amount)
+    let cell = bare("")
+    put_text(mut cell, if amount is .Null { "no amount" } else { short(to_number(amount), 4) })
+    put(mut cell, report_mark(mut notes, list))
+    let prepared = under_k(a, .prepared)
+    if prepared.truthy() { put(mut cell, worded_element("div", "", content_text(prepared))) }
+    .List(cell)
+}
+
+/// The table of results, and the notes it needs.
+priv fn report_results(seen: Seen, facts: J, compounds: [J], mut notes: Vec<str>) -> J {
+    let files = listed(facts, "runs")
+    let rows: Vec<J> = []
+    let judged = false
+    for r in seen.runs { if r.judged { judged = true } }
+    for i in 0..seen.runs.len() {
+        let run = given(files, i)
+        let row: Vec<J> = []
+        put_text(mut row, seen.runs[i].name)
+        put_text(mut row, report_role(seen.runs[i].role))
+        if compounds.len() > 0 {
+            if judged { put(mut row, report_verdict(seen, i, mut notes)) }
+            let words = report_words(run)
+            if run_part_k(seen, i, .amounts) is .List(all) { for a in all { put(mut row, report_amount(words, a, mut notes)) } }
+        } else {
+            put_text(mut row, "${seen.runs[i].peaks.len()}")
+            put(mut row, under(run, "signal"))
+            put_text(mut row, when(under(run, "acquired").said()))
+            put(mut row, under(run, "file"))
+        }
+        rows.push(.List(row))
+    }
+    if compounds.len() == 0 { return report_table("Sample|Type|Peaks|Detector|Acquired|File", rows, 2) }
+    // The names of compounds may hold any sign, so their heads are put in one by one.
+    let head = std.text.split(if judged { "Sample|Type|Verdict" } else { "Sample|Type" }, "|")
+    let unit = report_bracketed(trim(report_amounts_in(seen)))
+    for c in compounds { head.push("${told(c, "name")}$unit") }
+    report_headed(head, rows, if judged { 3 } else { 2 })
+}
+
+/// What was not tested, and why, since that is not the same as passing.
+priv fn report_untested(seen: Seen) -> str {
+    let keys: Vec<str> = []
+    let counts: Vec<u64> = []
+    if out_of(seen, "untested") is .List(all) {
+        for u in all {
+            let key = "${told(u, "check")}: ${told(u, "why")}"
+            let at = place_of(keys, key)
+            if at == keys.len() {
+                keys.push(key)
+                counts.push(0)
+            }
+            counts[at] += 1
+        }
+    }
+    for i in 0..keys.len() { keys[i].push(" (${counts[i]} time${if counts[i] > 1 { "s" } else { "" }})") }
+    "Not tested. ${joined_texts(keys, ". ")}"
+}
+
+/// What was tested in how many checks, what was not, and what was changed by hand.
+priv fn report_tested(seen: Seen, facts: J, edited: u64) -> J {
+    let p = bare("p")
+    let failed = out_of(seen, "failed")
+    let tested = to_number(out_of(seen, "passed")) + to_number(failed)
+    if tested > 0.0 {
+        put_text(mut p, "${out_of(seen, "passed").text()} checks passed, ")
+        put(mut p, worded_class("span", if failed.truthy() { "no" } else { "" }, "${failed.text()} failed."))
+    } else {
+        put_text(mut p, "Nothing was tested: no run is a standard or a check with a named compound.")
+    }
+    if to_number(out_of(seen, "not_tested")) > 0.0 {
+        put_text(mut p, " ${report_untested(seen)}.")
+    }
+    let agreed = to_number(under(facts, "agreed"))
+    let hand = if edited > 0 { "Hand edits in $edited of ${seen.runs.len()} runs." } else { "No hand edits." }
+    let taken = if agreed > 0.0 { " ${under(facts, "agreed").text()} change${if agreed > 1.0 { "s" } else { "" }} suggested by an agent and accepted by a person." } else { "" }
+    put_text(mut p, " $hand$taken Audit trail: ${told(facts, "entries")} entries, last seal ${told(facts, "seal")}.")
+    .List(p)
+}
+
+/// An element that has its class even where that is empty.
+priv fn worded_class(tag: str, class: str, text: str) -> J {
+    let e = classed(tag, class)
+    put_text(mut e, text)
+    .List(e)
+}
+
+/// How many results have which word.
+priv fn report_steadiness(seen: Seen, facts: J, named: bool) -> J {
+    let files = listed(facts, "runs")
+    let words: Vec<str> = []
+    for i in 0..seen.runs.len() {
+        let each = report_words(given(files, i))
+        if named {
+            for a in seen.runs[i].amounts { if !(a.peak is .Null) { words.push(report_word(each, a.peak, 0)) } }
+        } else {
+            for k in 0..seen.runs[i].peaks.len() { words.push(report_word(each, .Num(k.to_f64()), 0)) }
+        }
+    }
+    if words.len() == 0 { return .Null }
+    let said: Vec<str> = []
+    for w in ["steady", "moves", "hangs"] {
+        let n: u64 = 0
+        for x in words { if x == w { n += 1 } }
+        said.push("${steady_word(w)}: $n")
+    }
+    worded_element("p", "gap", "Each ${if named { "result" } else { "peak" }} was measured again with a narrower and a wider peak width. ${joined_texts(said, ". ")}. This is not an error bar, and it cannot see a hidden peak.")
+}
+
+/// Every check that failed: the run, the compound, the check, its value and the limit.
+priv fn report_wrong(seen: Seen) -> Vec<J> {
+    let rows: Vec<J> = []
+    if out_of(seen, "problems") is .List(all) {
+        for x in all { rows.push(report_row([name_by(seen, under_k(x, .run)), "", under_k(x, .problem).said(), "", ""])) }
+    }
+    if out_of(seen, "curves") is .List(all) {
+        for c in all { if under_k(c, .pass) is .Bool(ok) { if !ok { rows.push(report_row(["Calibration", under_k(c, .compound).said(), report_curve_fault(seen, c), "", ""])) } } }
+    }
+    if out_of_k(seen, .drift) is .List(all) {
+        for d in all { if under_k(d, .pass) is .Bool(ok) { if !ok { rows.push(report_row(["Calibration", under_k(d, .compound).said(), "Drift between standards", "${fixed(number_under_k(d, .percent), 2)}%", "at most ${plain(under_k(d, .limit))}%"])) } } }
+    }
+    let u = out_of_k(seen, .uniformity)
+    let failed = if under_k(u, .pass) is .Bool(ok) { !ok } else { false }
+    let problem = under_k(u, .problem)
+    if failed || problem.truthy() {
+        let measured = !problem.truthy()
+        rows.push(report_row(["Content uniformity", under_k(u, .compound).said(), if problem is .Null { "Acceptance value" } else { problem.text() }, if measured { fixed(number_under_k(u, .acceptance_value), 2) } else { "" }, if measured { "at most 15" } else { "" }]))
+    }
+    if out_of(seen, "repeats") is .List(all) {
+        for g in all {
+            if under_k(g, .pass) is .Bool(ok) { if !ok {
+                let rsd = under(g, "rsd_percent")
+                rows.push(report_row([joined_texts(report_names(seen, under_k(g, .runs)), ", "), under_k(g, .compound).said(), "Spread of repeats", if rsd is .Null { "not measurable" } else { "${fixed(to_number(rsd), 2)}%" }, "at most ${plain(under(under(seen.method, "limits"), "max_rsd_percent"))}%"]))
+            } }
+        }
+    }
+    for f in 0..seen.faults.len() {
+        let names: Vec<str> = []
+        let list: Vec<At> = []
+        for a in seen.faults[f].list {
+            let name = one_run(seen.runs, a.run)
+            if place_of(names, name) == names.len() { names.push(name) }
+            list.push(At { run: a.run, check: a.check })
+        }
+        let found = seen.faults[f].check == "Found"
+        rows.push(report_row([joined_texts(names, ", "), if seen.faults[f].compound.kind == 2 { seen.faults[f].compound.text.clone() } else { "" }, seen.faults[f].check.clone(), if found { "missing" } else { range_of(seen.runs, seen.faults[f], list) }, if found { "" } else { "${if seen.faults[f].low { "at least" } else { "at most" }} ${plain(seen.faults[f].limit)}" }]))
+    }
+    rows
+}
+
+/// The impurities of one run.
+priv fn report_related(seen: Seen, name: str, t: J) -> J {
+    let rows: Vec<J> = []
+    let places = under_k(t, .places)
+    for p in listed_k(t, .peaks) {
+        if !under_k(p, .reported).truthy() { continue }
+        let who = under_k(p, .compound)
+        rows.push(report_row([if who is .Null { "Unknown" } else { who.text() }, fixed(number_under_k(p, .retention_min), 3), fixed(number_under_k(p, .relative_retention), 2), share(seen, under_k(p, .rounded), places), plain(under_k(p, .limit))]))
+    }
+    rows.push(report_row(["Total", "", "", share(seen, under_k(t, .total_rounded), places), plain(under_k(t, .total_limit))]))
+    let inside = bare("")
+    put(mut inside, report_table("Peak|Retention|Relative|Percent|Limit (%)", rows, 1))
+    let notes = report_texts(listed_k(t, .notes))
+    if notes.len() > 0 { put(mut inside, report_lines("ul", notes)) }
+    report_part("Impurities in $name", .List(inside))
+}
+
+priv fn report_texts(list: [J]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list { out.push(x.said()) }
+    out
+}
+
+/// The whole report: the results, and the leaves that were asked for.
+priv fn report_pages(seen: Seen, want: J, facts: J) -> J {
+    let files = listed(facts, "runs")
+    let compounds = listed(seen.method, "compounds")
+    let out = bare("")
+    put(mut out, worded_element("h1", "", told(seen.view, "name")))
+    put(mut out, worded_element("p", "", "Printed ${told(facts, "printed")} by ${told(seen.view, "who")}, with Isocratic ${told(seen.view, "version")}. Not validated for regulated use."))
+    let edited: u64 = 0
+    let assumed: Vec<str> = []
+    for i in 0..seen.runs.len() {
+        let run = given(files, i)
+        if listed(run, "edits").len() > 0 { edited += 1 }
+        for n in listed(run, "notes") { assumed.push("${seen.runs[i].name}: ${n.text()}") }
+        if run_part_k(seen, i, .notes) is .List(all) { for n in all { assumed.push("${seen.runs[i].name}: ${n.text()}") } }
+    }
+    put(mut out, report_tested(seen, facts, edited))
+    for t in listed(facts, "troubles") { put(mut out, worded_element("p", "no", "Opened with a problem on ${report_item(t, 0).said()}: ${report_item(t, 1).text()}.")) }
+    let notes: Vec<str> = []
+    let gap = classed("div", "gap")
+    put(mut gap, report_results(seen, facts, compounds, mut notes))
+    put_list(mut out, move gap)
+    if notes.len() > 0 { put(mut out, report_lines("ol", notes)) }
+    let own = listed(seen.method, "columns")
+    if own.len() > 0 {
+        let head: Vec<str> = ["Sample"]
+        for c in own { head.push(app_own_head(c)) }
+        let lines: Vec<J> = []
+        for i in 0..seen.runs.len() {
+            let had: Vec<J> = if run_part(seen, i, "columns") is .List(all) { all.clone() } else { [] }
+            if had.len() == 0 { continue }
+            let row: Vec<str> = [seen.runs[i].name.clone()]
+            for o in had { row.push(app_own_value(o)) }
+            lines.push(report_row(row))
+        }
+        put(mut out, report_part("Result columns of this method", report_headed(head, lines, 1)))
+    }
+    put(mut out, report_steadiness(seen, facts, compounds.len() > 0))
+    let rows: Vec<J> = []
+    for i in 0..seen.runs.len() {
+        let v = run_part_k(seen, i, .verdict)
+        if v.truthy() && told_k(v, .state) != "usable" { rows.push(report_row([seen.runs[i].name.clone(), told_k(v, .state), joined(listed(v, "reasons"), ". ")])) }
+    }
+    if rows.len() > 0 { put(mut out, report_part("Samples and their state", report_table("Sample|State|Reasons", rows, 2))) }
+    rows = []
+    if out_of(seen, "repeats") is .List(all) {
+        for g in all {
+            let rsd = under(g, "rsd_percent")
+            let count = told(g, "count")
+            rows.push(report_row([joined_texts(report_names(seen, under_k(g, .runs)), ", "), under_k(g, .compound).said(), if under(g, "missing").truthy() { "$count of ${told(g, "injections")}" } else { count }, report_mean(seen, given(files, report_now(seen)), g), if rsd is .Null { "" } else { "${fixed(to_number(rsd), 2)}%" }]))
+        }
+    }
+    if rows.len() > 0 { put(mut out, report_part("Repeats", report_table("Runs|Compound|Count|Mean|RSD", rows, 2))) }
+    for i in 0..seen.runs.len() {
+        let t = run_part_k(seen, i, .related)
+        if t.truthy() && !under_k(t, .problem).truthy() { put(mut out, report_related(seen, seen.runs[i].name, t)) }
+    }
+    let q = under_k(seen.method, .related)
+    if q.truthy() {
+        let how = told_k(q, .against)
+        let reference = under_k(q, .reference)
+        let beside = if how == "total" { "all peaks that count" } else if how == "main" { "the peak of ${told_k(q, .main)}" } else if how == "reference" { "the reference solution ${told_k(reference, .sample)}, which stands for ${plain(under_k(reference, .percent))}%" } else { "undefined" }
+        put(mut out, worded_element("p", "gap", "Percent against $beside. Reported above ${plain(under_k(q, .threshold_percent))}%."))
+    }
+    let u = out_of_k(seen, .uniformity)
+    if u.truthy() {
+        let verdict = told_k(u, .verdict)
+        let of = if under_k(u, .problem).truthy() {
+            worded_element("p", "", told_k(u, .problem))
+        } else {
+            let row = report_row([told_k(u, .units), fixed(number_under_k(u, .mean), 2), fixed(number_under_k(u, .deviation), 3), fixed(number_under_k(u, .reference), 2), fixed(number_under_k(u, .k), 1), fixed(number_under_k(u, .acceptance_value), 2), uniform_word(verdict)])
+            report_table("Units|Mean (% of label)|Standard deviation|Reference value|k|Acceptance value|Result", [row], 1)
+        }
+        put(mut out, report_part("Content uniformity of ${told_k(u, .compound)}", of))
+    }
+    rows = []
+    for i in 0..seen.runs.len() {
+        let sum = sum_of(seen, i)
+        if sum != "" { rows.push(report_row([seen.runs[i].name.clone(), sum])) }
+    }
+    if rows.len() > 0 { put(mut out, report_part("Preparations", report_table("Sample|Worked out as", rows, 2))) }
+    let wrong = report_wrong(seen)
+    if wrong.len() > 0 { put(mut out, report_part("Checks that failed", report_table("Run|Compound|Check|Value|Limit", wrong, 3))) }
+    reason_report(mut out, seen, under(facts, "hand"))
+    if assumed.len() > 0 { put(mut out, report_part("What to know about the runs", report_lines("ul", assumed))) }
+    if under(want, "curves").truthy() && compounds.len() > 0 { put(mut out, report_curves(seen)) }
+    if under(want, "charts").truthy() { put(mut out, report_charts(seen, facts)) }
+    if under(want, "peaks").truthy() { put(mut out, report_peaks(seen, facts)) }
+    if under(want, "method").truthy() { put(mut out, report_method(seen, facts, compounds, edited)) }
+    .List(out)
+}
+
+test "a number is cut as a browser cuts it, and a unit stands behind its heading" {
+    assert report_exact(0.015625, 5) == "0.01563" && report_exact(1.005, 2) == "1.00" && report_exact(0.99995, 4) == "1.0000"
+    let run = read("{\"units\":\"mAU\",\"axis\":\"mL\"}") catch { BadWire { .. } => .Null }
+    assert report_unit(run, false) == "mAU × mL" && report_unit(run, true) == "mAU" && report_unit(.Null, false) == ""
+    let notes: Vec<str> = []
+    assert write(report_mark(mut notes, ["a", "b", "a"])) == "[\"sup\",{},\"1, 2, 1\"]" && notes.len() == 2
+    let last = read("{\"peaks\":true,\"curves\":false}") catch { BadWire { .. } => .Null }
+    assert report_said(last) == "Every peak of every run"
+}

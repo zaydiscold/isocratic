@@ -1,0 +1,295 @@
+// Molar mass averages from the whole distribution ("sep_sec"). Each slice of the chromatogram gets
+// the mass the calibration gives its time; the slice area is the mass of polymer in it, which is
+// what a concentration detector (refractive index, or UV on the repeat unit) reports.
+namespace iso.sep
+
+priv const SEC_KEYS: [str; 7] = ["standards", "curve", "trace", "slices", "window", "baseline", "mark_houwink"]
+priv const MARK_KEYS: [str; 4] = ["standard_k", "standard_a", "sample_k", "sample_a"]
+
+/// Universal calibration: the sample chain that comes out with a standard chain has the same
+/// intrinsic viscosity times mass, with [eta] = K M^a for each.
+@derive(Copy)
+priv struct Convert {
+    shift: f64,
+    stretch: f64,
+}
+
+@derive(Copy)
+priv struct Slice {
+    at: f64,
+    area: f64,
+}
+
+@derive(Copy)
+priv struct Averages {
+    mn: f64,
+    mw: f64,
+    mz: f64,
+}
+
+priv fn constants_of(v: iso.json.Value) -> Option<Convert> fails { Refused } {
+    if v is .Null { return .None }
+    let what = "mark_houwink"
+    let o = object_of(v, what, MARK_KEYS)?
+    let got: Vec<f64> = []
+    for key in MARK_KEYS {
+        let x = match maybe_number(o, key, what)? {
+            .Some(x) => x,
+            .None => { fail no("Universal calibration needs all four constants: standard_k, standard_a, sample_k and sample_a. $key is missing") },
+        }
+        got.push(x)
+    }
+    for i in [0u64, 2u64] {
+        if !(got[i] > 0.0 && got[i] <= 1000.0) { fail no("$what: ${MARK_KEYS[i]} must be above 0 and at most 1000") }
+    }
+    for i in [1u64, 3u64] {
+        if !(got[i] >= 0.0 && got[i] <= 2.0) { fail no("$what: ${MARK_KEYS[i]} is the exponent, between 0 and 2") }
+    }
+    let shift = (iso.maths.log10(got[0]) - iso.maths.log10(got[2])) / (1.0 + got[3])
+    let stretch = (1.0 + got[1]) / (1.0 + got[3])
+    .Some(Convert { shift, stretch })
+}
+
+priv fn slice_log(curve: Curve, convert: Option<Convert>, t: f64) -> f64 {
+    let own = curve_log(curve, t)
+    match convert {
+        .Some(c) => c.shift + c.stretch * own,
+        .None => own,
+    }
+}
+
+/// The three averages of the slices whose times lie between `from` and `to`.
+priv fn averages_of(slices: [Slice], curve: Curve, convert: Option<Convert>, from: f64, to: f64) -> Averages fails { Refused } {
+    let whole = 0.0f64
+    let by_one_over = 0.0f64
+    let by_m = 0.0f64
+    let by_m_m = 0.0f64
+    for s in slices {
+        if s.at < from || s.at > to || s.area == 0.0 { continue }
+        let log = slice_log(curve, convert, s.at)
+        if !(log >= -3.0 && log <= 15.0) {
+            let t = in_words(s.at)
+            let ten = in_words(log)
+            fail no("At $t minutes the calibration gives a mass of ten to the $ten, which no molecule has. Narrow the window to the polymer peak, or check the calibration")
+        }
+        let m = iso.maths.exp10(log)
+        whole += s.area
+        by_one_over += s.area / m
+        by_m += s.area * m
+        by_m_m += s.area * m * m
+    }
+    if !(whole > 0.0 && by_one_over > 0.0 && by_m > 0.0 && by_m_m > 0.0) {
+        fail no("The area left after the baseline is not above zero, so there is no distribution to average. Check the baseline and the window")
+    }
+    let mn = whole / by_one_over
+    let mw = by_m / whole
+    let mz = by_m_m / by_m
+    if !(mn <= mw * 1.000000001 && mw <= mz * 1.000000001) {
+        fail no("The averages came out in an impossible order: the negative slices are too large. Narrow the window or correct the baseline")
+    }
+    Averages { mn, mw, mz }
+}
+
+/// The time of the top of the peak: the vertex of a parabola fitted to the samples around the
+/// highest one that stand at four fifths of it or more (at least three), on the logarithm where
+/// they are all above zero. Exact for a Gaussian, and steady against noise.
+priv fn apex_time(at: [f64], y: [f64]) -> f64 {
+    let i = highest(y)
+    let n = y.len()
+    if i == 0 || i + 1 >= n { return at[i] }
+    let lo = i
+    while lo > 0 && y[lo - 1] >= 0.8 * y[i] { lo -= 1 }
+    let hi = i
+    while hi + 1 < n && y[hi + 1] >= 0.8 * y[i] { hi += 1 }
+    if lo == i { lo = i - 1 }
+    if hi == i { hi = i + 1 }
+    let logs = true
+    for k in lo..(hi + 1) {
+        if !(y[k] > 0.0) { logs = false }
+    }
+    let span = iso.maths.max(at[hi] - at[i], at[i] - at[lo])
+    let rows = hi - lo + 1
+    let a = iso.matrix.dense(rows, 3)
+    let b: Vec<f64> = []
+    for k in lo..(hi + 1) {
+        let u = (at[k] - at[i]) / span
+        let row = (k - lo) * 3
+        a.data[row] = 1.0
+        a.data[row + 1] = u
+        a.data[row + 2] = u * u
+        b.push(if logs { iso.maths.log(y[k]) } else { y[k] })
+    }
+    let found = match iso.matrix.least_squares(a, b) {
+        .Some(x) => x,
+        .None => { return at[i] },
+    }
+    if !(found[2] < 0.0) { return at[i] }
+    let t = at[i] - span * found[1] / (2.0 * found[2])
+    if t >= at[lo] && t <= at[hi] { t } else { at[i] }
+}
+
+/// The averages again with the limits drawn in to where the signal first falls to one hundredth of
+/// the peak. When that moves them much, the tails are deciding the answer, and it is said.
+priv fn drawn_in(part: Trace, curve: Curve, convert: Option<Convert>, whole: Averages, mut warnings: Vec<str>) -> iso.json.Value {
+    let i = highest(part.y)
+    let floor_ = 0.01 * part.y[i]
+    let lo = i
+    while lo > 0 && part.y[lo] > floor_ { lo -= 1 }
+    let hi = i
+    while hi + 1 < part.y.len() && part.y[hi] > floor_ { hi += 1 }
+    let core = cut(part, part.at[lo], part.at[hi])
+    if core.at.len() < 2 { return .Null }
+    let share = shares(core.at)
+    let slices: Vec<Slice> = []
+    for k in 0..core.at.len() { slices.push(Slice { at: core.at[k], area: core.y[k] * share[k] }) }
+    try {
+        let found = averages_of(slices, curve, convert, -HUGE, HUGE)?
+        let names: [str; 3] = ["Mn", "Mw", "Mz"]
+        let here: [f64; 3] = [found.mn, found.mw, found.mz]
+        let there: [f64; 3] = [whole.mn, whole.mw, whole.mz]
+        let worst = 0u64
+        let by: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3 {
+            by[k] = (there[k] / here[k] - 1.0).abs() * 100.0
+            if by[k] > by[worst] { worst = k }
+        }
+        if by[worst] > 5.0 {
+            let v = in_words(by[worst])
+            warnings.push("${names[worst]} changes by $v % when the limits are drawn in to where the signal reaches 1 % of the peak: noise, a drifting baseline or a long tail is deciding it. Look at the window and the baseline")
+        }
+        let out = averages_value(found)
+        out.put("from_min", num(core.at[0]))
+        out.put("to_min", num(core.at[core.at.len() - 1]))
+        .Object(out)
+    } catch { r => {
+        warnings.push("With the limits drawn in to 1 % of the peak there is no average: ${r.why}")
+        .Null
+    } }
+}
+
+priv fn averages_value(a: Averages) -> iso.json.Object {
+    let out = iso.json.Object.new()
+    out.put("mn", num(a.mn))
+    out.put("mw", num(a.mw))
+    out.put("mz", num(a.mz))
+    out.put("dispersity", num(a.mw / a.mn))
+    out
+}
+
+priv fn sec_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", SEC_KEYS)?
+    let all = standards_of(o)?
+    let cubic = match text_of(o, "curve", "the question")? {
+        "line" => false,
+        "cubic" => true,
+        other => { fail no("curve is \"line\" or \"cubic\", not \"$other\"") },
+    }
+    let curve = fit(all, cubic)?
+    let convert = constants_of(part_of(o, "mark_houwink"))?
+    if has(o, "trace") == has(o, "slices") { fail no("Give either a trace or slices, one of the two") }
+
+    let warnings: Vec<str> = []
+    let slices: Vec<Slice> = []
+    let apex = 0.0f64
+    let traced: Option<Trace> = .None
+    if has(o, "trace") {
+        let tr = trace_of(part_of(o, "trace"), "trace")?
+        take_baseline(mut tr, part_of(o, "baseline"), "trace")?
+        if !has(o, "window") {
+            fail no("A trace needs window: [from, to] in minutes, the limits of the polymer peak. The averages depend on them: far from the peak, noise alone can move Mz many times over")
+        }
+        let part = window_of(o, tr, "trace")?
+        let share = shares(part.at)
+        for i in 0..part.at.len() { slices.push(Slice { at: part.at[i], area: part.y[i] * share[i] }) }
+        let top = part.y[highest(part.y)]
+        if !(top > 0.0) { fail no("The trace never rises above the baseline inside the window") }
+        apex = apex_time(part.at, part.y)
+        let ends: [f64; 2] = [part.y[0], part.y[part.y.len() - 1]]
+        let names: [str; 2] = ["start", "end"]
+        for k in 0..2 {
+            if ends[k].abs() > 0.02 * top {
+                let share_ = in_words(ends[k] / top * 100.0)
+                warnings.push("At the ${names[k]} of the window the signal is $share_ % of the peak height: the peak is cut off or the baseline is wrong, and the averages depend on it")
+            }
+        }
+        let seen = 0u64
+        for v in part.y {
+            if v >= 0.05 * top { seen += 1 }
+        }
+        if seen < 10 { warnings.push("The peak is covered by only $seen samples, too few to trust the averages") }
+        traced = .Some(move part)
+    } else {
+        if has(o, "baseline") { fail no("A baseline applies to a trace. Slices are taken as they are") }
+        let rows = pairs_of(part_of(o, "slices"), "slices", MOST_SAMPLES)?
+        let from = -HUGE
+        let to = HUGE
+        if has(o, "window") {
+            let given: Vec<iso.json.Value> = [part_of(o, "window")]
+            let pair = pairs_of(.Array(move given), "window", 1)?
+            from = pair[0][0]
+            to = pair[0][1]
+        }
+        let best = 0.0f64
+        for i in 0..rows.len() {
+            let t = rows[i][0]
+            if i > 0 && !(t > rows[i - 1][0]) { fail no("slices: the times must rise. Row ${i + 1} does not") }
+            if t < from || t > to { continue }
+            let area = rows[i][1]
+            slices.push(Slice { at: t, area })
+            if area > best {
+                best = area
+                apex = t
+            }
+        }
+        if !(best > 0.0) { fail no("No slice inside the window is above zero") }
+    }
+
+    let found = averages_of(slices, curve, convert, -HUGE, HUGE)?
+    let positive = 0.0f64
+    let negative = 0.0f64
+    let above = 0.0f64
+    let below = 0.0f64
+    for s in slices {
+        if s.area < 0.0 {
+            negative -= s.area
+            continue
+        }
+        positive += s.area
+        if s.at < curve.lo - 1.0e-9 { above += s.area }
+        if s.at > curve.hi + 1.0e-9 { below += s.area }
+    }
+    let negative_percent = negative / positive * 100.0
+    if negative_percent > 1.0 {
+        let n = in_words(negative_percent)
+        warnings.push("Negative slices come to $n % of the positive area: check the baseline")
+    }
+    let outside_percent = (above + below) / positive * 100.0
+    let outside = iso.json.Object.new()
+    outside.put("flag", flag(outside_percent > 0.01))
+    outside.put("percent", num(outside_percent))
+    outside.put("above_largest_standard_percent", num(above / positive * 100.0))
+    outside.put("below_smallest_standard_percent", num(below / positive * 100.0))
+    if outside_percent > 0.01 {
+        let n = in_words(outside_percent)
+        warnings.push("$n % of the area lies outside the standards. Masses there are read from a straight continuation of the curve")
+        try {
+            let inside = averages_of(slices, curve, convert, curve.lo - 1.0e-9, curve.hi + 1.0e-9)?
+            outside.put("inside_only", .Object(averages_value(inside)))
+        } catch { r => { warnings.push("No averages from the area inside the standards alone: ${r.why}") } }
+    }
+
+    let out = averages_value(found)
+    if traced is .Some(part) { out.put("limits_drawn_in", drawn_in(part, curve, convert, found, mut warnings)) }
+    out.put("mp", num(iso.maths.exp10(slice_log(curve, convert, apex))))
+    out.put("apex_min", num(apex))
+    out.put("slices", count(slices.len()))
+    out.put("negative_percent", num(negative_percent))
+    out.put("outside_standards", .Object(outside))
+    out.put("calibration", curve_report(curve, all))
+    out.put("masses_are", .Str(match convert {
+        .Some(_) => "those of the sample polymer, by universal calibration",
+        .None => "those of the standards' polymer",
+    }.clone()))
+    out.put("warnings", words(warnings))
+    .Object(out)
+}

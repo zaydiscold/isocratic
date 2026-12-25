@@ -1,0 +1,369 @@
+// What passes between the page's JavaScript and Blood: values as JavaScript holds them, as JSON text.
+//
+// The engine's own JSON (iso.json) keeps three kinds of number and sorts the keys of an object, as
+// the Rust reference does. A page needs neither: every number is a double, and an object given back
+// to JavaScript must have its keys in the order they were put in. Numbers and strings are still
+// read by iso.json, so there is one reader of digits and one of escapes.
+namespace page
+
+/// A value as JavaScript holds one.
+pub enum J {
+    Null,
+    Bool(bool),
+    /// Any double, also one that is not a number.
+    Num(f64),
+    Str(str),
+    List(Vec<J>),
+    /// An object, its keys in the order they were put in.
+    Map(Vec<Pair>),
+}
+
+pub struct Pair { key: str, value: J }
+
+/// Text that is not a value.
+pub struct BadWire { why: str }
+
+priv const DEPTH: u64 = 256
+
+priv fn blank(src: [u8], at: u64) -> u64 {
+    let i = at
+    while i < src.len() && (src[i] == ' ' || src[i] == '\n' || src[i] == '\r' || src[i] == '\t') { i += 1 }
+    i
+}
+
+/// Reads a number or a string with the engine's reader, which finds the nearest double.
+priv fn scalar(token: [u8]) -> J fails { BadWire } {
+    let v = iso.json.read_exact(token) catch { iso.json.Bad { .. } => fail BadWire { why: "a number or a text that cannot be read" } }
+    match v {
+        .Uint(u) => .Num(u.to_f64()),
+        .Int(i) => .Num(i.to_f64()),
+        .Float(f) => .Num(f),
+        .Str(s) => .Str(s.clone()),
+        _ => fail BadWire { why: "not a number or a text" },
+    }
+}
+
+/// Where the string that opens at `at` closes: the place after its last quote.
+priv fn string_end(src: [u8], at: u64) -> u64 fails { BadWire } {
+    let i = at + 1
+    while i < src.len() {
+        if src[i] == '"' { return i + 1 }
+        i += if src[i] == '\\' { 2 } else { 1 }
+    }
+    fail BadWire { why: "a text without its end" }
+}
+
+priv fn text(src: [u8], at: u64, end: u64) -> str fails { BadWire } {
+    // Most text has nothing to undo.
+    for i in at + 1..end - 1 { if src[i] == '\\' || src[i] < 32 { return match scalar(src[at..end])? { .Str(s) => s, _ => "" } } }
+    std.text.from_utf8_slice(src[at + 1..end - 1]) catch { std.Malformed { .. } => fail BadWire { why: "text that is not UTF-8" } }
+}
+
+priv struct Read { value: J, end: u64 }
+
+priv fn value(src: [u8], from: u64, depth: u64) -> Read fails { BadWire } {
+    if depth == 0 { fail BadWire { why: "too deep" } }
+    let at = blank(src, from)
+    if at >= src.len() { fail BadWire { why: "nothing where a value should be" } }
+    let c = src[at]
+    if c == '"' {
+        let end = string_end(src, at)?
+        return Read { value: .Str(text(src, at, end)?), end }
+    }
+    if c == '[' {
+        let items: Vec<J> = []
+        let i = blank(src, at + 1)
+        if i < src.len() && src[i] == ']' { return Read { value: .List(items), end: i + 1 } }
+        loop {
+            let r = value(src, i, depth - 1)?
+            i = blank(src, r.end)
+            items.push(r.value)
+            if i >= src.len() { fail BadWire { why: "a list without its end" } }
+            if src[i] == ']' { return Read { value: .List(items), end: i + 1 } }
+            if src[i] != ',' { fail BadWire { why: "a list without a comma" } }
+            i += 1
+        }
+    }
+    if c == '{' {
+        let pairs: Vec<Pair> = []
+        let i = blank(src, at + 1)
+        if i < src.len() && src[i] == '}' { return Read { value: .Map(pairs), end: i + 1 } }
+        loop {
+            i = blank(src, i)
+            if i >= src.len() || src[i] != '"' { fail BadWire { why: "an object without a key" } }
+            let end = string_end(src, i)?
+            let key = text(src, i, end)?
+            i = blank(src, end)
+            if i >= src.len() || src[i] != ':' { fail BadWire { why: "a key without a colon" } }
+            let r = value(src, i + 1, depth - 1)?
+            i = blank(src, r.end)
+            pairs.push(Pair { key, value: r.value })
+            if i >= src.len() { fail BadWire { why: "an object without its end" } }
+            if src[i] == '}' { return Read { value: odd_number(move pairs), end: i + 1 } }
+            if src[i] != ',' { fail BadWire { why: "an object without a comma" } }
+            i += 1
+        }
+    }
+    if c == 't' && src.len() >= at + 4 { return Read { value: .Bool(true), end: at + 4 } }
+    if c == 'f' && src.len() >= at + 5 { return Read { value: .Bool(false), end: at + 5 } }
+    if c == 'n' && src.len() >= at + 4 { return Read { value: .Null, end: at + 4 } }
+    let end = at
+    while end < src.len() && (src[end] == '-' || src[end] == '+' || src[end] == '.' || src[end] == 'e' || src[end] == 'E' || (src[end] >= '0' && src[end] <= '9')) { end += 1 }
+    if end == at { fail BadWire { why: "not a value" } }
+    Read { value: scalar(src[at..end])?, end }
+}
+
+/// JSON has no way to write a number that is not finite, so the page sends `{"~":"NaN"}`. It sends
+/// a zero below zero the same way, because its own writer drops that sign.
+priv fn odd_number(move pairs: Vec<Pair>) -> J {
+    if pairs.len() == 1 && pairs[0].key == "~" {
+        if pairs[0].value is .Str(s) {
+            if s == "NaN" { return .Num(std.f64.NAN) }
+            if s == "Infinity" { return .Num(std.f64.INFINITY) }
+            if s == "-Infinity" { return .Num(std.f64.NEG_INFINITY) }
+            if s == "-0" { return .Num(-0.0) }
+        }
+    }
+    .Map(pairs)
+}
+
+/// Reads one value.
+pub fn read(src: [u8]) -> J fails { BadWire } {
+    let r = value(src, 0, DEPTH)?
+    if blank(src, r.end) != src.len() { fail BadWire { why: "more after the value" } }
+    r.value
+}
+
+// Numbers as JavaScript writes them -------------------------------------------
+
+/// The fewest digits that give `x` back, and where its point stands: x is 0.d1d2d3... times ten to the
+/// power of the second. `x` is finite and above zero. The digits are bytes '0' to '9', the first not '0'.
+pub fn shortest(x: f64) -> (Vec<u8>, i64) {
+    let written = std.bytes.Bytes.new()
+    iso.json.push_float(mut written, x)
+    let t = written.view_of()
+    let all: Vec<u8> = []
+    let whole: i64 = -1
+    let power: i64 = 0
+    let i: u64 = 0
+    while i < t.len() && t[i] != 'e' {
+        if t[i] == '.' { whole = all.len().to_i64() } else { all.push(t[i]) }
+        i += 1
+    }
+    if whole < 0 { whole = all.len().to_i64() }
+    if i < t.len() {
+        i += 1
+        let minus = t[i] == '-'
+        if t[i] == '-' || t[i] == '+' { i += 1 }
+        while i < t.len() {
+            power = power * 10 + (t[i] - '0').to_i64()
+            i += 1
+        }
+        if minus { power = -power }
+    }
+    // Zeros in front only move the point, and zeros at the end say nothing.
+    let from: u64 = 0
+    while from + 1 < all.len() && all[from] == '0' { from += 1 }
+    let to = all.len()
+    while to > from + 1 && all[to - 1] == '0' { to -= 1 }
+    let digits: Vec<u8> = []
+    for k in from..to { digits.push(all[k]) }
+    (digits, whole - from.to_i64() + power)
+}
+
+/// Adds `String(x)`.
+pub fn push_number(mut out: str, x: f64) {
+    if std.f64.is_nan(x) {
+        out.push("NaN")
+        return
+    }
+    if x == 0.0 {
+        out.push("0")
+        return
+    }
+    if x < 0.0 { out.push("-") }
+    if std.f64.is_infinite(x) {
+        out.push("Infinity")
+        return
+    }
+    let (d, n) = shortest(std.f64.abs(x))
+    let k = d.len().to_i64()
+    if k <= n && n <= 21 {
+        for c in d { out.push_byte(c) }
+        for _ in 0..(n - k) { out.push("0") }
+    } else if n > 0 && n <= 21 {
+        for i in 0..d.len() {
+            if i.to_i64() == n { out.push(".") }
+            out.push_byte(d[i])
+        }
+    } else if n > -6 && n <= 0 {
+        out.push("0.")
+        for _ in 0..(-n) { out.push("0") }
+        for c in d { out.push_byte(c) }
+    } else {
+        out.push_byte(d[0])
+        if k > 1 {
+            out.push(".")
+            for i in 1..d.len() { out.push_byte(d[i]) }
+        }
+        out.push(if n - 1 < 0 { "e-" } else { "e+" })
+        out.push_i64(if n - 1 < 0 { 1 - n } else { n - 1 })
+    }
+}
+
+/// `String(x)` of a number.
+pub fn number_text(x: f64) -> str {
+    let out = ""
+    push_number(mut out, x)
+    out
+}
+
+// Writing -----------------------------------------------------------------
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn push_text(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s[i]
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        out.push_bytes(s[from..i])
+        from = i + 1
+        out.push_byte('\\')
+        if c == '"' || c == '\\' {
+            out.push_byte(c)
+        } else if c == '\n' {
+            out.push_byte('n')
+        } else if c == '\r' {
+            out.push_byte('r')
+        } else if c == '\t' {
+            out.push_byte('t')
+        } else {
+            out.push_str("u00")
+            out.push_byte(HEX[(c >> 4).to_u64()])
+            out.push_byte(HEX[(c & 15).to_u64()])
+        }
+    }
+    out.push_bytes(s[from..])
+    out.push_byte('"')
+}
+
+/// Adds the JSON text of a value.
+pub fn push(mut out: std.bytes.Bytes, v: J) {
+    match v {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Num(x) => {
+            if std.f64.is_finite(x) {
+                // JSON keeps the sign of a zero, where `String` drops it.
+                if x == 0.0 && (x.to_bits() >> 63) != 0 { out.push_byte('-') }
+                out.push_str(number_text(x))
+            } else {
+                out.push_str(if std.f64.is_nan(x) { "{\"~\":\"NaN\"}" } else if x > 0.0 { "{\"~\":\"Infinity\"}" } else { "{\"~\":\"-Infinity\"}" })
+            }
+        }
+        .Str(s) => push_text(mut out, s),
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Map(pairs) => {
+            out.push_byte('{')
+            for i in 0..pairs.len() {
+                if i > 0 { out.push_byte(',') }
+                push_text(mut out, pairs[i].key)
+                out.push_byte(':')
+                push(mut out, pairs[i].value)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// The JSON text of a value.
+pub fn write(v: J) -> str {
+    let out = std.bytes.Bytes.new()
+    push(mut out, v)
+    out.to_str() ?? ""
+}
+
+// What JavaScript makes of a value ------------------------------------------
+
+/// `String(v)`.
+pub fn J.text(v: J) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Num(x) => number_text(x),
+        .Str(s) => s.clone(),
+        .List(items) => {
+            let out = ""
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                if !(items[i] is .Null) { out.push(items[i].text()) }
+            }
+            out
+        }
+        .Map(_) => "[object Object]",
+    }
+}
+
+/// `String(v ?? '')`.
+pub fn J.said(v: J) -> str { if v is .Null { "" } else { v.text() } }
+
+/// The number, where the value is one.
+pub fn J.number(v: J) -> Option<f64> { if v is .Num(x) { .Some(x) } else { .None } }
+
+/// Whether an `if` would take it.
+pub fn J.truthy(v: J) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Num(x) => !(x == 0.0 || std.f64.is_nan(x)),
+        .Str(s) => s.len() > 0,
+        _ => true,
+    }
+}
+
+/// What an object has under a key.
+pub fn J.get(v: J, key: str) -> Option<view J> {
+    if v is .Map(pairs) {
+        for i in 0..pairs.len() { if pairs[i].key == key { return .Some(pairs[i].value) } }
+    }
+    .None
+}
+
+/// A number, or null where there is none.
+pub fn maybe(x: Option<f64>) -> J { if x is .Some(v) { .Num(v) } else { .Null } }
+
+test "values come back as they went" {
+    for t in ["null", "true", "[1,2.5,\"a\\n\\\"b\",{\"z\":1,\"a\":[],\"m\":{}}]", "{\"b\":-0.001,\"a\":1e+21,\"c\":1e-7}", "\"µg \\u0001\""] {
+        assert write(read(t)?) == t
+    }
+    assert write(read(" [ 1 , { \"a\" : null } ] ")?) == "[1,{\"a\":null}]"
+    assert write(read("{\"~\":\"NaN\"}")?) == "{\"~\":\"NaN\"}"
+    assert write(.Num(std.f64.NEG_INFINITY)) == "{\"~\":\"-Infinity\"}"
+    assert (try read("[1,")) is .Err(_)
+    assert (try read("{\"a\" 1}")) is .Err(_)
+    assert (try read("1 2")) is .Err(_)
+}
+
+test "numbers are written as JavaScript writes them" {
+    assert number_text(0.1 + 0.2) == "0.30000000000000004"
+    assert number_text(1e21) == "1e+21"
+    assert number_text(123456789012345680000.0) == "123456789012345680000"
+    assert number_text(1e-7) == "1e-7"
+    assert number_text(0.000001) == "0.000001"
+    assert number_text(1.5e-10) == "1.5e-10"
+    assert number_text(-1234.5) == "-1234.5"
+    assert number_text(100.0) == "100"
+    assert number_text(5e-324) == "5e-324"
+    assert number_text(-0.0) == "0"
+    assert number_text(0.001) == "0.001"
+    assert number_text(1e16) == "10000000000000000"
+}

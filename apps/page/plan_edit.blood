@@ -1,0 +1,188 @@
+// Changes to a plan and the drafts that are still being typed.
+// Part: tools
+namespace page
+
+@inline(never)
+priv fn plan_set(mut obj: J, key: str, move value: J) {
+    let pairs: Vec<Pair> = []
+    let found = false
+    if obj is .Map(all) {
+        for pair in all {
+            if pair.key == key {
+                pairs.push(Pair { key: key.clone(), value: value.clone() })
+                found = true
+            } else { pairs.push(pair.clone()) }
+        }
+    }
+    if !found { pairs.push(Pair { key: key.clone(), value }) }
+    obj = .Map(pairs)
+}
+
+priv fn plan_without(list: [J], index: u64) -> Vec<J> {
+    let out: Vec<J> = []
+    for i in 0..list.len() { if i != index { out.push(list[i].clone()) } }
+    out
+}
+
+priv fn plan_empty(n: u64) -> Vec<J> {
+    let out: Vec<J> = []
+    for i in 0..n { out.push(.Null) }
+    out
+}
+
+priv fn plan_use(n: u64) -> str { if n == 1 { "Use 1 run" } else { "Use $n runs" } }
+
+priv fn plan_dialog(free: [J]) -> J {
+    let all = free.len() <= 4
+    let labels = classed("div", "plain")
+    for r in free {
+        put(mut labels, fill("label.tick(input type=checkbox checked=$ onchange=$ $)", [J.Bool(all), .List(deed("planCount")), .Str(told(r, "name"))]))
+    }
+    fill("div.box.choice role=dialog aria-label='Runs for the plan'(h2('Which runs show this mixture under other gradients?') p.small('Best are two of which one is about three times as long as the other, and a third that starts higher.') $ div.row(button.btn.solid type=button onclick=$ disabled=$ ($)))",
+        [J.List(labels), .List(deed("planUse")), .Bool(!all), .Str(plan_use(if all { free.len() } else { 0 }))])
+}
+
+priv fn plan_has(compounds: [J], name: str, skip: u64) -> bool {
+    for i in 0..compounds.len() { if i != skip && told(compounds[i], "name") == name { return true } }
+    false
+}
+
+priv fn plan_put_peak(mut c: J, k: u64, time: J, wide: J) {
+    let times = listed(c, "at_min")
+    let widths = listed(c, "width_half_min")
+    while widths.len() < times.len() { widths.push(.Null) }
+    if k >= times.len() { return }
+    times[k] = time.clone()
+    widths[k] = wide.clone()
+    plan_set(mut c, "at_min", .List(times))
+    plan_set(mut c, "width_half_min", .List(widths))
+}
+
+priv fn plan_edit(mut seen: Seen, p: J, files: [J], args: [J], value: J) -> J fails { Refused } {
+    let kind = said_at(args, 0)
+    let i = place_at(args, 1) ?? 0
+    let name = said_at(args, 2)
+    let text = trim(value.said())
+    let next = p.clone()
+    let runs = listed(p, "runs")
+    let compounds = listed(p, "compounds")
+    let detail = ""
+    if kind == "setting" {
+        let key = said_at(args, 1)
+        let v = maybe(read_number(text))
+        let zero = key == "dwell_min"
+        if text != "" && !(to_number(v) >= (if zero { 0.0 } else { 1e-6 })) {
+            fail Refused { why: if zero { "$name is a number, 0 or more" } else { "$name is a number above 0" } }
+        }
+        detail = "$name: ${if v is .Null { "none" } else { plain(v) }}"
+        plan_set(mut next, key, if key == "goal" && v is .Null { J.Num(1.5) } else { v })
+    } else if kind == "try" || kind == "typed" {
+        let program = if kind == "typed" { plan_read(text) } else { given(args, 1) }
+        if program is .Null { fail Refused { why: "Write minutes and percent of each step, such as 0 10, 8 95" } }
+        detail = "Look at ${plan_words(program, false)}"
+        plan_set(mut next, "try", move program)
+    } else if kind == "add" {
+        for r in plan_list(given(args, 1)) {
+            if detail != "" { detail.push(", ") }
+            detail.push(told(r, "name"))
+            runs.push(r.clone())
+            for j in 0..compounds.len() {
+                for key in ["at_min", "width_half_min"] {
+                    let row = listed(compounds[j], key)
+                    if under(compounds[j], key) is .Null { row = plan_empty(runs.len() - 1) }
+                    row.push(.Null)
+                    plan_set(mut compounds[j], key, .List(row))
+                }
+            }
+        }
+        if detail == "" { return no_acts() }
+        detail.push(" added")
+    } else if kind == "removeRun" {
+        detail = "$name taken out"
+        runs = plan_without(runs, i)
+        if runs.len() < 2 { compounds.clear() }
+        for j in 0..compounds.len() {
+            for key in ["at_min", "width_half_min"] {
+                if under(compounds[j], key) is .Null { continue }
+                let row = plan_without(listed(compounds[j], key), i)
+                plan_set(mut compounds[j], key, .List(row))
+            }
+        }
+    } else if kind == "match" {
+        detail = "Peaks matched again"
+        compounds.clear()
+    } else if kind == "removeCompound" {
+        detail = "$name taken out"
+        compounds = plan_without(compounds, i)
+    } else if kind == "addCompound" {
+        detail = "Compound added"
+        let n = compounds.len() + 1
+        while plan_has(compounds, "Peak $n", compounds.len()) { n += 1 }
+        compounds.push(plan_object(["name", "at_min", "width_half_min"], [J.Str("Peak $n"), .List(plan_empty(runs.len())), .List(plan_empty(runs.len()))]))
+    } else if kind == "rename" {
+        if text == "" { fail Refused { why: "A compound needs a name" } }
+        if plan_has(compounds, text, i) { fail Refused { why: "There is already a $text" } }
+        if i >= compounds.len() { return no_acts() }
+        detail = "${told(compounds[i], "name")} is $text"
+        plan_set(mut compounds[i], "name", .Str(text))
+    } else if kind == "peak" {
+        let k = place_at(args, 2) ?? runs.len()
+        if text == "old" || i >= compounds.len() || k >= runs.len() { return no_acts() }
+        let (list, _) = plan_held(seen, plan_index(files, runs[k]), counted(p, "dead_min"), false)
+        let peak = given(list, (try std.num.parse_u64(text)).ok() ?? list.len())
+        let time = under(peak, "at")
+        detail = "${told(compounds[i], "name")} in ${told(runs[k], "name")}: "
+        if time is .Num(t) {
+            detail.push("${fixed(t, 3)} min")
+            for j in 0..compounds.len() {
+                if j == i { continue }
+                if given(listed(compounds[j], "at_min"), k) is .Num(x) && std.f64.abs(x - t) < 1e-6 {
+                    let old = given(listed(compounds[i], "at_min"), k)
+                    let width = given(listed(compounds[i], "width_half_min"), k)
+                    plan_put_peak(mut compounds[j], k, old, width)
+                    break
+                }
+            }
+        } else { detail.push("not seen") }
+        plan_put_peak(mut compounds[i], k, time, under(peak, "wide"))
+    } else {
+        if i >= runs.len() { return no_acts() }
+        let from = told(runs[i], "from")
+        let program = J.Null
+        if kind == "toggle" {
+            let steps = given(args, 3).truthy()
+            remember(mut seen, "planSteps:$from", .Bool(steps))
+            let old = listed(runs[i], "program")
+            if !steps && old.len() > 2 {
+                let last = old[old.len() - 1]
+                program = plan_ramp(plan_coord(old[0], 1), plan_coord(last, 1), plan_coord(last, 0))
+            }
+        } else if kind == "steps" {
+            program = plan_read(text)
+            if program is .Null { fail Refused { why: "Write minutes and percent of each step, such as 0 5, 2 5, 12 95" } }
+        } else if kind == "ramp" {
+            let k = place_at(args, 3) ?? 3
+            let draft = plan_list(given(args, 4))
+            if draft.len() != 3 || k >= 3 { return no_acts() }
+            let v = read_number(text) ?? -1.0
+            let bad = v < 0.0 || (if k < 2 { v > 100.0 } else { v <= 0.0 })
+            draft[k] = if bad { J.Null } else { J.Num(v) }
+            if draft[0] is .Null || draft[1] is .Null || draft[2] is .Null {
+                remember(mut seen, "planDraft:$from", .List(draft))
+                if bad && text != "" { fail Refused { why: if k < 2 { "A percentage lies between 0 and 100" } else { "A length is a number of minutes above 0" } } }
+            } else {
+                remember(mut seen, "planDraft:$from", .Null)
+                program = plan_ramp(number_at(draft, 0), number_at(draft, 1), number_at(draft, 2))
+            }
+        }
+        if program is .Null { return .List([J.List([J.Str("set"), no_acts()])]) }
+        detail = "$name: ${plan_words(program, false)}"
+        plan_set(mut runs[i], "program", move program)
+    }
+    let propose = compounds.len() == 0 && under(next, "dead_min").truthy() && runs.len() > 1
+    for r in runs { if listed(r, "program").len() == 0 || plan_index(files, r) == files.len() { propose = false } }
+    if under(next, "goal") is .Null { plan_set(mut next, "goal", .Num(1.5)) }
+    plan_set(mut next, "runs", .List(runs))
+    plan_set(mut next, "compounds", .List(compounds))
+    .List([J.List([J.Str("plan"), .Str("Plan a gradient"), .Str(detail), next, .Bool(propose), .Bool(kind == "try" || kind == "typed")])])
+}

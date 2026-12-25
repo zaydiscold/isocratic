@@ -1,0 +1,112 @@
+namespace iso.io
+
+// A two-column numeric export can skip cell allocations. Prove that layout,
+// gap handling and resampling would leave the rows unchanged before returning.
+priv fn fast_number(b: [u8]) -> Option<f64> {
+    let .Ok(x) = try std.num.parse_f64_bytes(b) else { return .None }
+    if !x.is_finite() { return .None }
+    .Some(x)
+}
+
+pub fn plain_trace(b: [u8], unit: str) -> Option<Read> {
+    let header = std.bytes.find_byte(b,0,b.len(),10)
+    if header >= b.len() || header > 1024 { return .None }
+    let .Ok(title) = try std.text.from_utf8_slice(b[0..header]) else { return .None }
+    if title.contains("\"") || title.contains(":") || title.contains("[") || title.contains(";") || title.contains("\t") { return .None }
+    let names = title.split(",")
+    if names.len() != 2 || !is_time(names[0]) || is_area(names[0]) || is_area(names[1]) || is_run(names[1]) || bare_unit(names[0]) || numeric(names[1]) { return .None }
+    let per = if unit.is_empty() { per_minute(names[0])? } else { per_minute(unit)? }
+    let (name,units) = name_and_unit(names[1].trim())?
+    if !is_unit(units) { return .None }
+    let i = header+1
+    let t = Vec.with_capacity<f64>(b.len()/18)
+    let y = Vec.with_capacity<f64>(b.len()/18)
+    let lo = std.f64.MAX
+    let hi: f64 = 0.0
+    while i < b.len() {
+        let end = std.bytes.find_byte(b,i,b.len(),10)
+        let j = std.bytes.find_byte(b,i,end,44)
+        if j == end { return .None }
+        let stop = if end > j+1 && b[end-1] == 13 { end-1 } else { end }
+        let x = fast_number(b[i..j])?
+        let v = fast_number(b[j+1..stop])?
+        if v.abs() > 1e300 { return .None }
+        if !t.is_empty() {
+            let gap = x-t[t.len()-1]
+            if gap <= 0.0 || !gap.is_finite() { return .None }
+            lo = lo.min(gap)
+            hi = hi.max(gap)
+        }
+        t.push(x)
+        y.push(v)
+        i = end+1
+    }
+    let n = t.len()
+    if n < 30 || hi >= 1.8*lo || !is_even(t) { return .None }
+    let step = (t[n-1]-t[0])/(n-1).to_f64()
+    let s = iso.model.Signal { name: move name, units: move units, start_min: t[0]/per, step_min: step/per, values: move y,
+        gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }
+    .Some(Read { format: "Text table", signals: [move s] })
+}
+
+test "plain numeric path declines gaps or nonfinite cells" {
+    let s: str = "Time (s),Pressure (mV)\n"
+    for i in 0u64..50 { s.push("$i,0.12\n") }
+    let .Some(r) = plain_trace(s,"") else { assert false; return }
+    assert r.signals[0].name == "Pressure" && r.signals[0].step_min == 1.0/60.0
+    s.push("52,1\n")
+    assert plain_trace(s,"").is_none()
+    assert plain_trace(s.replace("52,1","50,NaN"),"").is_none()
+}
+
+// A rectangular export with increasing times and a single wavelength header.
+// Keep the source bytes and the final f32 array, without a grid of strings.
+priv fn plain_spectra(b: [u8], unit: str) -> Option<iso.model.Spectra> {
+    let end = std.bytes.find_byte(b,0,b.len(),10)
+    if end < 48 || end > 262144 || end == b.len() { return .None }
+    let .Ok(title) = try std.text.from_utf8_slice(b[0..end]) else { return .None }
+    if title.contains("\"") || title.contains("\r") || title.contains("\t") || title.contains(";") { return .None }
+    let head = title.split(",")
+    if head.len() < 21 || !one_of(head[0],["Time (min)","Time (s)"]) { return .None }
+    let per = per_minute(if unit.is_empty() { head[0] } else { unit })?
+    let nm = wavelengths(head,46)?
+    if nm.len()+1 != head.len() { return .None }
+    let times: Vec<f64> = []
+    let values = Vec.with_capacity<f32>(std.num.min(16777216u64,b.len()/7))
+    let i = end+1
+    while i < b.len() {
+        let stop = std.bytes.find_byte(b,i,b.len(),10)
+        let comma = std.bytes.find_byte(b,i,stop,44)
+        if comma == stop { return .None }
+        let t = fast_number(b[i..comma])?/per
+        if !times.is_empty() && t <= times[times.len()-1] { return .None }
+        times.push(t)
+        i = comma+1
+        for _ in 0..nm.len() {
+            let j = std.bytes.find_byte(b,i,stop,44)
+            values.push(fast_number(b[i..j])?.to_f32())
+            i = j+1
+            if j == stop { break }
+        }
+        if i != stop+1 || values.len() != times.len()*nm.len() { return .None }
+    }
+    if times.len() < 30 { return .None }
+    .Some(spectrum(move nm,move times,move values,"units"))
+}
+
+test "streaming spectra keep both irregular axes and decline damaged rows" {
+    let s: str = "Time (s)"
+    for i in 200u64..221 { s.push(",$i") }
+    s.push(",240\n")
+    for t in 1u64..41 {
+        s.push("$t")
+        for i in 0u64..22 { s.push(",-$i.51") }
+        s.push("\n")
+    }
+    let .Some(a) = plain_spectra(s,"") else { assert false; return }
+    let r = general_table(filtered_lines(s),"")?
+    let .Some(b) = r.spectra else { assert false; return }
+    assert a.values == b.values && a.nms == b.nms && a.at == b.at && a.step_min == b.step_min && a.units == b.units
+    s.push("41,0\n")
+    assert plain_spectra(s,"").is_none()
+}

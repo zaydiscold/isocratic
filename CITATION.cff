@@ -7,7 +7,7 @@ authors:
   - family-names: Khan
     given-names: Zayd
 license: GPL-3.0-or-later
-version: 1.0.0
+version: 2.0.0
 repository-code: https://github.com/zaydiscold/isocratic
 url: https://isocratic.zayd.wtf/
 keywords:

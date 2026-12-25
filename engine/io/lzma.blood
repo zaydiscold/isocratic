@@ -1,0 +1,207 @@
+namespace iso.io
+
+// Range decoder for the raw LZMA2 chunks inside Chromeleon traces.
+priv struct RangeCode { at: u64, span: u32, code: u32 }
+
+priv fn fill(mut r: RangeCode, b: [u8]) -> Option<()> {
+    if r.span < 0x1000000 {
+        if r.at >= b.len() { return .None }
+        r.span = r.span << 8
+        r.code = (r.code << 8) | b[r.at].to_u32()
+        r.at += 1
+    }
+    .Some(())
+}
+
+priv fn bit(mut r: RangeCode, b: [u8], mut p: Vec<u16>, i: u64) -> Option<u64> {
+    fill(mut r,b)?
+    let bound = (r.span >> 11)*p[i].to_u32()
+    if r.code < bound {
+        r.span = bound
+        p[i] += (2048-p[i]) >> 5
+        return .Some(0)
+    }
+    r.span -= bound
+    r.code -= bound
+    p[i] -= p[i] >> 5
+    .Some(1)
+}
+
+priv fn tree(mut r: RangeCode, b: [u8], mut p: Vec<u16>, at: u64, bits: u64, backwards: bool) -> Option<u64> {
+    let m: u64 = 1
+    let rev: u64 = 0
+    for i in 0..bits {
+        let x = bit(mut r,b,mut p,at+m)?
+        m = 2*m+x
+        rev = rev | (x << i)
+    }
+    if backwards { .Some(rev) } else { .Some(m-(1u64 << bits)) }
+}
+
+// Probability trees are consecutive in one allocation. Each length uses
+// two choices, two sets of sixteen 8-node trees and one 256-node tree.
+priv const MATCH: u64 = 0
+priv const REP: u64 = MATCH+192
+priv const REP0: u64 = REP+12
+priv const REP1: u64 = REP0+12
+priv const REP2: u64 = REP1+12
+priv const LONG: u64 = REP2+12
+priv const SLOT: u64 = LONG+192
+priv const SPECIAL: u64 = SLOT+256
+priv const ALIGN: u64 = SPECIAL+896
+priv const LENGTH: u64 = ALIGN+16
+priv const AGAIN: u64 = LENGTH+514
+priv const LITERAL: u64 = AGAIN+514
+
+priv fn length(mut r: RangeCode, b: [u8], mut p: Vec<u16>, at: u64, place: u64) -> Option<u64> {
+    if bit(mut r,b,mut p,at)? == 0 {
+        return .Some(2+tree(mut r,b,mut p,at+2+8*place,3,false)?)
+    }
+    if bit(mut r,b,mut p,at+1)? == 0 {
+        return .Some(10+tree(mut r,b,mut p,at+130+8*place,3,false)?)
+    }
+    .Some(18+tree(mut r,b,mut p,at+258,8,false)?)
+}
+
+priv fn distance(mut r: RangeCode, b: [u8], mut p: Vec<u16>, n: u64) -> Option<u64> {
+    let slot = tree(mut r,b,mut p,SLOT+64*std.num.min(n-2,3),6,false)?
+    if slot < 4 { return .Some(slot) }
+    let bits = slot/2-1
+    let high = (2u64 | (slot & 1)) << bits
+    if slot < 14 { return .Some(high+tree(mut r,b,mut p,SPECIAL+64*slot,bits,true)?) }
+    let v: u64 = 0
+    for _ in 0..bits-4 {
+        fill(mut r,b)?
+        r.span = r.span >> 1
+        v *= 2
+        if r.code >= r.span {
+            r.code -= r.span
+            v += 1
+        }
+    }
+    .Some(high+v*16+tree(mut r,b,mut p,ALIGN,4,true)?)
+}
+
+priv struct Dictionary {
+    lc: u64 = 0, lp: u64 = 0, pb: u64 = 0, state: u64 = 0
+    last: [u64;4] = [0;4]
+    p: Vec<u16>
+}
+
+priv fn literal(mut r: RangeCode, b: [u8], mut d: Dictionary, out: [u8], from: u64) -> Option<u8> {
+    let pos = out.len()-from
+    let prev = if pos > 0 { out[out.len()-1].to_u64() } else { 0u64 }
+    let context = ((pos & ((1u64 << d.lp)-1)) << d.lc) | (prev >> (8-d.lc))
+    let root = LITERAL+768*context
+    let m: u64 = 1
+    if d.state >= 7 {
+        if d.last[0] >= out.len() { return .None }
+        let beside = out[out.len()-1-d.last[0]].to_u64()
+        while m < 256 {
+            let hint = (beside >> 7) & 1
+            beside *= 2
+            let x = bit(mut r,b,mut d.p,root+256*(1+hint)+m)?
+            m = m*2+x
+            if hint != x { break }
+        }
+    }
+    while m < 256 { m = m*2+bit(mut r,b,mut d.p,root+m)? }
+    d.state = if d.state < 4 { 0 } else if d.state < 10 { d.state-3 } else { d.state-6 }
+    .Some((m-256).to_u8())
+}
+
+priv fn chunk(b: [u8], mut d: Dictionary, mut out: Vec<u8>, from: u64, end: u64) -> Option<()> {
+    if b.len() < 5 || b[0] != 0 || d.p.is_empty() { return .None }
+    let r = RangeCode { at: 5, span: 0xffffffff, code: std.bytes.load_u32_be(b,1) }
+    while out.len() < end {
+        let place = (out.len()-from) & ((1u64 << d.pb)-1)
+        let s = d.state
+        if bit(mut r,b,mut d.p,MATCH+16*s+place)? == 0 {
+            let c = literal(mut r,b,mut d,out,from)?
+            out.push(c)
+            continue
+        }
+        let n: u64 = 1
+        if bit(mut r,b,mut d.p,REP+s)? == 0 {
+            n = length(mut r,b,mut d.p,LENGTH,place)?
+            d.state = if s < 7 { 7 } else { 10 }
+            let dist = distance(mut r,b,mut d.p,n)?
+            d.last = [dist,d.last[0],d.last[1],d.last[2]]
+        } else {
+            let short = false
+            if bit(mut r,b,mut d.p,REP0+s)? == 0 {
+                short = bit(mut r,b,mut d.p,LONG+16*s+place)? == 0
+            } else {
+                let k = if bit(mut r,b,mut d.p,REP1+s)? == 0 { 1u64 } else { 2+bit(mut r,b,mut d.p,REP2+s)? }
+                let v = d.last[k]
+                while k > 0 {
+                    d.last[k] = d.last[k-1]
+                    k -= 1
+                }
+                d.last[0] = v
+            }
+            if short { d.state = if s < 7 { 9 } else { 11 } }
+            else {
+                n = length(mut r,b,mut d.p,AGAIN,place)?
+                d.state = if s < 7 { 8 } else { 11 }
+            }
+        }
+        if d.last[0] >= out.len()-from || n > end-out.len() { return .None }
+        let back = out.len()-1-d.last[0]
+        for i in 0..n {
+            let c = out[back+i]
+            out.push(c)
+        }
+    }
+    .Some(())
+}
+
+pub fn lzma2(b: [u8], size: u64) -> Option<Vec<u8>> {
+    if size > 268435456 { return .None }
+    let cur = std.bytes.Reader.new(b)
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    let d = Dictionary { p: [] }
+    loop {
+        let control = cur.u8()?.to_u64()
+        if control == 0 {
+            if out.len() != size { return .None }
+            return .Some(move out)
+        }
+        let low = cur.u16_be()?.to_u64()+1
+        if control <= 2 {
+            if control == 1 { from = out.len() }
+            if low > size-out.len() { return .None }
+            let data = cur.take(low)?
+            for c in data { out.push(c) }
+            continue
+        }
+        if control < 128 { return .None }
+        let n = ((control & 31) << 16)+low
+        let packed = cur.u16_be()?.to_u64()+1
+        let reset = (control >> 5) & 3
+        if reset >= 2 {
+            let props = cur.u8()?.to_u64()
+            d.lc = props%9
+            d.lp = props/9%5
+            d.pb = props/45
+            if d.pb > 4 || d.lc+d.lp > 4 { return .None }
+        } else if d.p.is_empty() { return .None }
+        if reset != 0 {
+            d.state = 0
+            d.last = [0;4]
+            d.p = Vec.from_fn(LITERAL+(768u64 << (d.lc+d.lp)), { _ => 1024u16 })
+        }
+        if reset == 3 { from = out.len() }
+        if n > size-out.len() { return .None }
+        let end = out.len()+n
+        chunk(cur.take(packed)?,mut d,mut out,from,end)?
+    }
+}
+
+test "LZMA2 accepts exact uncompressed chunks" {
+    let b: [u8;7] = [1,0,2,1,2,3,0]
+    assert (lzma2(b,3) ?? []).len() == 3
+    assert lzma2(b,2).is_none() && lzma2(b,4).is_none()
+    for i in 0..b.len() { assert lzma2(b[0..i],3).is_none() }
+}

@@ -1,0 +1,246 @@
+// Ready-made starting points: what a person works on, usual methods, and what a change did.
+//
+// Methods and their numbers come from these sources, read on 24 December 2026:
+// USP <621>, harmonised text, November 2021:
+// https://www.usp.org/sites/default/files/usp/document/harmonization/gen-chapter/harmonization-november-2021-m99380.pdf
+// Tailing 0.8 to 1.8; Table 1 repeatability: for B = 2.0 (an assay limit of 98.0 to 102.0%), 5 injections give a maximum permitted RSD of 0.73%.
+// ICH Q3A(R2), impurities in a new drug substance:
+// https://database.ich.org/sites/default/files/Q3A%28R2%29%20Guideline.pdf
+// Reporting threshold 0.05% for a maximum daily dose of 2 g or less, and 0.03% above 2 g.
+// ICH Q3B(R2), impurities in a new drug product:
+// https://database.ich.org/sites/default/files/Q3B%28R2%29%20Guideline.pdf
+// Reporting threshold 0.1% for a maximum daily dose of 1 g or less, and 0.05% above 1 g; round first.
+// ICH M10, bioanalytical method validation and study sample analysis:
+// https://database.ich.org/sites/default/files/M10_Guideline_Step4_2022_0524.pdf
+// Back-calculated calibration standards within 15%, and within 20% at the lowest standard (LLOQ); the weighting scheme is chosen during method validation. The template starts with 1/x2.
+// USP <905>, uniformity of dosage units, harmonised text, 2011:
+// https://www.usp.org/sites/default/files/usp/document/harmonization/gen-method/q0304_stage_6_monograph_25_feb_2011.pdf
+// Acceptance value 15 at most; target 100% of label is the default here.
+
+// Part: tools
+namespace page
+
+priv fn kits_cards() -> J {
+    let grid = classed("div", "kit-grid")
+    kits_card(mut grid, "Drug assay and impurities", "Nicotine liquid, label and content", "Start with the nicotine peak, then look for ethyl vanillin that only the online bottle has.", "Example: Nicotine liquid, label and content", [J.Str("pair"), J.Str("Nicotine liquid, label and content")])
+    kits_card(mut grid, "Peptides and oligos", "Peptide, heat stress", "Look first at the oxidised and deamidated peaks beside the main peptide after heat stress.", "Example: Peptide, heat stress", [J.Str("pair"), J.Str("Peptide, heat stress")])
+    kits_card(mut grid, "Proteins", "Size exclusion, freeze and thaw", "Compare the aggregate and dimer peaks before and after five freeze-thaw cycles.", "Example: Size exclusion, freeze and thaw", [J.Str("pair"), J.Str("Antibody, freeze and thaw")])
+    kits_card(mut grid, "GC and forensics", "Seized methamphetamine, two bags", "Look at impurities B and C, and the caffeine that appears in only one of the two bags.", "Example: Seized methamphetamine, two bags", [J.Str("pair"), J.Str("Seized methamphetamine, two bags")])
+    kits_card(mut grid, "Food, water and environment", "Coffee and tea", "Look at the caffeine amount in filter coffee, then the theobromine in cocoa.", "The built-in sequence of example coffee and tea runs", [J.Str("demo"), J.Str("Results")])
+    kits_card(mut grid, "Teaching lab", "Scouting runs and the next gradient", "Look at the suggested next gradient and how it parts the peaks that overlap now.", "Example: Scouting runs and the next gradient", [J.Str("plan")])
+    fill("section.kits aria-label='What do you work on?'(h2('What do you work on?') $)", [J.List(grid)])
+}
+
+priv fn kits_card(mut grid: Vec<J>, title: str, sub: str, says: str, hint: str, move open: Vec<J>) {
+    put(mut grid, fill("button type=button class=kit-card title=$ onclick=$ (b($) span.soft($) small($))",
+        [J.Str(hint.clone()), .List(open), .Str(title.clone()), .Str(sub.clone()), .Str(says.clone())]))
+}
+
+pub fn kits_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "kitValues" { return .Some(kits_values(seen)) }
+    if name == "kitNote" { return .Some(kits_note(seen, args)) }
+    if name == "kitTemplates" { return .Some(kits_templates(seen.method)) }
+    if name == "kitApply" { return .Some(kits_apply(seen.method, said_at(args, 0))) }
+    if name == "kitCards" { return .Some(kits_cards()) }
+    .None
+}
+
+pub fn kits_do(mut seen: Seen, name: str, args: [J], value: J) -> Option<J> fails { Refused } { .None }
+pub fn kits_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+test "the start page has all six example cards" {
+    let .List(section) = kits_cards() else { assert false; return }
+    let .List(grid) = section[3] else { assert false; return }
+    assert grid.len() == 8
+}
+
+priv struct KitsSpec { id: str, name: str, about: str, title: str, source: str, needs: bool }
+
+priv fn kits_specs() -> Vec<KitsSpec> {
+    let specs: Vec<KitsSpec> = []
+    specs.push(KitsSpec { id: "usp621",
+        name: "System suitability, USP ⟨621⟩",
+        about: "Tailing 0.8 to 1.8. Spread of 5 repeat injections at most 0.73% for an assay limit of 98.0 to 102.0% (B = 2.0).",
+        title: "USP ⟨621⟩ harmonised 2021, tailing 0.8 to 1.8 and Table 1 (B = 2.0%, n = 5: RSD at most 0.73%). https://www.usp.org/sites/default/files/usp/document/harmonization/gen-chapter/harmonization-november-2021-m99380.pdf",
+        source: "USP ⟨621⟩, harmonised 2021",
+        needs: false })
+    specs.push(KitsSpec { id: "q3a",
+        name: "Impurities in a drug substance, ICH Q3A(R2)",
+        about: "Report above 0.05% up to 2 g daily dose. Use 0.03% above 2 g.",
+        title: "ICH Q3A(R2): reporting threshold 0.05% for a maximum daily dose of 2 g or less, 0.03% above 2 g. Set the reporting threshold in Method. https://database.ich.org/sites/default/files/Q3A%28R2%29%20Guideline.pdf",
+        source: "ICH Q3A(R2)",
+        needs: true })
+    specs.push(KitsSpec { id: "q3b",
+        name: "Degradation products in a drug product, ICH Q3B(R2)",
+        about: "Report above 0.1% up to 1 g daily dose, round first. Use 0.05% above 1 g.",
+        title: "ICH Q3B(R2): reporting threshold 0.1% for a maximum daily dose of 1 g or less, 0.05% above 1 g, and round before comparing. Set the reporting threshold in Method. https://database.ich.org/sites/default/files/Q3B%28R2%29%20Guideline.pdf",
+        source: "ICH Q3B(R2)",
+        needs: true })
+    specs.push(KitsSpec { id: "m10",
+        name: "Bioanalysis, ICH M10",
+        about: "Error 15% (20% at the lowest standard). Weighting 1/x²; M10 leaves the weighting to validation.",
+        title: "ICH M10 section 3.2.4: back-calculated standards within ±15%, and ±20% at the LLOQ. The weighting scheme is determined during validation; this starts with 1/x². Isocratic has one error limit, so it keeps 15%, the tighter one for every level above the lowest. https://database.ich.org/sites/default/files/M10_Guideline_Step4_2022_0524.pdf",
+        source: "ICH M10",
+        needs: false })
+    specs.push(KitsSpec { id: "usp905",
+        name: "Uniformity of dosage units, USP ⟨905⟩",
+        about: "Acceptance value at most 15, target 100% of label.",
+        title: "USP ⟨905⟩: acceptance value at most 15 for 10 or 30 units, target 100% of label unless a monograph says another. https://www.usp.org/sites/default/files/usp/document/harmonization/gen-method/q0304_stage_6_monograph_25_feb_2011.pdf",
+        source: "USP ⟨905⟩, harmonised 2011",
+        needs: true })
+    specs.push(KitsSpec { id: "sec",
+        name: "Protein aggregates, size exclusion",
+        about: "Percent of total area over the main peak. Volume runs already count in mL.",
+        title: "Percent of total area (areas, not heights) against the main peak. Runs recorded by volume, as UNICORN writes for size exclusion, already show their axis in mL. https://www.usp.org/sites/default/files/usp/document/harmonization/gen-chapter/harmonization-november-2021-m99380.pdf",
+        source: "Size exclusion, percent of total area",
+        needs: true })
+    specs
+}
+
+priv fn kits_templates(method: J) -> J {
+    let empty = listed(method, "compounds").len() == 0
+    let grid = classed("div", "kit-tpls")
+    for t in kits_specs() {
+        let off = empty && t.needs
+        let title = if off { "Name a compound first. ${t.title}" } else { t.title.clone() }
+        put(mut grid, fill("button type=button class=kit-tpl disabled=$ title=$ onclick=$ (b($) small.soft($) span.tiny.soft($))",
+            [J.Bool(off), .Str(title), .List([J.Str("kitApply"), .Str(t.id.clone())]), .Str(t.name.clone()), .Str(t.source.clone()), .Str(t.about.clone())]))
+    }
+    fill("article.card.kit-methods(h2('Start from a usual method') p.soft.small('Each fills the limits and settings named in its source. Anything already set is kept unless you confirm. Undo takes it back in one step.') $)", [J.List(grid)])
+}
+
+priv struct KitsEdit { patches: Vec<J>, conflicts: str, changed: bool }
+
+priv fn kits_field(mut edit: KitsEdit, method: J, group: str, key: str, label: str, move value: J) {
+    let old = under(under(method, group), key)
+    if !alike(old, value) {
+        edit.changed = true
+        if !(old is .Null) && old.said() != "" {
+            if edit.conflicts != "" { edit.conflicts.push("; ") }
+            let text = if old is .Bool(b) && !b { "Height" } else { old.text() }
+            edit.conflicts.push("$label ($text)")
+        }
+    }
+    put_at(mut edit.patches, in_method([group.clone(), key.clone()]), move value)
+}
+
+priv fn kits_apply(method: J, id: str) -> J {
+    let name = ""
+    for s in kits_specs() { if s.id == id { name = s.name.clone() } }
+    let edit = KitsEdit { patches: [], conflicts: "", changed: false }
+    if id == "usp621" {
+        kits_field(mut edit, method, "limits", "min_tailing", "Tailing at least", .Num(0.8))
+        kits_field(mut edit, method, "limits", "max_tailing", "Tailing at most", .Num(1.8))
+        kits_field(mut edit, method, "limits", "max_rsd_percent", "Spread of repeats at most (%)", .Num(0.73))
+    } else if id == "m10" {
+        kits_field(mut edit, method, "calibration", "weight", "Weighting", .Str("1/x2"))
+        kits_field(mut edit, method, "limits", "max_error_percent", "Error at most (%)", .Num(15.0))
+    } else {
+        let related = under(method, "related")
+        let main = under(related, "main")
+        if main is .Null { main = under(given(listed(method, "compounds"), 0), "name") }
+        let uniform = under(method, "uniformity")
+        let compound = under(uniform, "compound")
+        if id == "usp905" && !(compound is .Null) { main = compound }
+        if !main.truthy() || name == "" { return .List([J.Str("Name a compound first")]) }
+        if id == "usp905" {
+            if uniform is .Null { put_at(mut edit.patches, in_method(["uniformity"]), .Map([Pair { key: "target_percent", value: .Num(100.0) }])) }
+            kits_field(mut edit, method, "uniformity", "compound", "Content uniformity", move main)
+        } else {
+            if related is .Null {
+                let pairs: Vec<Pair> = [Pair { key: "main", value: main }]
+                if id == "sec" { pairs.push(Pair { key: "threshold_percent", value: .Num(0.0) }) }
+                else { pairs.push(Pair { key: "against", value: .Str("total") }) }
+                put_at(mut edit.patches, in_method(["related"]), .Map(pairs))
+            } else { put_at(mut edit.patches, in_method(["related", "main"]), move main) }
+            if id == "sec" {
+                kits_field(mut edit, method, "related", "against", "Impurities compared with", .Str("total"))
+                kits_field(mut edit, method, "calibration", "height", "Response", .Bool(false))
+            } else {
+                kits_field(mut edit, method, "related", "threshold_percent", "Reporting threshold (%)", .Num(if id == "q3a" { 0.05 } else { 0.1 }))
+                if id == "q3b" { put_at(mut edit.patches, in_method(["related", "round_first"]), .Bool(true)) }
+            }
+        }
+    }
+    if !edit.changed { return .List([J.Str("Method already matches $name")]) }
+    let question = if edit.conflicts == "" { J.Null } else {
+        J.List([J.Str("Overwrite what you set?"), .Str("These fields already hold another value: ${edit.conflicts}. Use $name anyway?"), .List([J.Str("Apply template"), .Str("Keep mine")])])
+    }
+    .List([J.Str("$name is in use"), question, .Str("Use method template"), .Str(name), .List(edit.patches), .Num(5000.0)])
+}
+
+test "a matching threshold leaves rounding alone as in the original method card" {
+    let method = read("{\"related\":{\"main\":\"A\",\"threshold_percent\":0.1,\"round_first\":false}}")?
+    let .List(answer) = kits_apply(method, "q3b") else { assert false; return }
+    assert answer.len() == 1 && answer[0].said() == "Method already matches Degradation products in a drug product, ICH Q3B(R2)"
+}
+
+// Only the two numbers and the presence of the run cross back before the calibration changes.
+priv fn kits_values(seen: Seen) -> J {
+    let last = counted(seen.view, "last")
+    let c = if last >= 0.0 && last < seen.compounds.to_f64() { last.to_u64() } else { 0u64 }
+    let curves = out_of(seen, "curves")
+    let slope = J.Null
+    if curves is .List(all) { 
+        let fit = under(given(all, c), "fit")
+        // A curve that bends has no one slope.
+        let kind = under(fit, "curve").said()
+        if kind == "" || kind == "average_factor" { slope = given(listed(fit, "coefficients"), 1) }
+    }
+    let id = under(seen.view, "at")
+    let amount = J.Null
+    let found = false
+    for i in 0..seen.runs.len() {
+        if (id is .Null && i == 0) || alike(seen.runs[i].id, id) {
+            found = seen.runs[i].from != 0xffffffff
+            if run_part(seen, i, "amounts") is .List(list) { amount = under(given(list, c), "amount") }
+            break
+        }
+    }
+    .List([slope, amount, .Bool(found), .Num(c.to_f64())])
+}
+
+priv fn kits_num(v: J) -> str {
+    let x = v.number() ?? std.f64.NAN
+    if !std.f64.is_finite(x) { return "none" }
+    if std.f64.abs(x) >= 1.0 { fixed(x, 2) } else { short(x, 3) }
+}
+
+priv fn kits_note(seen: Seen, args: [J]) -> J {
+    let label = if said_at(args, 0) == "curve" { "Curve" } else { "Weighting" }
+    let text = "$label: ${said_at(args, 1)}."
+    if seen.compounds == 0 { text.push(" No compound in view yet.") }
+    else if given(args, 2) is .List(before) && kits_values(seen) is .List(after) {
+        let b = given(before, 0)
+        let a = given(after, 0)
+        let ab = given(before, 1)
+        let aa = given(after, 1)
+        let slope = !(b is .Null && a is .Null)
+        let amount = given(before, 2).truthy() && given(after, 2).truthy() && !(ab is .Null && aa is .Null)
+        if slope { text.push(" Slope ${kits_num(b)} to ${kits_num(a)}") }
+        if amount {
+            if slope { text.push(",") }
+            let name = told(given(listed(seen.method, "compounds"), place_at(after, 3) ?? 0), "name")
+            let sample = if seen.runs.len() > 0 { seen.runs[0].name.clone() } else { "" }
+            for r in seen.runs { if alike(r.id, under(seen.view, "at")) { sample = r.name.clone(); break } }
+            text.push(" $name in $sample ${kits_num(ab)} to ${kits_num(aa)}")
+            let unit = under(under(seen.method, "calibration"), "unit")
+            if unit.truthy() { text.push(" ${unit.text()}") }
+        }
+        if slope || amount {
+            text.push(".")
+            if alike(b, a) && alike(ab, aa) { text.push(" Nothing changes with these data.") }
+        } else { text.push(" Nothing in view to compare yet.") }
+        let clean: Vec<u32> = []
+        for ch in points(text) {
+            if !space(ch) { clean.push(ch) }
+            else if clean.len() > 0 && clean[clean.len() - 1] != ' ' { clean.push(' ') }
+        }
+        text = spelled(trimmed(clean))
+    }
+    fill("div.kit-note role=status aria-live=polite($)", [J.Str(text)])
+}
+
+test "small slopes use three significant digits" {
+    assert kits_num(.Num(0.0123456)) == "0.0123" && kits_num(.Null) == "none"
+}

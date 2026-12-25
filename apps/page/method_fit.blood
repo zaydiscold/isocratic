@@ -1,0 +1,318 @@
+// The calibration of a method as the Method page shows it, all of it: the kinds of curve and weight that the buttons
+// of the Calibration page have no room for, what is fitted, and standards measured in another sequence.
+// Some settings exclude one another. What cannot be is not offered, and a line says why.
+// Part: tools
+namespace page
+
+const METHOD_CURVES: str = "linear=Line|linear_zero=Line through zero|quadratic=Quadratic|cubic=Cubic|power=Power|point_to_point=Point to point|average_factor=Average factor|one_point=One point"
+const METHOD_WEIGHTS: str = "none=None|1/x=1/x|1/x2=1/x²|inverse_variance=1/variance of each amount|inverse_rsd=1/relative spread of each amount"
+
+priv fn method_cal(seen: Seen) -> J { under(seen.method, "calibration") }
+
+/// The name of a choice in one of the lists above.
+priv fn method_called(list: str, value: str) -> str {
+    for o in app_choices(list) { if o.value == value { return o.text.clone() } }
+    value.clone()
+}
+
+/// Whether the calibration is fitted in a way that takes a plain straight line: over means, by relative area,
+/// weighted by the scatter, or with standards from another sequence.
+priv fn method_fits(seen: Seen) -> bool {
+    let c = method_cal(seen)
+    !(under(c, "basis") is .Null) || !(under(c, "replicates") is .Null) || !(under(c, "source") is .Null) || method_said(c, "weight").starts_with("inverse_")
+}
+
+/// The first compound with something of its own under a key, by its name.
+priv fn method_first_with(seen: Seen, key: str) -> str {
+    for c in listed(seen.method, "compounds") { if !(under(c, key) is .Null) { return method_said(c, "name") } }
+    ""
+}
+
+/// Why something cannot be set as the method stands, in one line, or nothing where it can.
+priv fn method_why_not(seen: Seen, what: str) -> str {
+    let c = method_cal(seen)
+    let own = method_first_with(seen, "internal")
+    let lent = method_first_with(seen, "curve")
+    let group = method_first_with(seen, "group")
+    let fits = method_fits(seen)
+    if what == "height" || what == "related" {
+        let word = if what == "height" { "Heights are" } else { "Impurities are" }
+        if own != "" { return "$word not offered: ${method_name(own)} has an internal standard of its own, which works with areas alone." }
+        if lent != "" { return "$word not offered: ${method_name(lent)} is read off another curve, which works with areas alone." }
+        if group != "" { return "$word not offered: ${method_name(group)} counts several peaks as one, by their areas." }
+        if what == "height" && fits { return "Heights are not offered: the standards are fitted in a way that takes areas." }
+        return ""
+    }
+    if what == "each" || what == "bracketing" || what == "internal" {
+        let word = if what == "internal" { "One internal standard for all is" } else if what == "each" { "The nearest standards on each side are" } else { "Bracketing is" }
+        if what != "bracketing" && own != "" { return "$word not offered: ${method_name(own)} has an internal standard of its own." }
+        if what != "bracketing" && lent != "" { return "$word not offered: ${method_name(lent)} is read off another curve." }
+        if fits { return "$word not offered: the standards are fitted in a way that goes without." }
+        return ""
+    }
+    // An internal standard for one compound, or a borrowed curve.
+    if what == "own" || what == "lent" {
+        let word = if what == "own" { "An internal standard of its own" } else { "A borrowed curve" }
+        if method_said(c, "internal") != "" { return "$word is not offered: ${method_name(method_said(c, "internal"))} is the internal standard of every compound. The Calibration page takes that away." }
+        if under(seen.method, "related").truthy() { return "$word is not offered while impurities are tested." }
+        if under(c, "height").truthy() { return "$word is not offered while heights are read in place of areas." }
+        if method_said(c, "bracketing") == "each" { return "$word is not offered while samples use the nearest standards on each side." }
+        if what == "own" && fits { return "$word is not offered: the standards are fitted in a way that goes without." }
+        return ""
+    }
+    if what == "group" {
+        if under(seen.method, "related").truthy() { return "Several peaks as one are not offered while impurities are tested." }
+        if under(c, "height").truthy() { return "Several peaks as one are not offered while heights are read in place of areas." }
+        return ""
+    }
+    // The ways of fitting that take a plain straight line.
+    if what == "fits" {
+        if method_said(c, "curve") != "linear" { return "Means, relative areas, weights from the scatter and standards from another sequence are offered with a line." }
+        if under(c, "height").truthy() { return "Means, relative areas, weights from the scatter and standards from another sequence are not offered while heights are read." }
+        if method_said(c, "internal") != "" || own != "" { return "Means, relative areas, weights from the scatter and standards from another sequence go without an internal standard." }
+        let bracketing = method_said(c, "bracketing")
+        if bracketing != "" && bracketing != "none" { return "Means, relative areas, weights from the scatter and standards from another sequence go without bracketing." }
+    }
+    ""
+}
+
+/// A list to choose from without some of its choices. The one that stands chosen stays.
+priv fn method_without(e: J, values: [str]) -> J {
+    let .List(parts) = e else { return e.clone() }
+    let out: Vec<J> = []
+    for p in parts {
+        let props = report_item(p, 1)
+        let off = false
+        for v in values { if p is .List(_) && report_item(p, 0).said() == "option" && under(props, "value").said() == v && !under(props, "selected").truthy() { off = true } }
+        if !off { out.push(p.clone()) }
+    }
+    .List(out)
+}
+
+/// The kinds of curve, or of weights, for the buttons of the Calibration page: the usual ones, the one that is set where
+/// it is another, and greyed out with the reason what cannot be.
+priv fn method_choices(seen: Seen, what: str) -> Vec<Choice> {
+    let c = method_cal(seen)
+    let out: Vec<Choice> = []
+    if what == "height" {
+        let why = method_why_not(seen, "height")
+        out.push(choice("false", "Area"))
+        out.push(Choice { value: "true", text: "Height", title: why.clone(), off: why != "" && !under(c, "height").truthy() })
+        return out
+    }
+    let curve = what == "curve"
+    out = app_choices(if curve { "linear=Line|linear_zero=Through zero|quadratic=Quadratic|one_point=One point" } else { "none=No weighting|1/x=1/x|1/x2=1/x²" })
+    let on = method_said(c, what)
+    if method_fits(seen) {
+        let why = "The standards are fitted in a way that takes a plain line. The Method page has it"
+        for i in 0..out.len() { if out[i].value != (if curve { "linear" } else { "none" }) && out[i].value != on {
+            out[i].off = true
+            out[i].title = why.clone()
+        } }
+    }
+    let known = on == ""
+    for o in out { if o.value == on { known = true } }
+    if !known { out.push(choice(on, if curve { method_called(METHOD_CURVES, on) } else if on == "inverse_rsd" { "1/spread" } else { "1/variance" })) }
+    out
+}
+
+/// Why something on the Calibration page is not offered, each reason once.
+priv fn method_calibration_notes(seen: Seen) -> J {
+    let out = bare("")
+    for what in ["height", "internal", "each"] {
+        let why = method_why_not(seen, what)
+        if why != "" { put(mut out, fill("p.lead data-more='' ($)", [J.Str(why)])) }
+    }
+    if out.len() == 2 { .Null } else { .List(out) }
+}
+
+// The card ------------------------------------------------------------------------
+
+/// The table of standards as text, a row for each: compound, amount, area, and the whole area where that is read.
+priv fn method_rows_text(source: J, relative: bool) -> str {
+    let rows: Vec<J> = []
+    for s in listed(source, "standards") {
+        let row: Vec<J> = [under(s, "compound"), under(s, "amount"), under(s, "area")]
+        if relative { row.push(under(s, "total_area")) }
+        rows.push(.List(row))
+    }
+    to_tabs(.List(rows))
+}
+
+/// Such a text read back, or a sentence that names the first row that cannot be.
+priv fn method_rows_read(text: str, names: [str], relative: bool) -> Vec<J> fails { Refused } {
+    let out: Vec<J> = []
+    let n: u64 = 0
+    for cells in read_cells(text) {
+        n += 1
+        let some = false
+        for c in cells { if trim(c) != "" { some = true } }
+        if !some { continue }
+        let name = trim(cells[0])
+        // A first row of headings, as a spreadsheet has one.
+        if n == 1 && cells.len() > 1 && read_number(trim(cells[1])) is .None && place_of(names, name) == names.len() { continue }
+        if place_of(names, name) == names.len() { fail Refused { why: "Row $n: the method has no compound called “$name”" } }
+        let one = calc_with(calc_map(), "compound", .Str(name))
+        let wants: u64 = if relative { 4 } else { 3 }
+        for k in 1..wants {
+            let word = if k == 1 { "amount" } else if k == 2 { "area" } else { "whole area of the run" }
+            let v: Option<f64> = if k < cells.len() { read_number(trim(cells[k])) } else { .None }
+            let .Some(x) = v else { fail Refused { why: "Row $n: the $word needs a number" } }
+            if x < 0.0 { fail Refused { why: "Row $n: the $word cannot be below 0" } }
+            one = calc_with(one, if k == 1 { "amount" } else if k == 2 { "area" } else { "total_area" }, .Num(x))
+        }
+        out.push(one)
+    }
+    if out.len() == 0 { fail Refused { why: "Give the standards a row each: compound, amount and area" } }
+    if out.len() > 10000 { fail Refused { why: "A method takes at most 10,000 standards from another sequence" } }
+    out
+}
+
+/// What is typed for standards from another sequence before it is kept: the names, and the table as text.
+priv fn method_source_draft(seen: Seen) -> J {
+    let draft = recall(seen, "methodSource")
+    if draft.truthy() { return draft }
+    let source = under(method_cal(seen), "source")
+    if !source.truthy() { return .Null }
+    calc_with(source, "standards", .Str(method_rows_text(source, method_said(method_cal(seen), "basis") == "relative_area")))
+}
+
+priv fn method_source_part(seen: Seen, mut card: Vec<J>, can: bool) {
+    let set = under(method_cal(seen), "source")
+    let draft = method_source_draft(seen)
+    let relative = method_said(method_cal(seen), "basis") == "relative_area"
+    if set.truthy() {
+        put(mut card, method_line("The standards come from ${method_name(method_said(set, "sequence"))}: ${counted_rows(listed(set, "standards").len())}, measured on ${method_name(method_said(set, "signal"))} in ${method_name(method_said(set, "units"))}. Standards of this sequence are not used.", "the standards from another sequence", .Null, app_deed("methodSourceDrop", [])))
+    } else if !draft.truthy() {
+        if can { method_foot(mut card, app_button("Use standards from another sequence", "btn", "methodSourceStart", [])) }
+        return
+    }
+    put(mut card, worded_element("h3", "m-part", "Standards from another sequence"))
+    for line in ["sequence=Its name", "signal=Signal they were measured on", "units=Unit of that signal"] {
+        let (key, text) = calc_halves(line, "=")
+        put(mut card, fill("div.field.m-wide(label htmlFor=$ ($) input id=$ value=$ inputMode=text autocomplete=off onchange=$)", [J.Str("field-source-$key"), .Str(text), .Str("field-source-$key"), .Str(method_said(draft, key)), app_deed("methodSourceType", [J.Str(key.clone())])]))
+    }
+    put(mut card, fill("textarea.m-table id=field-source-standards aria-label='The standards, a row each' placeholder=$ value=$ onchange=$", [J.Str(if relative { "Compound, amount, area, whole area of the run: a row each, as copied from a spreadsheet" } else { "Compound, amount, area: a row each, as copied from a spreadsheet" }), .Str(method_said(draft, "standards")), app_deed("methodSourceType", [J.Str("standards")])]))
+    let foot = classed("div", "m-foot")
+    put(mut foot, app_button(if set.truthy() { "Keep what is typed" } else { "Use these standards" }, "btn", "methodSourceKeep", []))
+    if recall(seen, "methodSource").truthy() { put(mut foot, app_button("Leave it", "btn quiet", "methodSourceLeave", [])) }
+    put_list(mut card, move foot)
+}
+
+priv fn counted_rows(n: u64) -> str { if n == 1 { "1 row" } else { "$n rows" } }
+
+priv fn method_calibration_card(seen: Seen) -> J {
+    let c = method_cal(seen)
+    let card = method_card("Calibration", "The curve of every compound. The Calibration page shows what comes of it.")
+    let curve = method_said(c, "curve")
+    let fits = method_fits(seen)
+    let why = method_why_not(seen, "fits")
+    let can = why == ""
+    let curves = app_choices(METHOD_CURVES)
+    put(mut card, if fits { method_without(method_select("Curve", curves, curve, deed("methodCurve")), []) } else { method_select("Curve", curves, curve, deed("methodCurve")) })
+    if curve == "average_factor" || !(under(under(seen.method, "limits"), "max_factor_rsd_percent") is .Null) {
+        put(mut card, app_limit(seen, "Spread of the factors at most (%)", "max_factor_rsd_percent", "The relative spread of response over amount, from standard to standard. It is held against an average factor alone"))
+    }
+    if curve != "one_point" && curve != "average_factor" && curve != "point_to_point" && curve != "power" {
+        let weights: Vec<Choice> = []
+        for w in app_choices(METHOD_WEIGHTS) {
+            let scatter = w.value.starts_with("inverse_")
+            if w.value != method_said(c, "weight") && ((scatter && !can) || (!scatter && w.value != "none" && fits && !method_said(c, "weight").starts_with("inverse_"))) { continue }
+            weights.push(choice(w.value, w.text))
+        }
+        put(mut card, method_select("Weighting", weights, method_said(c, "weight"), deed("methodWeight")))
+    }
+    if can || fits {
+        put(mut card, method_select("Fitted through", app_choices("injections=Every injection|means=The mean of each amount"), if method_said(c, "replicates") == "means" { "means" } else { "injections" }, deed("methodReplicates")))
+        put(mut card, method_select("Response", app_choices("area=Area|relative_area=Area in percent of all peaks"), if method_said(c, "basis") == "relative_area" { "relative_area" } else { "area" }, deed("methodBasis")))
+    }
+    if fits { put(mut card, method_note("This takes a line by area, without an internal standard, bracketing or weights by amount.")) } else if !can { put(mut card, method_note(why)) }
+    method_source_part(seen, mut card, can)
+    .List(card)
+}
+
+/// The calibration changed, with the ways of fitting that exclude it or that it excludes put right along with it.
+priv fn method_fit_changed(seen: Seen, text: str, word: str, key: str, value: J) -> J {
+    let c = method_cal(seen)
+    let next = if value is .Null { calc_less(c, key) } else { calc_with(c, key, value.clone()) }
+    let also = ""
+    let fitted = key == "basis" || key == "replicates" || (key == "weight" && value.said().starts_with("inverse_"))
+    if fitted && !(value is .Null) && key != "weight" && method_said(c, "weight").starts_with("1/") {
+        next = calc_with(next, "weight", .Str("none"))
+        also = ", without weighting"
+    }
+    if key == "curve" && value.said() != "linear" && method_fits(seen) {
+        next = calc_less(calc_less(calc_less(next, "basis"), "replicates"), "source")
+        if method_said(c, "weight").starts_with("inverse_") { next = calc_with(next, "weight", .Str("none")) }
+        also = ", every injection by its area"
+    }
+    if key == "weight" && value.said().starts_with("1/") && method_fits(seen) { next = calc_less(calc_less(calc_less(next, "basis"), "replicates"), "source") }
+    if calc_alike(next, c) { return no_acts() }
+    let patches: Vec<J> = []
+    put_at(mut patches, in_method(["calibration"]), next)
+    changed("Change calibration", "$text: ${lower_first(word)}$also", move patches)
+}
+
+/// A sentence that goes on behind a colon. Names of compounds are not touched, as none comes here.
+priv fn lower_first(text: str) -> str { if text == "" { "" } else { "${lower(text[..1])}${text[1..]}" } }
+
+priv fn method_calibration_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    let v = given.said()
+    let c = method_cal(seen)
+    let patches: Vec<J> = []
+    if name == "methodCurve" { return .Some(method_fit_changed(seen, "Curve", method_called(METHOD_CURVES, v), "curve", given)) }
+    if name == "methodWeight" { return .Some(method_fit_changed(seen, "Weighting", method_called(METHOD_WEIGHTS, v), "weight", given)) }
+    if name == "methodReplicates" { return .Some(method_fit_changed(seen, "Fitted through", if v == "means" { "the mean of each amount" } else { "every injection" }, "replicates", if v == "means" { given } else { .Null })) }
+    if name == "methodBasis" {
+        if under(c, "source").truthy() { fail Refused { why: "The standards from another sequence were given for the response as it is. Remove them first" } }
+        return .Some(method_fit_changed(seen, "Response", if v == "relative_area" { "area in percent of all peaks" } else { "area" }, "basis", if v == "relative_area" { given } else { .Null }))
+    }
+    if name == "methodSourceStart" {
+        let signal = ""
+        let units = ""
+        remember(mut seen, "methodSource", calc_with(calc_with(calc_with(calc_with(calc_map(), "sequence", .Str("")), "signal", .Str(signal)), "units", .Str(units)), "standards", .Str("")))
+        return .Some(method_again())
+    }
+    if name == "methodSourceLeave" {
+        remember(mut seen, "methodSource", .Null)
+        return .Some(method_again())
+    }
+    if name == "methodSourceType" {
+        let draft = calc_with(method_source_draft(seen), said_at(args, 0), .Str(v))
+        remember(mut seen, "methodSource", draft)
+        // Nothing is drawn: the button beside it may be on its way down.
+        return .Some(no_acts())
+    }
+    if name == "methodSourceDrop" {
+        remember(mut seen, "methodSource", .Null)
+        drop_at(mut patches, in_method(["calibration", "source"]))
+        return .Some(changed("Change calibration", "Standards from another sequence: none", move patches))
+    }
+    if name == "methodSourceKeep" {
+        let draft = method_source_draft(seen)
+        for line in ["sequence=The other sequence needs a name", "signal=Say on which signal they were measured", "units=Say in which unit that signal is"] {
+            let (key, why) = calc_halves(line, "=")
+            if trim(method_said(draft, key)) == "" { fail Refused { why } }
+        }
+        let relative = method_said(c, "basis") == "relative_area"
+        let rows = method_rows_read(method_said(draft, "standards"), app_compounds(seen), relative)?
+        let n = rows.len()
+        let source = calc_map()
+        for key in ["sequence", "signal", "units"] { source = calc_with(source, key, .Str(trim(method_said(draft, key)))) }
+        source = calc_with(calc_with(source, "unit", .Str(method_said(c, "unit"))), "standards", .List(rows))
+        let next = calc_with(c, "source", source)
+        if method_said(c, "weight").starts_with("1/") { next = calc_with(next, "weight", .Str("none")) }
+        remember(mut seen, "methodSource", .Null)
+        put_at(mut patches, in_method(["calibration"]), next)
+        return .Some(changed("Change calibration", "Standards from ${trim(method_said(draft, "sequence"))}: ${counted_rows(n)}", move patches))
+    }
+    .None
+}
+
+test "standards from another sequence are read as a spreadsheet gives them" {
+    let names: Vec<str> = ["A", "B, long"]
+    let good = method_rows_read("Compound\tAmount\tArea\nA\t1\t10,5\n\nB, long\t2\t20\n", names, false) catch { Refused { .. } => [] }
+    assert good.len() == 2 && write(good[0]) == "{\"compound\":\"A\",\"amount\":1,\"area\":10.5}"
+    assert (try method_rows_read("A\t1", names, false)) is .Err(e) && e.why == "Row 1: the area needs a number"
+    assert (try method_rows_read("A\t1\t2\nC\t1\t2", names, false)) is .Err(f) && f.why == "Row 2: the method has no compound called “C”"
+}

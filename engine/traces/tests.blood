@@ -1,0 +1,89 @@
+// Against published tables, and the cases at the edges. NumPy and SciPy are asked the same
+// questions on random traces by tools/prove_traces.py.
+namespace iso.traces
+
+priv fn trace_of(values: [f64], step: f64) -> iso.model.Signal {
+    let s = iso.model.Signal.default()
+    s.name = "UV 254"
+    s.units = "mAU"
+    s.step_min = step
+    s.values = values.to_vec()
+    s
+}
+
+priv fn near(a: [f64], b: [f64], by: f64) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !((a[i] - b[i]).abs() <= by) { return false }
+    }
+    true
+}
+
+test "traces: the published smoothing and derivative numbers" {
+    // NIST/SEMATECH e-Handbook 6.4.2.1, a moving average of three.
+    let suppliers = [9.0f64, 8.0, 9.0, 12.0, 9.0, 12.0, 11.0, 7.0, 13.0, 9.0, 11.0, 10.0]
+    let smoothed = running(suppliers, 3, false)
+    assert near(smoothed[1..11], [8.667, 9.667, 10.0, 11.0, 10.667, 10.0, 10.333, 9.667, 11.0, 10.0], 0.0005)
+    assert smoothed[0] == 9.0 && smoothed[11] == 10.0
+    // Savitzky and Golay, Analytical Chemistry 36 (1964) 1627: five points, degree 2. The smoothing
+    // numbers are (-3, 12, 17, 12, -3)/35, the first derivative (-2, -1, 0, 1, 2)/10.
+    let spike = [0.0f64, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    let .Ok(seen) = try savitzky_golay(spike, 5, 2, 0) else { assert false; return }
+    assert near(seen[2..7], [-3.0 / 35.0, 12.0 / 35.0, 17.0 / 35.0, 12.0 / 35.0, -3.0 / 35.0], 1e-14)
+    let .Ok(rate) = try savitzky_golay(spike, 5, 2, 1) else { assert false; return }
+    assert near(rate[2..7], [0.2, 0.1, 0.0, -0.1, -0.2], 1e-14)
+    // A polynomial of the fitted degree comes through whole, to the ends.
+    let square: Vec<f64> = Vec.new()
+    for i in 0..9 { square.push(iso.maths.powi(i.to_f64() - 4.0, 2)) }
+    let .Ok(same) = try savitzky_golay(square, 5, 2, 0) else { assert false; return }
+    let .Ok(twice) = try savitzky_golay(square, 5, 2, 2) else { assert false; return }
+    assert near(same, square, 1e-12) && near(twice, [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0], 1e-12)
+    assert near(running([1.0f64, -50.0, 2.0, 3.0, 4.0], 3, true), [1.0, 1.0, 2.0, 3.0, 4.0], 0.0)
+    assert near(slope([1.0f64, 4.0, 9.0, 16.0]), [3.0, 4.0, 6.0, 7.0], 0.0)
+}
+
+test "traces: one reading, none, and numbers at the edges" {
+    assert near(running([5.0f64], 3, false), [5.0], 0.0) && near(running([-5.0f64], 5, true), [-5.0], 0.0)
+    assert running([], 3, false).len() == 0 && near(slope([5.0f64]), [0.0], 0.0) && slope([]).len() == 0
+    assert (try savitzky_golay([1.0f64, 2.0], 3, 1, 0)) is .Err(r) && r.why == "The window of 3 points is longer than the trace of 2"
+    assert near(running([1e300f64, 1e300, 1e300], 3, false), [1e300, 1e300, 1e300], 1e285)
+    assert near(running([1e-300f64, -1e-300, 1e-300], 3, true), [1e-300, 1e-300, 1e-300], 0.0)
+}
+
+test "traces: one trace taken off another, sampled alike or not" {
+    let a = trace_of([5.0, 7.0, 9.0, 7.0, 5.0], 0.5)
+    let flat = trace_of([1.0, 2.0, 3.0, 4.0, 5.0], 0.5)
+    let .Ok(same) = try combine(a, flat, -1.0, 0.0) else { assert false; return }
+    assert near(same.0.values, [4.0, 5.0, 6.0, 3.0, 0.0], 0.0) && same.1 == "point for point"
+    // Every second point, starting half a minute in: read along straight lines, ends held.
+    let sparse = trace_of([2.0, 4.0], 1.0)
+    sparse.start_min = 0.5
+    let .Ok(read) = try combine(a, sparse, -1.0, 0.0) else { assert false; return }
+    assert near(read.0.values, [3.0, 5.0, 6.0, 3.0, 1.0], 1e-12)
+    assert read.1 == "read at the times of this run along straight lines between its own points (one every 60 s there, every 30 s here). It covers 0.5 to 1.5 min. Outside that its first and last readings are held, on 2 of 5 points"
+    // Moved later, and in volts: 0.001 V is 1 mAU when both count in absorbance.
+    let au = trace_of([0.001, 0.002, 0.003, 0.004, 0.005], 0.5)
+    au.units = "AU"
+    let .Ok(moved) = try combine(a, au, -1.0, 0.5) else { assert false; return }
+    assert near(moved.0.values, [4.0, 6.0, 7.0, 4.0, 1.0], 1e-12)
+    assert moved.1.contains("moved 0.5 min later") && moved.1.ends_with(". AU is turned into mAU")
+    let far = trace_of([1.0, 1.0], 0.5)
+    far.start_min = 90.0
+    assert (try combine(a, far, -1.0, 0.0)) is .Err(r) && r.why == "UV 254 and UV 254 share no time"
+    let ri = trace_of([1.0], 0.5)
+    ri.units = "RIU"
+    assert (try combine(a, ri, -1.0, 0.0)) is .Err(r) && r.why == "UV 254 is in RIU and UV 254 in mAU, which cannot be turned into each other"
+    let volume = trace_of([1.0], 0.5)
+    volume.axis = .Some("ml")
+    assert (try combine(a, volume, -1.0, 0.0)) is .Err(r) && r.why == "UV 254 is measured along min and UV 254 along ml"
+    assert (try combine(a, trace_of([], 0.5), -1.0, 0.0)) is .Err(r) && r.why == "UV 254 holds no readings"
+    assert (try combine(trace_of([], 0.5), a, -1.0, 0.0)) is .Err(r) && r.why == "UV 254 holds no readings"
+    // Two readings at one time are no trace.
+    assert (try combine(a, trace_of([1.0, 2.0], 0.0), -1.0, 0.0)) is .Err(r) && r.why == "A trace needs a step above zero between its readings"
+    let hole = trace_of([std.f64.from_bits(0x7ff8000000000000)], 0.5)
+    assert (try combine(a, hole, -1.0, 0.0)) is .Err(r) && r.why == "The two traces give a reading that is not a number at 0 min"
+    assert (try combine(trace_of([1e308], 0.5), trace_of([-1e308], 0.5), -1.0, 0.0)) is .Err(_)
+    // One reading under a whole trace is a level.
+    let .Ok(level) = try combine(a, trace_of([5.0], 1.0), -1.0, 0.0) else { assert false; return }
+    assert near(level.0.values, [0.0, 2.0, 4.0, 2.0, 0.0], 0.0)
+}

@@ -1,0 +1,80 @@
+namespace iso.studies
+
+priv fn bad(move why: str) -> iso.engine.Refused { iso.engine.Refused { why } }
+
+priv fn fields(p: iso.json.Value, names: [str]) fails { iso.engine.Refused } {
+    let .Object(o) = p else { fail bad("Give the settings as an object.") }
+    for m in o.members {
+        let known = false
+        for key in names { if key == m.key { known = true } }
+        if !known { fail bad("Unknown setting: ${m.key}.") }
+    }
+}
+
+priv fn word(p: iso.json.Value, key: str) -> str fails { iso.engine.Refused } {
+    let name = p.str_at(key) ?? ""
+    if name.trim() == "" { fail bad("Give a name for $key.") }
+    name
+}
+
+priv fn number(v: iso.json.Value, key: str) -> f64 fails { iso.engine.Refused } {
+    let x = v.as_f64() ?? fail bad("Give a number for $key.")
+    if !x.is_finite() || x.abs() > 1e30 || (x != 0.0 && x.abs() < 1e-30) {
+        fail bad("$key is outside the supported range. Check the units and rescale.")
+    }
+    x
+}
+
+priv fn num(p: iso.json.Value, key: str) -> f64 fails { iso.engine.Refused } {
+    let .Some(v) = p.get(key) else { fail bad("Give a number for $key.") }
+    number(v, key)?
+}
+
+priv fn list(p: iso.json.Value, key: str, least: u64, most: u64) -> [iso.json.Value] fails { iso.engine.Refused } {
+    let .Some(v) = p.get(key) else { fail bad("Give a list for $key.") }
+    let .Some(a) = v.as_array() else { fail bad("Give a list for $key.") }
+    if a.len() < least || a.len() > most { fail bad("Give $least to $most entries for $key.") }
+    a.view_of()
+}
+
+priv fn values(v: iso.json.Value, key: str, least: u64, most: u64) -> Vec<f64> fails { iso.engine.Refused } {
+    let .Array(a) = v else { fail bad("Give a list of numbers for $key.") }
+    if a.len() < least || a.len() > most { fail bad("Give $least to $most values for $key.") }
+    let out: Vec<f64> = []
+    for item in a { out.push(number(item, key)?) }
+    out
+}
+
+priv fn square(x: f64) -> f64 { x * x }
+
+priv fn mean(xs: [f64]) -> f64 {
+    let sum = 0.0f64
+    let correction = 0.0f64
+    for x in xs {
+        let add = x - correction
+        let next = sum + add
+        correction = (next - sum) - add
+        sum = next
+    }
+    sum / xs.len().to_f64()
+}
+
+priv fn ss(xs: [f64], center: f64) -> f64 {
+    let total = 0.0f64
+    for x in xs { total += square(x - center) }
+    total
+}
+
+priv fn spread_ok(xs: [f64], key: str) fails { iso.engine.Refused } {
+    let low = xs[0]
+    let high = low
+    for x in xs {
+        if x < low { low = x }
+        if x > high { high = x }
+    }
+    if high - low <= 1e-10 * (high.abs() + low.abs()) { fail bad("$key has too little variation. Check the readings or change the origin.") }
+}
+
+priv fn critical(p: f64, n: u64) -> f64 fails { iso.engine.Refused } {
+    iso.numbers.interval.student(p, n - 1) ?? fail bad("Could not find a Student interval for these readings.")
+}

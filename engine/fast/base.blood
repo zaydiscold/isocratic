@@ -1,0 +1,579 @@
+// The working trace: smoothing, the widths of what stands out, and the baseline under everything.
+namespace iso.fast.find
+
+/// The value at each point of the parabola that fits the points within `h` of it best (Savitzky and
+/// Golay, 1964). Near the ends the window shrinks.
+fn smooth(y: [f64], h: u64) -> Vec<f64> {
+    let n = y.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    for m in 0..=h {
+        let r = m.to_f64()
+        let norm = (2.0 * r - 1.0) * (2.0 * r + 1.0) * (2.0 * r + 3.0) / 3.0
+        for k in 0..=2 * m {
+            let x = k.to_f64() - r
+            let c = (3.0 * r * r + 3.0 * r - 1.0 - 5.0 * x * x) / norm
+            if m == h {
+                let inner = n - 2 * m
+                let from = y[k..k + inner]
+                let to = out.slice_mut(m, m + inner)
+                for i in 0..inner { to[i] = to[i] + c * from[i] }
+            } else {
+                out[m] = out[m] + c * y[k]
+                out[n - 1 - m] = out[n - 1 - m] + c * y[n - 1 - 2 * m + k]
+            }
+        }
+    }
+    out
+}
+
+/// Part of the noise that is left after smoothing, as a deviation.
+fn left(h: u64) -> f64 {
+    let r = h.to_f64()
+    (3.0 * (3.0 * r * r + 3.0 * r - 1.0) / ((2.0 * r - 1.0) * (2.0 * r + 1.0) * (2.0 * r + 3.0))).sqrt()
+}
+
+/// Tops where the trace turns by at least `least`.
+fn swings(z: [f64], least: f64) -> Vec<u64> {
+    let tops: Vec<u64> = []
+    let up = false
+    let at: u64 = 0
+    for i in 1..z.len() {
+        if up {
+            if z[i] > z[at] { at = i }
+            if z[at] - z[i] >= least {
+                tops.push(at)
+                at = i
+                up = false
+            }
+        } else {
+            if z[i] < z[at] { at = i }
+            if z[i] - z[at] >= least {
+                up = true
+                at = i
+            }
+        }
+    }
+    tops
+}
+
+/// Where the trace first falls below a level, going from `top` towards `end`. Between two points.
+fn edge(z: [f64], top: u64, end: u64, level: f64) -> Option<f64> {
+    let i = top
+    while i != end {
+        let j = if i < end { i + 1 } else { i - 1 }
+        if z[j] < level { return .Some(i.to_f64() + (j.to_f64() - i.to_f64()) * (z[i] - level) / (z[i] - z[j])) }
+        i = j
+    }
+    .None
+}
+
+/// A width at half height of something that stands out, with its place, in points.
+@derive(Copy)
+struct Wide { at: f64, width: f64 }
+
+/// Widths at half height of what stands out, each with its place, in points.
+fn seen_widths(y: [f64], sigma: f64, guess: f64) -> Vec<Wide> {
+    let n = y.len()
+    let z = smooth(y, std.num.min(std.num.clamp((guess / 4.0).to_u64(), 1, 12), (n - 1) / 2))
+    let ws: Vec<Wide> = []
+    let r = std.num.max(3.0 * guess, 8.0).to_u64()
+    for i in swings(z, 8.0 * sigma) {
+        let a = less(i, r)
+        let b = std.num.min(i + r, n - 1)
+        let one = std.f64.MAX
+        let two = std.f64.MAX
+        for k in a..i { if z[k] < one { one = z[k] } }
+        for k in i..=b { if z[k] < two { two = z[k] } }
+        let level = (z[i] + std.num.max(one, two)) / 2.0
+        if edge(z, i, a, level) is .Some(l) {
+            if edge(z, i, b, level) is .Some(u) {
+                if u - l >= 2.0 && z[i] - level > 5.0 * sigma { ws.push(Wide { at: i.to_f64(), width: u - l }) }
+            }
+        }
+    }
+    ws
+}
+
+/// Standard deviation estimated from the median absolute deviation.
+fn spread(v: [f64]) -> f64 {
+    if v.len() == 0 { return 0.0 }
+    let a: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    for x in v { a.push(x) }
+    let m = median(mut a)
+    for i in 0..a.len() { a[i] = (a[i] - m).abs() }
+    median(mut a) / 0.6744897502
+}
+
+/// Ten steps to every factor of ten, so that runs alike get the same number.
+fn stepped(v: f64) -> f64 {
+    let v = std.f64.pow(10.0, std.f64.round(std.f64.log10(v) * 10.0) / 10.0)
+    let digits = std.f64.pow(10.0, 3.0 - std.f64.floor(std.f64.log10(v)))
+    std.f64.round(v * digits) / digits
+}
+
+/// The smoothest course through the knots that are to be trusted (Whittaker, 1923): it minimises the
+/// weighted misses plus `p` times the squared second differences. Knots of weight zero are bridged.
+fn spline(v: [f64], w: [f64], p: f64) -> Vec<f64> {
+    let n = v.len()
+    let a: Vec<f64> = Vec.filled(n, 0.0f64)
+    let b: Vec<f64> = Vec.filled(n, 0.0f64)
+    let d: Vec<f64> = Vec.filled(n, 0.0f64)
+    let z: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let near = std.num.min(i, n - 1 - i)
+        let m = if near == 0 { 1.0 } else if near == 1 { 5.0 } else { 6.0 }
+        let g = if i == 0 || i + 2 == n { -2.0 } else { -4.0 }
+        let di = w[i] + p * m + 1e-12 * p
+        let ai = p * g
+        let zi = w[i] * v[i]
+        if i > 0 {
+            di -= a[i - 1] * a[i - 1] * d[i - 1]
+            ai -= d[i - 1] * a[i - 1] * b[i - 1]
+            zi -= a[i - 1] * z[i - 1]
+        }
+        if i > 1 {
+            di -= b[i - 2] * b[i - 2] * d[i - 2]
+            zi -= b[i - 2] * z[i - 2]
+        }
+        d[i] = di
+        a[i] = ai / di
+        b[i] = p / di
+        z[i] = zi
+    }
+    for k in 0..n {
+        let i = n - 1 - k
+        let zi = z[i] / d[i]
+        if i + 1 < n { zi -= a[i] * z[i + 1] }
+        if i + 2 < n { zi -= b[i] * z[i + 2] }
+        z[i] = zi
+    }
+    z
+}
+
+/// How many bins beyond what stands out are left out of the baseline as well, before and after.
+/// The foot of a peak is too low to stand out and too high to be baseline, and a tail is longer.
+const BEFORE: u64 = 2
+const AFTER: u64 = 5
+/// Two peak widths in bins: the reach over which a stretch is tried for being straight.
+const FLAT: u64 = 10
+/// Twelve peak widths in bins: what is narrower than this and stands on a step is a peak.
+const BROAD: u64 = 60
+/// How often the course is laid at most.
+const PASSES: u64 = 12
+
+/// The lowest of every `reach` bins on each side, then the highest of those: what is left when
+/// everything narrower than twice the reach that stands up is taken away. `sign` -1 takes away what
+/// hangs down.
+fn lowered(v: [f64], reach: u64, sign: f64) -> Vec<f64> {
+    let n = v.len()
+    let least: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let m = std.f64.MAX
+        for k in less(i, reach)..=std.num.min(i + reach, n - 1) { m = std.num.min(m, sign * v[k]) }
+        least[i] = m
+    }
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let m = std.f64.MIN
+        for k in less(i, reach)..=std.num.min(i + reach, n - 1) { m = std.num.max(m, least[k]) }
+        out[i] = sign * m
+    }
+    out
+}
+
+/// Bins at each end of a short run that must stay level before the two levels are joined by a line.
+const ENDS: u64 = 5
+
+/// A short run that ends on another level than it starts. The remedy for steps (`lowered`) needs a
+/// run of many peak widths, and a course that sets aside what stands above it never climbs to the
+/// new level by itself. Where a peak's worth of bins at each end stays level, and the two levels
+/// are far apart for the noise, each level is followed inwards for as long as it holds, and what
+/// lies between the two stretches gets a straight line from one level to the other. Gives that line
+/// with the first level as nought, or nothing where the ends are not level or not apart.
+fn ramp(v: [f64], calm: f64) -> Vec<f64> {
+    let n = v.len()
+    if n < 4 * ENDS { return [] }
+    let head: Vec<f64> = []
+    let tail: Vec<f64> = []
+    for i in 0..ENDS {
+        head.push(v[i])
+        tail.push(v[n - ENDS + i])
+    }
+    let a = median(mut head)
+    let b = median(mut tail)
+    let lift = b - a
+    // Level means: within what noise allows, or within a small part of the step where that is more.
+    let allowed = std.num.max(3.8 * calm, 0.04 * lift.abs())
+    if lift.abs() < 4.0 * allowed { return [] }
+    for i in 0..ENDS {
+        if (v[i] - a).abs() > allowed || (v[n - ENDS + i] - b).abs() > allowed { return [] }
+    }
+    let first = ENDS - 1
+    let last = n - ENDS
+    while first + 1 < last && (v[first + 1] - a).abs() <= allowed { first += 1 }
+    while last > first + 1 && (v[last - 1] - b).abs() <= allowed { last -= 1 }
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        out.push(if i <= first { 0.0 } else if i >= last { lift } else { lift * (i - first).to_f64() / (last - first).to_f64() })
+    }
+    out
+}
+
+/// Whether some stretch that the course set aside runs straight for four peak widths. No peak does
+/// that. After a step in the baseline the trace does: it stays where it went.
+fn stepped_off(v: [f64], w: [f64], calm: f64) -> bool {
+    let n = v.len()
+    let i = FLAT
+    while i + FLAT < n {
+        let run: u64 = 0
+        while i + FLAT < n && w[i] == 0.0 && (v[i - FLAT] - 2.0 * v[i] + v[i + FLAT]).abs() <= 7.5 * calm {
+            run += 1
+            i += 1
+        }
+        if run >= 2 * FLAT { return true }
+        i += 1
+    }
+    false
+}
+
+fn total(w: [f64]) -> f64 {
+    let s = 0.0f64
+    for x in w { s += x }
+    s
+}
+
+fn alike(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// A course of the baseline through the bins, and which bins it trusted (1) or set aside (0).
+struct Course { base: Vec<f64>, w: Vec<f64> }
+
+/// The course of the baseline through the bins, for one stiffness.
+fn course(v: [f64], calm: f64, stiff: f64) -> Course {
+    let n = v.len()
+    let w: Vec<f64> = Vec.filled(n, 1.0f64)
+    // A bend sharper than noise makes it marks a peak before any baseline is known.
+    for i in 1..n - 1 {
+        if (v[i - 1] - 2.0 * v[i] + v[i + 1]).abs() > 10.0 * calm {
+            for k in less(i, BEFORE)..=std.num.min(i + AFTER, n - 1) { w[k] = 0.0 }
+        }
+    }
+    if total(w) < 3.0 { for i in 0..n { w[i] = 1.0 } }
+    // Such a bend stays out for good. Let back in, the bottom of a deep dip drags the course down
+    // until the two sides of the dip stand out of it like peaks.
+    let sharp = w.clone()
+    let base: Vec<f64> = []
+    // What goes down is no baseline either, but it is looked for last: a course that peaks have
+    // pulled up leaves the true baseline below it, and that must not be taken for a dip.
+    let dips: Vec<bool> = Vec.filled(n, false)
+    for pass in 0..PASSES {
+        base = spline(v, w, if pass == 0 { std.num.min(stiff, 500.0) } else { stiff })
+        let limit = if pass == 0 { 8.0 * calm } else { 3.8 * calm }
+        let next = sharp.clone()
+        for i in 0..n {
+            if v[i] - base[i] > limit {
+                for k in less(i, BEFORE)..=std.num.min(i + AFTER, n - 1) { next[k] = 0.0 }
+            }
+            if dips[i] { next[i] = 0.0 }
+        }
+        if total(next) < 3.0 { break }
+        if pass > 0 && alike(next, w) {
+            let more = false
+            for i in 0..n {
+                if base[i] - v[i] > 6.0 * calm && !dips[i] && w[i] > 0.0 {
+                    for k in less(i, 2)..=std.num.min(i + 2, n - 1) { dips[k] = true }
+                    more = true
+                }
+            }
+            if !more { break }
+            for i in 0..n { if dips[i] { next[i] = 0.0 } }
+            if total(next) < 3.0 { break }
+        }
+        w = move next
+    }
+    Course { base: move base, w: move w }
+}
+
+/// How stiff a baseline may be, from the stiffest to the one that follows a bend of a few peak
+/// widths. A stiff one is steadier under a peak, so it is taken wherever the more supple one next
+/// to it sees nothing that the stiff one misses.
+const STIFF: [f64; 3] = [6000.0, 1000.0, 180.0]
+
+/// The course for the stiffest baseline that sees all the more supple ones see.
+fn ladder(v: [f64], calm: f64) -> Course {
+    let n = v.len()
+    let now = course(v, calm, STIFF[0])
+    for k in 1..3u64 {
+        let next = course(v, calm, STIFF[k])
+        // The same where both trust a bin, and no bin that is baseline to the supple one is a peak to the stiff one.
+        let same = true
+        let lost: u64 = 0
+        for i in 0..n {
+            if next.w[i] > 0.0 {
+                if now.w[i] > 0.0 {
+                    if (now.base[i] - next.base[i]).abs() > 1.5 * calm { same = false }
+                } else {
+                    lost += 1
+                }
+            }
+        }
+        if same && lost <= std.num.max(n / 100, 2) { break }
+        now = move next
+    }
+    now
+}
+
+/// How many times further than fast noise allows the trusted bins must lie below the course, before
+/// the baseline counts as wandering.
+const ROUGH: f64 = 2.5
+/// What stands out of the baseline by less than this many times the noise is too low to be a peak,
+/// and when more than this share of the run does so, the baseline is wandering.
+const LOW: f64 = 12.0
+const MUCH: f64 = 0.06
+
+/// The baseline at every point, the stretches that were set aside, and how far it wanders.
+struct Ground { base: Vec<f64>, busy: Vec<(u64, u64)>, rough: f64, stepped: bool }
+
+/// The baseline under everything. The trace is averaged in bins of a fifth of a peak width. Bins that
+/// stand clear of the course through the others are set aside and the course is laid again.
+fn baseline(y: [f64], width: f64, sigma: f64) -> Ground {
+    let all = y.len()
+    let len = std.num.max(std.f64.round(width / 5.0).to_u64(), 1)
+    // What is left over at the end joins the last bin when it is under half a bin.
+    let n = std.num.max((all + len / 2) / len, 1)
+    let v: Vec<f64> = Vec.with_capacity<f64>(n)
+    for k in 0..n {
+        let from = k * len
+        let to = if k + 1 == n { all } else { (k + 1) * len }
+        let s = 0.0f64
+        for i in from..to { s += y[i] }
+        v.push(s / (to - from).to_f64())
+    }
+    if n < 6 {
+        let m = median(mut v)
+        return Ground { base: Vec.filled(all, m), busy: [], rough: 0.0, stepped: false }
+    }
+    let calm = sigma / len.to_f64().sqrt()
+    let now = Course { base: [], w: [] }
+    let rough = 0.0f64
+    // A step in the baseline is more than a course this stiff can turn, and a course that sets aside
+    // what stands above it never finds the way back up. Where that shows, the steps are taken out
+    // first: whatever is left of the trace when all that is narrower than twelve peak widths is
+    // taken away. The course is then laid through what remains.
+    let ground: Vec<f64> = if n <= 4 * BROAD { ramp(v, calm) } else { [] }
+    for i in 0..ground.len() { v[i] = v[i] - ground[i] }
+    // Noise that wanders slowly moves whole bins, far more than fast noise allows them. A course that
+    // sets aside only what stands above it then sinks to the bottom of the wander, and every swell
+    // looks like a peak. It shows in two ways: the bins the course trusted lie far below it, or much
+    // of the run stands out of it without standing high enough to be a peak. Then the bins are
+    // allowed more, and the course is laid again.
+    for round in 0..7u64 {
+        now = ladder(v, calm)
+        if ground.len() == 0 && n > 4 * BROAD && stepped_off(v, now.w, calm) {
+            let up = lowered(v, BROAD / 2, 1.0)
+            ground = lowered(up, BROAD / 2, -1.0)
+            for i in 0..n { v[i] = v[i] - ground[i] }
+            continue
+        }
+        let below: Vec<f64> = []
+        for i in 0..n { if now.w[i] > 0.0 && v[i] < now.base[i] { below.push(now.base[i] - v[i]) } }
+        let wander = if below.len() < 8 { 0.0 } else { median(mut below) / 0.6745 }
+        // Runs of bins that stand out, each with its highest bin.
+        let low: u64 = 0
+        let k: u64 = 0
+        while k < n {
+            if !(v[k] - now.base[k] > 3.8 * calm) {
+                k += 1
+                continue
+            }
+            let from = k
+            let top = std.f64.MIN
+            while k < n && v[k] - now.base[k] > 3.8 * calm {
+                top = std.num.max(top, v[k] - now.base[k])
+                k += 1
+            }
+            if top < LOW * sigma { low += k - from }
+        }
+        if wander > ROUGH * calm {
+            calm = wander
+        } else if low.to_f64() > MUCH * n.to_f64() {
+            calm *= 2.0
+        } else {
+            break
+        }
+        rough = calm
+    }
+    if ground.len() > 0 { for i in 0..n { now.base[i] = now.base[i] + ground[i] } }
+    // Straight from the middle of one bin to the middle of the next, and on in the same line to both
+    // ends of the run. The last bin is not as long as the others.
+    let out: Vec<f64> = Vec.with_capacity<f64>(all)
+    let before = (n - 2).to_f64() * len.to_f64() + (len.to_f64() - 1.0) / 2.0
+    let last = ((n - 1) * len + all - 1).to_f64() / 2.0
+    for i in 0..all {
+        let x = (i.to_f64() + 0.5) / len.to_f64() - 0.5
+        let j = std.num.min(std.num.max(x, 0.0).to_u64(), n - 2)
+        let part = if j == n - 2 { (i.to_f64() - before) / (last - before) } else { x - j.to_f64() }
+        out.push(now.base[j] + (now.base[j + 1] - now.base[j]) * part)
+    }
+    // A baseline lies among the readings, give or take their noise. Where every bin was set aside
+    // the course has nothing to hold on to and can leave them, and heights would be measured from a
+    // level that was never there.
+    let low = std.f64.MAX
+    let high = std.f64.MIN
+    for x in y {
+        low = std.num.min(low, x)
+        high = std.num.max(high, x)
+    }
+    for i in 0..all { out[i] = std.num.clamp(out[i], low - sigma, high + sigma) }
+    // Every stretch that was set aside, in points: none of it is quiet enough to measure noise in.
+    let busy: Vec<(u64, u64)> = []
+    let k: u64 = 0
+    while k < n {
+        if now.w[k] > 0.0 {
+            k += 1
+            continue
+        }
+        let from = k
+        while k < n && now.w[k] == 0.0 { k += 1 }
+        busy.push((from * len, (if k == n { all } else { k * len }) - 1))
+    }
+    Ground { base: move out, busy: move busy, rough, stepped: ground.len() > 0 }
+}
+
+pub struct Laid {
+    /// How many readings were averaged into one point of the working trace.
+    every: u64
+    start: f64
+    step: f64
+    /// Noise of one point of the working trace.
+    sigma: f64
+    /// Width at half height of a narrow peak, in points, and in minutes with its widening.
+    width: f64
+    width_min: f64
+    widening: f64
+    half: u64
+    work: Vec<f64>
+    base: Vec<f64>
+    raw: Vec<f64>
+    z: Vec<f64>
+    /// Stretches that rise or dip out of the baseline, in points of the working trace.
+    busy: Vec<(u64, u64)>
+    /// How far the baseline wanders by itself, where that is more than fast noise explains. Else 0.
+    rough: f64
+    /// A step in the baseline, or two ends on different levels, was taken out before it was laid.
+    stepped: bool
+}
+
+fn thin(y: [f64], every: u64) -> Vec<f64> {
+    let n = if every < 2 { y.len() } else { y.len() / every }
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    if every < 2 {
+        for v in y { out.push(v) }
+        return out
+    }
+    for k in 0..n {
+        let s = 0.0f64
+        for v in y[k * every..(k + 1) * every] { s += v }
+        out.push(s / every.to_f64())
+    }
+    out
+}
+
+/// Points kept across a peak width, at least. More of them say nothing new about a peak.
+const ACROSS: f64 = 48.0
+
+/// The trace as it is looked at for peaks about `guess` wide, and the widths seen in it.
+struct Looked { every: u64, work: Vec<f64>, sigma: f64, ws: Vec<Wide> }
+
+fn look(r: Ready, guess: f64, given: bool) -> Looked {
+    let n = r.y.len()
+    let every = std.num.clamp((guess / r.step / ACROSS).to_u64(), 1, std.num.max(n / 48, 1))
+    let work = thin(r.y, every)
+    let sigma = if every > 1 { std.num.max(jitter(work), r.floor / every.to_f64()) } else { r.floor }
+    let ws: Vec<Wide> = if given { [] } else { seen_widths(work, sigma, guess / (r.step * every.to_f64())) }
+    Looked { every, work: move work, sigma, ws: move ws }
+}
+
+/// The working trace for one peak width: thinned, with its baseline, and smoothed.
+pub fn laid(r: Ready, width: Option<f64>, widening: Option<f64>) -> Option<Laid> {
+    let n = r.y.len()
+    if n < 12 || !(r.floor > 0.0) { return .None }
+    // 0.08 minutes to start from, as long as the run is long enough and fine enough for that.
+    let least = 8.0 * r.step
+    let most = std.num.max(n.to_f64() * r.step / 8.0, 8.0 * r.step)
+    let given = width.is_some()
+    let guess = width ?? std.num.clamp(0.08, least, most)
+    let now = look(r, guess, given)
+    if !given && now.ws.len() == 0 {
+        // Nothing of that width: a run can be far quicker or far slower than most.
+        for scale in [0.25f64, 4.0, 0.0625, 16.0] {
+            let other = guess * scale
+            if other < least || other > most { continue }
+            let tried = look(r, other, given)
+            if tried.ws.len() > 0 {
+                now = move tried
+                guess = other
+                break
+            }
+        }
+    }
+    let wide = guess / (r.step * now.every.to_f64())
+    let grows = 0.0f64
+    for round in 0..3u64 {
+        if given || now.ws.len() == 0 { break }
+        let step = r.step * now.every.to_f64()
+        // Under a constant solvent a peak is as wide as a fixed part of its time.
+        let origin = r.start + (now.every - 1).to_f64() * r.step / 2.0
+        let first = std.f64.MAX
+        let last = 0.0f64
+        for w in now.ws {
+            let t = origin + w.at * step
+            if t < first { first = t }
+            if t > last { last = t }
+        }
+        grows = 0.0
+        if now.ws.len() >= 4 && first > 0.0 && last >= 2.5 * first {
+            let plain: Vec<f64> = []
+            let ratio: Vec<f64> = []
+            for w in now.ws {
+                plain.push(std.f64.ln(w.width * step))
+                ratio.push(std.f64.ln(w.width * step / (origin + w.at * step)))
+            }
+            if spread(ratio) <= 0.5 * spread(plain) {
+                let k = ratio.len() / 4
+                grows = stepped(0.8 * std.f64.exp(nth(mut ratio, k)))
+            }
+        }
+        let only: Vec<f64> = []
+        for w in now.ws { only.push(w.width) }
+        let k = only.len() / 4
+        wide = nth(mut only, k)
+        let near = std.f64.ln(wide * step / guess).abs() < 0.47
+        guess = wide * step
+        if near || round == 2 { break }
+        now = look(r, guess, given)
+        wide = guess / (r.step * now.every.to_f64())
+    }
+    // The trace is thinned for the width that was settled on, whether it was seen here or handed in,
+    // so that a width handed back gives the same answer to the last bit.
+    if !given {
+        if std.num.clamp((guess / r.step / ACROSS).to_u64(), 1, std.num.max(n / 48, 1)) != now.every { now = look(r, guess, true) }
+        wide = guess / (r.step * now.every.to_f64())
+    }
+    let asked = wide
+    let every = now.every
+    let sigma = now.sigma
+    let work = move now.work
+    let m = work.len()
+    let wide = std.num.clamp(wide, 2.0, std.num.max(std.num.min(m.to_f64() / 4.0, 256.0), 2.0))
+    let step = r.step * every.to_f64()
+    let ground = baseline(work, wide, sigma)
+    let raw: Vec<f64> = Vec.with_capacity<f64>(m)
+    for i in 0..m { raw.push(work[i] - ground.base[i]) }
+    let half = std.num.min(std.num.max(std.f64.round(wide * 0.29).to_u64(), 1), (m - 1) / 2)
+    let z = smooth(raw, half)
+    .Some(Laid { every, start: r.start + (every - 1).to_f64() * r.step / 2.0, step, sigma, width: wide, width_min: if wide == asked { guess } else { wide * step }, widening: widening ?? grows, half, work: move work, base: move ground.base, raw: move raw, z: move z, busy: move ground.busy, rough: ground.rough, stepped: ground.stepped })
+}

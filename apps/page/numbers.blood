@@ -1,0 +1,411 @@
+// Numbers as people write them and as the page shows them. From names.js of 1.0, with the same
+// answers: a browser rounds what it shows from the shortest digits of a number, not from its
+// exact value, so 1.005 to two places is 1.01 here as well.
+namespace page
+
+priv fn last_of(t: [u32], c: u32) -> i64 {
+    let i = t.len()
+    while i > 0 {
+        if t[i - 1] == c { return i.to_i64() - 1 }
+        i -= 1
+    }
+    -1
+}
+
+priv fn without(t: [u32], c: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(t.len())
+    for x in t { if x != c { out.push(x) } }
+    out
+}
+
+/// The comma that comes first made a point.
+priv fn pointed(t: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(t.len())
+    let done = false
+    for x in t {
+        if x == ',' && !done {
+            out.push('.')
+            done = true
+        } else {
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// Digits in groups of three parted by `by`, with at least `least` groups after the first digits.
+priv fn grouped(t: [u32], by: u32, least: u64) -> bool {
+    let i: u64 = if at(t, 0) == '-' { 1 } else { 0 }
+    if !(at(t, i) >= '1' && at(t, i) <= '9') { return false }
+    let head = i
+    while digit(at(t, i)) { i += 1 }
+    if i - head > 3 { return false }
+    let groups: u64 = 0
+    while i < t.len() {
+        if t[i] != by || !digit(at(t, i + 1)) || !digit(at(t, i + 2)) || !digit(at(t, i + 3)) || digit(at(t, i + 4)) { return false }
+        i += 4
+        groups += 1
+    }
+    groups >= least
+}
+
+/// `Number(t)` for digits with or without a sign, a point and an exponent, and nothing for any other text.
+priv fn number_of(t: [u32]) -> Option<f64> {
+    let json = ""
+    let i: u64 = 0
+    if at(t, 0) == '-' {
+        json.push("-")
+        i = 1
+    }
+    let whole = i
+    while digit(at(t, i)) { i += 1 }
+    let whole_end = i
+    let part = i
+    if whole_end > whole {
+        if at(t, i) == '.' {
+            i += 1
+            part = i
+            while digit(at(t, i)) { i += 1 }
+        }
+    } else {
+        if at(t, i) != '.' { return .None }
+        i += 1
+        part = i
+        while digit(at(t, i)) { i += 1 }
+        if i == part { return .None }
+    }
+    let part_end = i
+    // Zeros in front are no part of a number in JSON.
+    let nothing = true
+    while whole + 1 < whole_end && t[whole] == '0' { whole += 1 }
+    if whole == whole_end { json.push("0") }
+    for k in whole..whole_end {
+        std.text.push_scalar(mut json, t[k])
+        if t[k] != '0' { nothing = false }
+    }
+    if part_end > part {
+        json.push(".")
+        for k in part..part_end {
+            std.text.push_scalar(mut json, t[k])
+            if t[k] != '0' { nothing = false }
+        }
+    }
+    let down = false
+    if at(t, i) == 'e' || at(t, i) == 'E' {
+        i += 1
+        json.push("e")
+        if at(t, i) == '-' {
+            json.push("-")
+            down = true
+            i += 1
+        } else if at(t, i) == '+' {
+            i += 1
+        }
+        let from = i
+        while digit(at(t, i)) {
+            std.text.push_scalar(mut json, t[i])
+            i += 1
+        }
+        if i == from { return .None }
+    }
+    if i != t.len() { return .None }
+    let minus = at(t, 0) == '-'
+    if nothing { return .Some(if minus { -0.0 } else { 0.0 }) }
+    let v = iso.json.read_exact(json) catch {
+        // Too large or too small for a double.
+        iso.json.Bad { .. } => { return .Some(if down { 0.0 } else if minus { std.f64.NEG_INFINITY } else { std.f64.INFINITY }) }
+    }
+    match v {
+        .Uint(u) => .Some(u.to_f64()),
+        .Int(n) => .Some(n.to_f64()),
+        .Float(f) => .Some(f),
+        _ => .None,
+    }
+}
+
+/// "1,000" is a thousand and "31,25" is thirty-one and a quarter. "1.234,5" and "1,234.5" both work.
+pub fn read_number(text: str) -> Option<f64> {
+    let t: Vec<u32> = []
+    for c in trimmed(points(text)) { if !space(c) && c != '\'' { t.push(c) } }
+    if t.len() > 0 && t[0] == 0x2212 { t[0] = '-' }
+    let comma = last_of(t, ',')
+    let point = last_of(t, '.')
+    if comma >= 0 && point >= 0 {
+        t = if comma > point { pointed(without(t, '.')) } else { without(t, ',') }
+    } else if grouped(t, ',', 1) {
+        t = without(t, ',')
+    } else if comma >= 0 {
+        t = pointed(t)
+    } else if grouped(t, '.', 2) {
+        t = without(t, '.')
+    }
+    number_of(t)
+}
+
+/// `Number(text)` for the plain cases: digits, and nothing as zero.
+pub fn to_number(v: J) -> f64 {
+    match v {
+        .Null => 0.0,
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Num(x) => x,
+        .Str(s) => {
+            let t = trimmed(points(s))
+            if t.len() == 0 { 0.0 } else { number_of(t) ?? std.f64.NAN }
+        }
+        _ => std.f64.NAN,
+    }
+}
+
+// Showing ---------------------------------------------------------------
+
+/// The first `keep` digits, the last of them one up where what follows is half or more. No digits is zero.
+priv fn rounded(d: [u8], n: i64, keep: i64) -> (Vec<u8>, i64) {
+    let out: Vec<u8> = []
+    if keep < 0 { return (out, n) }
+    let k = keep.to_u64()
+    if k >= d.len() {
+        for c in d { out.push(c) }
+        return (out, n)
+    }
+    for i in 0..k { out.push(d[i]) }
+    if d[k] < '5' { return (out, n) }
+    let i = k
+    while i > 0 && out[i - 1] == '9' {
+        out[i - 1] = '0'
+        i -= 1
+    }
+    if i > 0 {
+        out[i - 1] += 1
+        return (out, n)
+    }
+    // Every digit was a nine, or none was kept: one more digit in front.
+    let more: Vec<u8> = []
+    more.push('1')
+    for c in out { more.push(c) }
+    (more, n + 1)
+}
+
+/// The digit at a place counted from the point: 0 is the first one after it, -1 the one before it.
+priv fn digit_at(d: [u8], n: i64, place: i64) -> u8 {
+    let i = n + place
+    if i >= 0 && i < d.len().to_i64() { d[i.to_u64()] } else { '0' }
+}
+
+/// The part in front of the point, with a comma between every three digits.
+priv fn push_whole(mut out: str, d: [u8], n: i64) {
+    if n <= 0 || d.len() == 0 {
+        out.push("0")
+        return
+    }
+    for i in 0..n {
+        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        out.push_byte(digit_at(d, n, i - n))
+    }
+}
+
+priv fn below_zero(v: f64) -> bool { (v.to_bits() >> 63) != 0 }
+
+/// A number with this many places after the point, as American English writes it. Nothing for no number.
+pub fn fixed(v: f64, places: u64) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    let out = ""
+    if below_zero(v) { out.push("-") }
+    let (d, n) = if v == 0.0 {
+        let none: Vec<u8> = []
+        let nowhere: i64 = 0
+        (none, nowhere)
+    } else {
+        let (sd, sn) = shortest(std.f64.abs(v))
+        rounded(sd, sn, sn + places.to_i64())
+    }
+    push_whole(mut out, d, n)
+    if places > 0 {
+        out.push(".")
+        for i in 0..places.to_i64() { out.push_byte(digit_at(d, n, i)) }
+    }
+    out
+}
+
+/// `v.toExponential(places)`.
+pub fn exponential(v: f64, places: u64) -> str {
+    let t = std.text.fmt_f64_sci(v, places)
+    let e = std.text.find(t, "e") catch { std.NotFound { .. } => { return t } }
+    let out = t[..e + 2].clone()
+    // The library writes at least two digits after the sign.
+    let k = e + 2
+    while k + 1 < t.len() && t.byte(k) == '0' { k += 1 }
+    out.push(t[k..])
+    out
+}
+
+/// Four significant digits, whatever the size. A trace amount must never read as 0.000.
+pub fn short(v: f64, digits: u64) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    if v == 0.0 { return "0" }
+    let size = std.f64.floor(std.f64.log10(std.f64.abs(v) * (1.0 + 1e-12))).to_i64()
+    if size < -5 || size > 8 {
+        let t = exponential(v, digits - 1)
+        let e = std.text.find(t, "e") catch { std.NotFound { .. } => { return t } }
+        let from = if t.byte(e + 1) == '+' { e + 2 } else { e + 1 }
+        return "${t[..e]} × 10^${t[from..]}"
+    }
+    let places = digits.to_i64() - 1 - size
+    fixed(v, if places > 0 { places.to_u64() } else { 0 })
+}
+
+/// Areas and heights: two decimals, and more only when they are small.
+pub fn size(v: f64) -> str {
+    if !std.f64.is_finite(v) { return "" }
+    if std.f64.abs(v) >= 1.0 || v == 0.0 { fixed(v, 2) } else { short(v, 3) }
+}
+
+priv fn plain_number(v: f64) -> str {
+    if std.f64.is_nan(v) { return "NaN" }
+    let out = ""
+    if below_zero(v) { out.push("-") }
+    if std.f64.is_infinite(v) {
+        out.push("∞")
+        return out
+    }
+    if v == 0.0 {
+        out.push("0")
+        return out
+    }
+    let (sd, sn) = shortest(std.f64.abs(v))
+    let (d, n) = rounded(sd, sn, 12)
+    let to = d.len()
+    while to > 1 && d[to - 1] == '0' { to -= 1 }
+    push_whole(mut out, d[..to], n)
+    if to.to_i64() > n {
+        out.push(".")
+        for i in 0..(to.to_i64() - n) { out.push_byte(digit_at(d, n, i)) }
+    }
+    out
+}
+
+/// A number a person typed, given back the way it was meant.
+pub fn plain(v: J) -> str {
+    match v {
+        .Null => "",
+        .Num(x) => plain_number(x),
+        _ => v.text(),
+    }
+}
+
+/// Nothing is "−0.0": the sign goes when the digits shown are all zero.
+pub fn signed(v: Option<f64>, places: u64) -> str {
+    let .Some(x) = v else { return "" }
+    let t = fixed(std.f64.abs(x), places)
+    let some = false
+    for i in 0..t.len() { if t.byte(i) >= '1' && t.byte(i) <= '9' { some = true } }
+    if !some { t } else if x > 0.0 { "+$t" } else { "−$t" }
+}
+
+// Units -----------------------------------------------------------------
+
+/// The family a unit is of, and how many of the first unit there one of it is. Only units in one family convert.
+pub fn unit_size(u: str) -> Option<(u8, f64)> {
+    if u == "pg/mL" || u == "ng/L" { return .Some((0, 1e-6)) }
+    if u == "ng/mL" || u == "µg/L" { return .Some((0, 1e-3)) }
+    if u == "µg/dL" { return .Some((0, 1e-2)) }
+    if u == "mg/L" || u == "µg/mL" || u == "ng/µL" { return .Some((0, 1.0)) }
+    if u == "mg/dL" { return .Some((0, 10.0)) }
+    if u == "g/L" || u == "mg/mL" || u == "µg/µL" { return .Some((0, 1e3)) }
+    if u == "g/dL" { return .Some((0, 1e4)) }
+    if u == "ppt" { return .Some((1, 1e-6)) }
+    if u == "ppb" { return .Some((1, 1e-3)) }
+    if u == "ppm" { return .Some((1, 1.0)) }
+    if u == "pM" || u == "pmol/L" { return .Some((2, 1e-6)) }
+    if u == "nM" || u == "nmol/L" || u == "pmol/mL" { return .Some((2, 1e-3)) }
+    if u == "µM" || u == "µmol/L" || u == "nmol/mL" { return .Some((2, 1.0)) }
+    if u == "mM" || u == "mmol/L" || u == "µmol/mL" { return .Some((2, 1e3)) }
+    if u == "mol/L" { return .Some((2, 1e6)) }
+    if u == "ng/kg" { return .Some((3, 1e-6)) }
+    if u == "ng/g" || u == "µg/kg" { return .Some((3, 1e-3)) }
+    if u == "mg/kg" || u == "µg/g" || u == "ng/mg" { return .Some((3, 1.0)) }
+    if u == "mg/g" || u == "g/kg" || u == "µg/mg" { return .Some((3, 1e3)) }
+    if u == "pg" { return .Some((4, 1e-6)) }
+    if u == "ng" { return .Some((4, 1e-3)) }
+    if u == "µg" { return .Some((4, 1.0)) }
+    if u == "mg" { return .Some((4, 1e3)) }
+    if u == "pmol" { return .Some((5, 1e-6)) }
+    if u == "nmol" { return .Some((5, 1e-3)) }
+    if u == "µmol" { return .Some((5, 1.0)) }
+    if u == "mmol" { return .Some((5, 1e3)) }
+    .None
+}
+
+/// Names every object of JavaScript answers to. 1.0 looked units up in plain objects, so a unit
+/// typed as one of these was taken for known and gave no number.
+priv fn inherited(u: str) -> bool {
+    u == "constructor" || u == "toString" || u == "valueOf" || u == "hasOwnProperty" || u == "isPrototypeOf" || u == "propertyIsEnumerable" || u == "toLocaleString" || u == "__proto__" || u == "__defineGetter__" || u == "__defineSetter__" || u == "__lookupGetter__" || u == "__lookupSetter__"
+}
+
+/// `Number(x.toPrecision(12))`.
+pub fn twelve(x: f64) -> f64 {
+    if !std.f64.is_finite(x) || x == 0.0 { return if x == 0.0 { 0.0 } else { x } }
+    let v = iso.json.read_exact(std.text.fmt_f64_sci(x, 11)) catch { iso.json.Bad { .. } => { return x } }
+    match v {
+        .Uint(u) => u.to_f64(),
+        .Int(n) => n.to_f64(),
+        .Float(f) => f,
+        _ => x,
+    }
+}
+
+priv fn same(a: J, b: J) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str(x) => if b is .Str(y) { x == y } else { false },
+        _ => false,
+    }
+}
+
+/// An amount in another unit of the same family. The amount itself where no unit is given, and nothing
+/// where the two do not convert.
+pub fn convert(value: J, from: J, to: J) -> J {
+    if same(from, to) || !from.truthy() || !to.truthy() { return value.clone() }
+    let a = from.text()
+    let b = to.text()
+    let x = unit_size(a)
+    let y = unit_size(b)
+    if inherited(a) || inherited(b) {
+        return if (inherited(a) || x is .Some(_)) && (inherited(b) || y is .Some(_)) { .Num(std.f64.NAN) } else { .Null }
+    }
+    let .Some(p) = x else { return .Null }
+    let .Some(q) = y else { return .Null }
+    if p.0 != q.0 { return .Null }
+    .Num(twelve(to_number(value) * p.1 / q.1))
+}
+
+/// The same for an amount that is a number.
+pub fn converted(amount: f64, from: str, to: str) -> Option<f64> {
+    if from == to || from == "" || to == "" { return .Some(amount) }
+    convert(.Num(amount), .Str(from.clone()), .Str(to.clone())).number()
+}
+
+test "numbers keep their meaning in every notation" {
+    assert read_number("1,000") == .Some(1000.0) && read_number("31,25") == .Some(31.25) && read_number("1.234,5") == .Some(1234.5) && read_number("1,234.5") == .Some(1234.5)
+    assert read_number("1.234.567") == .Some(1234567.0) && read_number("0,125") == .Some(0.125) && read_number(".5") == .Some(0.5) && read_number("1e-3") == .Some(0.001)
+    assert read_number("−2") == .Some(-2.0) && read_number("12 500") == .Some(12500.0) && read_number("1.000") == .Some(1.0) && read_number("007") == .Some(7.0) && read_number("5.") == .Some(5.0)
+    assert read_number("") is .None && read_number("abc") is .None && read_number("1,2,3") is .None && read_number("0x10") is .None && read_number("Infinity") is .None && read_number("1e") is .None
+    assert read_number("1e999") == .Some(std.f64.INFINITY) && read_number("1e-999") == .Some(0.0) && read_number("0.1") == .Some(0.1)
+}
+
+test "numbers are shown as a browser shows them" {
+    assert fixed(1234.567, 2) == "1,234.57" && fixed(1.005, 2) == "1.01" && fixed(-0.001, 2) == "-0.00" && fixed(0.5, 0) == "1" && fixed(2.5, 0) == "3" && fixed(0.0, 1) == "0.0"
+    assert fixed(999.995, 2) == "1,000.00" && fixed(123456789.125, 2) == "123,456,789.13" && fixed(1e21, 2) == "1,000,000,000,000,000,000,000.00" && fixed(std.f64.NAN, 2) == ""
+    assert short(0.0004567, 4) == "0.0004567" && short(0.0000001234, 4) == "1.234 × 10^-7" && short(48.2351, 4) == "48.24" && short(4823.51, 4) == "4,824" && short(0.0, 4) == "0"
+    assert short(1.0, 4) == "1.000" && short(1000.0, 4) == "1,000" && short(1.5e12, 4) == "1.500 × 10^12" && short(std.f64.NAN, 4) == ""
+    assert size(1234.567) == "1,234.57" && size(0.02566) == "0.0257" && plain(.Num(0.1 + 0.2)) == "0.3" && plain(.Num(1e21)) == "1,000,000,000,000,000,000,000" && plain(.Num(1.5e-10)) == "0.00000000015"
+    assert plain(.Num(-1234.5)) == "-1,234.5" && plain(.Null) == "" && plain(.Num(123456789012345680000.0)) == "123,456,789,012,000,000,000" && plain(.Num(0.0)) == "0"
+    assert signed(.Some(-1.25), 1) == "−1.3" && signed(.Some(2.0), 1) == "+2.0" && signed(.Some(-0.01), 1) == "0.0" && signed(.None, 1) == ""
+    assert exponential(1234.5, 3) == "1.235e+3" && exponential(1e100, 0) == "1e+100" && exponential(0.0, 2) == "0.00e+0"
+}
+
+test "units convert only where that is sound" {
+    assert converted(1000.0, "ppb", "ppm") == .Some(1.0) && converted(25.0, "µg/mL", "mg/L") == .Some(25.0) && converted(0.1, "mg/mL", "µg/mL") == .Some(100.0)
+    assert converted(5.0, "mM", "mg/L") is .None && converted(5.0, "", "mg/L") == .Some(5.0)
+}

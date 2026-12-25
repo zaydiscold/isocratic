@@ -1,0 +1,9 @@
+namespace iso.moving
+
+test "review: two detectors must agree on the sample in one injection" {
+    let a = r#"{"injection document":{"injection identifier":"1"},"sample document":{"sample identifier":"X"}}"#
+    let b = a.replace("\"X\"","\"Y\"")
+    let text = "{\"liquid chromatography aggregate document\":{\"liquid chromatography document\":[{\"measurement aggregate document\":{\"measurement document\":[$a,$b]}}]}}"
+    assert allotrope(text).is_none()
+    assert allotrope(text.replace("\"Y\"","\"X\"")).is_some()
+}

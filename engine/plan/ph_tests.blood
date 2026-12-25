@@ -1,0 +1,179 @@
+// pH (docs/inside/methods.md, pass marks). The answers of the made-up acids and bases come from a plain
+// sum in very small steps, not from the solver under test.
+namespace iso.plan
+
+/// A made compound: each form held in its own way, and the pKa between them. `ionised_low` is k_A
+/// over k_HA: below one for an acid, above one for a base.
+@derive(Copy)
+priv struct Acid {
+    ln_k: f64,
+    steep: f64,
+    ratio: f64,
+    steep_a: f64,
+    pka: f64,
+}
+
+priv fn acid_k(a: Acid, ph: f64, f: f64) -> f64 {
+    let held = Hold.from_here(a.ln_k, a.steep, 1.3).k(f)
+    let loose = Hold.from_here(a.ln_k + iso.maths.log(a.ratio), a.steep_a, 1.3).k(f)
+    let r = iso.maths.pow(10.0, ph - a.pka)
+    (held + r * loose) / (1.0 + r)
+}
+
+/// Time under a gradient from 5 to 95% in `minutes`, dead time 1, delay 0.8, by small steps.
+priv fn plod(a: Acid, ph: f64, minutes: f64) -> f64 {
+    let need = 1.0
+    let t = 0.0
+    let dt = 2e-3
+    while true {
+        let middle = t + dt / 2.0
+        let f = 0.05 + 0.9 * iso.maths.clamp((middle - 0.8) / minutes, 0.0, 1.0)
+        let got = dt / acid_k(a, ph, f)
+        if got >= need { return t + dt * need / got + 1.0 }
+        need -= got
+        t += dt
+    }
+    0.0
+}
+
+priv fn acids() -> Vec<Acid> {
+    [
+        Acid { ln_k: 1.2, steep: 20.0, ratio: 0.2, steep_a: 21.0, pka: 4.2 },
+        Acid { ln_k: 1.5, steep: 22.0, ratio: 6.0, steep_a: 23.0, pka: 5.8 },
+        Acid { ln_k: 0.9, steep: 19.0, ratio: 1.0, steep_a: 19.0, pka: 5.0 },
+        Acid { ln_k: 2.3, steep: 25.0, ratio: 0.1, steep_a: 24.0, pka: 3.6 },
+    ]
+}
+
+priv fn acid_study(made: Vec<Acid>, phs: Vec<f64>) -> iso.json.Object {
+    let lengths: [f64; 2] = [10.0, 30.0]
+    let runs: Vec<iso.json.Value> = []
+    for ph in phs {
+        for m in lengths {
+            let r = iso.json.Object.new()
+            r.put("name", .Str("$m min at $ph"))
+            r.put("ph", .Float(ph))
+            r.put("program", iso.json.pairs([[0.0, 5.0], [m, 95.0]]))
+            runs.push(.Object(r))
+        }
+    }
+    let seen: Vec<iso.json.Value> = []
+    for c in 0..made.len() {
+        let at: Vec<iso.json.Value> = []
+        for ph in phs {
+            for m in lengths { at.push(.Float(plod(made[c], ph, m))) }
+        }
+        let o = iso.json.Object.new()
+        o.put("at_min", .Array(at))
+        o.put("name", .Str("c$c"))
+        seen.push(.Object(o))
+    }
+    let s = iso.json.Object.new()
+    s.put("compounds", .Array(seen))
+    s.put("dead_min", .Float(1.0))
+    s.put("dwell_min", .Float(0.8))
+    s.put("runs", .Array(runs))
+    s
+}
+
+priv fn acid_miss(out: iso.json.Value, made: Vec<Acid>, ph: f64, minutes: f64) -> f64 {
+    let worst_ = 0.0
+    let found: u64 = 0
+    for p in list(out, "peaks") {
+        for c in 0..made.len() {
+            if said(p, "name") != "c$c" { continue }
+            worst_ = iso.maths.max(worst_, (number(p, "at_min") - plod(made[c], ph, minutes)).abs())
+            found += 1
+        }
+    }
+    if found == made.len() { worst_ } else { 1000.0 }
+}
+
+test "at pH equal to the pKa, forms held 2 and 8 give 5" {
+    let levels: Vec<f64> = [3.0, 4.0, 7.0]
+    let holds: Vec<Hold> = []
+    let k: Vec<f64> = []
+    for ph in levels {
+        let share = kept_proton(ph, 5.0)
+        let v = share * 2.0 + (1.0 - share) * 8.0
+        k.push(v)
+        holds.push(Hold { ln_kw: iso.maths.log(v), steep: 0.0, bend: 0.0 })
+    }
+    let pka = pka_of(levels, k)
+    assert pka is .Some(x) && (x - 5.0).abs() < 1e-6
+    let curve = Curve { levels, holds, ph: 5.0, pka }
+    assert (curve.k(0.3) - 5.0).abs() < 1e-6
+}
+
+test "the piece by piece sum agrees with the exact answer" {
+    let holds: [Hold; 3] = [Hold.from_here(1.2, 20.0, 1.3), Hold.from_here(3.0, 35.0, 0.0), Hold.from_here(-0.5, 12.0, 1.3)]
+    let programs: Vec<Vec<[f64; 2]>> = [
+        [[0.0, 0.05], [10.0, 0.95]],
+        [[0.0, 0.1], [2.0, 0.1], [12.0, 0.5], [13.0, 0.9], [20.0, 0.9]],
+        [[0.0, 0.3], [30.0, 0.6], [31.0, 0.05]],
+    ]
+    let seen: u64 = 0
+    for h in holds {
+        let curve = Curve { levels: [7.0], holds: [h], ph: 7.0, pka: .None }
+        for program in programs {
+            let exact = leaves(program, 1.0, 0.8, h)
+            let summed = creeps(program, 1.0, 0.8, curve)
+            if exact is .Some(a) {
+                assert summed is .Some(b) && (a.at - b.at).abs() < 1e-6
+                seen += 1
+            }
+        }
+    }
+    assert seen > 6
+}
+
+test "three pH values by two gradients foretell the pH values between, and find the pKa" {
+    let made = acids()
+    let study = acid_study(made, [3.0, 5.0, 7.0])
+    let asked_at: [f64; 3] = [4.0, 5.5, 6.0]
+    for ph in asked_at {
+        let out = asked("plan_at", with_study(study, "{\"at\":{\"ph\":$ph,\"gradient_min\":18}}")?)?
+        assert acid_miss(out, made, ph, 18.0) < 0.02
+        assert number(out, "condition.ph") == ph
+    }
+    let out = asked("plan_at", with_study(study, "{}")?)?
+    assert (number(out, "compounds.0.pka") - 4.2).abs() < 0.05
+    assert (number(out, "compounds.1.pka") - 5.8).abs() < 0.05
+    assert (number(out, "compounds.3.pka") - 3.6).abs() < 0.05
+    assert shown(out, "compounds.2.pka") == "null"
+    assert shown(out, "compounds.2.notes").contains("hardly move with pH")
+    assert shown(out, "notes").contains("No pH study has been checked")
+    // A run's own setting gives its own times back.
+    let back = asked("plan_at", with_study(study, "{\"at\":{\"ph\":5,\"gradient_min\":30}}")?)?
+    assert acid_miss(back, made, 5.0, 30.0) < 0.005
+}
+
+test "two pH values are refused with the run to add, unless each pKa is given" {
+    let made = acids()
+    let study = acid_study(made, [3.0, 7.0])
+    let words = why("plan_at", with_study(study, "{}")?)
+    assert words.contains("at pH 5")
+    assert words.contains("two gradients from 5 to 95% of 10 and 30 min")
+    let compounds: Vec<iso.json.Value> = []
+    let n: u64 = 0
+    for c in list(.Object(study.clone()), "compounds") {
+        let o = iso.json.Object.new()
+        o.put("at_min", pick(c, "at_min"))
+        o.put("name", pick(c, "name"))
+        o.put("pka", .Float(made[n].pka))
+        compounds.push(.Object(o))
+        n += 1
+    }
+    let told = study.clone()
+    told.put("compounds", .Array(compounds))
+    let out = asked("plan_at", with_study(told, "{\"at\":{\"ph\":5,\"gradient_min\":18}}")?)?
+    assert acid_miss(out, made, 5.0, 18.0) < 0.05
+    assert (number(out, "compounds.0.pka") - 4.2).abs() < 1e-12
+}
+
+test "outside the pH values run the reply says so" {
+    let study = acid_study(acids(), [3.0, 5.0, 7.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"ph\":8}}")?)?
+    assert shown(out, "inside") == "false"
+    assert shown(out, "outside").contains("pH 8 is outside the 3 to 7 that was run")
+}

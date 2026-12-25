@@ -1,0 +1,199 @@
+// What a person can do with an answer of the Calculate page beside reading it: put it into the method
+// or the runs, or take it on to the next calculation. An entry says it in a line,
+// `use condition|what stands on the button|what it does|what to know before`, and what it does is
+// one of the names below. Everything goes through the page's own change, so it can be undone and
+// stands in the audit trail.
+// Part: tools
+namespace page
+
+/// What a button would change, and whether it all stands there already.
+pub struct CalcUse { action: str, detail: str, patches: Vec<J>, done: bool }
+
+/// The names an entry may use. The first three lead to another box or another calculation.
+pub const CALC_USES: str = "confirm bring beside reference qualifiers times rules weights tests column import"
+
+/// Whether a use changes the open sequence, so that it needs one.
+pub fn calc_changes(what: str) -> bool { !calc_among(what, "confirm bring beside") }
+
+priv fn calc_no(why: str) -> Refused { Refused { why: why.clone() } }
+
+/// What stands now where a patch leads, in the method. A run is not looked up.
+priv fn calc_here(seen: Seen, way: J) -> J {
+    let now = seen.method.clone()
+    let keys = calc_all(way)
+    for i in 1..keys.len() {
+        let key = keys[i].said()
+        now = if now is .List(all) { given(all, (read_number(key) ?? 1.0e9).to_u64()) } else { under(now, key) }
+    }
+    now
+}
+
+priv fn calc_compound_at(seen: Seen, name: str) -> u64 fails { Refused } {
+    let names = calc_compounds(seen)
+    for i in 0..names.len() { if names[i] == name { return i } }
+    fail calc_no("The method has no compound called “$name”. Add it on the Method page first")
+}
+
+/// What a choice says, chosen or not.
+priv fn calc_word_of(e: CalcEntry, state: J, path: str) -> str {
+    let has = calc_text(e, state, path)
+    if has == "" { for f in e.fields { if f.path == path { has = f.usual.clone() } } }
+    has
+}
+
+priv fn calc_less(o: J, key: str) -> J {
+    let pairs: Vec<Pair> = []
+    if o is .Map(all) { for p in all { if p.key != key { pairs.push(p.clone()) } } }
+    .Map(pairs)
+}
+
+/// The change that a use makes, worked out from the request and the reply.
+pub fn calc_use(seen: Seen, e: CalcEntry, state: J, asked: J, reply: J, what: str) -> CalcUse fails { Refused } {
+    let p: Vec<J> = []
+    let action = "Change method"
+    let detail = ""
+    // What the Method page opened the form for, by its old name.
+    let had = calc_told(state, "had")
+    if !seen.known { fail calc_no("Open a sequence first") }
+    if what == "reference" {
+        let name = calc_told(reply, "name")
+        let i = calc_compound_at(seen, name)?
+        put_at(mut p, in_method(["compounds", "$i", "reference_spectrum"]), reply.clone())
+        action = "Change compound"
+        detail = "$name, reference spectrum taken at ${number_text(under(reply, "apex_min").number() ?? 0.0)} min"
+    } else if what == "qualifiers" {
+        let name = calc_told(asked, "compound")
+        let i = calc_compound_at(seen, name)?
+        let list = listed(asked, "qualifiers")
+        put_at(mut p, in_method(["compounds", "$i", "qualifiers"]), .List(list.clone()))
+        let signals = ""
+        for q in list { signals.push("${if signals == "" { "" } else { ", " }}${calc_told(q, "signal")}") }
+        action = "Change compound"
+        detail = "$name, confirmed by $signals"
+    } else if what == "times" {
+        let compounds = listed(seen.method, "compounds")
+        let moved: Vec<str> = []
+        let there = false
+        for i in 0..compounds.len() {
+            let now = under(compounds[i], "retention_min")
+            for pair in listed(reply, "old_new_min") {
+                let to = given(calc_all(pair), 1)
+                if write(to) == write(now) { there = true }
+                if write(given(calc_all(pair), 0)) != write(now) || write(to) == write(now) { continue }
+                put_at(mut p, in_method(["compounds", "$i", "retention_min"]), to.clone())
+                moved.push("${calc_told(compounds[i], "name")} to ${number_text(to.number() ?? 0.0)} min")
+                break
+            }
+        }
+        if p.len() == 0 && !there { fail calc_no("No compound of the method is expected at any of these times") }
+        detail = "Expected times: "
+        for i in 0..moved.len() { detail.push("${if i > 0 { ", " } else { "" }}${moved[i]}") }
+    } else if what == "rules" {
+        let rules = listed(asked, "rules")
+        for r in rules { if !calc_among(calc_told(r, "kind"), "leave_out smallest_area smallest_share flat") { fail calc_no("The method keeps rules that hold for every run: stretches left out, smallest areas and shares, and flat baselines. Drawing, cutting and taking out single peaks is done by hand on the Review page") } }
+        put_at(mut p, in_method(["rules"]), .List(rules.clone()))
+        detail = "Rules for peaks: ${rules.len()}"
+    } else if what == "weights" {
+        if calc_told(under(seen.method, "calibration"), "internal") != "" { fail calc_no("The method works with an internal standard, and these fits do not") }
+        // What is the usual way anyway is not written down: written down it would keep every other curve away.
+        put_at(mut p, in_method(["calibration", "weight"]), .Str(calc_word_of(e, state, "weight")))
+        for pair in ["replicates=injections", "basis=area"] {
+            let (key, usual) = calc_halves(pair, "=")
+            let word = calc_word_of(e, state, key)
+            if word == usual { drop_at(mut p, in_method(["calibration", key])) } else { put_at(mut p, in_method(["calibration", key]), .Str(word)) }
+        }
+        put_at(mut p, in_method(["calibration", "curve"]), .Str("linear"))
+        put_at(mut p, in_method(["calibration", "bracketing"]), .Str("none"))
+        detail = "Calibration: a straight line, fitted as on the Calculate page"
+    } else if what == "tests" {
+        let all = listed(seen.method, "tests")
+        for t in listed(asked, "tests") {
+            // One value is one run's, so in the method such a limit is each run's own. A check that is
+            // changed keeps the runs it says.
+            let one = if calc_told(t, "statistic") == "value" && under(state, "had") is .Null { calc_less(t, "runs") } else { t.clone() }
+            let at = all.len()
+            for i in 0..all.len() { if calc_told(all[i], "name") == calc_told(t, "name") { at = i } }
+            for i in 0..all.len() { if had != "" && calc_told(all[i], "name") == had && listed(asked, "tests").len() == 1 { at = i } }
+            if at < all.len() { all[at] = one } else { all.push(one) }
+        }
+        put_at(mut p, in_method(["tests"]), .List(all))
+        detail = "Checks of your own: ${listed(asked, "tests").len()}"
+    } else if what == "column" {
+        let name = calc_text(e, state, "~title")
+        let one = calc_with(calc_with(calc_map(), "name", .Str(name.clone())), "formula", under(asked, "formula"))
+        let unit = calc_text(e, state, "~unit")
+        if unit != "" { one = calc_with(one, "unit", .Str(unit)) }
+        let all = listed(seen.method, "columns")
+        let at = all.len()
+        for i in 0..all.len() { if calc_told(all[i], "name") == name { at = i } }
+        for i in 0..all.len() { if had != "" && calc_told(all[i], "name") == had { at = i } }
+        // Its limits stand on the Method page and stay as they are.
+        if at < all.len() { for key in ["min", "max"] { if !(under(all[at], key) is .Null) { one = calc_with(one, key, under(all[at], key)) } } }
+        if at < all.len() { all[at] = one } else { all.push(one) }
+        put_at(mut p, in_method(["columns"]), .List(all))
+        detail = "Column $name: ${calc_told(asked, "formula")}"
+    } else if what == "import" {
+        let batch = under(reply, "batch")
+        let list = listed(batch, "runs")
+        let shown = listed(seen.shown, "runs")
+        put_at(mut p, [.Str("method")], under(batch, "method"))
+        for r in list { for i in 0..shown.len() { if under(shown[i], "id").said() == under(r, "id").said() {
+            for key in ["role", "amount", "amounts", "sample"] { put_at(mut p, [.Str("runs"), .Num(i.to_f64()), .Str(key.clone())], under(r, key)) }
+        } } }
+        action = "Bring over a method"
+        let n = listed(under(batch, "method"), "compounds").len()
+        detail = "$n ${if n == 1 { "compound" } else { "compounds" }} and the levels of ${list.len()} runs"
+    } else { fail calc_no("Nothing is known of “$what”") }
+    let done = true
+    for one in p {
+        let way = given(calc_all(one), 0)
+        if given(calc_all(way), 0).said() == "method" && !calc_alike(given(calc_all(one), 1), calc_here(seen, way)) { done = false }
+    }
+    CalcUse { action, detail, patches: p, done }
+}
+
+/// The next calculation with what a file held: its injections and compounds, or its peaks.
+pub fn calc_next(seen: Seen, ctx: J, reply: J, what: str) -> J fails { Refused } {
+    let .Some(e) = calc_entry(if what == "bring" { "propose_import" } else { "vendor_beside" }) else { fail calc_no("There is no such calculation") }
+    let has = calc_map()
+    if what == "bring" {
+        let compounds = listed(reply, "compounds")
+        for m in listed(reply, "methods") { if compounds.len() == 0 { compounds = listed(m, "compounds") } }
+        let unit = ""
+        for c in compounds { if unit == "" { unit = calc_told(c, "unit") } }
+        has = calc_with(calc_with(has, "source.sequence", .List(listed(reply, "sequence"))), "source.compounds", .List(compounds))
+        if unit != "" { has = calc_with(has, "calibration.unit", .Str(unit)) }
+    } else {
+        for t in listed(reply, "tables") { if listed(t, "peaks").len() > 0 && under(has, "peaks") is .Null { has = calc_with(has, "peaks", .List(listed(t, "peaks"))) } }
+    }
+    let filled = calc_filled_with(e, has, "file")
+    let how = if calc_open(ctx) { "open" } else { "own" }
+    let state = calc_with(calc_with(calc_with(calc_with(calc_map(), "op", .Str(e.op.clone())), "v", calc_map()), "from", calc_map()), "how", .Str(how.clone()))
+    if how == "open" { state = calc_from_open(seen, e, ctx, state, "") }
+    if under(filled, "v") is .Map(all) { for p in all { state = calc_set(state, p.key, p.value.clone(), "") } }
+    if what == "bring" { state = calc_paired(ctx, state, listed(under(has, "source"), "sequence").len() > 0, listed(under(has, "source"), "compounds")) }
+    state
+}
+
+/// The open run beside each injection, by its name, or by its place where there are as many of one as of
+/// the other. A standard takes the level that has its amount.
+priv fn calc_paired(ctx: J, state: J, theirs: bool, compounds: [J]) -> J {
+    let runs = listed(ctx, "runs")
+    if runs.len() == 0 { return state.clone() }
+    let table = calc_value(state, "source.sequence")
+    let rows = listed(table, "r")
+    for i in 0..rows.len() {
+        let row = calc_all(rows[i])
+        while row.len() < 7 { row.push(.Str("")) }
+        let at = if !theirs || rows.len() == runs.len() { i } else { runs.len() }
+        for k in 0..runs.len() { if theirs && std.text.lower(calc_told(runs[k], "name")) == std.text.lower(row[0].said()) { at = k } }
+        if at < runs.len() {
+            row[1] = .Str(under(runs[at], "id").said())
+            let role = calc_told(runs[at], "role")
+            if row[2].said() == "" { row[2] = .Str(role.clone()) }
+            if row[3].said() == "" && (role == "standard" || role == "check") { for c in compounds { for l in listed(c, "levels") { if !(under(l, "amount") is .Null) && write(under(l, "amount")) == write(calc_known(runs[at], calc_told(c, "name"))) { row[3] = .Str(calc_told(l, "level")) } } } }
+        }
+        rows[i] = .List(row)
+    }
+    calc_set(state, "source.sequence", calc_with(table, "r", .List(rows)), "")
+}

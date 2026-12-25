@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+pub struct Settings {
+    pub void_until: Option<f64> = .None
+    pub max_peaks: u64 = 4
+    pub drift_cycles: f64 = 0.0
+    pub blind_ranges: bool = true
+    pub check_tails: bool = false
+    pub baseline_degree: u64 = 1
+    pub ceiling: f64 = 0.0
+    pub noise: Vec<f64> = []
+    pub offsets: Vec<f64> = []
+}
+
+pub struct Peak {
+    pub apex: f64
+    pub sigma: f64
+    pub tau: f64
+    pub slow_tau: f64 = 0.0
+    pub slow_fraction: f64 = 0.0
+    pub load: f64 = 0.0
+    pub skew: f64 = 0.0
+    pub area: f64
+    pub lower: f64
+    pub upper: f64
+    pub spectrum: Vec<f64>
+}
+
+pub struct Report {
+    /// With a warning beside it this is a rough guide and no more: on recordings from two other
+    /// sources the area ranges of held groups held the truth 54 and 76 times in 100.
+    /// Never print it as a confidence interval.
+    pub share: Option<Share> = .None
+    pub peaks: Vec<Peak> = []
+    pub warning: str = ""
+    pub masked: u64 = 0
+    pub reduced_chi_square: f64 = 0.0
+}
+
+priv struct Window {
+    cap: u64
+    n: u64
+    m: u64
+    t: Vec<f64>
+    origin: f64
+    step: f64
+    keep: Vec<bool>
+    masked: u64
+    basis: Vec<Vec<f64>>
+    y: Vec<Vec<f64>>
+    weight: Vec<f64>
+    refs: Vec<Vec<f64>>
+    mean: Vec<f64>
+}
+
+priv fn remove(mut v: Vec<f64>, basis: Vec<Vec<f64>>) {
+    for b in basis {
+        let s = iso.matrix.dot(v, b)
+        for i in 0..v.len() { v[i] -= s * b[i] }
+    }
+}
+
+priv fn increasing(a: [f64]) -> bool {
+    for i in 0..a.len() {
+        if !a[i].is_finite() || a[i].abs() > 1.0e30 || (i > 0 && a[i] <= a[i - 1]) { return false }
+    }
+    true
+}
+
+// Robust detector scale from second differences. Restrict to the quieter wings.
+priv fn noise(v: [f64], keep: Vec<bool>) -> f64 {
+    let d: Vec<f64> = []
+    for i in 2..v.len() {
+        if i > v.len() / 4 && i < 3 * v.len() / 4 { continue }
+        if keep[i] && keep[i - 1] && keep[i - 2] {
+            d.push((v[i] - 2.0 * v[i - 1] + v[i - 2]).abs())
+        }
+    }
+    if d.len() < 6 { return 0.0 }
+    d.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    d[d.len() / 2] / 1.6521557
+}
+
+/// A repeated maximum across consecutive scans is suspicious even on a
+/// single narrow UV band. Ties across wavelengths alone are weaker evidence.
+pub fn clipping_level(data: [f64], channels: u64, ceiling: f64) -> f64 {
+    if ceiling > 0.0 { return ceiling }
+    let high = 0.0f64
+    let count = 0u64
+    let adjacent = false
+    for i in 0..data.len() {
+        if data[i] > high {
+            high = data[i]
+            count = 0
+            adjacent = false
+        }
+        if data[i] == high {
+            count += 1
+            if channels > 0 && i >= channels && data[i - channels] == high { adjacent = true }
+        }
+    }
+    if high > 0.0 && (adjacent || count >= 4) { high } else { std.f64.INFINITY }
+}
+
+priv fn prepare(times: [f64], wavelengths: [f64], data: [f64], references: [f64], opt: Settings) -> Option<Window> {
+    let n = times.len()
+    let m = wavelengths.len()
+    if opt.void_until is .Some(end) && !end.is_finite() { return .None }
+    if n < 25 || n > 8192 || m < 2 || m > 1024 || n * m > 2000000 || data.len() != n * m { return .None }
+    if !increasing(times) || !increasing(wavelengths) || opt.max_peaks == 0 || opt.max_peaks > 4 || opt.baseline_degree > 8 { return .None }
+    if references.len() % m != 0 || references.len() / m > opt.max_peaks || !opt.ceiling.is_finite() { return .None }
+    if (opt.noise.len() != 0 && opt.noise.len() != m) || (opt.offsets.len() != 0 && opt.offsets.len() != m) { return .None }
+    if !opt.drift_cycles.is_finite() || opt.drift_cycles < 0.0 || opt.drift_cycles > 100.0 { return .None }
+    let step = (times[n - 1] - times[0]) / (n - 1).to_f64()
+    if step < 1.0e-20 { return .None }
+    let t = iso.matrix.zeros(n)
+    for i in 0..n {
+        t[i] = (times[i] - times[0]) / step
+        if i > 0 && (t[i] - t[i - 1] - 1.0).abs() > 0.1 { return .None }
+    }
+    let refs: Vec<Vec<f64>> = []
+    for k in 0..references.len() / m {
+        let s = 0.0f64
+        for w in 0..m {
+            let x = references[k * m + w]
+            if !x.is_finite() || x < 0.0 || x > 1.0e30 { return .None }
+            s += x
+        }
+        if s < 1.0e-30 { return .None }
+        refs.push(Vec.from_fn(m) { w => references[k * m + w] * m.to_f64() / s })
+    }
+    for v in data { if !v.is_finite() || v.abs() > 1.0e30 { return .None } }
+    let limit = clipping_level(data, m, opt.ceiling)
+    let keep: Vec<bool> = []
+    let masked = 0u64
+    for i in 0..n {
+        let ok = true
+        for w in 0..m { if data[i * m + w] >= limit { ok = false } }
+        keep.push(ok)
+        if !ok { masked += 1 }
+    }
+    if masked > n / 4 || n - masked <= opt.baseline_degree + 1 + 3 * opt.max_peaks { return .None }
+    let basis: Vec<Vec<f64>> = []
+    for degree in 0..=opt.baseline_degree {
+        let col = iso.matrix.zeros(n)
+        for i in 0..n {
+            if !keep[i] { continue }
+            let x = 2.0 * t[i] / (n - 1).to_f64() - 1.0
+            let v = 1.0f64
+            for _ in 0..degree { v *= x }
+            col[i] = v
+        }
+        remove(mut col, basis)
+        let length = iso.matrix.dot(col, col).sqrt()
+        if length < 1.0e-12 { return .None }
+        for x in mut col { x /= length }
+        basis.push(move col)
+    }
+    if opt.drift_cycles > 0.0 {
+        if n - masked <= basis.len() + 2 + 3 * opt.max_peaks { return .None }
+        for j in 0..2u64 {
+            let col = iso.matrix.zeros(n)
+            for i in 0..n {
+                let phase = opt.drift_cycles * 6.283185307179586 * t[i] / (n - 1).to_f64()
+                if keep[i] { col[i] = if j == 0 { phase.cos() } else { phase.sin() } }
+            }
+            remove(mut col, basis)
+            let norm = iso.matrix.dot(col, col).sqrt()
+            if norm < 1.0e-6 { return .None }
+            for v in mut col { v /= norm }
+            basis.push(move col)
+        }
+    }
+    let y: Vec<Vec<f64>> = []
+    let weight = iso.matrix.zeros(m)
+    let mean = iso.matrix.zeros(n)
+    let pool = 0.0f64
+    for w in 0..m {
+        let shift = if opt.offsets.len() == 0 { 0.0 } else { opt.offsets[w] / step }
+        if !shift.is_finite() || shift.abs() > 1.0 || (shift != 0.0 && masked != 0) { return .None }
+        let v = iso.matrix.zeros(n)
+        for i in 0..n {
+            if !keep[i] { continue }
+            let j = i * m + w
+            v[i] = data[j]
+            if shift != 0.0 && i >= 2 && i + 2 < n {
+                let a = -shift
+                let start = if a >= 0.0 { j - m } else { j - 2 * m }
+                let f = if a >= 0.0 { a } else { a + 1.0 }
+                v[i] = (1.0 - f) * (2.0 - f) * ((1.0 + f) * data[start + m] / 2.0 - f * data[start] / 6.0)
+                     + f * (1.0 + f) * ((2.0 - f) * data[start + 2 * m] / 2.0 - (1.0 - f) * data[start + 3 * m] / 6.0)
+            }
+        }
+        let sd = if opt.noise.len() == 0 { noise(v, keep) } else { opt.noise[w] }
+        if !sd.is_finite() || sd < 0.0 || sd > 1.0e30 || (opt.noise.len() > 0 && sd < 1.0e-30) { return .None }
+        pool += sd / m.to_f64()
+        weight[w] = sd
+        remove(mut v, basis)
+        for i in 0..n { mean[i] += v[i] / m.to_f64() }
+        y.push(move v)
+    }
+    if pool < 1.0e-30 { return .None }
+    for s in mut weight {
+        if opt.noise.len() == 0 { s = 0.6 * s + 0.4 * pool }
+        s = 1.0 / (s * s)
+    }
+    .Some(Window { cap: opt.max_peaks, n, m, t, origin: times[0], step, keep, masked, basis, y, weight, refs, mean })
+}

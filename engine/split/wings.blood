@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+// Estimate serial dependence on the two ends independently, after removing
+// their local slopes. A broad peak invading one end cannot set both estimates.
+priv fn correlation(win: Window, start: u64, span: u64) -> f64 {
+    let energy = 0.0f64
+    let cross = 0.0f64
+    let n = span.to_f64()
+    let mid = 0.5 * (n - 1.0)
+    for y in win.y {
+        let mean = 0.0f64
+        let slope = 0.0f64
+        for i in 0..span {
+            mean += y[i + start] / n
+            slope += (i.to_f64() - mid) * y[i + start] * 12.0 / (n * (n * n - 1.0))
+        }
+        let last = 0.0f64
+        for i in 0..span {
+            let value = y[i + start] - mean - (i.to_f64() - mid) * slope
+            energy += value * value
+            cross += value * last
+            last = value
+        }
+    }
+    if energy <= 1.0e-30 { return 0.0 }
+    cross / energy
+}
+
+// A significant slope on either wing suggests a curved baseline.
+// Only change the baseline if the curvature is common across wavelengths.
+priv fn curved(win: Window, span: u64) -> bool {
+    let rise = 0.0f64
+    let fall = 0.0f64
+    let variance = 0.0f64
+    for w in win.weight { variance += 1.0 / w }
+    let half = span / 2
+    for i in 0..half {
+        let j = win.n - 1 - i
+        rise += win.mean[i] - win.mean[i + half]
+        fall += win.mean[j] - win.mean[j - half]
+    }
+    std.num.max(rise.abs(), fall.abs()) * win.m.to_f64() > 2.5 * (2.0 * half.to_f64() * variance).sqrt()
+}
+
+priv fn adjust(mut win: Window) -> f64 {
+    let span = win.n / 5
+    if span < 14 || win.m < 4 { return 1.0 }
+    let r = std.num.min(correlation(win, 0, span), correlation(win, win.n - span, span))
+    if r < 0.2 || r > 0.8 { return 1.0 }
+    let rho = std.num.min(0.92, r + 3.0 / span.to_f64())
+    // Second differences estimate sigma^2 times (1 - 4*rho/3 + rho^2/3).
+    let factor = (1.0 - rho) * (1.0 - rho / 3.0)
+    for v in mut win.weight { v *= factor }
+    ((1.0 + rho) / (1.0 - rho)).sqrt()
+}

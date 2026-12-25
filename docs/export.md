@@ -35,7 +35,7 @@ The exchange format of chromatography software (ASTM E1947), as classic netCDF. 
 
 - **AIA.** An Agilent run of 4,799 points was exported and read by SciPy and by `ncdump`, which share no code with this program. All points, times and the three areas agree. `isocratic compare` on the new file shows 0.00% difference for every area, height and baseline.
 - **Workbook.** Fourteen projects (three curves with three weightings, internal standard, one point, brackets, impurities, uniformity) were exported, their stored results removed, and every formula worked out again by LibreOffice. All agree to 8 digits or better, apart from errors close to zero percent, where the largest relative difference was 2 in a million. openpyxl opens all of them. For the reference file the slope is 9.95306122449 and the intercept 0.36122448980.
-- **In the app.** `apps/web/test/export.test.mjs` takes each file from its menu and reads it back.
+- **In the app.** `apps/web/page/test/export.test.mjs` takes each file from its menu and reads it back.
 
 ## Not proven
 

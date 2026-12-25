@@ -1,0 +1,256 @@
+namespace iso.io
+
+priv fn is_even(t: [f64]) -> bool {
+    let n = t.len()
+    if n < 2 { return false }
+    let step = (t[n-1]-t[0])/(n-1).to_f64()
+    let least = std.f64.MAX
+    let repeated = false
+    for i in 1..n {
+        let d = t[i]-t[i-1]
+        if d == 0.0 { repeated = true }
+        if d > 0.0 && d < least { least = d }
+    }
+    let rounded = if repeated { least } else { 0.0 }
+    for i in 0..n {
+        if !((t[i]-t[0]-step*i.to_f64()).abs() <= 0.75*step.max(rounded)) { return false }
+    }
+    let grain: f64 = 0.0
+    for g in [1.0f64,0.1,0.01,0.001,1e-4,1e-5,1e-6] {
+        let fits_all = true
+        for v in t {
+            if !(((v/g).round()-v/g).abs() < 1e-3) { fits_all = false; break }
+        }
+        if fits_all { grain = g; break }
+    }
+    let loose = 1.01*grain.max(rounded)+0.35*step
+    for w in [8u64,24u64] {
+        if w >= n { continue }
+        for i in w..n {
+            if !((t[i]-t[i-w]-step*w.to_f64()).abs() <= loose) { return false }
+        }
+    }
+    true
+}
+
+priv fn sorted_gaps(t: [f64]) -> Vec<f64> {
+    let gaps = Vec.with_capacity<f64>(t.len())
+    for i in 1..t.len() {
+        let gap = t[i]-t[i-1]
+        if gap > 0.0 { gaps.push(gap) }
+    }
+    iso.maths.stable(mut gaps, { a,b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    gaps
+}
+
+priv fn bounded_round(x: f64, lo: u64, hi: u64) -> u64 {
+    if !(x > lo.to_f64()) { return lo }
+    if x >= hi.to_f64() { return hi }
+    x.round().to_u64()
+}
+
+priv fn even(t: [f64], move y: Vec<f64>) -> (iso.model.Signal, bool) fails { ReadError } {
+    let n = t.len()
+    if n < 2 || n != y.len() { fail damaged("the trace is empty or holds values that are not numbers") }
+    for i in 0..n {
+        if !t[i].is_finite() || !y[i].is_finite() { fail damaged("the trace is empty or holds values that are not numbers") }
+    }
+    let whole = t[n-1]-t[0]
+    if whole <= 0.0 { fail unsupported(BACKWARDS.clone()) }
+    for i in 1..n { if t[i] < t[i-1] { fail unsupported(BACKWARDS.clone()) } }
+    if is_even(t) { return (iso.model.Signal { start_min: t[0], step_min: whole/(n-1).to_f64(), values: move y,
+        name: "", units: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }, false) }
+    let gaps = sorted_gaps(t)
+    if gaps.is_empty() { fail unsupported(BACKWARDS.clone()) }
+    let m = bounded_round(whole/gaps[gaps.len()/10],n,4*n)
+    let step = whole/(m-1).to_f64()
+    let k: u64 = 0
+    let out = Vec.with_capacity<f64>(m)
+    for i in 0..m {
+        let x = t[0]+step*i.to_f64()
+        while k+2 < n && t[k+1] < x { k += 1 }
+        let gap = t[k+1]-t[k]
+        out.push(if gap > 0.0 { y[k]+(y[k+1]-y[k])*((x-t[k])/gap).max(0.0).min(1.0) } else { y[k+1] })
+    }
+    (iso.model.Signal { start_min: t[0], step_min: step, values: move out,
+        name: "", units: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] }, true)
+}
+
+priv fn twice(t: [f64], i: u64, usual: f64) -> bool {
+    if i <= 1 || i+1 >= t.len() { return false }
+    let a = (t[i]-t[i-1])/usual
+    let b = (t[i-1]-t[i-2])/usual
+    let c = (t[i+1]-t[i])/usual
+    a >= 1.8 && a < 2.5 && b >= 0.8 && b < 1.2 && c >= 0.8 && c < 1.2
+}
+
+pub fn drawn(time: [f64], y: [f64], per: f64) -> iso.model.Signal fails { ReadError } {
+    let n = time.len()
+    if n != y.len() { fail damaged("the times and the signal do not match") }
+    for t in time { if !t.is_finite() { fail damaged("the times and the signal do not match") } }
+    if n < 2 || time[0] >= time[n-1] { fail unsupported(BACKWARDS.clone()) }
+    for i in 1..n { if time[i] < time[i-1] { fail unsupported(BACKWARDS.clone()) } }
+    let absurd: u64 = 0
+    for v in y {
+        if v.abs() > 1e300 { absurd += 1 }
+        if absurd > 20 { fail damaged("the signal holds numbers beyond 1e300, which no detector gives. Export the run again") }
+    }
+    let steps = sorted_gaps(time)
+    if steps.is_empty() { fail unsupported(BACKWARDS.clone()) }
+    let usual = steps[steps.len()/2]
+    let sum: f64 = 0.0
+    let count: f64 = 0.0
+    let doubles: u64 = 0
+    for i in 1..n {
+        let d = time[i]-time[i-1]
+        if d <= 2.5*usual { sum += d; count += 1.0 }
+        if twice(time,i,usual) { doubles += 1 }
+    }
+    let pace = sum/count.max(1.0)
+    let single = doubles*200 <= n
+    let t = Vec.with_capacity<f64>(n)
+    let v = Vec.with_capacity<f64>(n)
+    let gaps: Vec<[f64;2]> = []
+    let k = n
+    let bridged: f64 = 0.0
+    for i in 0..n {
+        if !y[i].is_finite() { continue }
+        if k < n {
+            let step = time[i]-time[k]
+            let pieces: u64 = 0
+            if i > k+1 { pieces = i-k }
+            else if step > 2.5*usual || single && twice(time,i,usual) {
+                let beside: u64 = 0
+                for j in std.num.max(1u64,k-std.num.min(k,2))..std.num.min(n,i+4) {
+                    if j != i && time[j]-time[j-1] > 0.4*step { beside += 1 }
+                }
+                let extra = (step/pace).round()
+                if (step > 2.5*usual && beside <= 2 || single && twice(time,i,usual)) && extra < 1e6 && bridged+extra < 5e6 {
+                    bridged += extra
+                    pieces = extra.to_u64()
+                }
+            }
+            if pieces > 0 {
+                gaps.push([time[k]/per,time[i]/per])
+                for m in 1..pieces {
+                    let x = if i > k+1 { time[k+m] } else { time[k]+step*m.to_f64()/pieces.to_f64() }
+                    t.push(x)
+                    v.push(if step > 0.0 { y[k]+(y[i]-y[k])*(x-time[k])/step } else { y[i] })
+                }
+            }
+        }
+        t.push(time[i])
+        v.push(y[i])
+        k = i
+    }
+    let have = v.len()
+    if have < 30 { fail unsupported("this file has only $have points, which is too few for a trace. It may be a list of peaks") }
+    let (s, again) = even(t,move v)?
+    s.name = "Signal"
+    s.units = "units"
+    s.start_min /= per
+    s.step_min /= per
+    if again {
+        let m = iso.model.Measured.default()
+        for i in 0..n {
+            if y[i].is_finite() {
+                m.time_min.push(time[i]/per)
+                m.values.push(y[i])
+            }
+        }
+        s.measured = .Some(move m)
+    }
+    if !gaps.is_empty() { s.source_times = Vec.from_fn(n,{ i => time[i]/per }) }
+    s.gaps = move gaps
+    s
+}
+
+priv fn integral(x: [f64], y: [f64], area: [f64], mut k: u64, t: f64) -> f64 {
+    while k+2 < x.len() && x[k+1] <= t { k += 1 }
+    let gap = x[k+1]-x[k]
+    let d = t-x[k]
+    area[k]+if gap > 0.0 { d*(y[k]+(y[k+1]-y[k])*d/gap/2.0) } else { 0.0 }
+}
+
+pub fn along(time: [f64], move y: Vec<f64>) -> (iso.model.Signal,bool) fails { ReadError } {
+    let n = y.len()
+    if n < 30 || time.len() != n { fail unsupported("this table has only $n rows, which is too few for a trace") }
+    let x = Vec.with_capacity<f64>(n)
+    let scale: f64 = 0.0
+    for i in 0..n {
+        if !time[i].is_finite() || !y[i].is_finite() { fail damaged("the trace holds values that are not numbers") }
+        scale = scale.max(time[i].abs())
+        x.push(time[i])
+    }
+    for i in 1..n {
+        if x[i] < x[i-1] {
+            if x[i-1]-x[i] > 1e-6*scale { fail unsupported("the volumes in this file do not keep increasing. Sort it by volume, lowest first, and open it again") }
+            x[i] = x[i-1]
+        }
+    }
+    let whole = x[n-1]-x[0]
+    if whole <= 0.0 { fail unsupported("the volume never increases in this file") }
+    if is_even(x) { return (iso.model.Signal { start_min: x[0], step_min: whole/(n-1).to_f64(), values: move y,
+        name: "", units: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: [] },false) }
+    let sum: f64 = 0.0
+    let usual = whole
+    for g in sorted_gaps(x) {
+        sum += g
+        if sum >= whole/2.0 { usual = g; break }
+    }
+    let m = bounded_round(whole/usual,29,2*n)+1
+    let step = whole/(m-1).to_f64()
+    let area: Vec<f64> = [0.0]
+    for i in 1..n {
+        let a = area[i-1]+(x[i]-x[i-1])*(y[i]+y[i-1])/2.0
+        area.push(a)
+    }
+    let k: u64 = 0
+    let from = integral(x,y,area,mut k,x[0])
+    let at = x[0]
+    let values = Vec.with_capacity<f64>(m)
+    for i in 0..m {
+        let next = (x[0]+(i.to_f64()+0.5)*step).min(x[n-1])
+        let to = integral(x,y,area,mut k,next)
+        values.push((to-from)/(next-at))
+        from = to
+        at = next
+    }
+    (iso.model.Signal { start_min: x[0], step_min: step, values: move values,
+        name: "", units: "", gaps: [], axis: .None, vendor: [], band: .None, measured: .None, source_times: time.to_vec() },true)
+}
+
+test "bridge a missing value and a missing row" {
+    let time = Vec.from_fn(500,{ i => if i < 300 { i.to_f64() } else { i.to_f64()+1.0 } })
+    let y = time.clone()
+    y[80] = std.f64.NAN
+    let s = drawn(time,y,60.0)?
+    assert s.values.len() == 501 && s.gaps.len() == 2 && s.values[80] == 80.0 && s.values[300] == 300.0
+}
+
+test "preserve the 1201 measured times of an uneven trace after converting seconds" {
+    let time = Vec.from_fn(1201,{ i => if i < 600 { i.to_f64() } else { 600.0+(i-600).to_f64()*2.0 } })
+    let s = drawn(time,time,60.0)?
+    let .Some(m) = s.measured else { assert false; return }
+    assert s.values.len() == 1800 && m.time_min.len() == 1201
+    for i in 0..time.len() { assert m.time_min[i] == time[i]/60.0 }
+    assert m.values == time
+}
+
+test "a change of pace keeps original times and readings together in JSON" {
+    let t = Vec.from_fn(1201, { i => i.to_f64() + (if i < 400 { 0.0 } else if i < 800 { (i-400).to_f64() } else { 400.0 }) })
+    let s = drawn(t,t,60.0)?
+    assert s.values.len() == 1600
+    let json = iso.json.write(s.to_json())
+    assert json.contains("\"measured\":{\"time_min\":[") && json.contains("\"values\":[0.0,1.0,2.0")
+}
+
+test "unit conversion scales the uneven readings as well as the integration trace" {
+    let time = Vec.from_fn(1201,{ i => if i < 600 { i.to_f64() } else { 600.0+(i-600).to_f64()*2.0 } })
+    let s = drawn(time,time,60.0)?
+    let end = s.values.len()-1
+    s.scale(1000.0)
+    let .Some(m) = s.measured else { assert false; return }
+    assert m.values[1200] == 1800000.0 && m.time_min[1200] == 30.0
+    assert s.values[end] == 1800000.0
+}

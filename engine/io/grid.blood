@@ -1,0 +1,169 @@
+namespace iso.io
+
+priv struct Heading { names: Vec<str> = [], units: Vec<str> = [], remarks: Vec<str> = [] }
+priv struct Grid { columns: Vec<Vec<f64>>, clocked: Vec<bool> }
+
+priv fn above(lines: [str], start: u64, f: Layout) -> Heading {
+    let rows: Vec<Vec<str>> = []
+    let run: Vec<bool> = []
+    let units: Vec<bool> = []
+    let bare: Vec<bool> = []
+    for i in 0..std.num.min(5u64,start) {
+        let row = cells(lines[start-1-i],f.sep)
+        let place = at_cell(row,f.at)
+        if row.len() < 2 || timed(place) { break }
+        let any = false
+        let all = true
+        for c in row {
+            if timed(c) { any = true }
+            if !c.is_empty() && !bare_unit(c) && !is_unit(c) { all = false }
+        }
+        run.push(is_run(place) && !any)
+        units.push(all)
+        bare.push(bare_unit(place) && !any)
+        rows.push(move row)
+    }
+    let n = rows.len()
+    let u = n
+    for i in 0..n {
+        if !bare[i] { continue }
+        let seen = units[i]
+        for j in i+1..n { if run[j] { seen = true } }
+        if seen { u = i; break }
+    }
+    let name = n
+    let start_at = if u == n { 0u64 } else { u+1 }
+    for i in start_at..n { if run[i] { name = i; break } }
+    if name == n {
+        if u+1 < n && rows[u+1].len() == rows[u].len() && (rows[u+1].len() > 2 || at_cell(rows[u+1],f.at).len() < 3) { name = u+1 }
+        else if u == n { name = 0 }
+    }
+    let h = Heading {}
+    if u < n {
+        h.units = rows[u].map({ c => c.trim_matches("()[]") })
+    }
+    if name < n { h.names = rows[name].clone() }
+    for i in 0..std.num.min(u,name) {
+        if at_cell(rows[i],f.at).is_empty() { h.remarks = rows[i].clone(); break }
+    }
+    h
+}
+
+priv fn headed(h: Heading, c: u64) -> bool {
+    is_run(at_cell(h.names,c)) || bare_unit(at_cell(h.units,c))
+}
+
+priv fn grid(lines: [str], f: Layout) -> Grid fails { ReadError } {
+    let stride = std.num.max(1u64,(lines.len()+1999)/2000)
+    let i: u64 = 0
+    let wide: u64 = 0
+    while i < lines.len() {
+        wide = std.num.max(wide,cells(lines[i],f.sep).len())
+        i += stride
+    }
+    if wide > 20000 || wide > 0 && lines.len() > 67108864/wide { fail unsupported("this table has $wide columns, which is more than any run has traces") }
+    if wide <= f.at { fail unsupported(BACKWARDS.clone()) }
+    let columns = Vec.from_fn(wide,{ _ => Vec.with_capacity<f64>(lines.len()) })
+    let clocked = Vec.from_fn(wide,{ _ => false })
+    for l in lines {
+        let row = cells(l,f.sep)
+        for c in 0..wide {
+            let v = if c < row.len() {
+                let value = clock(row[c],f.point)
+                if value.is_some() && row[c].contains(":") { clocked[c] = true }
+                value ?? std.f64.NAN
+            } else { std.f64.NAN }
+            columns[c].push(v)
+        }
+    }
+    Grid { columns: move columns, clocked: move clocked }
+}
+
+priv fn prefix(v: [f64]) -> u64 {
+    let n: u64 = 0
+    while n < v.len() && v[n].is_finite() { n += 1 }
+    n
+}
+
+priv fn rises(v: [f64]) -> bool {
+    let n = prefix(v)
+    if n < 10 || v[0] >= v[n-1] { return false }
+    for i in 1..n { if v[i] < v[i-1] { return false } }
+    for i in n..v.len() { if !v[i].is_nan() { return false } }
+    true
+}
+
+priv fn counts(v: [f64]) -> bool {
+    for i in 0..v.len() { if v[i] != i.to_f64()+v[0] { return false } }
+    true
+}
+
+priv fn passes(a: [f64], b: [f64]) -> bool {
+    if !rises(b) || !rises(a) || counts(b) { return false }
+    let m = prefix(a)
+    let n = prefix(b)
+    if !is_even(b[0..n]) { return false }
+    for i in 1..n { if b[i] <= b[i-1] { return false } }
+    let ratio = ((b[n-1]-b[0])/(n-1).to_f64())/((a[m-1]-a[0])/(m-1).to_f64())
+    ratio >= 0.5 && ratio <= 2.0 && (b[0]-a[0]).abs() < 0.2*(a[m-1]-a[0])
+}
+
+priv fn repeated_key(lines: [str], f: Layout) -> Option<(u64,str)> {
+    let rows: Vec<Vec<str>> = []
+    for i in 0..std.num.min(4000u64,lines.len()) { rows.push(cells(lines[i],f.sep)) }
+    if rows.len() < 4 { return .None }
+    let n: u64 = 1
+    let a = at_cell(rows[0],f.at)
+    while n < rows.len() && at_cell(rows[n],f.at) == a { n += 1 }
+    if n < 2 || n*2 > rows.len() { return .None }
+    let b = at_cell(rows[n],f.at)
+    let j = n+1
+    while j < rows.len() && at_cell(rows[j],f.at) == b { j += 1 }
+    if j != 2*n { return .None }
+    for c in 0..rows[0].len() {
+        if c == f.at { continue }
+        let first = at_cell(rows[0],c)
+        let same = true
+        let varied = false
+        for i in 0..n {
+            let v = at_cell(rows[i],c)
+            if v != at_cell(rows[n+i],c) { same = false; break }
+            if v != first { varied = true }
+        }
+        if same && varied { return .Some((c,move first)) }
+    }
+    .None
+}
+
+priv fn axes(g: Grid, h: Heading, at: u64) -> Vec<u64> {
+    let wide = g.columns.len()
+    let first = at
+    if at == 0 && wide > 2 && !headed(h,0) && counts(g.columns[0]) && rises(g.columns[1]) && (headed(h,1) || at_cell(h.names,1).is_empty() && !counts(g.columns[1])) { first = 1 }
+    let runs: Vec<u64> = [first]
+    let c = first+2
+    while c+1 < wide {
+        let last = runs[runs.len()-1]
+        let signal = false
+        for k in last+1..c { if !headed(h,k) || !rises(g.columns[k]) { signal = true; break } }
+        if signal && (headed(h,c) && rises(g.columns[c]) || at_cell(h.names,c).is_empty() && passes(g.columns[first],g.columns[c])) { runs.push(c) }
+        c += 1
+    }
+    runs
+}
+
+priv fn axis_for(runs: [u64], c: u64) -> u64 {
+    let i = runs.len()
+    while i > 1 && runs[i-1] >= c { i -= 1 }
+    runs[i-1]
+}
+
+test "side by side tables keep their own times" {
+    let s: str = "Time,Detector,Time,Detector\nmin,mAU,s,V\n"
+    for i in 0u64..40 { s.push("$i,3,$i,8\n") }
+    let lines = table_lines(s)
+    let f = layout(lines)?
+    let h = above(lines,2,f)
+    let g = grid(lines[2..lines.len()],f)?
+    let runs = axes(g,h,f.at)
+    assert runs.len() == 2 && axis_for(runs,3) == 2 && h.units[3] == "V"
+}

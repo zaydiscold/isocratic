@@ -1,0 +1,270 @@
+namespace iso.studies
+
+priv struct Channel {
+    name: str
+    expected: f64
+    relative: bool
+    tolerance: f64
+}
+
+priv fn channels(p: iso.json.Value, standards: bool) -> Vec<Channel> fails { iso.engine.Refused } {
+    let main = word(p, "main")?
+    let out: Vec<Channel> = [Channel { name: main, expected: 1.0, relative: false, tolerance: 0.0 }]
+    for q in list(p, "qualifiers", 1, 32)? {
+        fields(q, ["signal", "ratio", "absolute", "relative_percent"])?
+        let name = word(q, "signal")?
+        for c in out {
+            if name == c.name { fail bad("Signal $name is listed twice.") }
+        }
+        let relative = q.get("relative_percent").is_some()
+        if relative == q.get("absolute").is_some() {
+            fail bad("For $name give exactly one tolerance, absolute or relative_percent.")
+        }
+        if standards == q.get("ratio").is_some() { fail bad("Use either standard runs or an explicit ratio for each signal.") }
+        let expected = if standards { 1.0 } else { num(q, "ratio")? }
+        let tolerance = num(q, if relative { "relative_percent" } else { "absolute" })?
+        if expected <= 0.0 || tolerance < 0.0 { fail bad("Ratios must be positive and tolerances cannot be negative.") }
+        out.push(Channel { name, expected, relative, tolerance })
+    }
+    out
+}
+
+priv fn run_id(v: iso.json.Value) -> u32 fails { iso.engine.Refused } {
+    if v.as_u64() is .Some(i) && i > 0 && i <= 4294967295 { return i.to_u32() }
+    fail bad("Give a positive 32-bit run number.")
+}
+
+priv fn signal(run: iso.model.Run, name: str) -> u64 fails { iso.engine.Refused } {
+    let k = run.signals.len()
+    for i in 0..run.signals.len() {
+        if run.signals[i].name == name {
+            if k < run.signals.len() { fail bad("Run ${run.id} has two signals called $name.") }
+            if run.signals[i].axis.is_some() { fail bad("Signal $name needs a time axis in minutes.") }
+            k = i
+        }
+    }
+    if k == run.signals.len() { fail bad("Run ${run.id} has no signal called $name.") }
+    k
+}
+
+@derive(Copy)
+priv struct Reading { time: f64, area: f64 }
+
+priv fn read_run(mut e: iso.engine.Engine, id: u32, sample: u64, cs: [Channel], method: iso.model.Method,
+                 time: f64, window: f64) -> Vec<Reading> fails { iso.engine.Refused } {
+    let .Some(at) = e.at(id) else { fail bad("Run $id is not open.") }
+    let rows: Vec<iso.model.Item> = []
+    for c in cs {
+        let k = signal(e.runs[at], c.name)?
+        let j = signal(e.runs[sample], c.name)?
+        if e.runs[at].signals[k].units != e.runs[sample].signals[j].units {
+            fail bad("Signal ${c.name} in run $id has different units from the sample.")
+        }
+        rows.push(iso.model.Item { id, signal: .Uint(k), ..iso.model.Item.default() })
+    }
+    let batch = iso.model.Batch { method: method.clone(), runs: move rows, saved: false }
+    let got = e.measure(batch)?
+    let readings: Vec<Reading> = []
+    for i in 0..got.rows.len() {
+        let name = cs[i].name.clone()
+        let r = single(id,name,got.rows[i].peaks,e.searched(got.rows[i]),time,window)?
+        if i > 0 && (r.time < readings[0].time - window || r.time > readings[0].time + window) {
+            fail bad("Run $id, $name is too far from the main peak.")
+        }
+        readings.push(r)
+    }
+    readings
+}
+
+priv fn confirm(mut e: iso.engine.Engine, p: iso.json.Value, mut out: iso.json.Object) fails { iso.engine.Refused } {
+    fields(p, ["run", "compound", "main", "retention_min", "window_min", "integration", "standards", "qualifiers"])?
+    let .Some(v) = p.get("run") else { fail bad("Give a sample run.") }
+    let id = run_id(v)?
+    let .Some(at) = e.at(id) else { fail bad("Run $id is not open.") }
+    let t = num(p, "retention_min")?
+    let w = num(p, "window_min")?
+    if w <= 0.0 { fail bad("The retention half window must be positive.") }
+    let method = iso.model.Method.default()
+    if p.get("integration") is .Some(s) {
+        method.integration = iso.model.Settings.from_json(s) catch { iso.json.Bad { .. } => fail bad("Check the integration settings.") }
+    }
+    let standards = p.get("standards").is_some()
+    let cs = channels(p, standards)?
+    let sample = read_run(mut e, id, at, cs, method, t, w)?
+    let ratios: Vec<Vec<f64>> = []
+    for _ in cs { ratios.push([]) }
+    if standards {
+        let seen: Vec<u32> = [id]
+        for run in list(p, "standards", 1, 256)? {
+            let sid = run_id(run)?
+            if seen.contains(sid) { fail bad("Run $sid is repeated in the study.") }
+            seen.push(sid)
+            let r = read_run(mut e, sid, at, cs, method, t, w)?
+            for i in 1..cs.len() { ratios[i].push(r[i].area / r[0].area) }
+        }
+    }
+    out.put("main_area", .Float(sample[0].area))
+    out.put("retention_min", .Float(sample[0].time))
+    let checks: Vec<iso.json.Value> = []
+    let why = ""
+    for i in 1..cs.len() {
+        let q = cs[i]
+        let (row,ok) = compare_ratio(q,sample[0],sample[i],ratios[i])
+        checks.push(.Object(move row))
+        if !ok && why == "" { why = "The area ratio for ${q.name} is outside its tolerance." }
+    }
+    out.put("checks", .Array(move checks))
+    if why != "" { fail bad(move why) }
+}
+
+pub fn qualify(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let out = iso.json.Object.new()
+    out.put("compound", .Str(word(p, "compound")?))
+    out.put("run", .Uint(p.u64_at("run") ?? fail bad("Give a sample run.")))
+    let why = match try confirm(mut e, p, mut out) {
+        .Ok(_) => "",
+        .Err(r) => r.why,
+    }
+    out.put("found", .Bool(why == ""))
+    out.put("why", .Str(move why))
+    .Object(move out)
+}
+
+
+priv fn single(id: u32, name: str, peaks: [iso.model.Peak], trace: iso.model.Signal, time: f64, window: f64) -> Reading fails { iso.engine.Refused } {
+    let pick: Option<Reading> = .None
+    for peak in peaks {
+        let t = peak.retention_min
+        if t < time - window || t > time + window { continue }
+        if pick.is_some() { fail bad("Run $id, $name has multiple peaks in the window.") }
+        if !t.is_finite() || !(peak.area >= 1e-30 && peak.area <= 1e30) {
+            fail bad("Run $id, $name needs a finite positive peak area in range.")
+        }
+        for gap in trace.gaps {
+            if gap[0] <= peak.end_min && gap[1] >= peak.start_min { fail bad("Run $id, $name has missing readings across the peak.") }
+        }
+        pick = .Some(Reading { time: t, area: peak.area })
+    }
+    let .Some(r) = pick else { fail bad("Run $id, $name has no peak in the retention window.") }
+    r
+}
+
+priv fn expected_ratio(q: Channel, ratios: [f64]) -> f64 {
+    if ratios.is_empty() { return q.expected }
+    // Keep the recorded ratios in injection order, but always add in the same order.
+    let sorted: Vec<f64> = []
+    for r in ratios { sorted.push(r) }
+    sorted.sort_by { a,b => iso.maths.total_cmp(a,b) }
+    mean(sorted)
+}
+
+priv fn compare_ratio(q: Channel, main: Reading, other: Reading, ratios: [f64]) -> (iso.json.Object,bool) {
+    compare_to(q,main,other,ratios,expected_ratio(q,ratios))
+}
+
+priv fn compare_to(q: Channel, main: Reading, other: Reading, ratios: [f64], expected: f64) -> (iso.json.Object,bool) {
+    let delta = if q.relative { expected * q.tolerance / 100.0 } else { q.tolerance }
+    let actual = other.area / main.area
+    let ok = actual >= expected - delta && actual <= expected + delta
+    let row = iso.json.Object.new()
+    row.put("signal", .Str(q.name.clone()))
+    row.put("area", .Float(other.area))
+    row.put("retention_min", .Float(other.time))
+    row.put("ratio", .Float(actual))
+    row.put("expected", .Float(expected))
+    row.put("bounds", iso.json.floats([expected - delta, expected + delta]))
+    row.put("standard_ratios", iso.json.floats(ratios))
+    row.put("within", .Bool(ok))
+    (row,ok)
+}
+
+priv struct Pair {
+    main: Reading
+    other: Reading
+    units: str
+    main_units: str
+    main_name: str
+}
+
+priv fn pair(mut e: iso.engine.Engine, row: iso.engine.Row, method: iso.model.Method, c: u64,
+             name: str, settings: iso.model.Settings) -> Pair fails { iso.engine.Refused } {
+    let id = e.runs[row.run].id
+    let main_name = e.searched(row).name.clone()
+    if main_name == name { fail bad("The qualifier $name is the main signal.") }
+    let _ = signal(e.runs[row.run],main_name)?
+    let k = signal(e.runs[row.run],name)?
+    let t = row.matches.at[c]
+    let w = method.compounds[c].window_min
+    let main = single(id,main_name,row.peaks,e.searched(row),t,w)?
+    let .Some(at) = row.matches.peaks[c] else { fail bad("No assigned main peak.") }
+    if row.peaks[at].retention_min != main.time { fail bad("The main peak is outside the window.") }
+    let item = iso.model.Item { id, signal: .Uint(k), ..iso.model.Item.default() }
+    if row.taken is .Some(b) { item.blank = .Some(b.from) }
+    let other_method = iso.model.Method.default()
+    other_method.integration = settings.clone()
+    other_method.rules = method.rules.clone()
+    let got = e.measure(iso.model.Batch { method: other_method, runs: [item], saved: false })?
+    let other = single(id,name,got.rows[0].peaks,e.searched(got.rows[0]),t,w)?
+    if other.time < main.time-w || other.time > main.time+w { fail bad("Run $id, $name is too far from the main peak.") }
+    Pair { main, other, units: e.searched(got.rows[0]).units.clone(), main_units: e.searched(row).units.clone(), main_name }
+}
+
+pub fn confirm_rows(mut e: iso.engine.Engine, move batch: iso.model.Batch, move settings: iso.model.Settings, mut rows: Vec<iso.engine.Row>) {
+    for c in 0..batch.method.compounds.len() {
+        let compound = batch.method.compounds[c]
+        for v in compound.qualifiers {
+            let name = v.str_at("signal") ?? ""
+            let rel = v.get("relative_percent").is_some()
+            let key = if rel { "relative_percent" } else { "absolute" }
+            let channel = Channel { name: name.clone(), relative: rel, expected: num(v,"ratio") ?? 0.0, tolerance: num(v,key) ?? 0.0 }
+            let pairs: Vec<Result<Pair,iso.engine.Refused>> = []
+            let ratios: Vec<f64> = []
+            let ids: Vec<u32> = []
+            let why = ""
+            let first: Option<u64> = .None
+            for n in 0..rows.len() {
+                let row = rows[n]
+                if row.role == "blank" { pairs.push(.Err(bad("Blank"))); continue }
+                let got = try pair(mut e,row,batch.method,c,name,settings)
+                let teaches = row.role == "standard" && !batch.runs[n].skip.contains(compound.name)
+                let id = batch.runs[n].id
+                if got is .Ok(p) {
+                    if first is .Some(i) && pairs[i] is .Ok(a) {
+                        if p.units != a.units || p.main_units != a.main_units || p.main_name != a.main_name {
+                            why = "The main signal or units differ between runs for $name."
+                        }
+                    } else { first = .Some(n) }
+                    if teaches && channel.expected == 0.0 {
+                        if ids.contains(id) { why = "Standard $id is repeated for $name." }
+                        ids.push(id)
+                        ratios.push(p.other.area/p.main.area)
+                    }
+                } else if teaches && channel.expected == 0.0 && got is .Err(err) {
+                    why = "Cannot learn $name from standard $id. ${err.why}"
+                }
+                pairs.push(got)
+            }
+            if channel.expected == 0.0 && ratios.is_empty() && why == "" { why = "No standards to learn the ratio for $name." }
+            let expected = expected_ratio(channel,ratios)
+            for n in 0..rows.len() {
+                if rows[n].role == "blank" { continue }
+                let reason = why.clone()
+                let detail = iso.json.Object.new()
+                detail.put("signal",.Str(name.clone()))
+                match pairs[n] {
+                    .Err(err) => reason = err.why.clone(),
+                    .Ok(p) => if reason == "" {
+                        let (result,ok) = compare_to(channel,p.main,p.other,ratios,expected)
+                        detail = result
+                        detail.put("main_area",.Float(p.main.area))
+                        detail.put("main",.Str(p.main_name.clone()))
+                        detail.put("units",.Str(p.units.clone()))
+                        detail.put("main_units",.Str(p.main_units.clone()))
+                        if !ok { reason = "The area ratio for $name is outside its tolerance." }
+                    }
+                }
+                rows[n].decisions.push(iso.engine.Decision { compound: c, kind: "Qualifier", detail: .Object(detail), why: reason })
+            }
+        }
+    }
+}

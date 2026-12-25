@@ -1,0 +1,159 @@
+// Reading the engine's answers where they stand (kept.blood). A question that rests on one names the
+// operation and what it is asked with. Where that very answer is not held, the question is answered
+// with `{"needs": [[operation, parameters], ...]}`: the page asks the engine and puts the question
+// again. So nothing has to be remembered about what the engine still holds, not even after a new start.
+// Part: tools
+namespace page
+
+/// Whether the engine was asked with just this. The engine reads a number of many digits as the first
+/// version did, now and then one bit beside what was written, so it is compared as the engine reads it. The order of keys says nothing, and neither does a key that holds nothing.
+priv fn same_asked(v: iso.json.Value, j: J) -> bool {
+    match j {
+        .Null => v is .Null,
+        .Bool(b) => v.as_bool() == .Some(b),
+        .Num(x) => {
+            let .Some(held) = v.as_f64() else { return false }
+            held == x || (std.f64.abs(held - x) <= std.f64.abs(x) * 1e-15 && as_engine(write(j)).as_f64() == .Some(held))
+        }
+        .Str(s) => if v is .Str(t) { t == s } else { false },
+        .List(all) => {
+            let .Array(list) = v else { return false }
+            if list.len() != all.len() { return false }
+            for i in 0..all.len() { if !same_asked(list[i], all[i]) { return false } }
+            true
+        }
+        .Map(pairs) => {
+            let .Object(o) = v else { return false }
+            if o.members.len() != pairs.len() { return false }
+            for p in pairs {
+                let .Some(held) = v.get(p.key) else { return false }
+                if !same_asked(held, p.value) { return false }
+            }
+            true
+        }
+    }
+}
+
+/// The place of the answer to this question among those held.
+pub fn kept_at(seen: Seen, op: str, asked: J) -> Option<u64> {
+    for i in 0..seen.kept.len() { if seen.kept[i].op == op && same_asked(seen.kept[i].asked, asked) { return .Some(i) } }
+    .None
+}
+
+/// Puts a question to the engine on the list where its answer is not held.
+pub fn need(mut wants: Vec<J>, seen: Seen, op: str, asked: J) {
+    if kept_at(seen, op, asked) is .Some(_) { return }
+    let one: Vec<J> = []
+    one.push(.Str(op.clone()))
+    one.push(asked.clone())
+    wants.push(.List(one))
+}
+
+/// What is answered while something is still to be asked.
+pub fn needs(move wants: Vec<J>) -> J {
+    let out: Vec<Pair> = []
+    out.push(Pair { key: "needs", value: .List(wants) })
+    .Map(out)
+}
+
+priv fn as_engine(text: str) -> iso.json.Value { iso.json.read(text) catch { iso.json.Bad { .. } => .Null } }
+
+test "a number the engine reads one bit beside is still the one it was asked with" {
+    for text in ["1.9042940202493246", "9.616032435469341", "2.293886870870561", "-0.1", "8.45366459143", "9007199254740991"] {
+        let j = read(text) catch { BadWire { .. } => .Null }
+        assert same_asked(as_engine(text), j)
+        assert !same_asked(as_engine(text), .Num(to_number(j) + 0.000001 + to_number(j) * 0.000000000001))
+    }
+}
+
+test "an answer is found by its question, the newest only, and is gone when the runs change" {
+    let seen = Seen.none()
+    let asked = read("{\"nm\":254,\"run\":3,\"blank\":null,\"peaks\":[{\"a\":1.5}]}") catch { BadWire { .. } => .Null }
+    hear(mut seen, "band", as_engine("{\"run\":3,\"nm\":254,\"peaks\":[{\"a\":1.5}],\"blank\":null}"), .Uint(7))
+    assert kept_at(seen, "band", asked) is .Some(0) && kept_at(seen, "spectrum", asked) is .None
+    let wants: Vec<J> = []
+    need(mut wants, seen, "band", asked)
+    need(mut wants, seen, "highest", .Num(2.0))
+    assert write(needs(move wants)) == "{\"needs\":[[\"highest\",2]]}"
+    hear(mut seen, "band", as_engine("{\"run\":4}"), .Uint(8))
+    assert kept_at(seen, "band", asked) is .None && seen.kept.len() == 1
+    hear(mut seen, "picture", .Null, .Uint(9))
+    assert seen.kept.len() == 1
+    hear(mut seen, "close", .Null, .Null)
+    assert seen.kept.len() == 0
+}
+
+test "twelve judged runs are kept, the oldest goes first, and a changed method or edit gets none of them" {
+    let seen = Seen.none()
+    let asked: Vec<J> = []
+    for run in 0..13 {
+        let text = "{\"run\":$run,\"blank\":null,\"peaks\":[{\"start_min\":1.5,\"end_min\":2.25}]}"
+        asked.push(read(text) catch { BadWire { .. } => .Null })
+        hear(mut seen, "evenness", as_engine(text), .Uint(run))
+    }
+    assert seen.kept.len() == 12 && kept_at(seen, "evenness", asked[0]) is .None
+    for run in 1..13 {
+        let .Some(i) = kept_at(seen, "evenness", asked[run]) else { assert false }
+        assert seen.kept[i].answer.as_f64() == .Some(run.to_f64())
+    }
+    // The same run with a peak drawn otherwise, or with a blank taken away, is another question.
+    for text in ["{\"run\":5,\"blank\":null,\"peaks\":[{\"start_min\":1.5,\"end_min\":2.26}]}", "{\"run\":5,\"blank\":2,\"peaks\":[{\"start_min\":1.5,\"end_min\":2.25}]}", "{\"run\":5,\"blank\":null,\"peaks\":[]}"] {
+        let other = read(text) catch { BadWire { .. } => .Null }
+        assert kept_at(seen, "evenness", other) is .None
+    }
+    hear(mut seen, "band", as_engine("{\"run\":5}"), .Null)
+    hear(mut seen, "band", as_engine("{\"run\":6}"), .Null)
+    assert seen.kept.len() == 13
+    // Every change of the method, an edit or a setting makes the engine work the runs out anew.
+    for op in ["process", "open", "close", "bands", "demo", "report"] {
+        let again = Seen.none()
+        hear(mut again, "evenness", as_engine("{\"run\":5,\"blank\":null,\"peaks\":[{\"start_min\":1.5,\"end_min\":2.25}]}"), .Null)
+        assert kept_at(again, "evenness", asked[5]) is .Some(0)
+        hear(mut again, op.clone(), .Null, .Null)
+        assert again.kept.len() == 0
+    }
+}
+
+test "a comparison was told everything it rests on, so a new state leaves it, and other runs or files do not" {
+    let text = "{\"runs\":[{\"id\":1,\"edits\":[]},{\"id\":2,\"edits\":[]}],\"over_percent\":5}"
+    let asked = read(text) catch { BadWire { .. } => .Null }
+    for op in ["two", "together"] {
+        let seen = Seen.none()
+        hear(mut seen, op.clone(), as_engine(text), .Uint(1))
+        hear(mut seen, "band", as_engine("{\"run\":1}"), .Null)
+        hear(mut seen, "process", .Null, .Null)
+        assert seen.kept.len() == 1 && kept_at(seen, op, asked) is .Some(0)
+        // An edit, a method or a setting is part of the question.
+        for other in ["{\"runs\":[{\"id\":1,\"edits\":[{\"a\":1}]},{\"id\":2,\"edits\":[]}],\"over_percent\":5}", "{\"runs\":[{\"id\":1,\"edits\":[]},{\"id\":2,\"edits\":[]}],\"over_percent\":10}"] {
+            assert kept_at(seen, op, read(other) catch { BadWire { .. } => .Null }) is .None
+        }
+        for change in ["open", "close", "bands", "demo", "report"] {
+            let again = Seen.none()
+            hear(mut again, op.clone(), as_engine(text), .Uint(1))
+            hear(mut again, change.clone(), .Null, .Null)
+            assert again.kept.len() == 0
+        }
+    }
+}
+
+test "the engine's runs are lent for one question and come back whatever is answered" {
+    let seen = Seen.none()
+    let runs: Vec<iso.model.Run> = []
+    for id in [3u32, 8] {
+        let r = iso.model.Run.default()
+        r.id = id
+        let s = iso.model.Signal.default()
+        for v in [1.5f64, id.to_f64()] { s.values.push(v) }
+        r.signals.push(s)
+        runs.push(r)
+    }
+    // Answered, refused, without a name, not readable, and drawings that are answered with a refusal.
+    for asked in ["[\"fixed\",1.5]", "[\"nobody\"]", "[]", "{", "7", "[\"draw\"]", "[\"draw\",\"nobody\",\"screen\"]", "[\"troubleCount\"]", "[\"twoPage\"]", "[\"draw\",\"twoPicture\",\"screen\"]"] {
+        let said = reply_over(mut seen, mut runs, asked)
+        assert said.len() > 0 && seen.lent.len() == 0 && runs.len() == 2
+        assert runs[0].id == 3 && runs[1].id == 8 && runs[1].signals[0].values[1] == 8.0
+    }
+    // No engine yet, or none of its files open: the page is answered all the same.
+    let none: Vec<iso.model.Run> = []
+    assert (reply_over(mut seen, mut none, "[\"fixed\",1.5]").to_str() ?? "") == "\"1.50\"" && none.len() == 0
+}

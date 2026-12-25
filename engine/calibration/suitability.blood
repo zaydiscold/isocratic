@@ -1,0 +1,164 @@
+namespace iso.calibration
+
+priv fn equation(metric: str) -> str {
+    match metric {
+        "plates_half" => "Half height plates = 5.54 (t / w_half)^2",
+        "plates_tangent" => "Tangent plates = 16 (t / w_tangent)^2",
+        "resolution_half" => "Half height resolution = 1.18 |t2 - t1| / (w_half1 + w_half2)",
+        "resolution_tangent" => "Tangent resolution = 2 |t2 - t1| / (w_tangent1 + w_tangent2)",
+        _ => "",
+    }
+}
+
+priv fn peak_value(p: iso.json.Value, metric: str) -> f64 fails { Refused } {
+    usable(p)?
+    match metric {
+        "area" | "height" | "retention_factor" => number(p,metric)?,
+        "amount" | "area_percent" | "signal_to_noise" | "peak_to_valley" => {
+            let x = number(p,metric)?
+            if x < 0.0 || (metric == "area_percent" && x > 100.0) {
+                fail no("The measurement of $metric is outside its range.")
+            }
+            x
+        }
+        "tailing" | "asymmetry" => positive(p,metric)?,
+        "retention_min" | "width_half_min" | "width_tangent_min" => positive(p,metric)?,
+        "plates_half" | "plates_tangent" => {
+            let half = metric == "plates_half"
+            let w = if half { "width_half_min" } else { "width_tangent_min" }
+            let z = positive(p,"retention_min")?/positive(p,w)?
+            checked((if half { 5.54 } else { 16.0 }) * z * z,metric)?
+        }
+        _ => fail no("Unknown peak measurement '$metric'."),
+    }
+}
+
+priv fn observed(run: iso.json.Value, test_row: iso.json.Value, metric: str) -> f64 fails { Refused } {
+    usable(run)?
+    let peaks = list(run,"peaks",256)?
+    let name = word(test_row,"peak")?
+    let first = named(peaks[0..peaks.len()],name)?
+    if metric != "resolution_half" && metric != "resolution_tangent" {
+        if test_row.get("other").is_some() { fail no("Use a second peak only for resolution.") }
+        return peak_value(first,metric)?
+    }
+    let other = word(test_row,"other")?
+    if name == other { fail no("Resolution needs two different peaks.") }
+    let second = named(peaks[0..peaks.len()],other)?
+    let half = metric == "resolution_half"
+    let w = if half { "width_half_min" } else { "width_tangent_min" }
+    let dt = (peak_value(first,"retention_min")?-peak_value(second,"retention_min")?).abs()
+    let widths = peak_value(first,w)? + peak_value(second,w)?
+    checked((if half { 1.18 } else { 2.0 })*dt/widths,metric)?
+}
+
+priv fn statistic(mut values: Vec<f64>, kind: str) -> f64 fails { Refused } {
+    let n = values.len()
+    if n == 0 { fail no("Select at least one run.") }
+    if kind == "value" {
+        if n != 1 { fail no("Select one run for a value.") }
+        return values[0]
+    }
+    if kind == "difference" {
+        if n != 2 { fail no("Select two runs for a difference.") }
+        return checked(values[1]-values[0],kind)?
+    }
+    values.sort_by { a,b => iso.maths.total_cmp(a,b) }
+    if kind == "maximum" { return values[n-1] }
+    if kind != "mean" && kind != "rsd" { fail no("Unknown statistic '$kind'.") }
+    let total = 0.0
+    let correction = 0.0
+    for v in values {
+        let next = total+v
+        correction += if total.abs() >= v.abs() { (total-next)+v } else { (v-next)+total }
+        total = next
+    }
+    let mean = checked((total+correction)/n.to_f64(),"mean")?
+    if kind == "mean" { return mean }
+    if n < 2 || mean == 0.0 { fail no("RSD needs two or more runs and a nonzero mean.") }
+    if values[0] == values[n-1] { return 0.0 }
+    let squares = 0.0
+    // Keep the fractional part lost when the mean rounds to a reading.
+    let shift = 0.0
+    for v in values { shift += v-mean }
+    shift /= n.to_f64()
+    for v in values {
+        let d = (v-mean)-shift
+        squares += d*d
+    }
+    checked(100.0*(squares/(n-1).to_f64()).sqrt()/mean.abs(),kind)?
+}
+
+priv fn result(runs: [iso.json.Value], t: iso.json.Value, metric: str) -> f64 fails { Refused } {
+    let selected = list(t,"runs",256)?
+    let values: Vec<f64> = []
+    let names: Vec<str> = []
+    for id in selected[0..selected.len()] {
+        let name = label(id,"run")?
+        if names.contains(name) { fail no("Run '$name' was selected twice.") }
+        names.push(name.clone())
+        let value = observed(named(runs,name)?,t,metric) catch {
+            Refused { why } => fail no("In run '$name' the test could not be evaluated. $why")
+        }
+        values.push(value)
+    }
+    statistic(mut values,word(t,"statistic")?)?
+}
+
+pub fn evaluate(mut o: iso.json.Object, runs: [iso.json.Value], t: iso.json.Value) fails { Refused } {
+    let metric = word(t,"metric")?
+    o.put("metric",.Str(metric.clone()))
+    o.put("statistic",.Str(word(t,"statistic")?))
+    o.put("peak",.Str(word(t,"peak")?))
+    if t.get("other").is_some() { o.put("other",.Str(word(t,"other")?)) }
+    let selected = list(t,"runs",256)?
+    let ids: Vec<iso.json.Value> = []
+    for id in selected[0..selected.len()] { ids.push(.Str(label(id,"run")?)) }
+    o.put("runs",.Array(ids))
+    if equation(metric) != "" {
+        let pair = if metric.starts_with("plates") { ["plates_half","plates_tangent"] }
+            else { ["resolution_half","resolution_tangent"] }
+        for key in pair {
+            let r = iso.json.Object.new()
+            r.put("formula",.Str(equation(key)))
+            match try result(runs,t,key) {
+                .Ok(x) => r.put("value",.Float(x)),
+                .Err(err) => r.put("why",.Str(err.why)),
+            }
+            o.put(key.clone(),.Object(r))
+        }
+    }
+    let x = result(runs,t,metric)?
+    let lower = t.get("min").is_some()
+    let upper = t.get("max").is_some()
+    let lo = if lower { number(t,"min")? } else { -std.f64.MAX }
+    let hi = if upper { number(t,"max")? } else { std.f64.MAX }
+    if lo > hi { fail no("The minimum exceeds the maximum.") }
+    o.put("value",.Float(x))
+    if lower { o.put("min",.Float(lo)) }
+    if upper { o.put("max",.Float(hi)) }
+    if lower || upper { o.put("pass",.Bool(lo <= x && x <= hi)) }
+}
+
+pub fn suitability_tests(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(p,["runs","tests"])?
+    let runs = list(p,"runs",256)?
+    unique(runs[0..runs.len()])?
+    for run in runs[0..runs.len()] {
+        keys(run,["name","peaks","failed"])?
+        let peaks = list(run,"peaks",256)?
+        unique(peaks[0..peaks.len()])?
+    }
+    let tests = list(p,"tests",128)?
+    if tests.is_empty() { fail no("Give at least one test.") }
+    unique(tests[0..tests.len()])?
+    let rows: Vec<iso.json.Value> = []
+    for t in tests[0..tests.len()] {
+        keys(t,["name","peak","other","metric","runs","statistic","min","max"])?
+        let o = iso.json.Object.new()
+        o.put("name",.Str(word(t,"name")?))
+        evaluate(mut o,runs[0..runs.len()],t) catch { Refused { why } => o.put("why",.Str(why)) }
+        rows.push(.Object(o))
+    }
+    table("tests",rows)
+}

@@ -1,0 +1,59 @@
+// Every tool an agent can call, and what runs it. The list itself, with what each tool takes, is
+// in tools_table.blood, as 1.0's own program prints it. Ported from tools.rs of 1.0.
+namespace iso.cli
+
+pub fn table_kinds() -> [str; 4] { ["amounts", "peaks", "checks", "calibration"] }
+
+pub fn table_endings() -> [str; 2] { ["csv", "tsv"] }
+
+/// The list as an agent gets it, always in the same order.
+pub fn listed() -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for t in tool_texts() {
+        let tool = js(t)
+        out.push(if word_at(tool, "name") == "process_sequence" { with_project_additions(move tool) } else if word_at(tool, "name") == "try_changes" { with_edit_additions(move tool) } else if word_at(tool, "name") == "save_project" { with_reason_additions(move tool) } else { tool })
+    }
+    // What this version adds stands after 1.0's own, as in every list.
+    for t in own_tools() { out.push(js(t)) }
+    out
+}
+
+pub fn tool_names() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for t in listed() { out.push(word_at(t, "name")) }
+    out
+}
+
+/// Where a tool stands in the list.
+pub fn tool_at(tools: [iso.json.Value], name: str) -> Option<u64> {
+    for i in 0..tools.len() { if word_at(tools[i], "name") == name { return .Some(i) } }
+    .None
+}
+
+/// What a whole call of a tool must look like.
+pub fn call_schema(tool: iso.json.Value) -> iso.json.Value { at(tool, "inputSchema") }
+
+/// Whether a tool writes a file or changes what is on a screen.
+priv fn acts(tool: iso.json.Value) -> bool { !yes_at(at(tool, "annotations"), "readOnlyHint") }
+
+priv fn takes_of(tools: [iso.json.Value], name: str, field: str) -> iso.json.Value {
+    match tool_at(tools, name) {
+        .Some(i) => at2(at(tools[i], "inputSchema"), "properties", field),
+        .None => .Null,
+    }
+}
+
+/// A whole project, as process_sequence takes one.
+pub fn project_schema(tools: [iso.json.Value]) -> iso.json.Value { takes_of(tools, "process_sequence", "project") }
+
+/// Things to try or to suggest, as try_changes takes them.
+pub fn changes_schema(tools: [iso.json.Value]) -> iso.json.Value { takes_of(tools, "try_changes", "changes") }
+
+/// A change made by hand, as the engine takes it.
+pub fn edit_schema(tools: [iso.json.Value]) -> iso.json.Value { at2(at(changes_schema(tools), "items"), "properties", "edit") }
+
+test "the list of tools is whole and the schemas inside it are found" {
+    let tools = listed()
+    assert tools.len() == 28 && word_at(tools[27], "name") == "print_report" && acts(tools[27]) && word_at(tools[0], "name") == "read_folder" && !acts(tools[0]) && word_at(tools[25], "name") == "export_figure" && acts(tools[25]) && word_at(tools[26], "name") == "calculate" && !acts(tools[26])
+    assert word_at(project_schema(tools), "type") == "object" && word_at(changes_schema(tools), "type") == "array" && (len_at(edit_schema(tools), "oneOf") ?? 0) == 4
+}

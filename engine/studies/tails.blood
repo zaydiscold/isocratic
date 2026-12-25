@@ -1,0 +1,78 @@
+namespace iso.studies
+
+// Stirling expansion after shifting the argument to at least 16.
+priv fn log_gamma(x: f64) -> f64 {
+    let z = x
+    let offset = 0.0f64
+    while z < 16.0 {
+        offset -= iso.maths.log(z)
+        z += 1.0
+    }
+    let u = 1.0 / (z * z)
+    offset + (z - 0.5) * iso.maths.log(z) - z + 0.9189385332046727 +
+        (1.0 / 12.0 + u * (-1.0 / 360.0 + u * (1.0 / 1260.0 + u * (-1.0 / 1680.0 + u / 1188.0)))) / z
+}
+
+// Regularized incomplete beta on the side with faster convergence (DLMF 8.17.22).
+priv fn beta_side(x: f64, a: f64, b: f64) -> f64 fails { iso.engine.Refused } {
+    if x == 0.0 { return 0.0 }
+    let scale = iso.maths.exp(log_gamma(a + b) - log_gamma(a) - log_gamma(b) +
+        a * iso.maths.log(x) + b * iso.maths.log(1.0 - x)) / a
+    let c = 1.0f64
+    let d = 1.0 / (1.0 - (a + b) * x / (a + 1.0))
+    let f = d
+    for j in 1..1025u64 {
+        let m = j.to_f64()
+        let t = a + 2.0 * m
+        let factor = 1.0f64
+        for h in [m * (b - m) * x / ((t - 1.0) * t), -(a + m) * (a + b + m) * x / (t * (t + 1.0))] {
+            c = 1.0 + h / c
+            d = 1.0 / (1.0 + h * d)
+            factor *= c * d
+        }
+        f *= factor
+        if (factor - 1.0).abs() < 1e-14 && f.is_finite() { return scale * f }
+    }
+    fail bad("The probability did not converge.")
+}
+
+priv fn f_tail(f: f64, numerator: u64, denominator: u64) -> f64 fails { iso.engine.Refused } {
+    let a = denominator.to_f64() / 2.0
+    let b = numerator.to_f64() / 2.0
+    let x = a / (a + b * f)
+    let p = if x < (a + 1.0) / (a + b + 2.0) { beta_side(x, a, b)? }
+            else { 1.0 - beta_side(b * f / (a + b * f), b, a)? }
+    if !(p >= 0.0 && p <= 1.0) { fail bad("Cannot resolve the F probability.") }
+    p
+}
+
+// The positive series for the lower incomplete gamma. Used near the middle of the distribution.
+priv fn chi_cdf(x: f64, shape: f64, normalizer: f64) -> f64 fails { iso.engine.Refused } {
+    let z = x / 2.0
+    let term = 1.0f64
+    let sum = term
+    for j in 1..4097u64 {
+        term *= z / (shape + j.to_f64())
+        sum += term
+        if term < 1e-15 * sum {
+            return sum * iso.maths.exp(shape * iso.maths.log(z) - z - normalizer)
+        }
+    }
+    fail bad("The precision interval did not converge.")
+}
+
+priv fn chi(p: f64, df: f64) -> f64 fails { iso.engine.Refused } {
+    let a = df / 2.0
+    let normalizer = log_gamma(a + 1.0)
+    let lo = 0.0f64
+    let hi = df + 6.0 * (2.0 * df).sqrt() + 8.0
+    for _ in 0..64 {
+        let mid = (lo + hi) / 2.0
+        if chi_cdf(mid, a, normalizer)? < p { lo = mid } else { hi = mid }
+    }
+    (lo + hi) / 2.0
+}
+
+priv fn sd_interval(variance: f64, df: f64) -> iso.json.Value fails { iso.engine.Refused } {
+    iso.json.floats([(variance * df / chi(0.975, df)?).sqrt(), (variance * df / chi(0.025, df)?).sqrt()])
+}

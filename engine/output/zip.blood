@@ -1,0 +1,53 @@
+// Port of 1.0's io/zip.rs pack function: stored or deflated members, fixed dates, same bytes.
+namespace iso.output
+
+priv fn small(n: u64) -> u32 fails { Error } {
+    if n > 0xffffffff { fail Error { message: "this would be too large for one file" } }
+    n.to_u32()
+}
+
+/// Packs files into one. Every member gets the same date, so the same files always give the same bytes.
+/// Without `squeeze` they are stored as they are: what is in the archive then depends on nothing but them.
+pub fn pack(parts: Vec<(str, Vec<u8>)>, squeeze: bool) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let list = std.bytes.Bytes.new()
+    let count = parts.len()
+    for p in parts {
+        let name = p.0
+        let body = p.1
+        let squeezed: Option<Vec<u8>> = if squeeze { .Some(compress_to_vec(body.view_of())) } else { .None }
+        let packed: Vec<u8> = match squeezed {
+            .Some(x) => x,
+            .None => body.clone(),
+        }
+        let at = small(out.len())?
+        let common = std.bytes.Bytes.new()
+        // Version, flags, method, midnight on 1 January 1980, checksum, sizes, length of the name.
+        common.push_bytes([20, 0, 0, 0, if squeeze { 8 } else { 0 }, 0, 0, 0, 0x21, 0])
+        common.push_u32_le(std.hash.crc32(body.view_of()))
+        common.push_u32_le(small(packed.len())?)
+        common.push_u32_le(small(body.len())?)
+        common.push_u16_le((name.len() & 0xffff).to_u16())
+        common.push_bytes([0, 0])
+        out.push_bytes([80, 75, 3, 4])
+        out.push_bytes(common.view_of())
+        out.push_str(name)
+        out.push_bytes(packed.view_of())
+        list.push_bytes([80, 75, 1, 2, 20, 0])
+        list.push_bytes(common.view_of())
+        list.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        list.push_u32_le(at)
+        list.push_str(name)
+    }
+    let from = small(out.len())?
+    let len = small(list.len())?
+    let n = (count & 0xffff).to_u16()
+    out.push_bytes(list.view_of())
+    out.push_bytes([80, 75, 5, 6, 0, 0, 0, 0])
+    out.push_u16_le(n)
+    out.push_u16_le(n)
+    out.push_u32_le(len)
+    out.push_u32_le(from)
+    out.push_bytes([0, 0])
+    std.bytes.Bytes.into_vec(move out)
+}

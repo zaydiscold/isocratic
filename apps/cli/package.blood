@@ -1,0 +1,7 @@
+Package {
+    name: "isocratic"
+    version: "2.0.0"
+    entry: "iso.cli.main"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.maths" }, Dep { name: "iso.engine" }, Dep { name: "iso.io" }, Dep { name: "iso.all" }, Dep { name: "iso.output" }, Dep { name: "iso.names" }]
+    ffi: Ffi { symbols: ["log10"] }
+}

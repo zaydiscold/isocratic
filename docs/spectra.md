@@ -69,8 +69,6 @@ The first two files are too large to keep here. To repeat these checks, get the 
 
 ```sh
 python3 scripts/evenness.py published FOLDER
-ISOCRATIC_OPEN_DATA=FOLDER cargo test --release --test spectra -- --ignored of_the_open_data published
-ISOCRATIC_OPEN_UV=FOLDER cargo test --release --test spectra -- --ignored export
 ```
 
 **What you will see is not quite that table.** The page, the terminal and the agent tool judge the peaks you measured, and those start and end elsewhere than the ones found in the spectra. On the same three runs, measured at 254 nm:

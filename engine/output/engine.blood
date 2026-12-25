@@ -1,0 +1,4 @@
+namespace iso.output
+
+/// A refusal from this package, in the words 1.0 uses.
+pub struct Error { pub message: str }

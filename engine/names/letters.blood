@@ -1,0 +1,123 @@
+// Letters and lower case as Rust has them, and the ways of cutting a text that names.rs uses.
+namespace iso.names
+
+/// The code points of a text.
+priv fn points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+/// A text from code points.
+priv fn spelled(cs: [u32]) -> str {
+    let out = ""
+    for c in cs { std.text.push_scalar(mut out, c) }
+    out
+}
+
+/// How many bytes a character takes.
+priv fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// The first character of a text.
+priv fn first_of(t: str) -> Option<u32> {
+    for c: u32 in t.chars() { return .Some(c) }
+    .None
+}
+
+priv fn letter(c: u32) -> bool { std.text.is_alphabetic(std.text.Char(c)) }
+priv fn white(c: u32) -> bool { std.text.is_whitespace(std.text.Char(c)) }
+priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Whether a table of ranges holds a character.
+priv fn within(table: [u32], c: u32) -> bool {
+    let low: u64 = 0
+    let high: u64 = table.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if c < table[mid * 2] { high = mid } else if c > table[mid * 2 + 1] { low = mid + 1 } else { return true }
+    }
+    false
+}
+
+/// Rust's `char::is_lowercase`. The library has no such question: a small letter is one that has a
+/// capital and is its own small form, and a table names those without a capital, such as ß.
+priv fn small(c: u32) -> bool {
+    if c < 0x80 { return c >= 'a' && c <= 'z' }
+    let l: u32 = std.text.lower_char(std.text.Char(c))
+    let u: u32 = std.text.upper_char(std.text.Char(c))
+    (l == c && u != c) || within(SMALL_WITHOUT_CAPITAL, c)
+}
+
+/// Whether the capital sigma at `i` ends a word: a letter stands before it and none after it.
+priv fn ends_word(cs: [u32], i: u64) -> bool {
+    let k = i
+    while k > 0 && within(LOOKED_PAST, cs[k - 1]) { k -= 1 }
+    if k == 0 || !within(CASED, cs[k - 1]) { return false }
+    k = i + 1
+    while k < cs.len() && within(LOOKED_PAST, cs[k]) { k += 1 }
+    k == cs.len() || !within(CASED, cs[k])
+}
+
+/// Rust's `str::to_lowercase`. It differs from the library in two letters: İ becomes an i with a dot
+/// put above it, and a sigma that ends a word gets its other form.
+priv fn small_form(s: str) -> str {
+    let cs = points(s)
+    let out = ""
+    for i in 0..cs.len() {
+        let c = cs[i]
+        if c == 0x130 {
+            out.push("i\u{307}")
+        } else if c == 0x3a3 {
+            out.push(if ends_word(cs, i) { "\u{3c2}" } else { "\u{3c3}" })
+        } else {
+            let l: u32 = std.text.lower_char(std.text.Char(c))
+            std.text.push_scalar(mut out, l)
+        }
+    }
+    out
+}
+
+/// What is left of a text after the characters it starts with that pass.
+priv fn past(t: str, passes: |u32| -> bool) -> str {
+    let i: u64 = 0
+    for c: u32 in t.chars() {
+        if !passes(c) { break }
+        i += width(c)
+    }
+    t[i..].clone()
+}
+
+/// Whether the text starts with a digit.
+priv fn digit_first(t: str) -> bool { if first_of(t) is .Some(c) { digit(c) } else { false } }
+
+/// Whether one of a list is this word.
+priv fn among(w: str, list: [str]) -> bool {
+    for x in list { if x == w { return true } }
+    false
+}
+
+/// Whether a text holds only digits, points and commas. An empty one does.
+priv fn numeral(s: str) -> bool {
+    for c: u32 in s.chars() { if !digit(c) && c != '.' && c != ',' { return false } }
+    true
+}
+
+test "small letters are those of Rust" {
+    // How many there are, and the sum of them all, as Rust counts them.
+    let many: u64 = 0
+    let sum: u64 = 0
+    for c: u32 in 0..0x110000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        if small(c) {
+            many += 1
+            sum += c.to_u64()
+        }
+    }
+    assert many == 2740 && sum == 137167436
+}
+
+test "lower case is that of Rust" {
+    assert small_form("ABC é É µ \u{39c} \u{212a} İ") == "abc é é µ \u{3bc} k i\u{307}"
+    // A sigma at the end of a word, inside one, alone, and before and after marks.
+    assert small_form("ΟΔΟΣ ΣΟΣ Σ AΣ' AΣ'B 'Σ 1Σ") == "οδος σος σ aς' aσ'b 'σ 1σ"
+}

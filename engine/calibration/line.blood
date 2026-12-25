@@ -1,0 +1,62 @@
+namespace iso.calibration
+
+@derive(Copy)
+pub struct Point { x: f64, y: f64, weight: f64 = 1.0 }
+
+@derive(Copy)
+pub struct Line { base: f64, offset: f64, slope: f64, low: f64, high: f64 }
+
+priv fn ordered(mut points: Vec<Point>) {
+    points.sort_by { a,b =>
+        if a.x == b.x { iso.maths.total_cmp(a.y,b.y) } else { iso.maths.total_cmp(a.x,b.x) }
+    }
+}
+
+// Centre at a measured point first, so a narrow range far from zero survives.
+priv fn line(points: [Point]) -> Line fails { Refused } {
+    if points.len() < 3 { fail no("Give at least three different amounts.") }
+    let low = points[0].x
+    let high = points[points.len()-1].x
+    let base = points[0].y
+    let middle = false
+    let sx = 0.0
+    let sy = 0.0
+    let total = 0.0
+    for p in points {
+        if p.x > low && p.x < high { middle = true }
+        total += p.weight
+        sx += p.weight * (p.x-low)
+        sy += p.weight * (p.y-base)
+    }
+    if !middle { fail no("Give at least three different amounts.") }
+    let mx = sx/total
+    let my = sy/total
+    let xx = 0.0
+    let xy = 0.0
+    let scale = 0.0
+    for p in points {
+        let dx = (p.x-low)-mx
+        let dy = (p.y-base)-my
+        xx += p.weight * dx * dx
+        xy += p.weight * dx * dy
+        scale += (p.weight * dx * dy).abs()
+    }
+    if !(xx > 0.0 && xy > 1e-12 * scale) { fail no("The response does not rise reliably with amount.") }
+    let slope = checked(xy/xx,"slope")?
+    // Average residuals at the first level without reconstructing the large mean.
+    let residual = 0.0
+    for p in points { residual += p.weight * ((p.y-base)-slope*(p.x-low)) }
+    Line { base, offset: residual/total, slope, low, high }
+}
+
+pub fn inverse(fit: Line, response: f64) -> f64 fails { Refused } {
+    let x = checked(fit.low + ((response-fit.base)-fit.offset)/fit.slope,"amount")?
+    if x < 0.0 { fail no("The response would give a negative amount.") }
+    x
+}
+
+priv fn amount(mut o: iso.json.Object, fit: Line, response: f64) fails { Refused } {
+    let x = inverse(fit,response)?
+    o.put("amount",.Float(x))
+    o.put("outside",.Bool(x < fit.low || x > fit.high))
+}

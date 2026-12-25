@@ -1,0 +1,120 @@
+// Gradient time by temperature (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+test "a constant k of 4 and a dead time of 1 min gives 5 min" {
+    let flat: [[f64; 2]; 2] = [[0.0, 0.4], [30.0, 0.4]]
+    let e = leaves(flat, 1.0, 0.0, Hold { ln_kw: iso.maths.log(4.0), steep: 0.0, bend: 0.0 })
+    assert e is .Some(x) && (x.at - 5.0).abs() < 1e-12
+}
+
+test "halfway in one over T between k of 2 and 8 is k of 4" {
+    let low = 20.0
+    let high = 60.0
+    let middle = 2.0 / (1.0 / (low + 273.15) + 1.0 / (high + 273.15)) - 273.15
+    let part = shares([low, high], 0, middle, false)
+    let ln_k = part.w[0] * iso.maths.log(2.0) + part.w[1] * iso.maths.log(8.0)
+    assert (iso.maths.exp(ln_k) - 4.0).abs() < 1e-6
+}
+
+test "two temperatures by two gradients foretell the settings between" {
+    let made = truths(1.3)
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":18}}")?)?
+    assert worst_miss(out, made, 40.0, 18.0) < 1e-3
+    assert shown(out, "inside") == "true"
+    assert shown(out, "outside") == "[]"
+    assert number(out, "condition.temp_c") == 40.0
+}
+
+test "a compound that bends otherwise is still foretold closely" {
+    let made = truths(0.7)
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":18}}")?)?
+    assert worst_miss(out, made, 40.0, 18.0) < 0.02
+}
+
+test "outside what was run the reply says so in words" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let hot = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":70}}")?)?
+    assert shown(hot, "inside") == "false"
+    assert said(hot, "outside.0").contains("70 C is outside the 30 to 50 C that was run")
+    let steep = asked("plan_at", with_study(study, "{\"at\":{\"gradient_min\":2}}")?)?
+    assert said(steep, "outside.0").contains("is a guess")
+}
+
+test "too few runs name the run to add" {
+    let made = truths(1.3)
+    // One temperature: nothing can be said about another.
+    let one = made_study(made, [30.0], [10.0, 30.0])
+    let refused_ = why("plan_at", with_study(one, "{\"at\":{\"temp_c\":40}}")?)
+    assert refused_.contains("add two gradients from 5 to 95% of 10 and 30 min at 40 C")
+    // A corner with one gradient.
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let words = why("plan_at", with_study(without_last_run(study), "{}")?)
+    assert words.contains("at 50 C one more gradient, for example from 5 to 95% in 30 min")
+}
+
+test "one gradient at each temperature predicts that gradient only" {
+    let made = truths(1.3)
+    let study = made_study(made, [30.0, 50.0], [15.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":40}}")?)?
+    assert said(out, "model") == "one gradient"
+    assert worst_miss(out, made, 40.0, 15.0) < 0.02
+    let words = why("plan_at", with_study(study, "{\"at\":{\"gradient_min\":20}}")?)
+    assert words.contains("Add a second gradient at 30 C and 50 C")
+}
+
+test "the map of gradient time by temperature is each prediction on its own" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"gradient_min\",\"from\":8,\"to\":32,\"steps\":7},{\"of\":\"temp_c\",\"from\":25,\"to\":55,\"steps\":7}]}")?)?
+    let resolution = list(out, "resolution")
+    assert resolution.len() == 49
+    let spots: [u64; 4] = [0, 10, 24, 48]
+    for i in spots {
+        let minutes = 8.0 + 4.0 * (i % 7).to_f64()
+        let temp = 25.0 + 5.0 * (i / 7).to_f64()
+        let one = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":$temp,\"gradient_min\":$minutes}}")?)?
+        assert (number(one, "resolution") - (resolution[i].as_f64() ?? -1.0)).abs() < 1e-12
+    }
+    // 25 and 55 C are outside the 30 to 50 that was run.
+    let words = list(out, "words")
+    assert iso.json.write(words[0]) == "\"beyond\""
+    assert iso.json.write(words[48]) == "\"beyond\""
+    assert shown(out, "notes").contains("outside the runs")
+    assert count_of(words, "safe") + count_of(words, "maybe") + count_of(words, "no") > 0
+}
+
+test "a map refuses an axis no run was held at" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    let words = why("plan_map", with_study(study, "{\"axes\":[{\"of\":\"ph\",\"from\":2,\"to\":4,\"steps\":3}]}")?)
+    assert words.contains("The runs do not give ph")
+}
+
+test "a compound that leaves before the gradient is kept, and flagged where the gradient would reach it" {
+    let made = truths(1.3)
+    // Held 0.5 times the dead time at 5%, far less than the 0.8 min a change takes to arrive.
+    made[0] = Truth { ln_k: -5.0, steep: 14.0, bend: 0.0, heat: 1.6, heat_steep: 0.0 }
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":18}}")?)?
+    assert worst_miss(out, made, 40.0, 18.0) < 0.005
+    assert said(out, "compounds.0.notes.0").contains("how the solvent moves it is not known")
+    assert shown(out, "inside") == "true"
+    let other = asked("plan_at", with_study(study, "{\"at\":{\"start\":20}}")?)?
+    assert shown(other, "inside") == "false"
+    assert shown(other, "outside").contains("c0 left before the gradient reached it")
+}
+
+test "a compound that leaves first at one temperature only takes its steepness from the other" {
+    let made = truths(1.3)
+    made[0] = Truth { ln_k: -4.35, steep: 14.0, bend: 0.0, heat: 4.0, heat_steep: 0.0 }
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":18}}")?)?
+    assert said(out, "compounds.0.notes.0").contains("at 50 C, so how the solvent moves it there is taken from the other settings")
+    assert worst_miss(out, made, 40.0, 18.0) < 0.02
+}
+
+test "a dead time no column has is refused" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    study.put("dead_min", .Float(1e-300))
+    assert why("plan_at", with_study(study, "{}")?).contains("no column has")
+}

@@ -1,0 +1,303 @@
+// The page of results (app.js of 1.0): the amounts of every run, repeats, and what the instrument's own
+// software made of the same peaks. Impurities and content uniformity are in sums.blood.
+//
+// Asked with one object, `facts`: the part that was chosen last, the runs whose files hold the
+// instrument's own results, a colour for every compound, how steady each amount is where that is
+// known, the units of the run looked at, and for the part about the instrument what the engine compared.
+// Part: tools
+namespace page
+
+/// The runs whose files say what the instrument's own software found, by their places.
+priv fn app_theirs(facts: J) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in listed(facts, "theirs") { if x is .Num(n) { if n >= 0.0 { out.push(n.to_u64()) } } }
+    out
+}
+
+/// The whole page, and before it which part is on it.
+priv fn app_results(seen: Seen, facts: J) -> J {
+    let theirs = app_theirs(facts)
+    let parts: Vec<Choice> = [choice("Amounts", "Amounts")]
+    if under_k(seen.method, .related).truthy() { parts.push(choice("Impurities", "Impurities")) }
+    if out_of_k(seen, .uniformity).truthy() { parts.push(choice("Uniformity", "Uniformity")) }
+    let repeats = app_out(seen, "repeats")
+    if repeats.len() > 0 { parts.push(choice("Repeats", "Repeats")) }
+    if theirs.len() > 0 { parts.push(choice("Instrument", "Against the instrument")) }
+    let part = "Amounts"
+    for p in parts { if p.value == told(facts, "part") { part = p.value.clone() } }
+    let bar = classed("div", "bar")
+    put(mut bar, worded_element("h1", "", "Results"))
+    if parts.len() > 1 { put(mut bar, segments_element("Part", parts, part, "appPart")) }
+    put(mut bar, fixed_pattern("div.grow"))
+    if app_compounds(seen).len() > 0 {
+        let more: Vec<Pair> = []
+        say(mut more, "title", if part == "Amounts" { "Every amount, with its unit" } else { "What stands on this page" })
+        put(mut bar, app_more(app_button("Copy table", "btn", "copyTable", [J.Str(part.clone())]), more))
+    }
+    let pops: Vec<Pair> = []
+    say(mut pops, "aria-haspopup", "menu")
+    put(mut bar, button_element("Export", "btn", deed("export"), pops))
+    let page = classed("div", "page")
+    let lists: Vec<J> = []
+    let body: J = .Null
+    if part == "Impurities" { body = related_part(seen, under(seen.view, "at")) }
+    else if part == "Uniformity" { body = uniformity_part(seen) }
+    else if part == "Repeats" { body = app_repeats(seen, facts, repeats) }
+    else if part == "Instrument" { body = app_instrument(seen, facts, theirs) }
+    else { body = app_amounts(seen, facts, mut lists) }
+    put(mut page, move body)
+    let out = bare("")
+    put_list(mut out, move bar)
+    put_list(mut out, move page)
+    .List([J.Str(part), J.List(out), .List(lists)])
+}
+
+// Amounts -------------------------------------------------------------------
+
+/// What stands in a cell of the table: the amount, what is to be known about it, and a bar that says how it stands among the others.
+priv fn app_amount(seen: Seen, ri: u64, a: J, verdict: J, compound: str, ring: J, best: f64, colour: str) -> J {
+    let td = bare("")
+    let peak = under_k(a, .peak)
+    let amount = under_k(a, .amount)
+    if peak is .Null {
+        put(mut td, worded_element("span", "dim", "none"))
+    } else {
+        let note = under(a, "note")
+        let off = !(amount is .Null) && app_unfit(verdict, compound)
+        if amount is .Null {
+            put(mut td, worded_element("span", "dim", if note.said() == "internal standard" { "int. std." } else { "no amount" }))
+        } else if off {
+            let why: Vec<str> = []
+            if said_against(seen, ri, told_k(a, .compound)) is .Some(causes) { for c in causes { why.push(c.text.clone()) } }
+            put(mut td, fill("span.no title=$ ($)", [J.Str("Not usable. ${joined_texts(why, ". ")}"), .Str(short(to_number(amount), 4))]))
+        } else {
+            put_text(mut td, short(to_number(amount), 4))
+        }
+        put(mut td, word_mark("${seen.runs[ri].id.text()}:${peak.text()}", ring))
+        put(mut td, app_flag(doubts(seen, ri, peak)))
+        let prepared = under_k(a, .prepared)
+        if prepared.truthy() { put(mut td, fill("div.tiny.soft title=$ ($)", [under_k(prepared, .sum), .Str(content_text(prepared))])) }
+        if off { put(mut td, worded_element("div", "no tiny", "not usable")) }
+        let notes: Vec<str> = []
+        if note.truthy() && note.said() != "not found" && note.said() != "internal standard" { notes.push(note.text()) }
+        if under(a, "manual").truthy() { notes.push("set by hand") }
+        if notes.len() > 0 { put(mut td, worded_element("div", "care tiny", joined_texts(notes, ", "))) }
+    }
+    if seen.runs[ri].role == "unknown" && !(amount is .Null) && to_number(amount) > 0.0 {
+        let wide = to_number(amount) / best * 100.0
+        let props: Vec<Pair> = []
+        say(mut props, "style", "width:${app_plain(if wide < 100.0 { wide } else { 100.0 })}%;background:$colour")
+        put_list(mut td, element("i", move props))
+    }
+    .List(td)
+}
+
+/// The head of a result column of the method's own.
+priv fn app_own_head(c: J) -> str { "${method_name(method_said(c, "name"))}${report_bracketed(method_said(c, "unit"))}" }
+
+/// What a result column of the method's own came to in one run, or why it came to nothing.
+priv fn app_own_value(o: J) -> str { if under(o, "value") is .Null { method_said(o, "why") } else { short(number_under(o, "value"), 4) } }
+
+/// The amounts of every run. A click is taken by the table as a whole, which knows the row and the cell (app.js).
+/// The rows are alike, so they come apart from the rest, on `lists` (`fillRows` in view.js).
+priv fn app_amounts(seen: Seen, facts: J, mut lists: Vec<J>) -> J {
+    let compounds = app_compounds(seen)
+    if compounds.len() == 0 { return app_unnamed("Amounts") }
+    let rings = listed(facts, "rings")
+    let colours = listed(facts, "colours")
+    let best: Vec<f64> = []
+    for c in compounds { best.push(1e-300) }
+    let some = false
+    let judged = false
+    let standards = false
+    let rows: Vec<Vec<J>> = []
+    for ri in 0..seen.runs.len() {
+        let all: Vec<J> = if run_part_k(seen, ri, .amounts) is .List(list) { list.clone() } else { [] }
+        for k in 0..all.len() {
+            let v = under_k(all[k], .amount)
+            if v is .Null { continue }
+            some = true
+            if seen.runs[ri].role == "unknown" && k < best.len() && to_number(v) > best[k] { best[k] = to_number(v) }
+        }
+        rows.push(all)
+        if seen.runs[ri].judged { judged = true }
+        if seen.runs[ri].role == "standard" { standards = true }
+    }
+    let out = bare("")
+    if !some {
+        put(mut out, fill("div.row.lead(span($) $)", [J.Str(if standards { "No amounts yet. Fill in under Sequence how much each standard holds." } else { "No amounts yet. They need at least one standard: a run whose amount is known. Say under Sequence which runs are standards and how much they hold." }),
+            app_button("Go to Sequence", "btn solid", "go", [J.Str("Sequence")])]))
+    }
+    let head = bare("tr")
+    put(mut head, head_cell("Sample", .Some("l"), ""))
+    put(mut head, head_cell("Type", .Some("l"), ""))
+    // What bears on a compound in every sample stands in the head of its column. A row only says what is its own.
+    let samples = all_spoken(seen)
+    let unit = report_bracketed(trim(report_amounts_in(seen)))
+    for c in compounds { put(mut head, fill("th scope=col ($ $)", [J.Str("$c$unit"), under_spoken(seen, samples, c)])) }
+    let own = listed(seen.method, "columns")
+    for c in own { put(mut head, fill("th scope=col title=$ ($)", [J.Str(method_said(c, "formula")), .Str(app_own_head(c))])) }
+    let verdicts: J = if judged { verdict_texts(seen) } else { .Null }
+    let shape = classed("tr", "pick")
+    put(mut shape, fill("td.l($)", [app_hole(0)]))
+    put(mut shape, fill("td class='l soft' ($ $)", [app_hole(1), app_hole(2)]))
+    for k in 0..compounds.len() { put(mut shape, fill("td.cell($)", [app_hole(k + 3)])) }
+    for k in 0..own.len() { put(mut shape, fill("td class=$ ($)", [app_hole(compounds.len() + 3 + 2 * k), app_hole(compounds.len() + 4 + 2 * k)])) }
+    let body: Vec<J> = []
+    for ri in 0..rows.len() {
+        let row: Vec<J> = [J.Str(seen.runs[ri].name.clone()), .Str(report_role(seen.runs[ri].role))]
+        put(mut row, if seen.runs[ri].judged { fill("div.tiny.wraps title='What the standards, checks and blanks of this sequence say about it' ($)", [report_item(verdicts, ri)]) } else { .Null })
+        let verdict = run_part_k(seen, ri, .verdict)
+        let known = given(rings, ri)
+        for k in 0..rows[ri].len() {
+            put(mut row, app_amount(seen, ri, rows[ri][k], verdict, if k < compounds.len() { compounds[k].clone() } else { "" }, report_item(known, k), if k < best.len() { best[k] } else { 1e-300 }, if k < colours.len() { colours[k].said() } else { "undefined" }))
+        }
+        let had: Vec<J> = if run_part(seen, ri, "columns") is .List(all) { all.clone() } else { [] }
+        for k in 0..own.len() {
+            let o = given(had, k)
+            let missed = o.truthy() && under(o, "value") is .Null
+            put_text(mut row, if app_failed(o) { "no" } else if missed { "dim" } else { "" })
+            put_text(mut row, if o.truthy() { app_own_value(o) } else { "" })
+        }
+        put_list(mut body, move row)
+    }
+    put(mut lists, .List([J.List(shape), .List(body)]))
+    let thead = bare("thead")
+    put_list(mut thead, move head)
+    put(mut out, report_box("table", "fit", .List(thead), app_waiting(0)))
+    let hangs = false
+    for r in rings { if r is .List(all) { for w in all { if told(w, "steady") == "hangs" { hangs = true } } } }
+    put(mut out, ring_key(hangs))
+    put(mut out, reasons(seen))
+    .List(out)
+}
+
+// Repeats -------------------------------------------------------------------
+
+priv fn app_repeats(seen: Seen, facts: J, repeats: [J]) -> J {
+    let names = app_compounds(seen)
+    let colours = listed(facts, "colours")
+    let most = under(under(seen.method, "limits"), "max_rsd_percent")
+    let body = bare("tbody")
+    let notes: Vec<str> = []
+    for g in repeats {
+        let list: Vec<u64> = []
+        let titles: Vec<str> = []
+        let ids = listed_k(g, .runs)
+        for ri in 0..seen.runs.len() {
+            let in_it = false
+            for id in ids { if alike(id, seen.runs[ri].id) { in_it = true } }
+            if in_it {
+                list.push(ri)
+                titles.push(seen.runs[ri].name.clone())
+            }
+        }
+        for n in listed_k(g, .notes) { if place_of(notes, n.text()) == notes.len() { notes.push(n.text()) } }
+        if list.len() == 0 { continue }
+        let first = list[0]
+        let who = if seen.runs[first].role == "unknown" { seen.runs[first].name.clone() } else { "${report_role(seen.runs[first].role)}${app_holds(seen, first)}" }
+        let compound = under_k(g, .compound)
+        let c = place_of(names, compound.said())
+        let missing = under(g, "missing").truthy()
+        let rsd = under(g, "rsd_percent")
+        put(mut body, fill("tr(td.l title=$ ($) td.l(span.chip style=$ $) td($) td($) td class=$ ($))", [
+            J.Str(joined_texts(titles, ", ")), .Str(who), .Str("background:${if c < colours.len() { colours[c].said() } else { "undefined" }}"), compound,
+            if missing { worded_element("span", "care", "${told(g, "count")} of ${told(g, "injections")}") } else { .Str(told(g, "count")) },
+            .Str(report_mean(seen, under(facts, "now"), g)), .Str(if app_failed(g) { "fail" } else { "" }), .Str(if rsd is .Null { "" } else { "${fixed(to_number(rsd), 2)}%" })]))
+    }
+    let out = bare("")
+    put(mut out, fixed_pattern("p.lead('Runs of the same sample, and standards or checks with the same amount. Give two runs one name under Sequence and they are repeats. A repeat group in the project decides in place of the name.')"))
+    let limit = if most is .Null { "Set a limit under Method" } else { "Limit: ${most.text()}%" }
+    put(mut out, report_box("table", "fit", fill("thead(tr(th.l scope=col ('Repeats of') th.l scope=col ('Compound') th scope=col ('Runs') th scope=col ('Mean') th class='' title=$ scope=col ('Spread (RSD)')))", [J.Str(limit)]), .List(body)))
+    for n in notes { put(mut out, worded_element("p", "note wide", n)) }
+    .List(out)
+}
+
+// Against the instrument ----------------------------------------------------
+
+/// The middle of some numbers, and nothing where there are none.
+priv fn app_middle(all: [f64]) -> Option<f64> {
+    let a: Vec<f64> = []
+    for x in all {
+        let at = a.len()
+        while at > 0 && a[at - 1] > x { at -= 1 }
+        a.push(x)
+        for k in 0..a.len() - 1 - at { a.swap(a.len() - 1 - k, a.len() - 2 - k) }
+    }
+    if a.len() == 0 { return .None }
+    .Some((a[(a.len() - 1) / 2] + a[a.len() / 2]) / 2.0)
+}
+
+/// A difference in percent, as fine as it is small.
+priv fn app_difference(v: J) -> str {
+    if v is .Null { return "" }
+    let x = to_number(v)
+    if std.f64.abs(x) < 0.0005 { return "0.000%" }
+    "${signed(.Some(x), if std.f64.abs(x) < 0.1 { 3 } else { 2 })}%"
+}
+
+priv fn app_beyond(v: J, most: f64) -> bool { if v is .Num(x) { std.f64.abs(x) > most } else { false } }
+
+priv fn app_instrument(seen: Seen, facts: J, theirs: [u64]) -> J {
+    let said = under(facts, "compared")
+    let along = report_axis(under(facts, "theirRun"))
+    let at = under(facts, "their")
+    let ours: Vec<f64> = []
+    let same: Vec<f64> = []
+    let signals = listed(said, "signals")
+    for s in signals {
+        for x in listed(s, "rows") {
+            if !(counted(x, "area_share_percent") >= 1.0) { continue }
+            if under(x, "area_difference_percent") is .Num(v) { ours.push(v) }
+            if under(x, "on_their_baseline_percent") is .Num(v) { same.push(std.f64.abs(v)) }
+        }
+    }
+    let out = bare("")
+    if theirs.len() > 1 {
+        let options: Vec<Choice> = []
+        for ri in theirs { if ri < seen.runs.len() { options.push(choice("$ri", seen.runs[ri].name)) } }
+        put(mut out, fill("div style='margin-bottom:12px;max-width:340px' ($)", [select_element("Run to compare", options, at.text(), deed("appTheirs"))]))
+    }
+    let line = app_middle(same)
+    let lead = classed("p", "lead")
+    put_text(mut lead, "The peaks the instrument software reported, beside the ones found here without your hand edits. ")
+    if !(line is .None) { put_text(mut lead, "Measured on their own baseline, areas should agree to the last digits. Whatever is left between the two columns is where each program puts the baseline.") }
+    put_list(mut out, move lead)
+    let tiles = classed("div", "tiles")
+    let typical = app_middle(ours)
+    put(mut tiles, tile_element("Typical difference in area", if typical is .Some(v) { app_difference(.Num(v)) } else { "none matched" }, .Str("peaks above 1% of the total")))
+    if line is .Some(v) { put(mut tiles, tile_element("On their baseline", if v < 0.0005 { "under 0.001%" } else { "${fixed(v, 3)}%" }, .Str("the same line, measured by both"))) }
+    put_list(mut out, move tiles)
+    for s in signals {
+        let body = bare("tbody")
+        for x in listed(s, "rows") {
+            let warnings = listed_k(x, .warnings)
+            let all: Vec<str> = []
+            for w in warnings { all.push(w.said()) }
+            let ours_area = under(x, "our_area")
+            let baseline = under(x, "on_their_baseline_percent")
+            let difference = under(x, "area_difference_percent")
+            put(mut body, fill("tr(td($) td.soft($) td($) td($) td class=$ ($) td($) td($) td.l.soft.why title=$ ($))", [
+                J.Str(fixed(number_under_k(x, .retention_min), 3)), .Str("${fixed(number_under(x, "area_share_percent"), 1)}%"), .Str(size(number_under(x, "their_area"))),
+                if ours_area is .Null { worded_element("span", "care", "not found") } else { .Str(size(to_number(ours_area))) },
+                .Str(if app_beyond(difference, 5.0) { "care" } else { "" }), .Str(app_difference(difference)), .Str(app_difference(baseline)), .Str(app_difference(under(x, "height_difference_percent"))),
+                .Str(joined_texts(all, "\n")), .Str(if all.len() > 0 { all[0].clone() } else if app_beyond(baseline, 1.0) { "Their software divided this peak from its neighbour another way" } else { "" })]))
+        }
+        let head = fill("thead(tr(th scope=col ($) th scope=col ('Share') th scope=col ('Their area') th scope=col ('Our area') th scope=col ('Difference') th class='' title='Our measurement along the baseline their software drew' scope=col ('On their baseline') th scope=col ('Height') th.l scope=col ('Why')))", [J.Str(if along == "min" { "Retention" } else { "Retention ($along)" })])
+        let props: Vec<Pair> = []
+        say(mut props, "style", "margin-bottom:26px")
+        let box = element("div", move props)
+        put(mut box, worded_element("h2", "part", under(s, "signal").said()))
+        put(mut box, report_box("table", "fit", head, .List(body)))
+        put_list(mut out, move box)
+    }
+    .List(out)
+}
+
+test "the middle of differences, and how finely one is written" {
+    assert app_middle([]) is .None
+    assert app_middle([3.0, 1.0, 2.0]) is .Some(v) && v == 2.0
+    assert app_middle([4.0, 1.0, 3.0, 2.0]) is .Some(w) && w == 2.5
+    assert app_difference(.Null) == "" && app_difference(.Num(-0.0004)) == "0.000%"
+    assert app_difference(.Num(0.05)) == "+0.050%" && app_difference(.Num(-5.0)) == "−5.00%"
+}

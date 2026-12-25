@@ -1,0 +1,498 @@
+// What must stay true of finder 2.
+namespace iso.fast.find
+
+/// Numbers that look like noise and are the same on every machine.
+struct Dice { at: u64 }
+
+@overflow(wrap)
+fn Dice.flat(mut d: Dice) -> f64 {
+    d.at = d.at * 6364136223846793005 + 1442695040888963407
+    ((d.at >> 11).to_f64() + 0.5) / 9007199254740992.0
+}
+
+fn Dice.bell(mut d: Dice) -> f64 {
+    let a = d.flat()
+    let b = d.flat()
+    (-2.0 * std.f64.ln(a)).sqrt() * std.f64.cos(6.283185307179586 * b)
+}
+
+fn bump(t: f64, height: f64, centre: f64, sigma: f64) -> f64 {
+    let z = (t - centre) / sigma
+    height * std.f64.exp(-0.5 * z * z)
+}
+
+/// A run of `n` points every `step` minutes: Gaussian peaks as (height, centre, sigma), on a level
+/// of 5 that drifts a little, with noise.
+fn run(n: u64, step: f64, peaks: [(f64, f64, f64)], noise: f64, seed: u64) -> Vec<f64> {
+    let dice = Dice { at: seed }
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let t = i.to_f64() * step
+        let v = 5.0 + 0.02 * t + noise * dice.bell()
+        for p in peaks { v += bump(t, p.0, p.1, p.2) }
+        out.push(v)
+    }
+    out
+}
+
+const MIX: [(f64, f64, f64); 6] = [(80.0, 2.0, 0.03), (3.0, 3.1, 0.035), (40.0, 4.0, 0.04), (25.0, 4.11, 0.04), (0.6, 6.0, 0.05), (12.0, 8.0, 0.06)]
+const ONE: [(f64, f64, f64); 1] = [(100.0, 3.0, 0.04)]
+
+/// Area of a Gaussian in signal times seconds.
+fn truth(height: f64, sigma: f64) -> f64 { height * sigma * 6.283185307179586f64.sqrt() * 60.0 }
+
+fn plain() -> Settings { Settings {} }
+
+/// The peaks of a run, or none with the refusal as a note.
+fn look_for(y: [f64], start: f64, step: f64, set: Settings, edits: [Edit]) -> Found {
+    match peaks(y, start, step, set, edits, .None) {
+        .Ok(f) => f,
+        .Err(why) => Found { notes: ["refused: ${why}"] },
+    }
+}
+
+fn refusal(y: [f64]) -> str {
+    match peaks(y, 0.0, 0.002, plain(), [], .None) {
+        .Ok(f) => "",
+        .Err(why) => why,
+    }
+}
+
+fn says(notes: [str], part: str) -> bool {
+    for n in notes { if n.contains(part) { return true } }
+    false
+}
+
+test "finds the peaks of a plain run with their areas" {
+    let y = run(6000, 1.0 / 600.0, MIX, 0.02, 1)
+    let found = look_for(y, 0.0, 1.0 / 600.0, plain(), [])
+    assert found.peaks.len() == 6
+    for k in 0..6u64 {
+        let p = found.peaks[k]
+        assert (p.top - MIX[k].1).abs() < 0.01
+        let off = p.area / truth(MIX[k].0, MIX[k].2) - 1.0
+        assert off.abs() < (if MIX[k].0 < 1.0 { 0.12 } else { 0.03 })
+    }
+    assert (found.noise - 0.02).abs() < 0.002
+    assert found.peaks[2].kind == "Fit"
+    assert (found.peaks[0].signal_to_noise ?? 0.0) > 500.0
+}
+
+fn put(mut s: str, v: f64) {
+    std.text.push_u64(mut s, v.to_bits())
+    s.push(" ")
+}
+
+fn put_or(mut s: str, v: Option<f64>) {
+    if v is .Some(x) { put(mut s, x) } else { s.push("- ") }
+}
+
+/// Every float as its bits, every word as it is: equal texts mean equal answers to the last bit.
+fn bits_of(f: Result<Found, str>) -> str {
+    let out: str = ""
+    match f {
+        .Err(why) => out.push("refused: ${why}"),
+        .Ok(f) => {
+            put(mut out, f.noise)
+            put(mut out, f.width)
+            put(mut out, f.widening)
+            for n in f.notes { out.push("${n}|") }
+            for d in f.done {
+                out.push("${d.changed} ${d.text} ")
+                put(mut out, d.area_before)
+                put(mut out, d.area_after)
+            }
+            for p in f.peaks {
+                out.push("\n")
+                for v in [p.start, p.top, p.end, p.height, p.area, p.base_start, p.base_end, p.area_percent] { put(mut out, v) }
+                for v in [p.width, p.plates, p.tailing, p.asymmetry, p.resolution, p.signal_to_noise, p.noise_widths, p.retention_factor, p.peak_to_valley] { put_or(mut out, v) }
+                if p.noise_span is .Some(s) {
+                    put(mut out, s.0)
+                    put(mut out, s.1)
+                }
+                out.push("${p.kind} ${p.manual} ${p.dip} ")
+                for q in p.curve {
+                    put(mut out, q.0)
+                    put(mut out, q.1)
+                }
+                out.push("/ ")
+                for q in p.outline {
+                    put(mut out, q.0)
+                    put(mut out, q.1)
+                }
+                out.push("/ ")
+                for v in p.shoulders { put(mut out, v) }
+                for w in p.warnings { out.push("${w}|") }
+            }
+        }
+    }
+    out
+}
+
+/// One question about a run: which run, how to look, what was changed by hand, and the void time.
+struct Ask { id: u64, set: Settings, edits: Vec<Edit>, void: Option<f64> }
+
+test "an answer from memory is the fresh answer to the last bit" {
+    let step = 1.0 / 600.0
+    let traces: Vec<Vec<f64>> = [run(6000, step, MIX, 0.02, 1), run(9000, step, MIX[0..4], 0.05, 2)]
+    let width = look_for(traces[0], 0.0, step, plain(), []).width
+    // What a click on a peak asks for, one question after the other: the same run with narrower and
+    // wider peaks, another way to part merged ones, hand edits, and the first question again.
+    let asks: Vec<Ask> = []
+    for id in [0u64, 1, 0] {
+        asks.push(Ask { id, set: plain(), edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0) }, edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(0.6 * width), widening: .Some(0.0) }, edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(1.7 * width), widening: .Some(0.0) }, edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0), overlap: Overlap.Drop }, edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0), overlap: Overlap.Fit }, edits: [], void: .Some(1.1) })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0) }, edits: [Edit.Set { start: 1.85, end: 2.2 }], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0) }, edits: [Edit.Set { start: 1.85, end: 2.2 }, Edit.Split { at: 4.05 }, Edit.Remove { start: 7.5, end: 8.5 }], void: .None })
+        asks.push(Ask { id, set: Settings { width: .Some(width), widening: .Some(0.0) }, edits: [Edit.Split { at: 9.9 }, Edit.Remove { start: 0.1, end: 0.2 }], void: .None })
+        asks.push(Ask { id, set: Settings { from: .Some(1.0), to: .Some(7.0) }, edits: [], void: .None })
+        asks.push(Ask { id, set: Settings { min_height: .Some(5.0), dips: true }, edits: [], void: .None })
+        asks.push(Ask { id, set: plain(), edits: [], void: .None })
+    }
+    let memory = Memory {}
+    for a in asks {
+        let fresh = peaks(traces[a.id], 0.0, step, a.set, a.edits, a.void)
+        let kept = memory.find(a.id, traces[a.id], 0.0, step, a.set, a.edits, a.void)
+        let one = bits_of(fresh)
+        assert bits_of(kept) == one
+        // A question that finds nothing proves nothing.
+        assert one.contains("\n") && !one.starts_with("refused")
+    }
+    // The memory must have been used, or the comparison says nothing about it.
+    assert memory.kept[0] > 20 && memory.kept[1] > 8 && memory.kept[2] > 4
+    assert memory.made[0] <= 6
+}
+
+test "an edit costs no new search" {
+    let step = 1.0 / 600.0
+    let y = run(6000, step, MIX, 0.02, 1)
+    let memory = Memory {}
+    let first = memory.find(7, y, 0.0, step, plain(), [], .None)
+    assert first.is_ok()
+    let made = memory.made.clone()
+    let after = memory.find(7, y, 0.0, step, plain(), [Edit.Remove { start: 7.5, end: 8.5 }], .None)
+    assert memory.made[0] == made[0] && memory.made[1] == made[1] && memory.made[2] == made[2]
+    let .Ok(f) = after else { assert false; return }
+    assert f.peaks.len() == 5
+    assert f.done[0].changed && f.done[0].area_before > 0.0
+}
+
+// The cases an outsider broke the prototype with.
+
+// Finding 4: a peak cut off by the detector's ceiling is one peak with a warning, not two peaks.
+test "a clipped peak stays one peak and is called saturated" {
+    for noise in [0.0f64, 0.02] {
+        let y = run(3001, 0.002, ONE, noise, 3)
+        for i in 0..y.len() { if y[i] > 45.0 { y[i] = 45.0 } }
+        let found = look_for(y, 0.0, 0.002, plain(), [])
+        assert found.peaks.len() == 1
+        assert says(found.peaks[0].warnings, "Flat top")
+        assert (found.peaks[0].top - 3.0).abs() < 0.01
+        assert found.peaks[0].height <= 40.5
+    }
+}
+
+// Finding 7: no room for the baseline to move must not make the fit hand back its starting guess,
+// a reading that is not a number must not come out as an answer, and a fit says whether it settled.
+test "a fit with a fixed baseline still fits and says when it did not" {
+    let real = iso.fast.emg.Curve { area: 2.0, centre: 1.5, sigma: 0.04, tau: 0.015 }
+    let t: Vec<f64> = []
+    let y: Vec<f64> = []
+    for i in 0..101u64 {
+        t.push(1.0 + i.to_f64() * 0.01)
+        y.push(iso.fast.emg.at(real, 1.0 + i.to_f64() * 0.01))
+    }
+    let start = [iso.fast.emg.Curve { area: 1.0, centre: 1.49, sigma: 0.05, tau: 0.02 }]
+    for sway in [0.01f64, 0.0, 1e-300] {
+        let .Some(fit) = iso.fast.emg.separate(t, y, start, 0.002, sway) else { assert false; return }
+        assert fit.settled
+        assert (fit.curves[0].area - 2.0).abs() < 1e-3
+        assert fit.left_over < 1e-3
+    }
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let inf = std.f64.from_bits(0x7ff0000000000000)
+    let bad = [nan, inf, 0.0 - inf]
+    for k in 0..3u64 {
+        let broken = y.clone()
+        broken[40 + k] = bad[k]
+        assert iso.fast.emg.separate(t, broken, start, 0.002, 0.01).is_none()
+        let times = t.clone()
+        times[40 + k] = bad[k]
+        assert iso.fast.emg.separate(times, y, start, 0.002, 0.01).is_none()
+    }
+    assert iso.fast.emg.separate(t, y, start, nan, 0.01).is_none()
+    // A search that cannot improve on its start has not settled, whatever it hands back.
+    let level: Vec<f64> = Vec.filled(101, 0.0f64)
+    if iso.fast.emg.separate(t, level, [real], 0.002, 0.01) is .Some(f) { assert f.left_over.is_finite() }
+}
+
+// Finding 8: a time axis that starts at minutes since 1970 must finish, with the same areas.
+test "a far time origin changes nothing but the times" {
+    let step = 0.0025
+    let y = run(1201, step, [(1.0, 1.5, 0.02), (1.0, 1.5525, 0.02)], 0.001, 4)
+    let near = look_for(y, 0.0, step, plain(), [])
+    let far = look_for(y, 29600000.0, step, plain(), [])
+    assert near.peaks.len() > 0
+    assert near.peaks.len() == far.peaks.len()
+    let one = 0.0f64
+    let two = 0.0f64
+    for k in 0..near.peaks.len() {
+        one += near.peaks[k].area
+        two += far.peaks[k].area
+        assert (far.peaks[k].top - 29600000.0 - near.peaks[k].top).abs() < 1e-6
+        assert (far.peaks[k].area / near.peaks[k].area - 1.0).abs() < 1e-6
+    }
+    let whole = 2.0 * truth(1.0, 0.02)
+    assert (one / whole - 1.0).abs() < 0.02 && (two / whole - 1.0).abs() < 0.02
+}
+
+// Finding 9: a dip is not two negative peaks. Without "count dips" it is no peak at all, and it is said.
+test "a negative dip is no peak unless dips count" {
+    let y = run(3001, 0.002, [(-100.0, 3.0, 0.04)], 0.02, 5)
+    let found = look_for(y, 0.0, 0.002, plain(), [])
+    assert found.peaks.len() == 0
+    assert says(found.notes, "below the baseline")
+    let counted = look_for(y, 0.0, 0.002, Settings { dips: true }, [])
+    assert counted.peaks.len() == 1
+    let p = counted.peaks[0]
+    assert p.dip && p.height > 0.0 && p.area > 0.0 && (p.area / truth(100.0, 0.04) - 1.0).abs() < 0.02
+}
+
+// Further failures: a reading of 1e307 or 1e308 must not put infinity into the answer. It is refused
+// in plain words. What is merely very large or very small is measured as it is.
+test "readings beyond any detector are refused and never become infinity" {
+    for big in [1e307f64, 1e308, std.f64.MAX] {
+        let y = run(3001, 0.002, ONE, 0.02, 6)
+        for i in 0..y.len() { y[i] = (y[i] / 110.0) * big }
+        assert refusal(y).contains("more than any detector gives")
+    }
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let inf = std.f64.from_bits(0x7ff0000000000000)
+    let bad = [nan, inf, 0.0 - inf]
+    for k in 0..3u64 {
+        let y = run(3001, 0.002, ONE, 0.02, 6)
+        y[1000 + k] = bad[k]
+        assert refusal(y).contains("is not a number")
+    }
+    let usual = look_for(run(3001, 0.002, ONE, 0.02, 6), 0.0, 0.002, plain(), [])
+    for scale in [1e250f64, 1e-250, 1e-310] {
+        let y = run(3001, 0.002, ONE, 0.02, 6)
+        for i in 0..y.len() { y[i] = y[i] * scale }
+        let found = look_for(y, 0.0, 0.002, plain(), [])
+        assert found.peaks.len() == 1
+        assert found.noise.is_finite() && found.peaks[0].area.is_finite() && found.peaks[0].height.is_finite()
+        if scale != 1e-310 { assert (found.peaks[0].area / scale / usual.peaks[0].area - 1.0).abs() < 1e-9 }
+    }
+}
+
+// Further failures: the whole run squeezed into a hundredth of its time still shows its peak.
+test "a run a hundred times quicker keeps its peak" {
+    for squeeze in [1.0f64, 100.0, 0.01] {
+        let step = 0.0025 / squeeze
+        let y: Vec<f64> = []
+        for i in 0..1201u64 { y.push(5.0 + bump(i.to_f64(), 100.0, 600.0, 16.0)) }
+        let found = look_for(y, 0.0, step, plain(), [])
+        assert found.peaks.len() == 1
+        let real = 100.0 * 16.0 * step * 6.283185307179586f64.sqrt() * 60.0
+        assert (found.peaks[0].area / real - 1.0).abs() < 0.01
+    }
+}
+
+test "a blank run has no peaks" {
+    let drifts = [0.0f64, 0.5, -0.5]
+    for k in 0..3u64 {
+        let dice = Dice { at: 40 + k }
+        let y: Vec<f64> = []
+        for i in 0..6000u64 { y.push(3.0 + drifts[k] * i.to_f64() / 600.0 + 0.3 * std.f64.sin(i.to_f64() / 900.0) + 0.02 * dice.bell()) }
+        assert look_for(y, 0.0, 1.0 / 600.0, plain(), []).peaks.len() == 0
+    }
+    let level: Vec<f64> = Vec.filled(3000, 1.0f64)
+    assert look_for(level, 0.0, 0.01, plain(), []).peaks.len() == 0
+    let none: Vec<f64> = []
+    let found = look_for(none, 0.0, 0.01, plain(), [])
+    assert found.peaks.len() == 0 && !says(found.notes, "refused")
+}
+
+test "a stray reading is bridged and said" {
+    let y = run(6000, 1.0 / 600.0, MIX, 0.02, 1)
+    let clean = look_for(y, 0.0, 1.0 / 600.0, plain(), [])
+    y[2500] = y[2500] + 400.0
+    let found = look_for(y, 0.0, 1.0 / 600.0, plain(), [])
+    assert found.peaks.len() == clean.peaks.len()
+    assert says(found.notes, "No peak is that narrow")
+}
+
+test "the top of a very tall peak is no stray reading" {
+    // The top falls between two readings, which then stand above both neighbours by many times the noise.
+    let step = 1.0 / 600.0
+    let y = run(6000, step, [(800.0, 4.0 + 0.5 * step, 0.06)], 0.02, 3)
+    let found = look_for(y, 0.0, step, plain(), [])
+    assert !says(found.notes, "No peak is that narrow")
+    assert found.peaks.len() == 1
+    assert (found.peaks[0].area / truth(800.0, 0.06) - 1.0).abs() < 0.005
+}
+
+test "no peak stands higher than the readings" {
+    // A broken file: six readings of every seven are nothing. Whatever is made of it, the baseline
+    // stays among the readings, so no height can be more than the trace ever showed.
+    let step = 1.0 / 300.0
+    let y = run(3000, step, [(80.0, 4.0, 0.05), (30.0, 6.2, 0.06)], 0.05, 5)
+    let most = 0.0f64
+    for i in 0..y.len() {
+        if i % 7 != 0 { y[i] = 0.0 }
+        most = std.num.max(most, y[i])
+    }
+    let found = look_for(y, 0.0, step, plain(), [])
+    for p in found.peaks {
+        assert p.height <= most * 1.00001
+        assert p.base_start >= -1e-6 * most && p.base_end >= -1e-6 * most
+    }
+}
+
+test "hand edits do what they say" {
+    let step = 1.0 / 600.0
+    let y = run(6000, step, MIX, 0.02, 1)
+    let usual = look_for(y, 0.0, step, plain(), [])
+    let set = look_for(y, 0.0, step, plain(), [Edit.Set { start: 7.7, end: 8.3 }])
+    let hand: u64 = 0
+    for p in set.peaks {
+        if p.manual {
+            hand += 1
+            assert p.kind == "MM"
+            assert (p.area / usual.peaks[5].area - 1.0).abs() < 0.02
+        }
+    }
+    assert hand == 1
+    let split = look_for(y, 0.0, step, plain(), [Edit.Split { at: 8.0 }])
+    assert split.peaks.len() == 7
+    assert (split.done[0].area_after / split.done[0].area_before - 1.0).abs() < 1e-3
+    let nothing = look_for(y, 0.0, step, plain(), [Edit.Remove { start: 9.0, end: 9.5 }])
+    assert !nothing.done[0].changed
+    let said = false
+    for n in nothing.notes { if n.starts_with("Hand edit 1 did nothing") { said = true } }
+    assert said
+}
+
+/// A short run of 240 points with one peak, on a level of 5 that goes up by `lift` under the peak.
+fn lifted(lift: f64, height: f64) -> Vec<f64> {
+    let dice = Dice { at: 11 }
+    let out: Vec<f64> = Vec.with_capacity<f64>(240)
+    for i in 0..240u64 {
+        let t = i.to_f64() / 600.0
+        out.push(5.0 + lift / (1.0 + std.f64.exp(-(t - 0.2) / 0.01)) + bump(t, height, 0.2, 0.02) + 0.05 * dice.bell())
+    }
+    out
+}
+
+test "a short run that ends higher than it starts is measured from a slope and says so" {
+    let f = look_for(lifted(9.0, 100.0), 0.0, 1.0 / 600.0, plain(), [])
+    assert f.peaks.len() == 1
+    let p = f.peaks[0]
+    assert (p.area / truth(100.0, 0.02) - 1.0).abs() < 0.05
+    assert p.base_end - p.base_start > 7.0
+    assert says(p.warnings, "The baseline moves by")
+    // The same peak on a level that stays where it was: no such warning, and a closer area.
+    let level = look_for(lifted(0.0, 100.0), 0.0, 1.0 / 600.0, plain(), [])
+    assert level.peaks.len() == 1
+    assert (level.peaks[0].area / truth(100.0, 0.02) - 1.0).abs() < 0.01
+    assert level.peaks[0].warnings.len() == 0
+    // The level going up with no peak on it is not a peak.
+    let bare = look_for(lifted(9.0, 0.0), 0.0, 1.0 / 600.0, plain(), [])
+    assert bare.peaks.len() == 0
+}
+
+test "a width handed back gives the same answer to the last bit" {
+    // The last of the three is a run sampled far finer than a peak needs, where the width is found
+    // in two steps and the trace is thinned anew for each.
+    let quick: [(f64, f64, f64); 3] = [(80.0, 0.2, 0.01), (30.0, 0.5, 0.01), (50.0, 0.8, 0.01)]
+    let runs: Vec<(Vec<f64>, f64)> = [(run(6000, 1.0 / 600.0, MIX, 0.02, 3), 1.0 / 600.0), (run(3000, 1.0 / 300.0, MIX, 0.02, 3), 1.0 / 300.0), (run(40000, 1.0 / 40000.0, quick, 0.02, 3), 1.0 / 40000.0)]
+    for one in runs {
+        let own = peaks(one.0, 0.0, one.1, plain(), [], .None)
+        let .Ok(found) = own else { assert false; return }
+        assert found.peaks.len() >= 3
+        let set = Settings { width: .Some(found.width), widening: .Some(found.widening) }
+        assert bits_of(peaks(one.0, 0.0, one.1, set, [], .None)) == bits_of(own)
+    }
+}
+
+/// Peaks of all sizes every 0.14 to 0.24 min from one end of a ten minute run to the other, and none
+/// of it at rest.
+fn packed() -> Vec<(f64, f64, f64)> {
+    let dice = Dice { at: 21 }
+    let at = 0.05f64
+    let out: Vec<(f64, f64, f64)> = []
+    while at < 9.95 {
+        out.push((20.0 + 180.0 * dice.flat(), at, 0.04))
+        at += 0.14 + 0.1 * dice.flat()
+    }
+    out
+}
+
+fn said_full(f: Found) -> bool { says(f.notes, "leave no quiet stretch to judge it by. Peaks lower than") || says(f.notes, "Peaks fill this whole run") }
+
+test "a run with no quiet stretch says that low peaks may be missing" {
+    let full = look_for(run(6000, 1.0 / 600.0, packed(), 0.02, 9), 0.0, 1.0 / 600.0, plain(), [])
+    assert full.peaks.len() >= 35
+    assert said_full(full)
+    // A least height chosen by hand is the user's own word on what is too low.
+    let chosen = look_for(run(6000, 1.0 / 600.0, packed(), 0.02, 9), 0.0, 1.0 / 600.0, Settings { min_height: .Some(1.0) }, [])
+    assert !said_full(chosen)
+    // A run with room between its peaks has its quiet stretches.
+    let roomy = look_for(run(6000, 1.0 / 600.0, MIX, 0.02, 9), 0.0, 1.0 / 600.0, plain(), [])
+    assert !said_full(roomy)
+}
+
+fn has(f: Found, at: f64) -> bool {
+    for p in f.peaks { if (p.top - at).abs() < 0.02 { return true } }
+    false
+}
+
+test "a slope setting drops what never climbs that fast and draws the feet in" {
+    // The sides of the six peaks climb at up to 1600, 50, 600, 400, 7 and 120 a minute.
+    let y = run(6000, 1.0 / 600.0, MIX, 0.02, 5)
+    let all = look_for(y, 0.0, 1.0 / 600.0, plain(), [])
+    assert all.peaks.len() == 6
+    let some = look_for(y, 0.0, 1.0 / 600.0, Settings { slope: .Some(20.0) }, [])
+    assert some.peaks.len() == 5 && !has(some, 6.0)
+    let few = look_for(y, 0.0, 1.0 / 600.0, Settings { slope: .Some(200.0) }, [])
+    assert has(few, 2.0) && has(few, 4.0) && !has(few, 3.1) && !has(few, 6.0) && !has(few, 8.0)
+    // The first peak starts later and ends sooner, and loses next to nothing by it.
+    assert some.peaks[0].start > all.peaks[0].start && some.peaks[0].end < all.peaks[0].end
+    assert (some.peaks[0].area / all.peaks[0].area - 1.0).abs() < 0.01
+}
+
+test "height and width of a narrow peak come out as they went in, smoothed or not" {
+    let f = look_for(run(6000, 1.0 / 600.0, ONE, 0.001, 2), 0.0, 1.0 / 600.0, plain(), [])
+    assert f.peaks.len() == 1
+    let p = f.peaks[0]
+    assert (p.height / 100.0 - 1.0).abs() < 0.0005
+    assert ((p.width ?? 0.0) / (2.3548200450309493 * 0.04) - 1.0).abs() < 0.001
+}
+
+const THREE: [(f64, f64, f64); 3] = [(100.0, 2.0, 0.04), (60.0, 5.0, 0.05), (150.0, 8.0, 0.06)]
+
+/// Three peaks on a wave that goes up and down by `high` every 0.3 min, as a pump draws it.
+fn waved(high: f64) -> Vec<f64> {
+    let y = run(6000, 1.0 / 600.0, THREE, 0.02, 4)
+    for i in 0..6000u64 { y[i] = y[i] + high * std.f64.sin(6.283185307179586 * i.to_f64() / 180.0) }
+    y
+}
+
+test "the crests of a regular ripple are no peaks, and the peaks say what it can do to them" {
+    let f = look_for(waved(2.0), 0.0, 1.0 / 600.0, plain(), [])
+    assert says(f.notes, "A regular ripple runs through the whole trace: a wave every 0.3 min")
+    assert f.peaks.len() == 3
+    for k in 0..3u64 {
+        assert (f.peaks[k].top - THREE[k].1).abs() < 0.02
+        assert (f.peaks[k].area / truth(THREE[k].0, THREE[k].2) - 1.0).abs() < 0.1
+        // Two hundredths of the area and more is said. The largest peak has less to fear.
+        assert says(f.peaks[k].warnings, "The ripple of this trace can add up to") == (k < 2)
+    }
+    // The same three peaks on still ground.
+    let still = look_for(waved(0.0), 0.0, 1.0 / 600.0, plain(), [])
+    assert still.peaks.len() == 3 && !says(still.notes, "A regular ripple")
+}

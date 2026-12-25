@@ -1,0 +1,429 @@
+// The app on Linux: one GTK window with a menu bar and one WebKitGTK web view. Every signal ends in
+// a function at the end of this file, which asks the shell what to do and does it. No C is compiled.
+namespace desktop
+
+const PAGE_ON_LINUX: str = "/usr/lib/isocratic/page"
+
+/// What GTK, its window library and its web view offer, by their own names. A `u64` is an object.
+@target(os: "linux")
+pub extern service Gtk {
+    fn gtk_init_check(argc: u64, argv: u64) -> i32 = "gtk_init_check";
+    fn gtk_main() = "gtk_main";
+    fn gtk_main_quit() = "gtk_main_quit";
+    fn gtk_window_new(kind: i32) -> u64 = "gtk_window_new";
+    fn gtk_window_set_title(w: u64, t: std.ffi.CStr) = "gtk_window_set_title";
+    fn gtk_window_set_default_size(w: u64, x: i32, y: i32) = "gtk_window_set_default_size";
+    fn gtk_window_set_position(w: u64, p: i32) = "gtk_window_set_position";
+    fn gtk_window_set_icon_name(w: u64, n: std.ffi.CStr) = "gtk_window_set_icon_name";
+    fn gtk_window_set_default_icon_name(n: std.ffi.CStr) = "gtk_window_set_default_icon_name";
+    fn gtk_window_add_accel_group(w: u64, g: u64) = "gtk_window_add_accel_group";
+    fn gtk_window_present(w: u64) = "gtk_window_present";
+    fn gtk_window_iconify(w: u64) = "gtk_window_iconify";
+    fn gtk_window_maximize(w: u64) = "gtk_window_maximize";
+    fn gtk_window_unmaximize(w: u64) = "gtk_window_unmaximize";
+    fn gtk_window_is_maximized(w: u64) -> i32 = "gtk_window_is_maximized";
+    fn gtk_window_begin_move_drag(w: u64, button: i32, x: i32, y: i32, time: u32) = "gtk_window_begin_move_drag";
+    fn gtk_widget_set_size_request(w: u64, x: i32, y: i32) = "gtk_widget_set_size_request";
+    fn gtk_widget_show_all(w: u64) = "gtk_widget_show_all";
+    fn gtk_widget_grab_focus(w: u64) = "gtk_widget_grab_focus";
+    fn gtk_widget_destroy(w: u64) = "gtk_widget_destroy";
+    fn gtk_widget_get_window(w: u64) -> u64 = "gtk_widget_get_window";
+    fn gtk_box_new(way: i32, gap: i32) -> u64 = "gtk_box_new";
+    fn gtk_box_pack_start(b: u64, w: u64, expand: i32, fill: i32, pad: u32) = "gtk_box_pack_start";
+    fn gtk_container_add(c: u64, w: u64) = "gtk_container_add";
+    fn gtk_accel_group_new() -> u64 = "gtk_accel_group_new";
+    fn gtk_menu_bar_new() -> u64 = "gtk_menu_bar_new";
+    fn gtk_menu_new() -> u64 = "gtk_menu_new";
+    fn gtk_menu_item_new_with_mnemonic(t: std.ffi.CStr) -> u64 = "gtk_menu_item_new_with_mnemonic";
+    fn gtk_separator_menu_item_new() -> u64 = "gtk_separator_menu_item_new";
+    fn gtk_menu_item_set_submenu(i: u64, m: u64) = "gtk_menu_item_set_submenu";
+    fn gtk_menu_shell_append(m: u64, i: u64) = "gtk_menu_shell_append";
+    fn gtk_widget_add_accelerator(w: u64, signal: std.ffi.CStr, g: u64, key: u32, mods: u32, flags: u32) = "gtk_widget_add_accelerator";
+    fn gtk_dialog_new() -> u64 = "gtk_dialog_new";
+    fn gtk_dialog_add_button(d: u64, t: std.ffi.CStr, answer: i32) -> u64 = "gtk_dialog_add_button";
+    fn gtk_dialog_set_default_response(d: u64, answer: i32) = "gtk_dialog_set_default_response";
+    fn gtk_dialog_get_content_area(d: u64) -> u64 = "gtk_dialog_get_content_area";
+    fn gtk_dialog_run(d: u64) -> i32 = "gtk_dialog_run";
+    fn gtk_label_new(t: std.ffi.CStr) -> u64 = "gtk_label_new";
+    fn gtk_label_set_line_wrap(l: u64, on: i32) = "gtk_label_set_line_wrap";
+    fn gtk_label_set_max_width_chars(l: u64, n: i32) = "gtk_label_set_max_width_chars";
+    fn gtk_label_set_xalign(l: u64, x: f32) = "gtk_label_set_xalign";
+    fn gtk_label_set_attributes(l: u64, a: u64) = "gtk_label_set_attributes";
+    fn gtk_container_set_border_width(c: u64, w: u32) = "gtk_container_set_border_width";
+    fn gtk_window_set_transient_for(w: u64, over: u64) = "gtk_window_set_transient_for";
+    fn gtk_window_set_modal(w: u64, on: i32) = "gtk_window_set_modal";
+    fn gtk_file_chooser_native_new(title: std.ffi.CStr, over: u64, does: i32, yes: std.ffi.CStr, no: std.ffi.CStr) -> u64 = "gtk_file_chooser_native_new";
+    fn gtk_file_chooser_set_current_name(c: u64, n: std.ffi.CStr) = "gtk_file_chooser_set_current_name";
+    fn gtk_file_chooser_set_do_overwrite_confirmation(c: u64, on: i32) = "gtk_file_chooser_set_do_overwrite_confirmation";
+    fn gtk_file_chooser_get_filename(c: u64) -> u64 = "gtk_file_chooser_get_filename";
+    fn gtk_native_dialog_run(d: u64) -> i32 = "gtk_native_dialog_run";
+    fn gtk_about_dialog_new() -> u64 = "gtk_about_dialog_new";
+    fn gtk_about_dialog_set_program_name(d: u64, t: std.ffi.CStr) = "gtk_about_dialog_set_program_name";
+    fn gtk_about_dialog_set_version(d: u64, t: std.ffi.CStr) = "gtk_about_dialog_set_version";
+    fn gtk_about_dialog_set_copyright(d: u64, t: std.ffi.CStr) = "gtk_about_dialog_set_copyright";
+    fn gtk_about_dialog_set_logo_icon_name(d: u64, t: std.ffi.CStr) = "gtk_about_dialog_set_logo_icon_name";
+    fn gdk_window_get_state(w: u64) -> u32 = "gdk_window_get_state";
+    fn gdk_display_get_default() -> u64 = "gdk_display_get_default";
+    fn gdk_display_get_default_seat(d: u64) -> u64 = "gdk_display_get_default_seat";
+    fn gdk_seat_get_pointer(s: u64) -> u64 = "gdk_seat_get_pointer";
+    fn gdk_device_get_position(d: u64, screen: u64, mut x: i32, mut y: i32) = "gdk_device_get_position";
+
+    fn g_set_prgname(n: std.ffi.CStr) = "g_set_prgname";
+    fn g_set_application_name(n: std.ffi.CStr) = "g_set_application_name";
+    fn g_signal_connect_data(o: u64, signal: std.ffi.CStr, code: u64, about: u64, done: u64, flags: u32) -> u64 = "g_signal_connect_data";
+    fn g_object_unref(o: u64) = "g_object_unref";
+    fn g_free(p: u64) = "g_free";
+    fn g_malloc(n: u64) -> u64 = "g_malloc";
+    fn g_error_new_literal(domain: u32, code: i32, words: std.ffi.CStr) -> u64 = "g_error_new_literal";
+    fn g_error_free(e: u64) = "g_error_free";
+    fn g_quark_from_string(s: std.ffi.CStr) -> u32 = "g_quark_from_string";
+    fn g_bytes_new(b: [u8]) -> u64 = "g_bytes_new";
+    fn g_bytes_unref(b: u64) = "g_bytes_unref";
+    fn g_memory_input_stream_new_from_bytes(b: u64) -> u64 = "g_memory_input_stream_new_from_bytes";
+    fn g_unix_fd_add(fd: i32, when: u32, code: u64, about: u64) -> u32 = "g_unix_fd_add";
+    fn g_source_remove(id: u32) -> i32 = "g_source_remove";
+    fn g_timeout_add(ms: u32, code: u64, about: u64) -> u32 = "g_timeout_add";
+    /// Reads the text at an address: looking for nothing in it answers with its beginning.
+    fn text_at(p: u64, nothing: std.ffi.CStr) -> Option<str> = "strstr";
+
+    fn webkit_user_content_manager_new() -> u64 = "webkit_user_content_manager_new";
+    fn webkit_user_content_manager_register_script_message_handler(m: u64, n: std.ffi.CStr) -> i32 = "webkit_user_content_manager_register_script_message_handler";
+    fn webkit_user_content_manager_add_script(m: u64, s: u64) = "webkit_user_content_manager_add_script";
+    fn webkit_user_script_new(s: std.ffi.CStr, frames: i32, when: i32, allow: u64, block: u64) -> u64 = "webkit_user_script_new";
+    fn webkit_web_view_new_with_user_content_manager(m: u64) -> u64 = "webkit_web_view_new_with_user_content_manager";
+    fn webkit_web_view_get_context(v: u64) -> u64 = "webkit_web_view_get_context";
+    fn webkit_web_view_get_settings(v: u64) -> u64 = "webkit_web_view_get_settings";
+    fn webkit_settings_set_enable_developer_extras(s: u64, on: i32) = "webkit_settings_set_enable_developer_extras";
+    fn webkit_settings_set_enable_back_forward_navigation_gestures(s: u64, on: i32) = "webkit_settings_set_enable_back_forward_navigation_gestures";
+    fn webkit_web_context_register_uri_scheme(c: u64, n: std.ffi.CStr, code: u64, about: u64, done: u64) = "webkit_web_context_register_uri_scheme";
+    fn webkit_web_context_get_security_manager(c: u64) -> u64 = "webkit_web_context_get_security_manager";
+    fn webkit_security_manager_register_uri_scheme_as_secure(m: u64, n: std.ffi.CStr) = "webkit_security_manager_register_uri_scheme_as_secure";
+    fn webkit_web_view_load_uri(v: u64, u: std.ffi.CStr) = "webkit_web_view_load_uri";
+    fn webkit_web_view_evaluate_javascript(v: u64, script: [u8], world: u64, source: u64, cancel: u64, code: u64, about: u64) = "webkit_web_view_evaluate_javascript";
+    fn webkit_web_view_execute_editing_command(v: u64, n: std.ffi.CStr) = "webkit_web_view_execute_editing_command";
+    fn webkit_javascript_result_get_js_value(r: u64) -> u64 = "webkit_javascript_result_get_js_value";
+    fn jsc_value_is_string(v: u64) -> i32 = "jsc_value_is_string";
+    fn jsc_value_to_string(v: u64) -> u64 = "jsc_value_to_string";
+    fn webkit_uri_scheme_request_get_uri(r: u64) -> Option<str> = "webkit_uri_scheme_request_get_uri";
+    fn webkit_uri_scheme_request_finish_with_response(r: u64, a: u64) = "webkit_uri_scheme_request_finish_with_response";
+    fn webkit_uri_scheme_response_new(stream: u64, length: i64) -> u64 = "webkit_uri_scheme_response_new";
+    fn webkit_uri_scheme_response_set_status(a: u64, code: u32, why: u64) = "webkit_uri_scheme_response_set_status";
+    fn webkit_uri_scheme_response_set_content_type(a: u64, t: std.ffi.CStr) = "webkit_uri_scheme_response_set_content_type";
+    fn webkit_uri_scheme_response_set_http_headers(a: u64, h: u64) = "webkit_uri_scheme_response_set_http_headers";
+    fn soup_message_headers_new(kind: i32) -> u64 = "soup_message_headers_new";
+    fn soup_message_headers_append(h: u64, n: std.ffi.CStr, v: std.ffi.CStr) = "soup_message_headers_append";
+    fn webkit_navigation_policy_decision_get_navigation_action(d: u64) -> u64 = "webkit_navigation_policy_decision_get_navigation_action";
+    fn webkit_navigation_action_get_request(a: u64) -> u64 = "webkit_navigation_action_get_request";
+    fn webkit_uri_request_get_uri(r: u64) -> Option<str> = "webkit_uri_request_get_uri";
+    fn webkit_policy_decision_ignore(d: u64) = "webkit_policy_decision_ignore";
+    fn webkit_policy_decision_use(d: u64) = "webkit_policy_decision_use";
+    fn webkit_permission_request_deny(r: u64) = "webkit_permission_request_deny";
+    fn webkit_print_operation_new(v: u64) -> u64 = "webkit_print_operation_new";
+    fn webkit_print_operation_run_dialog(p: u64, w: u64) -> i32 = "webkit_print_operation_run_dialog";
+
+    @c_symbol("lin_choose") fn on_choose() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("lin_close") fn on_close() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("lin_gone") fn on_gone() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("lin_message") fn on_message() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("lin_load") fn on_load() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("lin_travel") fn on_travel() -> std.ffi.CFn<fn(u64, u64, u32, u64) -> i32>;
+    @c_symbol("lin_permit") fn on_permit() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("lin_knock") fn on_knock() -> std.ffi.CFn<fn(i32, u32, u64) -> i32>;
+    @c_symbol("lin_tick") fn on_tick() -> std.ffi.CFn<fn(u64) -> i32>;
+}
+
+/// What the app holds between two signals. Put away while a dialog runs, since that lets others in.
+struct LinuxApp { shell: Shell, window: u64, view: u64, page: str, ticking: bool, watcher: u32 }
+
+bundle OnLinux = { Ground, Gtk, std.Unsafe, std.sys.Clock, std.mem.Arena }
+
+/// A text for C. One with a zero byte in it says nothing.
+fn c(s: str) -> std.ffi.CStr needs { std.mem.Arena } { std.ffi.CStr.from_str(s) ?? c"" }
+/// A text C gave us, which we have to give back.
+fn taken(p: u64) -> str needs { Gtk } {
+    if p == 0 { return "" }
+    let s = Gtk.text_at(p, c"") ?? ""
+    Gtk.g_free(p)
+    s
+}
+
+pub fn start_linux(live: str, files: Vec<str>, page: str) needs { OnLinux, std.sys.Stdio } {
+    Gtk.g_set_prgname(c"isocratic")
+    Gtk.g_set_application_name(c"Isocratic")
+    if Gtk.gtk_init_check(0, 0) == 0 { std.sys.Stdio.eprintln("Isocratic needs a screen to open its window on."); return }
+    let shell = Shell.new(live, false)
+    if files.len() > 0 { let _ = shell.opened(files) }
+    let at = std.hot.box_new(LinuxApp { shell: move shell, window: 0, view: 0, page: page.clone(), ticking: false, watcher: 0 })
+    Gtk.gtk_window_set_default_icon_name(c"isocratic")
+    let w = Gtk.gtk_window_new(0)
+    Gtk.gtk_window_set_title(w, c"Isocratic")
+    Gtk.gtk_window_set_default_size(w, 1440, 920)
+    Gtk.gtk_window_set_position(w, 1)
+    let pipe = Gtk.webkit_user_content_manager_new()
+    let _ = Gtk.g_signal_connect_data(pipe, c"script-message-received::shell", Gtk.on_message().raw(), at, 0, 0)
+    let _ = Gtk.webkit_user_content_manager_register_script_message_handler(pipe, c"shell")
+    // At the start of the page itself, not of frames in it.
+    Gtk.webkit_user_content_manager_add_script(pipe, Gtk.webkit_user_script_new(c(BRIDGE), 1, 0, 0, 0))
+    let v = Gtk.webkit_web_view_new_with_user_content_manager(pipe)
+    let context = Gtk.webkit_web_view_get_context(v)
+    Gtk.webkit_web_context_register_uri_scheme(context, c"tauri", Gtk.on_load().raw(), at, 0)
+    Gtk.webkit_security_manager_register_uri_scheme_as_secure(Gtk.webkit_web_context_get_security_manager(context), c"tauri")
+    let _ = Gtk.g_signal_connect_data(v, c"decide-policy", Gtk.on_travel().raw(), at, 0, 0)
+    let _ = Gtk.g_signal_connect_data(v, c"permission-request", Gtk.on_permit().raw(), at, 0, 0)
+    let _ = Gtk.g_signal_connect_data(w, c"delete-event", Gtk.on_close().raw(), at, 0, 0)
+    let _ = Gtk.g_signal_connect_data(w, c"destroy", Gtk.on_gone().raw(), at, 0, 0)
+    let all = Gtk.gtk_box_new(1, 0)
+    Gtk.gtk_box_pack_start(all, linux_menus(w, at), 0, 0, 0)
+    Gtk.gtk_box_pack_start(all, v, 1, 1, 0)
+    Gtk.gtk_widget_set_size_request(v, 720, 520)
+    Gtk.gtk_container_add(w, all)
+    std.hot.with_box_mut(at, |mut a: LinuxApp| { a.window = w; a.view = v })
+    Gtk.webkit_web_view_load_uri(v, c(HOME))
+    Gtk.gtk_widget_show_all(w)
+    Gtk.gtk_widget_grab_focus(v)
+    Gtk.gtk_main()
+}
+
+// Menus ---------------------------------------------------------------------
+
+/// One line of a menu. The number tells `lin_choose` what it means; the place of the app rides along.
+struct Choice { at: u64, which: u64 }
+
+fn linux_line(menu: u64, title: std.ffi.CStr, at: u64, which: u64, keys: u64, letter: u32, mods: u32) needs { Gtk } {
+    let i = Gtk.gtk_menu_item_new_with_mnemonic(title)
+    let _ = Gtk.g_signal_connect_data(i, c"activate", Gtk.on_choose().raw(), std.hot.box_new(Choice { at, which }), 0, 0)
+    if letter != 0 { Gtk.gtk_widget_add_accelerator(i, c"activate", keys, letter, mods, 1) }
+    Gtk.gtk_menu_shell_append(menu, i)
+}
+fn linux_menu(bar: u64, title: std.ffi.CStr) -> u64 needs { Gtk } {
+    let (m, i) = (Gtk.gtk_menu_new(), Gtk.gtk_menu_item_new_with_mnemonic(title))
+    Gtk.gtk_menu_item_set_submenu(i, m)
+    Gtk.gtk_menu_shell_append(bar, i)
+    m
+}
+fn linux_gap(m: u64) needs { Gtk } { Gtk.gtk_menu_shell_append(m, Gtk.gtk_separator_menu_item_new()) }
+
+fn linux_menus(w: u64, at: u64) -> u64 needs { Gtk } {
+    let (ctrl, shift): (u32, u32) = (4, 1)
+    let keys = Gtk.gtk_accel_group_new()
+    Gtk.gtk_window_add_accel_group(w, keys)
+    let bar = Gtk.gtk_menu_bar_new()
+    let file = linux_menu(bar, c"_File")
+    linux_line(file, c"_Open…", at, 0, keys, 111, ctrl)
+    linux_line(file, c"_Save", at, 1, keys, 115, ctrl)
+    linux_line(file, c"Save _As…", at, 2, keys, 115, ctrl | shift)
+    linux_line(file, c"_Print Report…", at, 3, keys, 112, ctrl)
+    linux_gap(file)
+    linux_line(file, c"Let A_gents See This Window…", at, 4, keys, 0, 0)
+    linux_gap(file)
+    linux_line(file, c"_Quit", at, 5, keys, 113, ctrl)
+    // The page sees these keys itself, so none are given here.
+    let edit = linux_menu(bar, c"_Edit")
+    linux_line(edit, c"Cu_t", at, 10, keys, 0, 0)
+    linux_line(edit, c"_Copy", at, 11, keys, 0, 0)
+    linux_line(edit, c"_Paste", at, 12, keys, 0, 0)
+    linux_line(edit, c"Select _All", at, 13, keys, 0, 0)
+    let win = linux_menu(bar, c"_Window")
+    linux_line(win, c"Mi_nimize", at, 6, keys, 0, 0)
+    linux_line(win, c"Ma_ximize", at, 7, keys, 0, 0)
+    let help = linux_menu(bar, c"_Help")
+    linux_line(help, c"_About Isocratic", at, 8, keys, 0, 0)
+    bar
+}
+
+fn about(w: u64) needs { OnLinux } {
+    let d = Gtk.gtk_about_dialog_new()
+    Gtk.gtk_about_dialog_set_program_name(d, c"Isocratic")
+    Gtk.gtk_about_dialog_set_version(d, c(VERSION))
+    Gtk.gtk_about_dialog_set_copyright(d, c(COPYRIGHT))
+    Gtk.gtk_about_dialog_set_logo_icon_name(d, c"isocratic")
+    Gtk.gtk_window_set_transient_for(d, w)
+    let _ = Gtk.gtk_dialog_run(d)
+    Gtk.gtk_widget_destroy(d)
+}
+
+// What the shell wants done ------------------------------------------------------
+
+fn linux_shell(at: u64, f: |mut Shell| -> Vec<Act> from { f }) needs { OnLinux } {
+    let app = std.hot.box_take<LinuxApp>(at)
+    let acts = f(mut app.shell)
+    std.hot.box_put(at, move app)
+    linux_perform(at, acts)
+}
+
+fn linux_perform(at: u64, acts: Vec<Act>) needs { OnLinux } {
+    let (w, v) = std.hot.with_box(at, |a: LinuxApp| (a.window, a.view))
+    for a in acts {
+        match a {
+            .Say(js) => Gtk.webkit_web_view_evaluate_javascript(v, std.bytes.of_str(js), 0, 0, 0, 0, 0)
+            .AskPlace { id, name } => {
+                let path = linux_place(w, name)
+                linux_shell(at, |mut s| s.picked(id, path))
+            }
+            .AskPerson { id, title, text, buttons } => {
+                let i = linux_ask(w, title, text, buttons)
+                linux_perform(at, [good(id, quoted(buttons[i]))])
+            }
+            .Print { id } => {
+                let p = Gtk.webkit_print_operation_new(v)
+                let _ = Gtk.webkit_print_operation_run_dialog(p, w)
+                Gtk.g_object_unref(p)
+                linux_perform(at, [good(id, "null")])
+            }
+            .Drag => {
+                let (x, y): (i32, i32) = (0, 0)
+                Gtk.gdk_device_get_position(Gtk.gdk_seat_get_pointer(Gtk.gdk_display_get_default_seat(Gtk.gdk_display_get_default())), 0, mut x, mut y)
+                Gtk.gtk_window_begin_move_drag(w, 1, x, y, 0)
+            }
+            .Zoom => if Gtk.gtk_window_is_maximized(w) != 0 { Gtk.gtk_window_unmaximize(w) } else { Gtk.gtk_window_maximize(w) }
+            .Destroy => Gtk.gtk_widget_destroy(w)
+            .Stay => {}
+            .Full { id } => {
+                let screen = Gtk.gtk_widget_get_window(w)
+                linux_perform(at, [good(id, if screen != 0 && Gtk.gdk_window_get_state(screen) & 16 != 0 { "true" } else { "false" })])
+            }
+            // The shell refuses these itself where there is no keychain.
+            .Keep { id, .. } => linux_perform(at, [bad(id, "keys can be remembered only on a Mac so far")])
+            .Kept { id, .. } => linux_perform(at, [good(id, "null")])
+            .Forget { id, .. } => linux_perform(at, [good(id, "null")])
+            .Listen { fd } => {
+                let watcher = Gtk.g_unix_fd_add(fd, 1, Gtk.on_knock().raw(), at)
+                std.hot.with_box_mut(at, |mut a: LinuxApp| { a.watcher = watcher })
+            }
+            .Unlisten { fd } => {
+                let watcher = std.hot.with_box_mut(at, |mut a: LinuxApp| { let was = a.watcher; a.watcher = 0; was })
+                if watcher != 0 { let _ = Gtk.g_source_remove(watcher) }
+                close_socket(fd)
+            }
+        }
+    }
+}
+
+fn linux_place(w: u64, name: str) -> Option<str> needs { OnLinux } {
+    let d = Gtk.gtk_file_chooser_native_new(c"Save", w, 1, c"_Save", c"_Cancel")
+    Gtk.gtk_file_chooser_set_current_name(d, c(name))
+    Gtk.gtk_file_chooser_set_do_overwrite_confirmation(d, 1)
+    let path = if Gtk.gtk_native_dialog_run(d) == -3 { taken(Gtk.gtk_file_chooser_get_filename(d)) } else { "" }
+    Gtk.g_object_unref(d)
+    if path == "" { .None } else { .Some(path) }
+}
+
+/// Asks with one to three buttons. Closing the question counts as the last, which changes nothing.
+fn linux_ask(w: u64, title: str, words: str, buttons: Vec<str>) -> u64 needs { OnLinux } {
+    let d = Gtk.gtk_dialog_new()
+    Gtk.gtk_window_set_title(d, c(title))
+    Gtk.gtk_window_set_transient_for(d, w)
+    Gtk.gtk_window_set_modal(d, 1)
+    // From right to left as on every GTK desktop, so the first answer comes last.
+    for i in 0..buttons.len() {
+        let k = buttons.len() - 1 - i
+        let _ = Gtk.gtk_dialog_add_button(d, c(buttons[k]), k.to_i32() + 1)
+    }
+    Gtk.gtk_dialog_set_default_response(d, 1)
+    let box = Gtk.gtk_dialog_get_content_area(d)
+    Gtk.gtk_container_set_border_width(box, 18)
+    for i in 0..2u64 {
+        let l = Gtk.gtk_label_new(c(if i == 0 { title } else { words }))
+        Gtk.gtk_label_set_line_wrap(l, 1)
+        Gtk.gtk_label_set_max_width_chars(l, 52)
+        Gtk.gtk_label_set_xalign(l, 0.0)
+        Gtk.gtk_box_pack_start(box, l, 0, 0, 6)
+    }
+    Gtk.gtk_widget_show_all(d)
+    let answer = Gtk.gtk_dialog_run(d)
+    Gtk.gtk_widget_destroy(d)
+    if answer >= 1 && answer.to_u64() <= buttons.len() { answer.to_u64() - 1 } else { buttons.len() - 1 }
+}
+
+fn linux_turn(at: u64) needs { OnLinux } {
+    let now = std.sys.Clock.now() / 1000000
+    linux_shell(at, |mut s| s.door.turn(now))
+    let again = std.hot.with_box_mut(at, |mut a: LinuxApp| { let go = a.shell.door.busy() && !a.ticking; if go { a.ticking = true }; go })
+    if again { let _ = Gtk.g_timeout_add(5, Gtk.on_tick().raw(), at) }
+}
+
+// What GTK calls ---------------------------------------------------------------------
+
+@c_fn("lin_choose") @target(os: "linux")
+pub fn lin_choose(item: u64, about_it: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    let (at, which) = std.hot.with_box(about_it, |x: Choice| (x.at, x.which))
+    let w = std.hot.with_box(at, |a: LinuxApp| a.window)
+    if which < 5 { linux_perform(at, [chosen(COMMANDS[which])]) }
+    else if which == 5 { linux_shell(at, |mut s| s.closing()) }
+    else if which == 6 { Gtk.gtk_window_iconify(w) }
+    else if which == 7 { linux_perform(at, [.Zoom]) }
+    else if which == 8 { about(w) }
+    else {
+        let v = std.hot.with_box(at, |a: LinuxApp| a.view)
+        Gtk.webkit_web_view_execute_editing_command(v, if which == 10 { c"Cut" } else if which == 11 { c"Copy" } else if which == 12 { c"Paste" } else { c"SelectAll" })
+    }
+} }
+
+@c_fn("lin_close") @target(os: "linux")
+pub fn lin_close(w: u64, event: u64, at: u64) -> i32 { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    linux_shell(at, |mut s| s.closing())
+    1
+} }
+
+/// The window is gone, and the socket goes with it.
+@c_fn("lin_gone") @target(os: "linux")
+pub fn lin_gone(w: u64, at: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    linux_shell(at, |mut s| s.shut_door())
+    Gtk.gtk_main_quit()
+} }
+
+/// A message of the page. The page's rules allow no frames, so nobody else can send one.
+@c_fn("lin_message") @target(os: "linux")
+pub fn lin_message(pipe: u64, result: u64, at: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    let v = Gtk.webkit_javascript_result_get_js_value(result)
+    if Gtk.jsc_value_is_string(v) == 0 { return }
+    let words = taken(Gtk.jsc_value_to_string(v))
+    linux_shell(at, |mut s| s.take(words))
+} }
+
+/// One of the page's own files.
+@c_fn("lin_load") @target(os: "linux")
+pub fn lin_load(request: u64, at: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    let uri = Gtk.webkit_uri_scheme_request_get_uri(request) ?? ""
+    let page = std.hot.with_box(at, |a: LinuxApp| a.page.clone())
+    let name = file_of(uri, HOME)
+    let bytes: Vec<u8> = []
+    let there = false
+    if name is .Some(n) {
+        let read = try std.sys.Fs.read("$page/$n")
+        if read is .Ok(b) { bytes = b; there = true }
+    }
+    let held = Gtk.g_bytes_new(bytes)
+    let stream = Gtk.g_memory_input_stream_new_from_bytes(held)
+    let a = Gtk.webkit_uri_scheme_response_new(stream, bytes.len().to_i64())
+    Gtk.webkit_uri_scheme_response_set_status(a, if there { 200 } else { 404 }, 0)
+    Gtk.webkit_uri_scheme_response_set_content_type(a, c(kind(name ?? "")))
+    let head = Gtk.soup_message_headers_new(1)
+    Gtk.soup_message_headers_append(head, c"Content-Security-Policy", c(RULES))
+    Gtk.soup_message_headers_append(head, c"X-Content-Type-Options", c"nosniff")
+    Gtk.webkit_uri_scheme_response_set_http_headers(a, head)
+    Gtk.webkit_uri_scheme_request_finish_with_response(request, a)
+    Gtk.g_object_unref(a); Gtk.g_object_unref(stream); Gtk.g_bytes_unref(held)
+} }
+
+/// The window shows our page and never goes anywhere else, nor opens another.
+@c_fn("lin_travel") @target(os: "linux")
+pub fn lin_travel(v: u64, decision: u64, about_what: u32, at: u64) -> i32 { provide { std.Unsafe, Gtk } {
+    if about_what == 2 { return 0 }
+    let to = Gtk.webkit_uri_request_get_uri(Gtk.webkit_navigation_action_get_request(Gtk.webkit_navigation_policy_decision_get_navigation_action(decision))) ?? ""
+    if about_what == 0 && (to == HOME || to.starts_with("$HOME/") || to.starts_with("$HOME#")) { Gtk.webkit_policy_decision_use(decision) } else { Gtk.webkit_policy_decision_ignore(decision) }
+    1
+} }
+
+/// Camera, place, notes: the page needs none of them.
+@c_fn("lin_permit") @target(os: "linux")
+pub fn lin_permit(v: u64, request: u64, at: u64) -> i32 { provide { Gtk } { Gtk.webkit_permission_request_deny(request); 1 } }
+
+@c_fn("lin_knock") @target(os: "linux")
+pub fn lin_knock(fd: i32, when: u32, at: u64) -> i32 { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } { linux_turn(at); 1 } }
+@c_fn("lin_tick") @target(os: "linux")
+pub fn lin_tick(at: u64) -> i32 { provide { std.sys.Host, std.os.Libc, std.Unsafe, std.mem.Arena, Gtk } {
+    std.hot.with_box_mut(at, |mut a: LinuxApp| { a.ticking = false })
+    linux_turn(at)
+    0
+} }

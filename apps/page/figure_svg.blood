@@ -1,0 +1,126 @@
+// The strokes of a figure written out as SVG, with nothing in it that Illustrator, Inkscape or
+// Affinity would have to undo: paths, and letters that stay letters. From FigurePen and figureSvg in
+// figure.js of 1.0.
+// Part: tools
+namespace page
+
+priv fn fig_escape(mut out: str, text: str) {
+    for c in points(text) {
+        if c == '&' { out.push("&amp;") } else if c == '<' { out.push("&lt;") } else if c == '>' { out.push("&gt;") } else if c == '"' { out.push("&quot;") } else { std.text.push_scalar(mut out, c) }
+    }
+}
+
+priv fn fig_point(mut d: str, letter: str, x: f64, y: f64) {
+    d.push(letter)
+    fig_push(mut d, x, 2)
+    d.push(" ")
+    fig_push(mut d, y, 2)
+}
+
+/// The drawing as a file. The size is in millimetres and the drawing in points, so 8 point letters
+/// are 8 points in any program. Knows the strokes that a figure is made of.
+pub fn fig_svg(pen: Pen, wide: f64, high: f64, w: f64, h: f64) -> str {
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${plain(.Num(wide))}mm\" height=\"${plain(.Num(high))}mm\" viewBox=\"0 0 ${fig_fixed(w, 3)} ${fig_fixed(h, 3)}\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>"
+    let n = pen.numbers.view_of()
+    let d = ""
+    let dash = ""
+    let words: Vec<str> = ["", "", "", "", "", "", ""]
+    let thick = 1.0
+    let alpha = 1.0
+    let x = 0.0
+    let y = 0.0
+    let turned = false
+    let i: u64 = 0
+    while i < n.len() {
+        let code = n[i].to_u64()
+        i += 1
+        if code == 1 { d = "" }
+        if code == 2 { d.push("Z") }
+        if code == 3 {
+            out.push("<path d=\"$d\" fill=\"none\" stroke=\"${words[1]}\" stroke-width=\"${number_text(thick)}\" stroke-opacity=\"${number_text(alpha)}\" stroke-linejoin=\"round\"")
+            if dash != "" { out.push(" stroke-dasharray=\"$dash\"") }
+            out.push("/>")
+        }
+        if code == 4 { out.push("<path d=\"$d\" fill=\"${words[0]}\" fill-opacity=\"${number_text(alpha)}\"/>") }
+        if code == 6 { turned = false }
+        if code == 8 || code == 9 {
+            fig_point(mut d, if code == 8 || d == "" { "M" } else { "L" }, n[i], n[i + 1])
+            i += 2
+        }
+        if code == 17 {
+            x = n[i]
+            y = n[i + 1]
+            i += 2
+        }
+        if code == 18 {
+            turned = true
+            i += 1
+        }
+        if code == 20 {
+            let place = "${fig_fixed(x, 2)}"
+            let line = "${fig_fixed(y, 2)}"
+            out.push("<text x=\"$place\" y=\"$line\"")
+            if turned { out.push(" transform=\"rotate(-90 $place $line)\"") }
+            // A font reads "8px Helvetica" or "700 8px Helvetica".
+            let font = words[2].clone()
+            let bold = font.starts_with("700 ")
+            let from: u64 = if bold { 4 } else { 0 }
+            let to = std.text.find(font, "px") catch { std.NotFound { .. } => from }
+            out.push(" fill=\"${words[0]}\" fill-opacity=\"${number_text(alpha)}\" font-family=\"${FIGURE_LETTERS}\" font-size=\"${font[from..to]}\"")
+            if bold { out.push(" font-weight=\"700\"") }
+            out.push(" text-anchor=\"${if words[3] == "center" { "middle" } else if words[3] == "right" { "end" } else { "start" }}\">")
+            fig_escape(mut out, pen.texts[n[i].to_u64()])
+            out.push("</text>")
+            i += 3
+        }
+        if code >= 22 && code <= 28 {
+            words[code - 22] = pen.texts[n[i].to_u64()].clone()
+            i += 1
+        }
+        if code == 29 {
+            thick = n[i]
+            i += 1
+        }
+        if code == 30 {
+            alpha = n[i]
+            i += 1
+        }
+        if code == 32 {
+            let k = n[i].to_u64()
+            dash = ""
+            for m in 0..k {
+                if m > 0 { dash.push(",") }
+                dash.push(number_text(n[i + 1 + m]))
+            }
+            i += k + 1
+        }
+        if code == 33 {
+            let k = n[i].to_u64()
+            for m in 0..k { fig_point(mut d, if m == 0 { "M" } else { "L" }, n[i + 1 + 2 * m], n[i + 2 + 2 * m]) }
+            i += 2 * k + 1
+        }
+    }
+    out.push("</svg>")
+    out
+}
+
+/// The block that writes the size on paper into a PNG: how many dots there are to a metre. Without it,
+/// programs guess 72 or 96 dots an inch.
+pub fn fig_dots(dpi: f64) -> J {
+    let per = std.f64.floor(dpi / 0.0254 + 0.5).to_u32()
+    let b: Vec<u8> = [0, 0, 0, 9, 'p', 'H', 'Y', 's']
+    for twice in 0..2 { fig_four(mut b, per) }
+    b.push(1)
+    let c: u32 = 0xffffffff
+    for i in 4..17 {
+        c = c ^ b[i].to_u32()
+        for k in 0..8 { c = if (c & 1) == 1 { 0xedb88320 ^ (c >> 1) } else { c >> 1 } }
+    }
+    fig_four(mut b, c ^ 0xffffffff)
+    let out: Vec<J> = []
+    for x in b { out.push(.Num(x.to_f64())) }
+    .List(out)
+}
+
+/// A number as four bytes, the high one first.
+priv fn fig_four(mut b: Vec<u8>, v: u32) { for k in [24u32, 16, 8, 0] { b.push(((v >> k) & 255).to_u8()) } }

@@ -1,0 +1,125 @@
+// The way to a window of the Mac app that a person has let agents into. The app listens on a
+// private socket in the person's own folder, and only while the person has it switched on.
+// Ported from live.rs of 1.0.
+namespace iso.cli
+
+const CLOSED: str = "No Isocratic window is letting agents in. Ask the person to open Isocratic on this Mac and choose Let Agents See This Window from the File menu"
+/// A picture of the window is the longest thing it sends.
+const LIVE_LONGEST: u64 = 16000000
+/// How long a window may take over one answer, in nanoseconds.
+const LIVE_WAIT: u64 = 20000000000
+
+/// What went wrong on the line, in the words Rust has for it.
+priv fn gone(e: std.sys.IoError) -> Stop {
+    match e.kind {
+        .WouldBlock => no("the window did not answer in time. It may be busy or showing a dialog. Try again"),
+        .TimedOut => no("the window did not answer in time. It may be busy or showing a dialog. Try again"),
+        .BrokenPipe => no("the window closed the line: Broken pipe (os error 32)"),
+        .Other { code } => no("the window closed the line: ${if code == 54 { "Connection reset by peer" } else if code == 57 { "Socket is not connected" } else if code == 61 { "Connection refused" } else { trouble(e) }} (os error $code)"),
+        _ => no("the window closed the line: ${trouble(e)}"),
+    }
+}
+
+/// The numbers of the windows that answer, lowest first. What a crash left behind does not answer.
+priv fn open_windows(folder: str) -> Vec<u64> needs { std.sys.Host } {
+    let open: Vec<u64> = Vec.new()
+    let listed = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => Vec.new() }
+    for e in listed {
+        if !e.name.ends_with(".sock") { continue }
+        let stem = e.name[0..e.name.len() - 5]
+        let read: Option<u64> = try std.num.parse_u64(if stem.starts_with("+") { stem[1..] } else { stem })
+        let .Some(number) = read else { continue }
+        let tried: std.Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.connect(joined(folder, e.name))
+        match move tried {
+            .Ok(line) => {
+                std.sys.Net.close(move line) ?? ()
+                open.push(number)
+            },
+            .Err(_) => {},
+        }
+    }
+    open.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    open
+}
+
+priv fn listed_windows(open: [u64]) -> str {
+    let all: Vec<str> = Vec.new()
+    for w in open { all.push("$w") }
+    std.text.join(all, ", ")
+}
+
+/// Sends one question down the line and reads one line back.
+priv fn asked(line: std.os.Fd, text: str) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    let p = std.sys.Poll.open() catch { e => fail gone(e) }
+    let back = std.bytes.Bytes.new()
+    let said: std.Result<bool, std.sys.IoError> = try {
+        std.sys.Poll.register(mut p, line.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        std.sys.Net.send(line, "$text\n")?
+        let ended = false
+        while !ended && back.len() < LIVE_LONGEST {
+            let events: Vec<std.sys.PollEvent> = Vec.new()
+            if std.sys.Poll.wait(mut p, mut events, .Some(LIVE_WAIT))? == 0 { fail std.sys.IoError { kind: .TimedOut, path: "" } }
+            let from = back.len()
+            let n = std.sys.Net.recv_upto(line, mut back, LIVE_LONGEST - from)?
+            if n == 0 { break }
+            for i in from..back.len() {
+                if back.view_range(i, i + 1).to_vec()[0] == '\n' {
+                    ended = true
+                    break
+                }
+            }
+        }
+        true
+    }
+    std.sys.Poll.close(mut p) ?? ()
+    if said is .Err(e) { fail gone(e) }
+    let all = back.view_range(0, back.len()).to_vec()
+    for i in 0..all.len() { if all[i] == '\n' { return all[0..i + 1].to_vec() } }
+    all
+}
+
+pub fn live_ask(mut s: Session, what: str, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let folder = match std.sys.Env.var("ISOCRATIC_LIVE") {
+        .Some(f) => f,
+        .None => match std.sys.Env.var("HOME") {
+            .Some(home) => joined(home, ".isocratic/live"),
+            .None => fail no(CLOSED),
+        },
+    }
+    let open = open_windows(folder)
+    let number: u64 = 0
+    match at(a, "window").as_f64() {
+        .Some(asked_for) => {
+            let w = as_count(asked_for)
+            let there = false
+            for o in open { if o == w { there = true } }
+            if !there { fail no(if open.len() == 0 { CLOSED } else { "no window $w lets agents in. Open now: ${listed_windows(open)}" }) }
+            number = w
+        },
+        .None => {
+            if open.len() > 1 { fail no("${open.len()} windows let agents in. Pass window: ${listed_windows(open)}") }
+            if open.len() == 0 { fail no(CLOSED) }
+            number = open[0]
+        },
+    }
+    let line = std.sys.Unix.connect(joined(folder, "$number.sock")) catch { e => fail gone(e) }
+    let args = a.clone()
+    if args is .Object(_) { let _was = take(mut args, "window") }
+    let who = match s.agent {
+        .Some(agent) => j().s("name", agent.name).s("version", agent.version).done(),
+        .None => j().s("name", "").s("version", "").done(),
+    }
+    let text = iso.json.write(j().s("ask", what).k("args", args).k("agent", who).done())
+    let heard: std.Result<Vec<u8>, Stop> = try asked(line, text)
+    std.sys.Net.close(move line) ?? ()
+    let back = match move heard {
+        .Ok(b) => b,
+        .Err(stop) => fail stop,
+    }
+    if back.len() == 0 { fail no("the window closed the line without an answer. The person may have shut agents out") }
+    let v = iso.json.read(back) catch { iso.json.Bad { .. } => fail no("the window sent something that is not an answer") }
+    if v.str_at("error") is .Some(e) { fail no(e) }
+    let ok = if v is .Object(_) { take(mut v, "ok") } else { .Null }
+    if ok is .Object(_) { set(mut ok, "window", count(number)) }
+    ok
+}

@@ -1,0 +1,900 @@
+// Why a number can be used or not. Every missed limit and every cause is worded once, here, so that
+// Review, Results, Checks and the report say the same about the same amount. From why.js of 1.0.
+//
+// The engine's answer to a sequence is taken in as it leaves the wasm (`take`), and the page then
+// says which runs it means, by name and sort (`name_runs`). What is asked after that is answered
+// from the two, by the place of a run in the page's list.
+namespace page
+
+/// A compound as a check names it. Two are the same as JavaScript's `===` has it: a name that is
+/// missing is not one that is null.
+pub struct Named { text: str, kind: u8 }
+
+/// One check of one run, as the engine gave it.
+pub struct Check { check: str, compound: Named, pass: bool, low: bool, low_text: str, limit: J, value: Option<f64> }
+
+/// Something the engine holds against a sample.
+pub struct Cause { hard: bool, check: str, checked: bool, compounds: Vec<str>, place: f64, text: str, hint: J }
+
+pub struct PeakSeen { warnings: Vec<str>, share: f64 }
+
+pub struct AmountSeen { peak: J, flagged: bool, flags: Vec<str> }
+
+pub struct RelatedSeen { peak: J, reported: bool }
+
+pub struct RunSeen {
+    id: J, role: str, name: str, judged: bool, from: u64,
+    checks: Vec<Check>, causes: Vec<Cause>, peaks: Vec<PeakSeen>, amounts: Vec<AmountSeen>, related: Vec<RelatedSeen>,
+}
+
+/// A check of a run: the place of the run, and of the check among its checks.
+pub struct At { run: u64, check: u64 }
+
+/// A limit that was missed: which check of which compound, by which runs, and who else was tried.
+pub struct Fault {
+    check: str, compound: Named, low: bool, low_text: str, limit: J, key: str,
+    list: Vec<At>, tried: Vec<At>, of: u64, all: bool, hard: bool, shared: bool,
+}
+
+/// What the page showed last. `taken` says that an answer of the engine is held, `known` that the
+/// page's runs stand beside it. `out` is that answer whole, as the engine made it, and `method` the
+/// method as the page holds it.
+pub struct Seen {
+    taken: bool, known: bool, runs: Vec<RunSeen>, faults: Vec<Fault>, compounds: u64, failed: bool, others: u64, out: iso.json.Value, method: J,
+    /// Whether the tools are in place. A page on the website starts without them and says so.
+    whole: bool,
+    /// The widths of texts as the browser measured them, for drawings (pen.blood).
+    fonts: Vec<Font>,
+    /// The page's runs as it showed them, each with what it keeps of a run besides the file: sort,
+    /// amounts, dilution, preparation. And what is on screen: the page, the run and the peak looked at.
+    shown: J, view: J,
+    /// What parts of the page noted for themselves (deeds.blood).
+    notes: Vec<Pair>,
+    /// The engine's newest answers to a few operations (kept.blood).
+    kept: Vec<Kept>,
+    /// The engine's open runs, for the length of one question and never longer (kept.blood).
+    lent: Vec<iso.model.Run>,
+}
+
+pub fn Seen.none() -> Seen { Seen { taken: false, known: false, runs: [], faults: [], compounds: 0, failed: false, others: 0, out: .Null, method: .Null, whole: true, fonts: [], shown: .Null, view: .Null, notes: [], kept: [], lent: [] } }
+
+// Reading what was shown ---------------------------------------------------
+
+/// A plain value of the engine as JavaScript holds it. A list or an object counts as nothing here.
+priv fn plain_of(v: iso.json.Value) -> J {
+    match v {
+        .Bool(b) => .Bool(b),
+        .Uint(n) => .Num(n.to_f64()),
+        .Int(n) => .Num(n.to_f64()),
+        .Float(x) => .Num(x),
+        .Str(t) => .Str(t.clone()),
+        _ => .Null,
+    }
+}
+
+/// A value from the page as the engine holds one, for an answer that the page sends back.
+pub fn engine_value(v: J) -> iso.json.Value {
+    match v {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Num(x) => .Float(x),
+        .Str(t) => .Str(t.clone()),
+        .List(all) => {
+            let out: Vec<iso.json.Value> = []
+            for one in all { out.push(engine_value(one)) }
+            .Array(out)
+        }
+        .Map(pairs) => {
+            let o = iso.json.Object.new()
+            for p in pairs { o.put(p.key.clone(), engine_value(p.value)) }
+            .Object(o)
+        }
+    }
+}
+
+/// A value of the engine with all that is in it, as the page's own kind of value.
+pub fn whole_of(v: iso.json.Value) -> J {
+    match v {
+        .Array(all) => {
+            let out: Vec<J> = []
+            for i in 0..all.len() { out.push(whole_of(all[i])) }
+            .List(out)
+        }
+        .Object(o) => {
+            let out: Vec<Pair> = []
+            for i in 0..o.members.len() { out.push(Pair { key: o.members[i].key.clone(), value: whole_of(o.members[i].value) }) }
+            .Map(out)
+        }
+        _ => plain_of(v),
+    }
+}
+
+/// What the engine's answer holds under a key, whole, and null where it holds nothing.
+pub fn out_of(seen: Seen, key: str) -> J { if seen.out.get(key) is .Some(x) { whole_of(x) } else { .Null } }
+
+priv fn named(v: iso.json.Value, key: str) -> Named {
+    if v.get(key) is .Some(x) {
+        let kind: u8 = if x is .Null { 1 } else if x is .Str(_) { 2 } else { 3 }
+        Named { text: plain_of(x).text(), kind }
+    } else {
+        Named { text: "undefined", kind: 0 }
+    }
+}
+
+priv fn same_name(a: Named, b: Named) -> bool { a.kind == b.kind && a.text == b.text }
+
+priv fn word_of(v: iso.json.Value, key: str) -> str { if v.get(key) is .Some(x) { plain_of(x).text() } else { "undefined" } }
+
+/// Whether an `if` would take what stands under a key. A list or an object is taken.
+priv fn holds(v: iso.json.Value, key: str) -> bool {
+    if v.get(key) is .Some(x) {
+        if x is .Array(_) || x is .Object(_) { return true }
+        return plain_of(x).truthy()
+    }
+    false
+}
+
+priv fn kept(v: iso.json.Value, key: str) -> J { if v.get(key) is .Some(x) { plain_of(x) } else { .Null } }
+
+/// `v[key] === false`.
+priv fn refused(v: iso.json.Value, key: str) -> bool {
+    if v.get(key) is .Some(x) { if x is .Bool(b) { return !b } }
+    false
+}
+
+priv fn length(v: iso.json.Value, key: str) -> u64 {
+    if v.get(key) is .Some(x) { if x is .Array(all) { return all.len() } }
+    0
+}
+
+priv fn texts(v: iso.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get(key) is .Some(x) { if x is .Array(all) { for t in all { out.push(plain_of(t).text()) } } }
+    out
+}
+
+/// A number under a key as `Number` reads it, and no number where the key is missing.
+priv fn number_of_key(v: iso.json.Value, key: str) -> f64 { if v.get(key) is .Some(x) { to_number(plain_of(x)) } else { std.f64.NAN } }
+
+/// `a === b` for what an id or the place of a peak can be.
+priv fn alike(a: J, b: J) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str(x) => if b is .Str(y) { x == y } else { false },
+        _ => false,
+    }
+}
+
+/// A run with nothing known about it. `from` is its place in the engine's answer, and past every place where it is not in it.
+priv fn empty_run(id: J, from: u64) -> RunSeen { RunSeen { id: id.clone(), role: "", name: "", judged: false, from, checks: [], causes: [], peaks: [], amounts: [], related: [] } }
+
+/// One part of what the engine answered about a run, whole.
+pub fn run_part(seen: Seen, ri: u64, key: str) -> J {
+    if ri >= seen.runs.len() { return .Null }
+    if seen.out.get("runs") is .Some(x) { if x is .Array(all) {
+        let k = seen.runs[ri].from
+        if k < all.len() { if all[k].get(key) is .Some(part) { return whole_of(part) } }
+    } }
+    .Null
+}
+
+priv fn fill_run(mut run: RunSeen, a: iso.json.Value) {
+    run.judged = holds(a, "verdict")
+    if a.get("checks") is .Some(x) { if x is .Array(all) {
+        for c in all {
+            let value: Option<f64> = .None
+            if c.get("value") is .Some(n) { if !(n is .Null) { value = .Some(to_number(plain_of(n))) } }
+            run.checks.push(Check {
+                check: word_of(c, "check"), compound: named(c, "compound"), pass: holds(c, "pass"),
+                low: holds(c, "at_least"), low_text: word_of(c, "at_least"), limit: kept(c, "limit"), value,
+            })
+        }
+    } }
+    if a.get("causes") is .Some(x) { if x is .Array(all) {
+        for c in all {
+            run.causes.push(Cause {
+                hard: holds(c, "hard"), check: word_of(c, "check"), checked: holds(c, "check"), compounds: texts(c, "compounds"),
+                place: number_of_key(c, "place"), text: word_of(c, "text"), hint: kept(c, "hint"),
+            })
+        }
+    } }
+    if a.get("peaks") is .Some(x) { if x is .Array(all) {
+        for p in all { run.peaks.push(PeakSeen { warnings: texts(p, "warnings"), share: number_of_key(p, "area_percent") }) }
+    } }
+    if a.get("amounts") is .Some(x) { if x is .Array(all) {
+        for m in all {
+            let flagged = false
+            if m.get("flags") is .Some(f) { flagged = !(f is .Null) }
+            run.amounts.push(AmountSeen { peak: kept(m, "peak"), flagged, flags: texts(m, "flags") })
+        }
+    } }
+    if a.get("related") is .Some(t) { if t.get("peaks") is .Some(x) { if x is .Array(all) {
+        for p in all { run.related.push(RelatedSeen { peak: kept(p, "peak"), reported: holds(p, "reported") }) }
+    } } }
+}
+
+priv fn count_refused(v: iso.json.Value, key: str) -> u64 {
+    let n: u64 = 0
+    if v.get(key) is .Some(x) { if x is .Array(all) { for one in all { if refused(one, "pass") { n += 1 } } } }
+    n
+}
+
+/// Takes in the engine's answer to a sequence. The engine's wasm calls this as the answer leaves, so
+/// the page need not send it back. The runs have no names yet: `name_runs` gives them.
+pub fn take(mut seen: Seen, move out: iso.json.Value) {
+    seen.known = false
+    seen.taken = true
+    let runs: Vec<RunSeen> = []
+    if out.get("runs") is .Some(x) { if x is .Array(all) {
+        for a in all {
+            let run = empty_run(kept(a, "id"), runs.len())
+            fill_run(mut run, a)
+            runs.push(run)
+        }
+    } }
+    seen.runs = runs
+    seen.faults = []
+    seen.failed = holds(out, "failed")
+    seen.others = length(out, "problems") + count_refused(out, "curves") + count_refused(out, "drift") + count_refused(out, "repeats")
+    if out.get("uniformity") is .Some(u) { if refused(u, "pass") { seen.others += 1 } }
+    seen.out = out
+}
+
+priv fn shown_word(v: J, key: str) -> str { if v.get(key) is .Some(x) { x.text() } else { "undefined" } }
+
+priv fn shown_value(v: J, key: str) -> J {
+    if v is .Map(pairs) { for i in 0..pairs.len() { if pairs[i].key == key { return pairs[i].value.clone() } } }
+    .Null
+}
+
+/// Puts the answer that was taken beside the page's runs: `{runs: [{id, role, name}], compounds}`, the
+/// runs in the page's order and `compounds` how many the method names. False when no answer was taken.
+pub fn name_runs(mut seen: Seen, shown: J) -> bool {
+    seen.known = false
+    seen.shown = shown.clone()
+    if !seen.taken { return false }
+    seen.compounds = 0
+    if shown.get("compounds") is .Some(n) { if n is .Num(x) { if x > 0.0 { seen.compounds = x.to_u64() } } }
+    let n: u64 = 0
+    if shown.get("runs") is .Some(list) { if list is .List(all) {
+        n = all.len()
+        for i in 0..n {
+            // The answer to a run is the first with its id, as the page finds it.
+            let id = shown_value(all[i], "id")
+            let at = seen.runs.len()
+            for k in i..seen.runs.len() {
+                if alike(seen.runs[k].id, id) {
+                    at = k
+                    break
+                }
+            }
+            if at == seen.runs.len() { seen.runs.push(empty_run(id, 0xffffffff)) }
+            if at != i { seen.runs.swap(i, at) }
+            seen.runs[i].role = shown_word(all[i], "role")
+            seen.runs[i].name = shown_word(all[i], "name")
+        }
+    } }
+    seen.runs.truncate(n)
+    seen.method = shown_value(shown, "method")
+    seen.faults = find_faults(seen.runs)
+    seen.known = true
+    true
+}
+
+// Missed limits -----------------------------------------------------------
+
+priv fn place_of(keys: [str], key: str) -> u64 {
+    for i in 0..keys.len() { if keys[i] == key { return i } }
+    keys.len()
+}
+
+/// Every limit that was missed, once. The gravest come first, then those that more runs missed.
+priv fn find_faults(runs: [RunSeen]) -> Vec<Fault> {
+    let keys: Vec<str> = []
+    let tried: Vec<Vec<At>> = []
+    let sides: Vec<str> = []
+    let missed: Vec<Fault> = []
+    for ri in 0..runs.len() {
+        let next: u64 = 0
+        for c in runs[ri].checks {
+            let ci = next
+            next += 1
+            let key = "${c.check}\n${c.compound.text}"
+            let k = place_of(keys, key)
+            if k == keys.len() {
+                keys.push(key.clone())
+                tried.push([])
+            }
+            tried[k].push(At { run: ri, check: ci })
+            if c.pass { continue }
+            let side = "$key\n${c.low_text}"
+            let s = place_of(sides, side)
+            if s == sides.len() {
+                sides.push(side)
+                missed.push(Fault {
+                    check: c.check.clone(),
+                    compound: Named { text: c.compound.text.clone(), kind: c.compound.kind },
+                    low: c.low, low_text: c.low_text.clone(), limit: c.limit.clone(),
+                    key: key.clone(), list: [], tried: [], of: 0, all: false, hard: false, shared: false,
+                })
+            }
+            missed[s].list.push(At { run: ri, check: ci })
+        }
+    }
+    for i in 0..missed.len() {
+        let of: u64 = 0
+        if missed[i].check == "Found" {
+            // A compound that was found leaves no word of it, so those runs are counted by their other checks.
+            for r in 0..runs.len() {
+                let has = false
+                for c in runs[r].checks { if same_name(c.compound, missed[i].compound) { has = true } }
+                if has { of += 1 }
+            }
+        } else {
+            let k = place_of(keys, missed[i].key)
+            of = tried[k].len()
+            for t in 0..tried[k].len() { missed[i].tried.push(At { run: tried[k][t].run, check: tried[k][t].check }) }
+        }
+        let n = missed[i].list.len()
+        missed[i].of = of
+        missed[i].all = n == of
+        missed[i].hard = missed[i].check == "Error %" || missed[i].check == "Found"
+        missed[i].shared = n > 2 && n * 2 > of
+    }
+    let i: u64 = 1
+    while i < missed.len() {
+        let k = i
+        while k > 0 && later(missed[k - 1], missed[k]) {
+            missed.swap(k - 1, k)
+            k -= 1
+        }
+        i += 1
+    }
+    missed
+}
+
+/// Whether `a` belongs after `b`.
+priv fn later(a: Fault, b: Fault) -> bool {
+    if a.hard != b.hard { return b.hard }
+    b.list.len() > a.list.len()
+}
+
+// In words ------------------------------------------------------------------
+
+pub fn percent_of(check: str) -> str { if check.ends_with("%") { "%" } else { "" } }
+
+pub fn value_text(check: str, v: Option<f64>) -> str {
+    let .Some(x) = v else { return "not measurable" }
+    if check == "Error %" { return signed(.Some(x), 1) }
+    let places: u64 = if check == "Plates" || check == "Signal to noise" { 0 } else { 2 }
+    fixed(x, places)
+}
+
+/// A run by name, with its number where another has the same name.
+pub fn one_run(runs: [RunSeen], ri: u64) -> str {
+    let n: u64 = 0
+    for i in 0..runs.len() { if runs[i].name == runs[ri].name { n += 1 } }
+    if n > 1 { "${runs[ri].name} (run ${ri + 1})" } else { runs[ri].name.clone() }
+}
+
+priv fn sort_of(role: str) -> str {
+    if role == "unknown" { return "sample" }
+    if role == "standard" || role == "check" || role == "blank" { role.clone() } else { "undefined" }
+}
+
+/// The sorts of run in a list, each once: "standards and checks".
+priv fn sorts(runs: [RunSeen], list: [At]) -> str {
+    let seen: Vec<str> = []
+    for i in 0..list.len() {
+        let w = sort_of(runs[list[i].run].role)
+        if place_of(seen, w) == seen.len() { seen.push(w) }
+    }
+    let out = ""
+    for i in 0..seen.len() {
+        if i > 0 { out.push(" and ") }
+        out.push(seen[i])
+        out.push("s")
+    }
+    out
+}
+
+/// "Check 10 mg/L", "all 10 standards and checks", "3 of 8 samples".
+priv fn whose(runs: [RunSeen], f: Fault, list: [At]) -> str {
+    if list.len() == 1 { return one_run(runs, list[0].run) }
+    let n = list.len()
+    let count = if f.all && n == f.of { if n == 2 { "both" } else { "all $n" } } else { "$n" }
+    "$count ${sorts(runs, list)}"
+}
+
+pub fn range_of(runs: [RunSeen], f: Fault, list: [At]) -> str {
+    let v: Vec<f64> = []
+    for i in 0..list.len() { if runs[list[i].run].checks[list[i].check].value is .Some(x) { v.push(x) } }
+    if v.len() == 0 { return "It could not be measured" }
+    let i: u64 = 1
+    while i < v.len() {
+        let k = i
+        while k > 0 && v[k - 1] > v[k] {
+            v.swap(k - 1, k)
+            k -= 1
+        }
+        i += 1
+    }
+    let u = percent_of(f.check)
+    let a = value_text(f.check, .Some(v[0]))
+    let b = value_text(f.check, .Some(v[v.len() - 1]))
+    let gone = list.len() - v.len()
+    let out = if a == b { "${a}${u}" } else { "${a} to ${b}${u}" }
+    if gone > 0 { out.push(", and not measurable in $gone") }
+    out
+}
+
+/// One missed limit in words: a sentence, what stands behind it, and two shorter ways to say it.
+pub struct Worded { text: str, detail: str, short: Option<str>, brief: Option<str> }
+
+/// `list` narrows a missed limit to the runs that matter to one sample.
+pub fn fault_text(runs: [RunSeen], f: Fault, list: [At]) -> Worded {
+    let at = whose(runs, f, list)
+    let one = list.len() == 1
+    let who = f.compound.text
+    let limit = "The limit is ${plain(f.limit)}${percent_of(f.check)}"
+    let detail = "${range_of(runs, f, list)}. $limit"
+    // What is wrong at full length, and in a few words where there are any.
+    let long = "missed the limit for ${lower(f.check)}"
+    let short = ""
+    if f.check == "Error %" {
+        long = "too far from the stated amount"
+        short = "too far off"
+        if one {
+            if runs[list[0].run].checks[list[0].check].value is .Some(x) {
+                long = "${fixed(std.f64.abs(x), 1)}% too ${if x < 0.0 { "low" } else { "high" }}"
+                short = long.clone()
+                detail = limit
+            }
+        }
+        return Worded { text: "$at read $who $long", detail, short: .None, brief: .Some("$at read $short") }
+    }
+    if f.check == "Total %" || f.check == "Impurity %" {
+        return Worded { text: if f.check == "Total %" { "All impurities together are above the limit in $at" } else { "$who is above its limit in $at" }, detail, short: .None, brief: .None }
+    }
+    if f.check == "Plates" {
+        long = "has fewer plates than the limit"
+        short = "few plates"
+    } else if f.check == "Tailing" {
+        long = if f.low { "leans forward more than the limit" } else { "tails more than the limit" }
+        short = if f.low { "a leaning peak" } else { "a tailing peak" }
+    } else if f.check == "Resolution" {
+        long = "stands closer to its neighbour than the limit"
+        short = "poor separation"
+    } else if f.check == "Signal to noise" {
+        long = "is weaker against the noise than the limit"
+        short = "a weak signal"
+    } else if f.check == "Found" {
+        long = "was not found"
+        detail = ""
+    }
+    let where = if one { at.clone() } else { "the ${sorts(runs, list)}" }
+    let named: Option<str> = if short == "" { .None } else { .Some(sentence("$short of $who in $where")) }
+    Worded { text: "$who $long in $at", detail, short: named, brief: .Some("${if short == "" { long } else { short }} in $where") }
+}
+
+/// One missed limit in words, narrowed to some places of its list.
+pub fn fault_said(seen: Seen, f: u64, places: [u64]) -> Worded {
+    let list: Vec<At> = []
+    for at in places { list.push(At { run: seen.faults[f].list[at].run, check: seen.faults[f].list[at].check }) }
+    fault_text(seen.runs, seen.faults[f], list)
+}
+
+/// A capital in front. What is worded here starts with a plain letter.
+priv fn sentence(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if i == 0 && b >= 'a' && b <= 'z' { b - 32 } else { b })
+    }
+    out
+}
+
+/// Puts one named value on a list of them.
+@inline(never)
+pub fn tell(mut pairs: Vec<Pair>, key: str, move value: J) { pairs.push(Pair { key: key.clone(), value }) }
+
+priv fn worded_value(w: Worded) -> J {
+    let pairs: Vec<Pair> = []
+    tell(mut pairs, "text", .Str(w.text.clone()))
+    tell(mut pairs, "detail", .Str(w.detail.clone()))
+    if w.short is .Some(s) { tell(mut pairs, "short", .Str(s.clone())) }
+    if w.brief is .Some(b) { tell(mut pairs, "brief", .Str(b.clone())) }
+    .Map(pairs)
+}
+
+// What speaks against a sample ---------------------------------------------
+
+priv struct Held { key: str, first: u64, fault: u64, faulty: bool, who: str, list: Vec<u64>, hint: J }
+
+/// The missed limit that a check of a run belongs to.
+priv fn fault_in(seen: Seen, run: u64, check: str, compound: str) -> Option<u64> {
+    for i in 0..seen.faults.len() {
+        if seen.faults[i].check != check || seen.faults[i].compound.kind != 2 || seen.faults[i].compound.text != compound { continue }
+        for k in 0..seen.faults[i].list.len() { if seen.faults[i].list[k].run == run { return .Some(i) } }
+    }
+    .None
+}
+
+priv fn held_at(by: [Held], key: str) -> u64 {
+    for i in 0..by.len() { if by[i].key == key { return i } }
+    by.len()
+}
+
+/// The causes against a judged run, each once: those of one compound where a name is given.
+priv fn held_against(seen: Seen, ri: u64, name: str) -> Vec<Held> {
+    let by: Vec<Held> = []
+    let next: u64 = 0
+    for c in seen.runs[ri].causes {
+        let ci = next
+        next += 1
+        let n = c.compounds.len()
+        if name.len() > 0 && n > 0 && place_of(c.compounds, name) == n { continue }
+        let from = c.place - 1.0
+        let far = c.checked && n > 0 && from >= 0.0 && from < seen.runs.len().to_f64() && std.f64.floor(from) == from
+        if !far {
+            if held_at(by, c.text) == by.len() {
+                by.push(Held { key: c.text.clone(), first: ci, fault: 0, faulty: false, who: "", list: [], hint: .Null })
+            }
+            continue
+        }
+        let run = from.to_u64()
+        let whos: Vec<str> = []
+        if name.len() > 0 {
+            whos.push(name.clone())
+        } else {
+            for x in c.compounds { whos.push(x.clone()) }
+        }
+        for who in whos {
+            let .Some(f) = fault_in(seen, run, c.check, who) else { continue }
+            // The check is worded anew here. What the project could declare about it comes along as the engine said it.
+            let key = "${c.check}\n${who}\n${seen.faults[f].low_text}"
+            let h = held_at(by, key)
+            if h == by.len() { by.push(Held { key, first: ci, fault: f, faulty: true, who: who.clone(), list: [], hint: .Null }) }
+            if !by[h].faulty { continue }
+            for k in 0..seen.faults[f].list.len() {
+                if seen.faults[f].list[k].run == run {
+                    by[h].list.push(k)
+                    break
+                }
+            }
+            if by[h].hint is .Null { by[h].hint = c.hint.clone() }
+        }
+    }
+    by
+}
+
+/// One cause against a sample in words, as the page shows it. `list` holds the places of this run's
+/// checks in the list of the missed limit, where it is one.
+pub struct Spoken { hard: bool, compounds: Vec<str>, text: str, detail: str, short: Option<str>, brief: Option<str>, fault: Option<u64>, list: Vec<u64>, first: u64, hint: J, said: J }
+
+/// What speaks against a judged run, worded: nothing for a run without a verdict.
+pub fn said_against(seen: Seen, ri: u64, name: str) -> Option<Vec<Spoken>> {
+    if ri >= seen.runs.len() { return .None }
+    if !seen.runs[ri].judged { return .None }
+    let by = held_against(seen, ri, name)
+    let out: Vec<Spoken> = []
+    for h in by {
+        let hard = seen.runs[ri].causes[h.first].hard
+        if !h.faulty {
+            let who: Vec<str> = []
+            for x in seen.runs[ri].causes[h.first].compounds { who.push(x.clone()) }
+            out.push(Spoken { hard, compounds: who, text: seen.runs[ri].causes[h.first].text.clone(), detail: "", short: .None, brief: .None, fault: .None, list: [], first: h.first, hint: .Null, said: .Null })
+            continue
+        }
+        let f = h.fault
+        let said = fault_said(seen, f, h.list)
+        let detail = said.detail.clone()
+        if h.hint.truthy() {
+            if detail.len() > 0 { detail.push(". ") }
+            detail.push(h.hint.text())
+        }
+        let who: Vec<str> = []
+        who.push(h.who.clone())
+        out.push(Spoken { hard, compounds: who, text: said.text.clone(), detail, short: said.short.clone(), brief: said.brief.clone(), fault: .Some(f), list: h.list.clone(), first: h.first, hint: h.hint.clone(), said: worded_value(said) })
+    }
+    .Some(out)
+}
+
+/// What speaks against a sample, or against one compound of it: a state, and each cause once.
+/// Null for a run without a verdict. A cause names the first of the engine's causes it came from;
+/// one that is a missed limit also names the limit and the places of this run's checks in its list.
+pub fn against(seen: Seen, ri: u64, name: str) -> J {
+    let .Some(all) = said_against(seen, ri, name) else { return .Null }
+    let causes: Vec<J> = []
+    let hard = false
+    for c in all {
+        if c.hard { hard = true }
+        let pairs: Vec<Pair> = []
+        tell(mut pairs, "first", .Num(c.first.to_f64()))
+        if c.fault is .Some(f) {
+            let places: Vec<J> = []
+            for x in c.list { places.push(.Num(x.to_f64())) }
+            tell(mut pairs, "f", .Num(f.to_f64()))
+            tell(mut pairs, "who", .Str(c.compounds[0].clone()))
+            tell(mut pairs, "list", .List(places))
+            tell(mut pairs, "hint", c.hint.clone())
+            tell(mut pairs, "said", c.said.clone())
+            tell(mut pairs, "detail", .Str(c.detail.clone()))
+        }
+        causes.push(.Map(pairs))
+    }
+    let out: Vec<Pair> = []
+    say(mut out, "state", if hard { "not usable" } else if causes.len() > 0 { "look" } else { "usable" })
+    tell(mut out, "causes", .List(causes))
+    .Map(out)
+}
+
+// The warning sign ------------------------------------------------------------
+
+priv fn stands_at(text: str, word: str, at: u64) -> bool {
+    if at + word.len() > text.len() { return false }
+    for i in 0..word.len() { if text.byte(at + i) != word.byte(i) { return false } }
+    true
+}
+
+priv fn figure(b: u8) -> bool { (b >= '0' && b <= '9') || b == '.' }
+
+/// Where digits and points that start at `at` end.
+priv fn figures_end(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && figure(text.byte(i)) { i += 1 }
+    i
+}
+
+/// `Number` of digits and points: no number for two points or none of the digits.
+priv fn figures(text: str, from: u64, to: u64) -> f64 {
+    let cs: Vec<u32> = []
+    for i in from..to { cs.push(text.byte(i).to_u32()) }
+    to_number(.Str(spelled(cs)))
+}
+
+/// Where the first line of a text ends. A dot in a pattern of 1.0 stops there.
+priv fn line_end(text: str) -> u64 {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '\n' || b == '\r' { return i }
+        if b == 0xE2 && i + 2 < text.len() && text.byte(i + 1) == 0x80 && (text.byte(i + 2) == 0xA8 || text.byte(i + 2) == 0xA9) { return i }
+    }
+    text.len()
+}
+
+/// The percentage in "Cut at a valley that is 12.5%", or 0.
+priv fn valley(text: str) -> f64 {
+    let lead = "Cut at a valley that is "
+    if !text.starts_with(lead) { return 0.0 }
+    let end = figures_end(text, lead.len())
+    if end == lead.len() || !stands_at(text, "%", end) { return 0.0 }
+    figures(text, lead.len(), end)
+}
+
+/// The percentage in "The baseline bends ... differs by 6.1%", or 0. The last one on the line counts.
+priv fn bend(text: str) -> f64 {
+    let lead = "The baseline bends "
+    let word = " differs by "
+    if !text.starts_with(lead) { return 0.0 }
+    let stop = line_end(text)
+    let i = text.len()
+    while i > lead.len() {
+        i -= 1
+        if i > stop || !stands_at(text, word, i) { continue }
+        let from = i + word.len()
+        let end = figures_end(text, from)
+        if end > from && stands_at(text, "%", end) { return figures(text, from, end) }
+    }
+    0.0
+}
+
+/// Whether a warning says that an area may be wrong by more than a little. The others describe the peak.
+pub fn size_in_doubt(text: str, named: bool) -> bool {
+    if text.starts_with("Too few points") || text.starts_with("Points are missing") || text.starts_with("Flat top") || text.starts_with("Nothing above the baseline") { return true }
+    if text.starts_with("Cut off") || text.starts_with("Hardly separated") || text.starts_with("Shows only as a shoulder") { return true }
+    if text.contains("negative dip") || text.contains("hand baseline cuts") || text.contains("another shape than the fitted") || text.contains("wider than in the standards") { return true }
+    if text.starts_with("A peak ") {
+        let stop = line_end(text)
+        let i: u64 = 7
+        while i <= stop {
+            if stands_at(text, " times as large", i) { return true }
+            i += 1
+        }
+    }
+    if named && (text.starts_with("Far wider") || text.starts_with("Before the injection")) { return true }
+    // A shoulder matters by how high it stands, and one that is only a slow tail does not.
+    if text.contains("shoulder at") || text.contains("shoulders at") {
+        if !text.contains("probably hidden") { return false }
+        let most = 0.0
+        let i: u64 = 0
+        while i < text.len() {
+            if !figure(text.byte(i)) {
+                i += 1
+                continue
+            }
+            let end = figures_end(text, i)
+            if stands_at(text, "% of its height", end) {
+                let x = figures(text, i, end)
+                // One that is no number spoils the largest, as it does in JavaScript.
+                if std.f64.is_nan(x) { return false }
+                if x > most { most = x }
+            }
+            i = end
+        }
+        return most >= 5.0
+    }
+    valley(text) >= 10.0 || bend(text) >= 5.0
+}
+
+/// The warnings that deserve a sign beside a peak: about an amount, or about an area somebody would use.
+pub fn doubts(seen: Seen, ri: u64, k: J) -> Vec<str> {
+    let out: Vec<str> = []
+    if ri >= seen.runs.len() { return out }
+    let amount = seen.runs[ri].amounts.len()
+    for i in 0..seen.runs[ri].amounts.len() {
+        if alike(seen.runs[ri].amounts[i].peak, k) {
+            amount = i
+            break
+        }
+    }
+    let has = amount < seen.runs[ri].amounts.len()
+    // With names given, the named peaks are the ones in use. Without any, that is every peak that is more than a trace.
+    let counted = false
+    for i in 0..seen.runs[ri].related.len() { if seen.runs[ri].related[i].reported && alike(seen.runs[ri].related[i].peak, k) { counted = true } }
+    let peak = seen.runs[ri].peaks.len()
+    if k is .Num(x) { if x >= 0.0 && x < peak.to_f64() && std.f64.floor(x) == x { peak = x.to_u64() } }
+    let there = peak < seen.runs[ri].peaks.len()
+    if !has && !counted {
+        if seen.compounds > 0 || !there { return out }
+        if std.f64.abs(seen.runs[ri].peaks[peak].share) < 1.0 { return out }
+    }
+    if has && seen.runs[ri].amounts[amount].flagged {
+        for i in 0..seen.runs[ri].amounts[amount].flags.len() {
+            if size_in_doubt(seen.runs[ri].amounts[amount].flags[i], has) { out.push(seen.runs[ri].amounts[amount].flags[i].clone()) }
+        }
+    } else if there {
+        for i in 0..seen.runs[ri].peaks[peak].warnings.len() {
+            if size_in_doubt(seen.runs[ri].peaks[peak].warnings[i], has) { out.push(seen.runs[ri].peaks[peak].warnings[i].clone()) }
+        }
+    }
+    out
+}
+
+/// What went wrong, counted by cause and not by run.
+pub fn trouble_count(seen: Seen) -> u64 {
+    if !seen.failed { return 0 }
+    let n = seen.faults.len() + seen.others
+    if n < 1 { 1 } else { n }
+}
+
+// For the page ------------------------------------------------------------------
+
+priv fn places(list: [At]) -> J {
+    let out: Vec<J> = []
+    for i in 0..list.len() {
+        let pair: Vec<J> = []
+        pair.push(.Num(list[i].run.to_f64()))
+        pair.push(.Num(list[i].check.to_f64()))
+        out.push(.List(pair))
+    }
+    .List(out)
+}
+
+/// The missed limits for the page: who missed, who was tried, and what that makes of the limit.
+pub fn faults_value(seen: Seen) -> J {
+    let out: Vec<J> = []
+    for i in 0..seen.faults.len() {
+        let pairs: Vec<Pair> = []
+        tell(mut pairs, "list", places(seen.faults[i].list))
+        tell(mut pairs, "tried", places(seen.faults[i].tried))
+        tell(mut pairs, "of", .Num(seen.faults[i].of.to_f64()))
+        tell(mut pairs, "all", .Bool(seen.faults[i].all))
+        tell(mut pairs, "hard", .Bool(seen.faults[i].hard))
+        tell(mut pairs, "shared", .Bool(seen.faults[i].shared))
+        out.push(.Map(pairs))
+    }
+    .List(out)
+}
+
+/// The runs of a missed limit that a question means: those at the given places of its list, or all.
+pub fn chosen(f: Fault, which: J) -> Vec<At> {
+    let out: Vec<At> = []
+    if which is .List(all) {
+        for p in all {
+            if p is .Num(x) { if x >= 0.0 && x < f.list.len().to_f64() { out.push(At { run: f.list[x.to_u64()].run, check: f.list[x.to_u64()].check }) } }
+        }
+    } else {
+        for i in 0..f.list.len() { out.push(At { run: f.list[i].run, check: f.list[i].check }) }
+    }
+    out
+}
+
+pub fn fault_text_value(seen: Seen, f: u64, which: J) -> J { worded_value(fault_text(seen.runs, seen.faults[f], chosen(seen.faults[f], which))) }
+
+// On the Checks page ------------------------------------------------------
+
+/// A cause as a sentence, with a way to the check behind it where there is one.
+pub fn cause_line(text: str, detail: str, fault: Option<u64>) -> J {
+    let none: Vec<Pair> = []
+    let e = element("p", move none)
+    e.push(.Str(if detail.len() > 0 { "$text. $detail. " } else { "$text. " }))
+    if fault is .Some(f) {
+        let go = deed("goToFault")
+        go.push(.Num(f.to_f64()))
+        let link: Vec<Pair> = []
+        say(mut link, "type", "button")
+        say(mut link, "className", "link")
+        tell(mut link, "onclick", .List(go))
+        let b = element("button", move link)
+        b.push(.Str("See the check"))
+        put_list(mut e, move b)
+    }
+    .List(e)
+}
+
+/// The limits most runs miss, for the top of the list of runs, where they would otherwise colour every line.
+pub fn for_everybody(seen: Seen) -> J {
+    let out: Vec<J> = []
+    for i in 0..seen.faults.len() {
+        if !seen.faults[i].shared { continue }
+        let all: Vec<At> = []
+        for k in 0..seen.faults[i].list.len() { all.push(At { run: seen.faults[i].list[k].run, check: seen.faults[i].list[k].check }) }
+        let t = fault_text(seen.runs, seen.faults[i], all)
+        let props: Vec<Pair> = []
+        say(mut props, "type", "button")
+        say(mut props, "className", "every")
+        let go = deed("goToFault")
+        go.push(.Num(i.to_f64()))
+        tell(mut props, "onclick", .List(go))
+        say(mut props, "title", "${t.text}. ${t.detail}")
+        let b = element("button", move props)
+        let short = t.short ?? ""
+        b.push(.Str(if short.len() > 0 { short } else { t.text.clone() }))
+        out.push(.List(b))
+    }
+    .List(out)
+}
+
+priv fn shown_state(runs: str, out: str) -> Seen {
+    let seen = Seen.none()
+    take(mut seen, iso.json.read(out) ?? .Null)
+    assert name_runs(mut seen, read(runs) ?? .Null)
+    seen
+}
+
+test "missed limits are found once and worded" {
+    let seen = shown_state("{\"compounds\":2,\"runs\":[{\"id\":1,\"role\":\"standard\",\"name\":\"Std 5\"},{\"id\":2,\"role\":\"check\",\"name\":\"QC\"},{\"id\":3,\"role\":\"unknown\",\"name\":\"QC\"}]}", "{\"failed\":3,\"problems\":[],\"curves\":[{\"pass\":false},{\"pass\":true}],\"repeats\":[],\"runs\":[{\"id\":1,\"checks\":[{\"check\":\"Tailing\",\"compound\":\"A\",\"pass\":false,\"at_least\":false,\"limit\":2,\"value\":2.513},{\"check\":\"Plates\",\"compound\":\"A\",\"pass\":true,\"at_least\":true,\"limit\":2000,\"value\":5120.4}]},{\"id\":2,\"checks\":[{\"check\":\"Error %\",\"compound\":\"A\",\"pass\":false,\"at_least\":false,\"limit\":5,\"value\":-7.26},{\"check\":\"Tailing\",\"compound\":\"A\",\"pass\":true,\"at_least\":false,\"limit\":2,\"value\":1.2}]},{\"id\":3,\"verdict\":{\"state\":\"not usable\"},\"causes\":[{\"hard\":true,\"check\":\"Error %\",\"compounds\":[\"A\"],\"place\":2,\"text\":\"x\",\"hint\":\"Declared\"},{\"hard\":false,\"compounds\":[],\"text\":\"No blank\"}],\"checks\":[]}]}")
+    assert seen.faults.len() == 2 && seen.faults[0].check == "Error %" && seen.faults[0].hard && seen.faults[1].check == "Tailing" && seen.faults[1].of == 2 && !seen.faults[1].all && !seen.faults[1].shared
+    assert write(faults_value(seen)) == "[{\"list\":[[1,0]],\"tried\":[[1,0]],\"of\":1,\"all\":true,\"hard\":true,\"shared\":false},{\"list\":[[0,0]],\"tried\":[[0,0],[1,1]],\"of\":2,\"all\":false,\"hard\":false,\"shared\":false}]"
+    assert write(fault_text_value(seen, 0, .Null)) == "{\"text\":\"QC (run 2) read A 7.3% too low\",\"detail\":\"The limit is 5%\",\"brief\":\"QC (run 2) read 7.3% too low\"}"
+    assert write(fault_text_value(seen, 1, .Null)) == "{\"text\":\"A tails more than the limit in Std 5\",\"detail\":\"2.51. The limit is 2\",\"short\":\"A tailing peak of A in Std 5\",\"brief\":\"a tailing peak in Std 5\"}"
+    assert write(against(seen, 2, "")) == "{\"state\":\"not usable\",\"causes\":[{\"first\":0,\"f\":0,\"who\":\"A\",\"list\":[0],\"hint\":\"Declared\",\"said\":{\"text\":\"QC (run 2) read A 7.3% too low\",\"detail\":\"The limit is 5%\",\"brief\":\"QC (run 2) read 7.3% too low\"},\"detail\":\"The limit is 5%. Declared\"},{\"first\":1}]}"
+    assert write(against(seen, 2, "B")) == "{\"state\":\"look\",\"causes\":[{\"first\":1}]}" && against(seen, 0, "") is .Null && trouble_count(seen) == 3
+}
+
+test "the Checks page shows a missed limit as a sentence, a picture and what to do" {
+    let seen = shown_state("{\"runs\":[{\"id\":1,\"role\":\"standard\",\"name\":\"Std 5\"},{\"id\":2,\"role\":\"check\",\"name\":\"QC\"}]}", "{\"runs\":[{\"id\":1,\"checks\":[{\"check\":\"Tailing\",\"compound\":\"A\",\"pass\":false,\"at_least\":false,\"limit\":2,\"value\":2.5}]},{\"id\":2,\"checks\":[{\"check\":\"Tailing\",\"compound\":\"A\",\"pass\":true,\"at_least\":false,\"limit\":2,\"value\":1.5}]}]}")
+    let limits = read("{\"max_tailing\":2}") ?? .Null
+    let cards = write(fault_cards(seen, [], limits, limits, []))
+    assert cards == "[[\"article\",{\"className\":\"fault\",\"data-fault\":\"0\",\"tabIndex\":-1},[\"h2\",{},\"A tails more than the limit in Std 5.\"],[\"p\",{\"className\":\"soft\"},\"2.50. The limit is 2. It is the one Isocratic starts with: nobody has set it for this method.\"],[\"div\",{\"className\":\"against\",\"role\":\"img\",\"aria-label\":\"1 of 2 values miss the limit of 2\",\"style\":\"--rows:1\"},[\"i\",{\"className\":\"limit\",\"style\":\"left:50%\"}],[\"span\",{\"className\":\"limit\",\"style\":\"left:50%\"},\"limit 2\"],[\"i\",{\"className\":\"v\",\"style\":\"left:4%;--k:0\",\"title\":\"QC: 1.50\",\"onclick\":[\"openAt\",1,0]}],[\"i\",{\"className\":\"v out\",\"style\":\"left:96%;--k:0\",\"title\":\"Std 5: 2.50\",\"onclick\":[\"openAt\",0,0]}],[\"span\",{\"className\":\"end\",\"style\":\"left:4%\"},\"1.50\"],[\"span\",{\"className\":\"end\",\"style\":\"left:96%\"},\"2.50\"]],[\"div\",{\"className\":\"row\"},[\"button\",{\"className\":\"btn\",\"type\":\"button\",\"onclick\":[\"changeLimit\",0,\"max_tailing\",\"Tailing at most\"]},\"Change the limit\"],[\"button\",{\"className\":\"btn quiet\",\"type\":\"button\",\"onclick\":[\"openAt\",0,0]},\"Look at the peak\"]]]]"
+    assert write(fault_cards(seen, [], limits, limits, ["Tailing at most: 2"])).contains("The limit is 2.\"]") && write(for_everybody(seen)) == "[]"
+    assert write(cause_line("A tails", "2.50", .Some(0))) == "[\"p\",{},\"A tails. 2.50. \",[\"button\",{\"type\":\"button\",\"className\":\"link\",\"onclick\":[\"goToFault\",0]},\"See the check\"]]" && write(cause_line("No blank", "", .None)) == "[\"p\",{},\"No blank. \"]"
+}
+
+test "runs are found by their ids, in the page's order" {
+    let seen = shown_state("{\"runs\":[{\"id\":\"b\",\"role\":\"blank\",\"name\":\"B\"},{\"id\":7,\"role\":\"check\",\"name\":\"none\"},{\"id\":\"a\",\"role\":\"check\",\"name\":\"A\"}]}", "{\"runs\":[{\"id\":\"a\",\"checks\":[{\"check\":\"Plates\",\"compound\":\"X\",\"pass\":false,\"limit\":9,\"value\":1}]},{\"id\":\"gone\",\"checks\":[]},{\"id\":\"b\",\"checks\":[]}]}")
+    assert seen.runs.len() == 3 && seen.runs[0].name == "B" && seen.runs[1].checks.len() == 0 && seen.runs[2].checks.len() == 1 && seen.faults.len() == 1 && seen.faults[0].list[0].run == 2 && trouble_count(seen) == 0
+    let fresh = Seen.none()
+    assert !name_runs(mut fresh, read("{\"runs\":[]}") ?? .Null) && !fresh.known
+}
+
+test "a warning is about the size of a peak or only describes it" {
+    assert size_in_doubt("Too few points across the peak", false) && size_in_doubt("It has a negative dip beside it", false) && size_in_doubt("A peak before it is 12 times as large", false) && !size_in_doubt("A peak\nbefore it is 12 times as large", false)
+    assert !size_in_doubt("Far wider than its neighbours", false) && size_in_doubt("Far wider than its neighbours", true)
+    assert size_in_doubt("Cut at a valley that is 10% of the height", false) && !size_in_doubt("Cut at a valley that is 9.9% of the height", false) && !size_in_doubt("Cut at a valley that is 1.2.3% of the height", false)
+    assert size_in_doubt("The baseline bends so that the area differs by 1% or differs by 5.%", false) && !size_in_doubt("The baseline bends so that the area differs by 9% or differs by 4%", false)
+    assert size_in_doubt("A shoulder at 3.2 min, probably hidden, 5% of its height", false) && !size_in_doubt("A shoulder at 3.2 min, probably hidden, 4.9% of its height", false) && !size_in_doubt("Two shoulders at 3.2 min, 50% of its height", false)
+}

@@ -1,0 +1,121 @@
+// What earlier calls worked out, for the next call to use.
+namespace iso.fast.find
+
+struct KeptReady { key: Vec<u64>, ready: Option<Ready>, why: str }
+struct KeptLaid { key: Vec<u64>, laid: Option<Laid> }
+struct KeptSeen { key: Vec<u64>, seen: Seen }
+
+/// A stage is looked up by everything it depends on, so what comes out of the memory is what would
+/// be worked out afresh.
+pub struct Memory {
+    ready: Vec<KeptReady> = []
+    laid: Vec<KeptLaid> = []
+    seen: Vec<KeptSeen> = []
+    /// How many times each stage was worked out and how many times it was found, for the tests.
+    made: Vec<u64> = [0, 0, 0]
+    kept: Vec<u64> = [0, 0, 0]
+}
+
+/// Sets of settings whose stages are kept, as many as 1.0 keeps.
+const KEPT: u64 = 6
+
+fn bits(v: Option<f64>) -> u64 { if v is .Some(x) { x.to_bits() } else { 0x7ff8deadbeef0000 } }
+
+/// Start and step of a trace as one number.
+fn mixed(start: f64, step: f64) -> u64 {
+    let s = step.to_bits()
+    start.to_bits() ^ ((s << 17) | (s >> 47))
+}
+
+fn same(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn owned(key: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(key.len())
+    for k in key { out.push(k) }
+    out
+}
+
+/// The first stage out of the memory, or worked out now. The caller puts it back.
+fn Memory.ready_for(mut m: Memory, key: [u64], values: [f64], start: f64, step: f64, set: Settings) -> KeptReady {
+    for i in 0..m.ready.len() {
+        if same(m.ready[i].key, key) {
+            let .Some(e) = m.ready.try_remove(i) else { break }
+            m.kept[0] = m.kept[0] + 1
+            return e
+        }
+    }
+    m.made[0] = m.made[0] + 1
+    match ready(values, start, step, set.from, set.to) {
+        .Ok(r) => KeptReady { key: owned(key), ready: .Some(r), why: "" },
+        .Err(why) => KeptReady { key: owned(key), ready: .None, why },
+    }
+}
+
+fn Memory.laid_for(mut m: Memory, key: [u64], r: Ready, set: Settings) -> KeptLaid {
+    for i in 0..m.laid.len() {
+        if same(m.laid[i].key, key) {
+            let .Some(e) = m.laid.try_remove(i) else { break }
+            m.kept[1] = m.kept[1] + 1
+            return e
+        }
+    }
+    m.made[1] = m.made[1] + 1
+    KeptLaid { key: owned(key), laid: laid(r, set.width, set.widening) }
+}
+
+fn Memory.seen_for(mut m: Memory, key: [u64], r: Ready, l: Laid, set: Settings) -> KeptSeen {
+    for i in 0..m.seen.len() {
+        if same(m.seen[i].key, key) {
+            let .Some(e) = m.seen.try_remove(i) else { break }
+            m.kept[2] = m.kept[2] + 1
+            return e
+        }
+    }
+    m.made[2] = m.made[2] + 1
+    KeptSeen { key: owned(key), seen: seen(r, l, set) }
+}
+
+fn Memory.after_laid(mut m: Memory, r: Ready, second: KeptLaid, set: Settings, edits: [Edit], void: Option<f64>) -> Found {
+    if second.laid is .Some(l) {
+        let all = owned(second.key)
+        all.push(bits(set.min_height))
+        all.push(bits(set.slope))
+        all.push(match set.overlap { .Auto => 0, .Drop => 1, .Fit => 2 })
+        all.push(if set.dips { 1 } else { 0 })
+        let third = m.seen_for(all, r, l, set)
+        let out = complete(r, l, third.seen, set, edits, void)
+        m.seen.push(move third)
+        if m.seen.len() > 2 * KEPT { m.seen.drop_front(1) }
+        return out
+    }
+    empty_handed(r)
+}
+
+fn Memory.after_ready(mut m: Memory, first: KeptReady, set: Settings, edits: [Edit], void: Option<f64>) -> Result<Found, str> {
+    if first.ready is .Some(r) {
+        let wide = owned(first.key)
+        wide.push(bits(set.width))
+        wide.push(bits(set.widening))
+        let second = m.laid_for(wide, r, set)
+        let out = m.after_laid(r, second, set, edits, void)
+        m.laid.push(move second)
+        if m.laid.len() > KEPT { m.laid.drop_front(1) }
+        return .Ok(out)
+    }
+    .Err(first.why.clone())
+}
+
+/// The same answer as `peaks` for the trace known as `id`. The caller gives every trace its own
+/// number and never changes a trace under a number.
+pub fn Memory.find(mut m: Memory, id: u64, values: [f64], start: f64, step: f64, set: Settings, edits: [Edit], void: Option<f64>) -> Result<Found, str> {
+    let key: Vec<u64> = [id, values.len(), mixed(start, step), bits(set.from), bits(set.to)]
+    let first = m.ready_for(key, values, start, step, set)
+    let out = m.after_ready(first, set, edits, void)
+    m.ready.push(move first)
+    if m.ready.len() > KEPT { m.ready.drop_front(1) }
+    out
+}

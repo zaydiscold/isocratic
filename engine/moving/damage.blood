@@ -1,0 +1,106 @@
+namespace iso.moving
+
+// Every prefix once, then deterministic bit changes, including shortened inputs.
+priv fn damage(seed: [u8], read: ([u8]) -> bool) -> u64 {
+    let b = Vec.from_fn(seed.len(), { i => seed[i] })
+    let accepted: u64 = 0
+    let state: u64 = 20261225
+    for i in 0u64..100000 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1)
+        let n = if i <= b.len() { i } else if i%4 == 0 { (state >> 16)%b.len()+1 } else { b.len() }
+        if n == 0 { if read("") { accepted += 1 }; continue }
+        let j = (state >> 32)%n
+        let before = b[j]
+        if i > b.len() { b[j] = before ^ ((state >> 8)%255+1).to_u8() }
+        if read(b[0..n]) { accepted += 1 }
+        b[j] = before
+    }
+    accepted
+}
+
+priv fn read_header(b: [u8]) -> bool { (try cmbx(b)) is .Ok(_) }
+priv fn read_command(b: [u8]) -> bool { command(b).is_some() }
+
+test "moving: archive order, missing command and damaged inputs" {
+    let xml = "<ChromeleonHeader><ChromeleonElement Name=\"A\" ItemType=\"Data.Injection\" InjectionType=\"Unknown\"><ChromeleonElement ItemType=\"Data.Signal\" Name=\"A\" /></ChromeleonElement></ChromeleonHeader>"
+    let parts: Vec<(str,u64)> = [("header.xml",xml.len()),("a.cmd",0)]
+    let b = iso.io.pack_waters(parts,xml)?
+    let reply = cmbx(b)?
+    assert iso.json.write(reply).contains("\"volume_ul\":null")
+    assert damage(b,read_header) > 0
+    // One compact record, an injection A in vial B, with no signal or factors.
+    let cmd = std.bytes.Bytes.new()
+    cmd.push_bytes([146u8,1,15,26,11,26,9])
+    cmd.push_str("Injection")
+    cmd.push_bytes([64u8,1,154,1,26,154,1,19,26,5,26,3])
+    cmd.push_str("Std")
+    cmd.push_bytes([42u8,1,66,49])
+    cmd.push_u64_le(1.0f64.to_bits())
+    cmd.push_bytes([226u8,1,1,65])
+    assert read_command(cmd)
+    assert damage(cmd,read_command) > 0
+    let dry = "<ChromeleonHeader><ChromeleonElement Filename=\"a.cmd\" ItemType=\"Data.Sequence\"><ChromeleonElement Name=\"A\" ItemType=\"Data.Injection\" InjectionType=\"Std\" /></ChromeleonElement></ChromeleonHeader>"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(dry)
+    bytes.push_bytes(cmd)
+    let files: Vec<(str,u64)> = [("header.xml",dry.len()),("a.cmd",cmd.len())]
+    let archive = iso.io.pack_waters(files,bytes)?
+    assert iso.json.write(cmbx(archive)?).contains("\"vial\":\"B\"")
+}
+
+priv fn read_lc(b: [u8]) -> bool { lcd_peaks(b,[],false).is_some() }
+priv fn read_pda(b: [u8]) -> bool { lcd_peaks(b,[],true).is_some() }
+priv fn read_ct(b: [u8]) -> bool { lcd_compounds(iso.io.decode(b)).is_some() }
+priv fn read_sample(b: [u8]) -> bool { sample(iso.io.decode(b)).is_some() }
+priv fn read_chem(b: [u8]) -> bool { chem(b).is_some() }
+priv fn read_arw(b: [u8]) -> bool { waters(b).is_some() }
+priv fn read_asm(b: [u8]) -> bool { allotrope(b).is_some() }
+
+test "moving: vendor results survive cuts and changes" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("VER1")
+    raw.push_u32_le(1)
+    for _ in 0u64..201 { raw.push_u32_le(0) }
+    assert damage(raw,read_lc) > 0
+    for _ in 0u64..66 { raw.push_u32_le(0) }
+    assert damage(raw,read_pda) > 0
+    let ct = "<CompoundTable><id_max>1</id_max><COMPTBL No=\"1\"><id_n>1</id_n><name>@StoX@41</name><rt>60000</rt><unit>@StoX@</unit><fnc>0</fnc>"
+    for j in 1u64..65 { ct.push("<c$j>@FtoX@1</c$j>") }
+    ct.push("</COMPTBL></CompoundTable>")
+    assert read_ct(ct)
+    assert damage(ct,read_ct) > 0
+    let info = "<smpl_name>@StoX@41</smpl_name><smpl_type>@StoX@42</smpl_type><vial_num>@StoX@31</vial_num><level>2</level><inj_vol>@FtoX@41200000</inj_vol><dil_factor>@FtoX@1</dil_factor>"
+    assert damage(info,read_sample) > 0
+    assert damage("1,1.5,\"BV\",0.1,3,4,100\r\n",read_chem) > 0
+    assert damage("\"SampleName\"\t\"Channel\"\r\"A\"\t\"B\"\r0\t0",read_arw) > 0
+    let asm = "{\"liquid chromatography aggregate document\":{\"liquid chromatography document\":[{\"measurement aggregate document\":{\"measurement document\":[{\"injection document\":{\"injection identifier\":\"one\"},\"processed data aggregate document\":{\"processed data document\":[{\"peak list\":{\"peak\":[{\"peak area\":{\"value\":1,\"unit\":\"mAU.s\"}}]}}]}}]}}]}}"
+    assert damage(asm,read_asm) > 0
+}
+
+priv fn csv_ok(b: [u8]) -> bool { (try read_csv(b)) is .Ok(_) }
+
+test "moving: quotes, decimal commas, protected text, CSV locations and mutations" {
+    let text = "﻿name;time;window;level;amount;unit\r\n\"=A;\"\"B\"\"\";1,5;0,2;+1;0,25;@u\r\n\"=A;\"\"B\"\"\";1,5;0,2;-2;0,5;@u\r\n'@literal;2;1;;;ppm"
+    let first = read_csv(text)?
+    let file = write_csv(first)?.str_at("csv") ?? ""
+    assert file.contains("\"'=A;") && file.contains("\"'+1\"") && file.contains("\"'-2\"") && file.contains("\"'@u\"")
+    assert iso.json.write(read_csv(file)?) == iso.json.write(first)
+    let head = "name,time,window,level,amount,unit\n"
+    for pair in [("A,x,1,,,","2"),("B,1,0,,,","3"),("A,1,1,a,NaN,u","5"),("\"unclosed","1"),("a,1,1,a,0,ppm\na,1,1,a,3,ppm","4")] {
+        let .Err(err) = try read_csv("$head${pair.0}") else { assert false; return }
+        assert err.why.contains("column ${pair.1}.")
+    }
+    assert damage(text,csv_ok) > 0
+}
+
+test "moving: XML names require the matching area and signal" {
+    let xml = """
+        <ChemStationResult><SampleName>A</SampleName><Location>B</Location><Dilution>1</Dilution><ActInjVolume>5</ActInjVolume><SeqLine>2</SeqLine>
+        <Chromatograms><Signal><Description>S</Description><XUnits>min</XUnits><YUnits>pA</YUnits>
+        <IntegrationResults><RetTime>1</RetTime><Area>5</Area><Height>4</Height><TimeStart>0</TimeStart><TimeEnd>2</TimeEnd><BaselineStart>3</BaselineStart><BaselineEnd>3</BaselineEnd></IntegrationResults></Signal></Chromatograms>
+        <Peak><Name>P</Name><SignalDesc>S</SignalDesc><MeasRetTime Unit="min">1</MeasRetTime><Area Unit="pA*s">5</Area><Height Unit="mAU">4</Height><PeakType>BV</PeakType></Peak></ChemStationResult>
+        """
+    assert chem_xml(xml.replace("<Area>5","<Area>6")).is_none()
+    assert chem_xml(xml.replace("<SignalDesc>S","<SignalDesc>R")).is_none()
+    assert damage(xml,read_chem) > 0
+}

@@ -1,0 +1,2266 @@
+// Many runs side by side: lined up in time, matched peak by peak, and what stands out.
+namespace iso.numbers.together
+
+/// How alike two traces are, 1 when one is a multiple of the other.
+pub fn cosine(x: [f64], y: [f64]) -> Option<f64> {
+    let xy = 0.0f64
+    let xx = 0.0f64
+    let yy = 0.0f64
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        let a = x[i]
+        let b = y[i]
+        if a.is_finite() && b.is_finite() {
+            xy += a * b
+            xx += a * a
+            yy += b * b
+        }
+    }
+    let d = (xx * yy).sqrt()
+    if d > 0.0 && d.is_finite() { .Some(xy / d) } else { .None }
+}
+
+/// The same after each trace's own mean is taken off.
+pub fn correlation(x: [f64], y: [f64]) -> Option<f64> {
+    let a: Vec<f64> = Vec.new()
+    let b: Vec<f64> = Vec.new()
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        if x[i].is_finite() && y[i].is_finite() {
+            a.push(x[i])
+            b.push(y[i])
+        }
+    }
+    let ma = iso.numbers.support.sum_f64(a) / (if a.len() > 1 { a.len().to_f64() } else { 1.0 })
+    let mb = iso.numbers.support.sum_f64(b) / (if b.len() > 1 { b.len().to_f64() } else { 1.0 })
+    let da: Vec<f64> = Vec.new()
+    let db: Vec<f64> = Vec.new()
+    for v in a { da.push(v - ma) }
+    for v in b { db.push(v - mb) }
+    cosine(da, db)
+}
+
+/// The middle of a list: the middle one, or between the two middle ones. Sorts it on the way.
+pub fn middle(mut v: Vec<f64>) -> f64 {
+    if v.len() == 0 { return 0.0 }
+    iso.numbers.support.sort_f64s(mut v)
+    let k = v.len() / 2
+    let upper = v[k]
+    if v.len() % 2 == 1 { upper } else { (upper + v[k - 1]) / 2.0 }
+}
+
+/// Standard deviation from the median distance to the middle, with the small-sample correction
+/// of Croux and Rousseeuw (1992).
+pub fn scatter(v: [f64], mid: f64) -> f64 {
+    let n = v.len()
+    let small: f64 = 0.0
+    if n <= 1 { return 0.0 }
+    else if n == 2 { small = 1.196 }
+    else if n == 3 { small = 1.495 }
+    else if n == 4 { small = 1.363 }
+    else if n == 5 { small = 1.206 }
+    else if n == 6 { small = 1.200 }
+    else if n == 7 { small = 1.140 }
+    else if n == 8 { small = 1.129 }
+    else if n == 9 { small = 1.107 }
+    else { small = n.to_f64() / (n.to_f64() - 0.8) }
+    let d: Vec<f64> = Vec.new()
+    for x in v { d.push((x - mid).abs()) }
+    1.4826 * small * middle(mut d)
+}
+
+/// Everything wider than `half` points on either side: the lowest of each point and the middle
+/// between its neighbours, from far to near (SNIP, Ryan 1988).
+pub fn ground(y: [f64], half: u64) -> Vec<f64> {
+    let b: Vec<f64> = Vec.new()
+    for x in y { b.push(x) }
+    let n = b.len()
+    let next = b.clone()
+    let top = if half < (if n > 0 { (n - 1) / 2 } else { 0 }) { half } else if n > 0 { (n - 1) / 2 } else { 0 }
+    let p: i64 = top.to_i64()
+    while p >= 1 {
+        let pu = p.to_u64()
+        for i in pu..n - pu {
+            next[i] = iso.maths.min(b[i], (b[i - pu] + b[i + pu]) / 2.0)
+        }
+        for i in pu..n - pu { b[i] = next[i] }
+        p -= 1
+    }
+    b
+}
+
+/// The highest value within `half` points on either side of every point.
+pub fn widened(v: [f64], half: u64) -> Vec<f64> {
+    let line: Vec<u64> = Vec.new()
+    let out: Vec<f64> = Vec.new()
+    let head: u64 = 0
+    let n = v.len()
+    for i in 0..n + half {
+        if i < n {
+            while line.len() > head && v[line[line.len() - 1]] <= v[i] {
+                let _ = line.pop() ?? 0u64
+            }
+            line.push(i)
+        }
+        if i >= half {
+            while line.len() > head && line[head] + half < i - half { head += 1 }
+            out.push(if line.len() > head { v[line[head]] } else { 0.0 })
+        }
+    }
+    out
+}
+
+/// Pairs peaks of two lists, in order and one to one, so that the sum of the scores is largest.
+pub fn match_peaks(x: [[f64; 2]], y: [[f64; 2]], tolerance: f64) -> Vec<(u64, u64)> {
+    let n = x.len()
+    let m = y.len()
+    if n == 0 || m == 0 || !(tolerance > 0.0) { return Vec.new() }
+    let width = m + 1
+    let above: Vec<f64> = Vec.new()
+    for _ in 0..width { above.push(0.0) }
+    let from: Vec<(u64, Vec<u8>)> = Vec.new()
+    let row = above.clone()
+    let start: u64 = 0
+    let filled: u64 = 0
+    for a in x {
+        while start < m && y[start][0] < a[0] - tolerance { start += 1 }
+        let end = start
+        while end < m && y[end][0] <= a[0] + tolerance { end += 1 }
+        let j = filled + 1
+        while j <= end {
+            let k = if filled < j - 1 { filled } else { j - 1 }
+            above[j] = iso.maths.max(above[k], above[j])
+            j += 1
+        }
+        filled = iso.maths.max(filled.to_f64(), end.to_f64()).to_u64()
+        row[start] = above[start]
+        let marks: Vec<u8> = Vec.new()
+        let j = start + 1
+        while j <= end {
+            let b = y[j - 1]
+            let far = (a[0] - b[0]) / tolerance
+            let ratio0 = a[1].abs() / b[1].abs()
+            let ratio = if ratio0.is_finite() && ratio0 > 0.0 { iso.maths.min(ratio0, 1.0 / ratio0) } else { 0.0 }
+            let score = above[j - 1] + iso.maths.exp(-2.0 * far * far) * iso.maths.pow(ratio, 0.25)
+            let up = above[j]
+            let left = row[j - 1]
+            let best: f64 = 0.0
+            let mark: u8 = 0
+            if score > up && score > left { best = score; mark = 1 }
+            else if up >= left { best = up; mark = 2 }
+            else { best = left; mark = 3 }
+            row[j] = best
+            marks.push(mark)
+            j += 1
+        }
+        for j in start..=end { above[j] = row[j] }
+        from.push((start, marks))
+    }
+    let out: Vec<(u64, u64)> = Vec.new()
+    let jj = m
+    let i = n
+    while i > 0 {
+        i -= 1
+        let start = from[i].0
+        let marks = from[i].1
+        if jj > start + marks.len() { jj = start + marks.len() }
+        let go_on = true
+        while jj > start && go_on {
+            let mark = marks[jj - start - 1]
+            if mark == 1 {
+                out.push((i, jj - 1))
+                jj -= 1
+                go_on = false
+            } else if mark == 2 {
+                go_on = false
+            } else {
+                jj -= 1
+            }
+        }
+    }
+    let rev: Vec<(u64, u64)> = Vec.new()
+    let k = out.len()
+    while k > 0 { k -= 1; rev.push(out[k]) }
+    rev
+}
+
+priv fn drift_part(t: f64) -> f64 { t * (t - 1.0) * (2.0 * t + 5.0) }
+
+/// The middle of the slopes between all pairs of values (Theil and Sen), and how likely chance
+/// alone is to order the values this much (Mann and Kendall, two sided, normal approximation).
+pub fn drift(v: [[f64; 2]]) -> Option<(f64, f64)> {
+    let n = v.len()
+    if n < 3 { return .None }
+    let slopes: Vec<f64> = Vec.new()
+    let order: i64 = 0
+    for i in 0..n {
+        let a = v[i]
+        for j in i + 1..n {
+            let b = v[j]
+            if b[0] != a[0] {
+                slopes.push((b[1] - a[1]) / (b[0] - a[0]))
+                let diff = b[1] - a[1]
+                if diff > 0.0 { order += 1 } else if diff < 0.0 { order -= 1 }
+            }
+        }
+    }
+    if slopes.len() == 0 { return .None }
+    let same: Vec<f64> = Vec.new()
+    for p in v { same.push(p[1]) }
+    iso.numbers.support.sort_f64s(mut same)
+    let ties = 0.0f64
+    let k = 0
+    while k < same.len() {
+        let e = k + 1
+        while e < same.len() && same[e] == same[k] { e += 1 }
+        ties += drift_part((e - k).to_f64())
+        k = e
+    }
+    let var = (drift_part(n.to_f64()) - ties) / 18.0
+    let z = if var > 0.0 {
+        let a = if order < 0 { -order } else { order }
+        let m = if a - 1 > 0 { a - 1 } else { 0 }
+        m.to_f64() / var.sqrt()
+    } else { 0.0 }
+    .Some((middle(mut slopes), iso.maths.erfc(z / 1.4142135623730951)))
+}
+
+@derive(Copy)
+pub struct ThirtyState { pub state: u64 }
+
+pub fn ThirtyState.even(mut r: ThirtyState) -> f64 {
+    r.state ^= r.state << 13
+    r.state ^= r.state >> 7
+    r.state ^= r.state << 17
+    (r.state >> 11).to_f64() / 9007199254740992.0
+}
+
+pub fn ThirtyState.normal(mut r: ThirtyState) -> f64 {
+    let sum = 0.0f64
+    for _ in 0..12 { sum += ThirtyState.even(mut r) }
+    sum - 6.0
+}
+
+/// Thirty example injections of one product, as text files. Nothing here was measured.
+pub fn thirty() -> Vec<(str, str)> {
+    let PEAKS: [(f64, f64, f64); 13] = [(2.35, 0.047, 34.0), (3.12, 0.050, 71.0), (4.41, 0.056, 18.0), (5.06, 0.058, 122.0), (6.87, 0.066, 46.0), (7.52, 0.069, 27.0), (8.94, 0.074, 188.0), (10.31, 0.080, 58.0), (11.08, 0.083, 15.0), (12.46, 0.088, 96.0), (13.73, 0.093, 39.0), (15.20, 0.099, 64.0), (16.64, 0.105, 12.0)]
+    let out: Vec<(str, str)> = Vec.new()
+    for run in 1..=30u64 {
+        let r = ThirtyState { state: std.u64.wrapping_mul(run, 0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66 }
+        for _ in 0..20 { ThirtyState.even(mut r) }
+        let late = if run == 9 { 0.24 } else { 0.0 }
+        let load = if run == 17 { 0.58 } else { 1.0 + 0.02 * ThirtyState.normal(mut r) }
+        let age = 1.0 - 0.0009 * (run.to_f64() - 1.0)
+        let turn = 0.1 * ThirtyState.normal(mut r)
+        let peaks: Vec<(f64, f64, f64)> = Vec.new()
+        for k in 0..13 {
+            let p = PEAKS[k]
+            let scale = if run == 24 && k == 9 { 0.22 } else { 1.0 }
+            peaks.push((p.0 * age + late + 0.003 * ThirtyState.normal(mut r), p.1, p.2 * load * (1.0 + 0.035 * ThirtyState.normal(mut r)) * scale))
+        }
+        if run == 24 { peaks.push((6.18 * age, 0.063, 21.0)) }
+        let text = "Time (min),Signal (mAU)\n"
+        for i in 0..=2250 {
+            let t = i.to_f64() * 0.008
+            let z1 = (t - 1.02) / 0.03
+            let z2 = (t - 1.11) / 0.035
+            let y = 0.6 + 0.07 * t + 0.2 * iso.maths.sin(t / 5.0 + turn) + 0.07 * ThirtyState.normal(mut r) + 4.0 * iso.maths.exp(-0.5 * z1 * z1) - 6.0 * iso.maths.exp(-0.5 * z2 * z2)
+            for p in peaks {
+                if (t - p.0).abs() < 1.2 {
+                    let zc = (t - p.0) / p.1
+                    let zt = (t - (p.0 + 1.5 * p.1)) / (1.6 * p.1)
+                    let b1 = iso.maths.exp(-0.5 * iso.maths.powi(zc, 2))
+                    let b2 = iso.maths.exp(-0.5 * iso.maths.powi(zt, 2))
+                    y += p.2 * (b1 + 0.05 * b2)
+                }
+            }
+            if run == 13 {
+                let zz = (t - 8.3) / 0.95
+                y += 5.5 * iso.maths.exp(-0.5 * iso.maths.powi(zz, 2))
+            }
+            text.push("${iso.numbers.support.fixed(t, 3)},${iso.numbers.support.fixed(y, 3)}\n")
+        }
+        let label = if run < 10 { "0${run}" } else { "${run}" }
+        out.push(("${label} Tablet lot ${700 + run}.csv", text))
+    }
+    out
+}
+
+// Constants for lining runs up and judging them -------------------------
+
+const FINE: u64 = 3000
+const COARSE: u64 = 1024
+const PAIRS: u64 = 300
+const MOST: u64 = 2000
+const REACH: f64 = 0.03
+const STRETCH: f64 = 0.05
+const ALIKE: f64 = 0.70
+const SURE: f64 = 0.95
+pub const FEW: u64 = 5
+const SPREAD: f64 = 3.0
+const FOLLOWS: f64 = 0.10
+const NOISE4: f64 = 4.0
+const PART: f64 = 0.04
+const ROOM: f64 = 1.5
+const STRANGE: f64 = 1.0
+
+@derive(Copy)
+pub struct Move { pub at: f64, pub by: f64 }
+
+pub fn Move.NONE() -> Move { Move { at: 0.0, by: 1.0 } }
+
+pub fn Move.go(m: Move, t: f64) -> f64 { m.at + m.by * t }
+
+pub fn Move.back(m: Move, t: f64) -> f64 { (t - m.at) / m.by }
+
+pub fn Move.then(m: Move, next: Move) -> Move { Move { at: next.at + next.by * m.at, by: next.by * m.by } }
+
+/// The mean of a trace around every point of an even grid.
+pub fn sample(s: iso.model.Signal, m: Move, low: f64, step: f64, n: u64) -> Vec<f64> {
+    let count = s.values.len()
+    let sum: Vec<f64> = Vec.new()
+    let total = 0.0f64
+    for i in 0..count {
+        if i > 0 { total += (s.values[i - 1] + s.values[i]) / 2.0 }
+        sum.push(total)
+    }
+    let last = count.to_f64() - 1.0
+    let out: Vec<f64> = Vec.new()
+    for k in 0..n {
+        let ta = k.to_f64() - 0.5
+        let tb = k.to_f64() + 0.5
+        let pa = (Move.back(m, low + ta * step) - s.start_min) / s.step_min
+        let pb = (Move.back(m, low + tb * step) - s.start_min) / s.step_min
+        let a = iso.maths.max(pa, 0.0)
+        let b = iso.maths.min(pb, last)
+        if !(b - a > 1e-9) {
+            out.push(std.f64.from_bits(0x7ff8000000000000))
+        } else {
+            let ib = b.to_u64()
+            let i1 = if ib > count - 2 { count - 2 } else { ib }
+            let fb = b - i1.to_f64()
+            let upb = sum[i1] + s.values[i1] * fb + (s.values[i1 + 1] - s.values[i1]) * fb * fb / 2.0
+            let ia = a.to_u64()
+            let i2 = if ia > count - 2 { count - 2 } else { ia }
+            let fa = a - i2.to_f64()
+            let upa = sum[i2] + s.values[i2] * fa + (s.values[i2 + 1] - s.values[i2]) * fa * fa / 2.0
+            out.push((upb - upa) / (b - a))
+        }
+    }
+    out
+}
+
+// Fourier transform in place. The length is a power of two.
+pub fn fourier(mut v: Vec<[f32; 2]>, turn: [[f32; 2]]) {
+    let n = v.len()
+    let bits: u64 = {
+        let b: u64 = 0
+        let x = n
+        while x > 1 { x >>= 1; b += 1 }
+        b
+    }
+    for i in 0..n {
+        let j: u64 = 0
+        for b in 0..bits {
+            if ((i >> b) & 1) != 0 { j |= 1u64 << (bits - 1 - b) }
+        }
+        if i < j {
+            let tmp = v[i]
+            v[i] = v[j]
+            v[j] = tmp
+        }
+    }
+    let half: u64 = 1
+    while half < n {
+        let every = n / (2 * half)
+        let base: u64 = 0
+        while base < n {
+            for k in 0..half {
+                let ia = base + k
+                let ib = base + half + k
+                let a = v[ia]
+                let b = v[ib]
+                let w = turn[k * every]
+                let t0 = b[0] * w[0] - b[1] * w[1]
+                let t1 = b[0] * w[1] + b[1] * w[0]
+                v[ib] = [a[0] - t0, a[1] - t1]
+                v[ia] = [a[0] + t0, a[1] + t1]
+            }
+            base += 2 * half
+        }
+        half *= 2
+    }
+}
+
+pub struct Lane {
+    pub id: u64
+    pub name: str
+    pub role: str
+    pub reference: bool
+    pub signal: iso.model.Signal
+    pub peaks: Vec<iso.model.Peak>
+    pub noise: f64
+    pub partner: Option<u64>
+    pub alike: f64
+    pub mirrored: f64
+    pub lined: bool
+    pub to: Move
+}
+
+@derive(Copy)
+pub struct Pair {
+    pub a: u64
+    pub b: u64
+    pub alike: f64
+    pub slide: f64
+    pub mirrored: f64
+}
+
+pub fn Pair.none() -> Pair { Pair { a: 0, b: 0, alike: 0.0, slide: 0.0, mirrored: 0.0 } }
+
+fn next_pow2(n: u64) -> u64 {
+    let p: u64 = 1
+    while p < n { p *= 2 }
+    p
+}
+
+fn rem_euclid(k: i64, n: i64) -> u64 {
+    let m = k % n
+    let r = if m < 0 { m + n } else { m }
+    r.to_u64()
+}
+
+/// What the pairing of a set of traces works with: their length, the size of the transform, how
+/// far a slide may go, how many later traces each is paired with, and the turns of the
+/// transform. Made once, then read by every trace and every pair, so that the pairs can be made
+/// one after the other or many at a time (iso.all.together_parallel) with the same numbers.
+pub struct Pairing {
+    pub n: u64
+    pub size: u64
+    pub most: u64
+    pub near: u64
+    pub count: u64
+    pub turn: Vec<[f32; 2]>
+}
+
+pub fn pairing(traces: [Vec<f64>], step: f64, reach: f64) -> Pairing {
+    let n: u64 = if traces.len() > 0 { traces[0].len() } else { 0 }
+    let size = next_pow2(2 * n)
+    let turn: Vec<[f32; 2]> = Vec.new()
+    for k in 0..size / 2 {
+        let w = -6.283185307179586 * k.to_f64() / size.to_f64()
+        turn.push([iso.maths.cos(w).to_f32(), iso.maths.sin(w).to_f32()])
+    }
+    let most = (reach / step).ceil().to_u64()
+    if most < 1 { most = 1 }
+    let cap = if n >= 2 { n - 2 } else { 0 }
+    let cap2 = if cap < 1 { 1 } else { cap }
+    if most > cap2 { most = cap2 }
+    let near = if traces.len() <= PAIRS { traces.len() } else { PAIRS / 2 }
+    Pairing { n: n, size: size, most: most, near: near, count: traces.len(), turn: turn }
+}
+
+/// One trace as waves, or none for a trace that is flat or holds what is no number.
+pub fn wave_of(y: [f64], p: Pairing) -> Option<Vec<[f32; 2]>> {
+    let long = {
+        let sum = 0.0f64
+        for v in y { sum += v * v }
+        sum.sqrt()
+    }
+    if !(long > 0.0) || !long.is_finite() { return .None }
+    let v: Vec<[f32; 2]> = Vec.new()
+    for x in y { v.push([(x / long).to_f32(), 0.0f32]) }
+    while v.len() < p.size { v.push([0.0f32, 0.0f32]) }
+    fourier(mut v, p.turn)
+    .Some(v)
+}
+
+/// The pairs of trace `i` with the traces after it, in their order.
+pub fn pairs_from(waves: [Option<Vec<[f32; 2]>>], i: u64, p: Pairing, step: f64) -> Vec<Pair> {
+    let (n, size, most) = (p.n, p.size, p.most)
+    let out: Vec<Pair> = Vec.new()
+    let endj = iso.maths.min((p.count).to_f64(), (i + 1 + p.near).to_f64()).to_u64()
+    for j in i + 1..endj {
+        let pair = Pair.none()
+        pair.a = i
+        pair.b = j
+        match waves[i] {
+            .Some(x) => match waves[j] {
+                .Some(y) => {
+                    let z: Vec<[f32; 2]> = Vec.new()
+                    for idx in 0..size {
+                        let a = x[idx]
+                        let b = y[idx]
+                        let same0 = a[0] * b[0] + a[1] * b[1]
+                        let same1 = a[1] * b[0] - a[0] * b[1]
+                        let turn0 = a[0] * b[0] - a[1] * b[1]
+                        let turn1 = a[0] * b[1] + a[1] * b[0]
+                        z.push([same0 - turn1, -(same1 + turn0)])
+                    }
+                    fourier(mut z, p.turn)
+                    let best: i64 = 0
+                    let top: f64 = std.f64.MIN
+                    let rng = -(most.to_i64())
+                    for k in rng..=most.to_i64() {
+                        let idx = rem_euclid(k, size.to_i64())
+                        let atk = z[idx][0].to_f64() / size.to_f64()
+                        if atk > top { best = k; top = atk }
+                        let mi = (n.to_i64() - 1 + k).to_u64()
+                        let mv = -z[mi][1].to_f64() / size.to_f64()
+                        pair.mirrored = iso.maths.max(pair.mirrored, mv)
+                    }
+                    let il = rem_euclid(best - 1, size.to_i64())
+                    let ir = rem_euclid(best + 1, size.to_i64())
+                    let l = z[il][0].to_f64() / size.to_f64()
+                    let r = z[ir][0].to_f64() / size.to_f64()
+                    let bend = l - 2.0 * top + r
+                    let part = 0.0f64
+                    if bend < 0.0 {
+                        part = iso.maths.clamp((l - r) / (2.0 * bend), -0.5, 0.5)
+                    }
+                    pair.alike = iso.maths.min(top, 1.0)
+                    pair.slide = (best.to_f64() + part) * step
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        out.push(pair)
+    }
+    out
+}
+
+/// Handed to `study_with` as a value. It stays a function of its own so that the page can keep it
+/// with the tools (bench/first.py).
+@inline(never)
+fn pairs_of(traces: [Vec<f64>], step: f64, reach: f64) -> Vec<Pair> {
+    let p = pairing(traces, step, reach)
+    let waves: Vec<Option<Vec<[f32; 2]>>> = Vec.new()
+    for y in traces { waves.push(wave_of(y, p)) }
+    let out: Vec<Pair> = Vec.new()
+    for i in 0..traces.len() {
+        let row = pairs_from(waves, i, p, step)
+        out.append_move(move row)
+    }
+    out
+}
+
+/// One move, and an even stretch where the pairs clearly ask for it.
+fn line_of(pairs: Vec<[f64; 2]>, span: f64, tolerance: f64, stretch: bool) -> Option<Move> {
+    if pairs.len() == 0 { return .None }
+    let diffs: Vec<f64> = Vec.new()
+    for p in pairs { diffs.push(p[1] - p[0]) }
+    let still = Move { at: middle(mut diffs), by: 1.0 }
+    let low0 = std.f64.MAX
+    let high0 = -std.f64.MAX
+    for p in pairs {
+        if p[0] < low0 { low0 = p[0] }
+        if p[0] > high0 { high0 = p[0] }
+    }
+    if !stretch || pairs.len() < 5 || high0 - low0 < 0.25 * span { return .Some(still) }
+    let slopes: Vec<f64> = Vec.new()
+    for i in 0..pairs.len() {
+        let a = pairs[i]
+        for j in i + 1..pairs.len() {
+            let b = pairs[j]
+            if (b[0] - a[0]).abs() > 0.1 * span { slopes.push((b[1] - a[1]) / (b[0] - a[0])) }
+        }
+    }
+    if slopes.len() == 0 { return .Some(still) }
+    let by = middle(mut slopes)
+    let ats: Vec<f64> = Vec.new()
+    for p in pairs { ats.push(p[1] - by * p[0]) }
+    let bent = Move { at: middle(mut ats), by }
+    let left_still = line_left(pairs, still)
+    let left_bent = line_left(pairs, bent)
+    let worth = (by - 1.0).abs() <= STRETCH && left_bent < 0.6 * left_still && (by - 1.0).abs() * (high0 - low0) > 0.1 * tolerance
+    .Some(if worth { bent } else { still })
+}
+
+fn line_left(pairs: Vec<[f64; 2]>, m: Move) -> f64 {
+    let d: Vec<f64> = Vec.new()
+    for p in pairs { d.push((Move.go(m, p[0]) - p[1]).abs()) }
+    middle(mut d)
+}
+
+/// The tallest peaks of a run, in time order, as time and height.
+fn tall(peaks: [iso.model.Peak], m: Move, low: f64, high: f64, count: u64) -> Vec<[f64; 3]> {
+    let v: Vec<[f64; 3]> = Vec.new()
+    for p in peaks {
+        if p.area > 0.0 && p.height > 0.0 {
+            let t = Move.go(m, p.retention_min)
+            if low <= t && t <= high { v.push([t, p.height, p.retention_min]) }
+        }
+    }
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(b[1], a[1]) }
+    v.truncate(count)
+    iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(a[0], b[0]) }
+    v
+}
+
+fn pairs_two(v: Vec<[f64; 3]>) -> Vec<[f64; 2]> {
+    let out: Vec<[f64; 2]> = Vec.new()
+    for p in v { out.push([p[0], p[1]]) }
+    out
+}
+
+fn head_of(mut group: Vec<u64>, start: u64) -> u64 {
+    let i = start
+    while group[i] != i {
+        group[i] = group[group[i]]
+        i = group[i]
+    }
+    i
+}
+
+fn axis_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+fn pair_order(a: Pair, b: Pair) -> std.Ordering {
+    match iso.numbers.support.total_cmp(b.alike, a.alike) {
+        .Equal => {
+            if a.a < b.a { .Less }
+            else if a.a > b.a { .Greater }
+            else if a.b < b.b { .Less }
+            else if a.b > b.b { .Greater }
+            else { .Equal }
+        }
+        ord => ord,
+    }
+}
+
+fn short_pair(p: Pair, fit: [bool], lanes: [Lane], low: f64, high: f64, tolerance: f64) -> bool {
+    if fit[p.a] == fit[p.b] || !axis_eq(lanes[p.a].signal.axis, lanes[p.b].signal.axis) { return false }
+    let few = if fit[p.b] { p.a } else { p.b }
+    let full = if fit[p.b] { p.b } else { p.a }
+    let slide = if fit[p.b] { -p.slide } else { p.slide }
+    let span = high - low
+    let x = tall(lanes[few].peaks, Move { at: slide, by: 1.0 }, low - span, high + span, 30)
+    let y = tall(lanes[full].peaks, Move.NONE(), low - span, high + span, 30)
+    let met = match_peaks(pairs_two(x.clone()), pairs_two(y.clone()), tolerance).len()
+    let need = if slide.abs() <= tolerance { 2 } else { 3 }
+    met >= need && met == x.len() && 2 * met >= y.len()
+}
+
+fn line_up(mut lanes: Vec<Lane>, list: [Pair], low: f64, high: f64, tolerance: f64, stretch: bool) {
+    let n = lanes.len()
+    for pi in 0..list.len() {
+        let p = list[pi]
+        for ab in 0..2 {
+            let i = if ab == 0 { p.a } else { p.b }
+            let j = if ab == 0 { p.b } else { p.a }
+            if p.alike > lanes[i].alike {
+                lanes[i].alike = p.alike
+                lanes[i].partner = .Some(j)
+            }
+            lanes[i].mirrored = iso.maths.max(lanes[i].mirrored, p.mirrored)
+        }
+    }
+    let fit: Vec<bool> = Vec.new()
+    for l in lanes { fit.push(l.alike >= ALIKE && (l.alike > l.mirrored || l.alike >= SURE)) }
+    let edges: Vec<Pair> = Vec.new()
+    for p in list {
+        if p.alike >= ALIKE && fit[p.a] && fit[p.b] { edges.push(p) }
+    }
+    iso.maths.stable(mut edges) { a, b => pair_order(a, b) }
+    let group: Vec<u64> = Vec.new()
+    for i in 0..n { group.push(i) }
+    let links: Vec<Vec<(u64, f64)>> = Vec.new()
+    for _ in 0..n { links.push(Vec.new()) }
+    for p in edges {
+        let a = head_of(mut group, p.a)
+        let b = head_of(mut group, p.b)
+        if a != b {
+            group[a] = b
+            links[p.a].push((p.b, p.slide))
+            links[p.b].push((p.a, -p.slide))
+        }
+    }
+    let heads: Vec<u64> = Vec.new()
+    for i in 0..n { heads.push(head_of(mut group, i)) }
+    let sizes: Vec<(u64, u64, u64)> = Vec.new()
+    for i in 0..n {
+        let h = heads[i]
+        let found = false
+        for k in 0..sizes.len() {
+            if sizes[k].0 == h {
+                sizes[k].1 += if lanes[i].reference { 1 } else { 0 }
+                sizes[k].2 += 1
+                found = true
+                break
+            }
+        }
+        if !found {
+            sizes.push((h, if lanes[i].reference { 1 } else { 0 }, 1))
+        }
+    }
+    let main: Option<u64> = {
+        let best: Option<(u64, u64, u64)> = .None
+        for s in sizes {
+            if s.2 > 1 {
+                match best {
+                    .None => best = .Some(s),
+                    .Some(b) => if s.2 > b.2 || (s.2 == b.2 && s.0 < b.0) { best = .Some(s) },
+                }
+            }
+        }
+        match best { .Some(b) => .Some(b.0), .None => .None }
+    }
+    let main_h = match main { .Some(h) => h, .None => return }
+    let inside: Vec<bool> = Vec.new()
+    for h in heads { inside.push(h == main_h) }
+    let ref_count: u64 = {
+        let c: u64 = 0
+        for l in lanes { if l.reference { c += 1 } }
+        c
+    }
+    let main_refs = {
+        let c: u64 = 0
+        for s in sizes { if s.0 == main_h { c = s.1 } }
+        c
+    }
+    if 2 * main_refs > ref_count {
+        let late: Vec<Pair> = Vec.new()
+        for p in list {
+            if inside[p.a] != inside[p.b] && short_pair(p, fit, lanes, low, high, tolerance) { late.push(p) }
+        }
+        iso.maths.stable(mut late) { a, b => pair_order(a, b) }
+        for p in late {
+            if inside[p.a] != inside[p.b] {
+                inside[p.a] = true
+                inside[p.b] = true
+                links[p.a].push((p.b, p.slide))
+                links[p.b].push((p.a, -p.slide))
+            }
+        }
+    }
+    let means: Vec<(f64, u64)> = Vec.new()
+    for _ in 0..n { means.push((0.0, 0)) }
+    for p in list {
+        if inside[p.a] && inside[p.b] {
+            means[p.a].0 += p.alike
+            means[p.a].1 += 1
+            means[p.b].0 += p.alike
+            means[p.b].1 += 1
+        }
+    }
+    let root: u64 = {
+        let chosen: Option<(u64, f64)> = .None
+        for i in 0..n {
+            if heads[i] == main_h {
+                let den = if means[i].1 > 1 { means[i].1.to_f64() } else { 1.0 }
+                let val = means[i].0 / den
+                match chosen {
+                    .None => chosen = .Some((i, val)),
+                    .Some((bi, bv)) => {
+                        let o = iso.numbers.support.total_cmp(val, bv)
+                        if o is .Greater || (o is .Equal && i < bi) { chosen = .Some((i, val)) }
+                    }
+                }
+            }
+        }
+        match chosen { .Some((r, _)) => r, .None => 0 }
+    }
+    let span = high - low
+    let wait: Vec<u64> = Vec.new()
+    wait.push(root)
+    lanes[root].lined = true
+    while wait.len() > 0 {
+        let i = wait.pop() ?? 0u64
+        let link_list = links[i].clone()
+        for lk in link_list {
+            let j = lk.0
+            let slide = lk.1
+            if lanes[j].lined { continue }
+            let first = Move { at: slide, by: 1.0 }
+            let x = tall(lanes[j].peaks, first, low - span, high + span, 30)
+            let y = tall(lanes[i].peaks, Move.NONE(), low - span, high + span, 30)
+            let shared: Vec<[f64; 2]> = Vec.new()
+            for ab in match_peaks(pairs_two(x.clone()), pairs_two(y.clone()), 1.5 * tolerance) {
+                shared.push([x[ab.0][2], y[ab.1][0]])
+            }
+            let step = if shared.len() >= 3 {
+                match line_of(shared, span, tolerance, stretch) { .Some(m) => m, .None => first }
+            } else { first }
+            lanes[j].to = Move.then(step, lanes[i].to)
+            lanes[j].lined = true
+            wait.push(j)
+        }
+    }
+    for _ in 0..3 {
+        settle(mut lanes)
+        let tab = table(lanes, low, high, tolerance)
+        let lined_n = {
+            let c: u64 = 0
+            for l in lanes { if l.lined { c += 1 } }
+            c
+        }
+        let enough = if (lined_n + 1) / 2 > 2 { (lined_n + 1) / 2 } else { 2 }
+        let shared: Vec<Column> = Vec.new()
+        for c in tab { if c.found >= enough { shared.push(c.clone()) } }
+        iso.maths.stable(mut shared) { a, b => iso.numbers.support.total_cmp(b.height, a.height) }
+        shared.truncate(40)
+        for i in 0..lanes.len() {
+            if !lanes[i].lined { continue }
+            let own: Vec<[f64; 2]> = Vec.new()
+            for c in shared {
+                match c.cells[i] {
+                    .Some(k) => own.push([lanes[i].peaks[k.0].retention_min, c.at]),
+                    .None => {}
+                }
+            }
+            if own.len() >= 3 {
+                match line_of(own, span, tolerance, stretch) {
+                    .Some(m) => lanes[i].to = m,
+                    .None => {}
+                }
+            }
+        }
+    }
+    settle(mut lanes)
+}
+
+fn common_size(mut ratios: Vec<f64>) -> (f64, bool) {
+    let half = iso.maths.max(middle(mut ratios), 1e-6)
+    let near_half: u64 = 0
+    for x in ratios {
+        if iso.maths.log(x / half).abs() < 0.2 { near_half += 1 }
+    }
+    if 2 * near_half > ratios.len() { return (half, true) }
+    if ratios.len() >= FEW { return (half, false) }
+    let best: Option<f64> = .None
+    let best_near: u64 = 0
+    let best_abs: f64 = 0.0
+    for r in ratios {
+        if !(r > 0.0) { continue }
+        let cnt: u64 = 0
+        for x in ratios { if iso.maths.log(x / r).abs() < 0.2 { cnt += 1 } }
+        let ab = iso.maths.log(r).abs()
+        let take = match best {
+            .None => true,
+            .Some(_) => if cnt > best_near { true } else if cnt < best_near { false } else { ab < best_abs },
+        }
+        if take { best = .Some(r); best_near = cnt; best_abs = ab }
+    }
+    match best { .Some(b) => (b, false), .None => (half, false) }
+}
+
+fn settle(mut lanes: Vec<Lane>) {
+    let some: Vec<Move> = Vec.new()
+    for l in lanes { if l.lined && l.reference { some.push(l.to) } }
+    if some.len() == 0 {
+        for l in lanes { if l.lined { some.push(l.to) } }
+    }
+    if some.len() == 0 { return }
+    let bys: Vec<f64> = Vec.new()
+    let ats: Vec<f64> = Vec.new()
+    for m in some { bys.push(m.by); ats.push(m.at) }
+    let by = middle(mut bys)
+    let at = middle(mut ats)
+    for i in 0..lanes.len() {
+        if lanes[i].lined {
+            lanes[i].to = Move { at: (lanes[i].to.at - at) / by, by: lanes[i].to.by / by }
+        }
+    }
+}
+
+pub struct Column {
+    pub at: f64
+    pub height: f64
+    pub found: u64
+    pub cells: Vec<Option<(u64, bool)>>,
+}
+
+fn table(lanes: [Lane], low: f64, high: f64, tolerance: f64) -> Vec<Column> {
+    let left: Vec<Vec<[f64; 3]>> = Vec.new()
+    for l in lanes {
+        let v: Vec<[f64; 3]> = Vec.new()
+        for k in 0..l.peaks.len() {
+            let p = l.peaks[k]
+            if l.lined && p.area > 0.0 && p.height > 0.0 {
+                let t = Move.go(l.to, p.retention_min)
+                if low <= t && t <= high { v.push([t, p.height, k.to_f64()]) }
+            }
+        }
+        iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(a[0], b[0]) }
+        left.push(v)
+    }
+    let out: Vec<Column> = Vec.new()
+    for _ in 0..8 {
+        let all: Vec<f64> = Vec.new()
+        for v in left { for p in v { all.push(p[0]) } }
+        if all.len() == 0 { break }
+        iso.maths.stable(mut all) { a, b => iso.numbers.support.total_cmp(a, b) }
+        let wide = tolerance / 2.5
+        let start: u64 = 0
+        let crowds: Vec<f64> = Vec.new()
+        for idx in 0..all.len() {
+            let t = all[idx]
+            while all[start] < t - 3.0 * wide { start += 1 }
+            let sum = 0.0f64
+            for uidx in start..all.len() {
+                let u = all[uidx]
+                if u > t + 3.0 * wide { break }
+                let z = (u - t) / wide
+                sum += iso.maths.exp(-0.5 * iso.maths.powi(z, 2))
+            }
+            crowds.push(sum)
+        }
+        let order: Vec<u64> = Vec.new()
+        for i in 0..all.len() { order.push(i) }
+        iso.maths.stable(mut order) { a, b =>
+            match iso.numbers.support.total_cmp(crowds[b], crowds[a]) {
+                .Equal => if a < b { .Less } else if a > b { .Greater } else { .Equal },
+                ord => ord,
+            }
+        }
+        let ats: Vec<u64> = Vec.new()
+        for oi in order {
+            let t = all[oi]
+            let klo = ((t - tolerance) - low)
+            let key_lo = if klo > 0.0 { klo } else { 0.0 }.to_bits()
+            let key_hi = iso.maths.max(t + tolerance - low, 0.0).to_bits()
+            let has = false
+            for x in ats { if x >= key_lo && x <= key_hi { has = true; break } }
+            if !has {
+                ats.push(iso.maths.max(t - low, 0.0).to_bits())
+            }
+        }
+        ats.sort()
+        let centres: Vec<(f64, f64)> = Vec.new()
+        for b in ats { centres.push((std.f64.from_bits(b) + low, 0.0)) }
+        let cells: Vec<Vec<Option<(u64, bool)>>> = Vec.new()
+        for _turn in 0..2 {
+            cells.clear()
+            for _ in 0..centres.len() { cells.push(Vec.new()) }
+            for c in 0..centres.len() { for _ in 0..lanes.len() { cells[c].push(.None) } }
+            let heights: Vec<Vec<f64>> = Vec.new()
+            let times: Vec<Vec<f64>> = Vec.new()
+            for _ in 0..centres.len() { heights.push(Vec.new()); times.push(Vec.new()) }
+            for r in 0..left.len() {
+                let own = left[r].clone()
+                let plain: Vec<[f64; 2]> = Vec.new()
+                for p in own { plain.push([p[0], if _turn == 0 { 1.0 } else { p[1] }]) }
+                let there: Vec<[f64; 2]> = Vec.new()
+                for c in centres { there.push([c.0, if _turn == 0 { 1.0 } else { c.1 }]) }
+                for ab in match_peaks(plain, there, tolerance) {
+                    let i = ab.0
+                    let j = ab.1
+                    let near_prev = if i > 0 {
+                        let q = own[i - 1]
+                        (q[0] - centres[j].0).abs() <= tolerance
+                    } else { false }
+                    let near_next = if i + 1 < own.len() {
+                        let q = own[i + 1]
+                        (q[0] - centres[j].0).abs() <= tolerance
+                    } else { false }
+                    cells[j][r] = .Some((own[i][2].to_u64(), near_prev || near_next))
+                    heights[j].push(own[i][1])
+                    times[j].push(own[i][0])
+                }
+            }
+            for j in 0..centres.len() {
+                if times[j].len() > 0 {
+                    let tm = middle(mut times[j].clone())
+                    let hm = middle(mut heights[j].clone())
+                    centres[j] = (tm, hm)
+                }
+            }
+        }
+        for j in 0..centres.len() {
+            let found: u64 = {
+                let c: u64 = 0
+                for x in cells[j] { if x is .Some(_) { c += 1 } }
+                c
+            }
+            if found > 0 {
+                out.push(Column { at: centres[j].0, height: centres[j].1, found, cells: cells[j].clone() })
+            }
+        }
+        for r in 0..left.len() {
+            let used: Vec<u64> = Vec.new()
+            for c in out {
+                match c.cells[r] { .Some(k) => used.push(k.0), .None => {} }
+            }
+            let kept: Vec<[f64; 3]> = Vec.new()
+            for p in left[r].clone() {
+                let was = false
+                for u in used { if p[2].to_u64() == u { was = true; break } }
+                if !was { kept.push(p) }
+            }
+            left[r] = kept
+        }
+    }
+    iso.maths.stable(mut out) { a, b => iso.numbers.support.total_cmp(a.at, b.at) }
+    out
+}
+
+// What is usual ---------------------------------------------------------
+
+pub struct Usual {
+    pub line: Vec<f64>
+    pub width: Vec<f64>
+    pub low: Vec<f64>
+}
+
+pub struct Seen {
+    pub y: Vec<f64>
+    pub clean: Vec<f64>
+    pub size: f64
+    pub alike: bool
+    pub level: f64
+    pub off: Vec<f64>
+}
+
+fn nan_f64() -> f64 { std.f64.from_bits(0x7ff8000000000000) }
+
+fn sized_of(s: Seen, low: f64, k: u64, size: f64) -> f64 {
+    low + (s.y[k] - s.level - low) / size
+}
+
+fn median_or_nan(mut v: Vec<f64>) -> f64 {
+    if v.len() == 0 { return nan_f64() }
+    middle(mut v)
+}
+
+fn median_finite(mut v: Vec<f64>) -> f64 {
+    if v.len() == 0 { return nan_f64() }
+    if v.len() == 1 { return v[0] }
+    middle(mut v)
+}
+
+fn usual(seen: Vec<Seen>, noise: f64, half: u64, wide: u64) -> Usual {
+    let n: u64 = if seen.len() > 0 { seen[0].y.len() } else { 0 }
+    let plain: Vec<f64> = Vec.new()
+    for k in 0..n {
+        let v: Vec<f64> = Vec.new()
+        for s in seen {
+            let x = s.y[k] - s.level
+            if x.is_finite() { v.push(x) }
+        }
+        plain.push(median_finite(mut v))
+    }
+    let low = ground(filled(plain), wide)
+    let line: Vec<f64> = Vec.new()
+    for k in 0..n {
+        let v: Vec<f64> = Vec.new()
+        for s in seen {
+            let x = sized_of(s, low[k], k, s.size)
+            if x.is_finite() { v.push(x) }
+        }
+        line.push(median_finite(mut v))
+    }
+    let away: Vec<f64> = Vec.new()
+    for k in 0..n {
+        let v: Vec<f64> = Vec.new()
+        for s in seen {
+            let x = sized_of(s, low[k], k, s.size)
+            if x.is_finite() { v.push(x) }
+        }
+        if v.len() == 0 { away.push(nan_f64()) } else { away.push(scatter(v, line[k])) }
+    }
+    let spread = widened(filled(away), half)
+    let width: Vec<f64> = Vec.new()
+    for k in 0..n {
+        let w = SPREAD * spread[k] + NOISE4 * noise + PART * (line[k] - low[k]).abs()
+        width.push(w)
+    }
+    Usual { line, width, low }
+}
+
+/// The same with every missing point as high as the one before it.
+pub fn filled(v: [f64]) -> Vec<f64> {
+    let last = 0.0f64
+    let got = false
+    for x in v {
+        if x.is_finite() { last = x; got = true; break }
+    }
+    if !got { last = 0.0 }
+    let out: Vec<f64> = Vec.new()
+    for x in v {
+        if x.is_finite() { last = x }
+        out.push(last)
+    }
+    out
+}
+
+pub struct Mark {
+    pub from: u64
+    pub to: u64
+    pub top: u64
+    pub sum: f64
+    pub up: bool
+}
+
+fn marks(off: [f64], gap: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = Vec.new()
+    for i in 0..off.len() {
+        let v = off[i]
+        if !v.is_finite() || v == 0.0 { continue }
+        let attached = false
+        if out.len() > 0 {
+            let m = out[out.len() - 1]
+            if m.up == (v > 0.0) && i - m.to <= gap {
+                out[out.len() - 1].to = i
+                out[out.len() - 1].sum += v.abs()
+                if v.abs() > off[m.top].abs() { out[out.len() - 1].top = i }
+                attached = true
+            }
+        }
+        if !attached {
+            out.push(Mark { from: i, to: i, top: i, sum: v.abs(), up: v > 0.0 })
+        }
+    }
+    out
+}
+
+fn minus(v: f64, places: u64) -> str { iso.numbers.support.fixed(v, places) }
+
+/// "6.40 min", or whatever the runs are measured along.
+fn clock(t: f64, along: str) -> str { "${iso.numbers.support.fixed(t, 2)} ${along}" }
+
+/// Six digits say all there is to see and keep the answer short.
+fn brief(x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() { return 0.0 }
+    let size = iso.maths.log10(x.abs()).floor().to_i64().to_i32()
+    let k = iso.maths.powi(10.0, 5 - size)
+    if k.is_finite() && k > 0.0 { (x * k).round() / k } else { x }
+}
+
+/// The stretches outside the band as [first point, [values]].
+fn sparse(off: [f64]) -> Vec<iso.json.Value> {
+    let starts: Vec<u64> = Vec.new()
+    let vals: Vec<Vec<f64>> = Vec.new()
+    for i in 0..off.len() {
+        let v = off[i]
+        if v == 0.0 { continue }
+        let b = brief(v)
+        let attached = false
+        if starts.len() > 0 {
+            let last = starts.len() - 1
+            if starts[last] + vals[last].len() == i {
+                vals[last].push(b)
+                attached = true
+            }
+        }
+        if !attached {
+            starts.push(i)
+            let one: Vec<f64> = Vec.new()
+            one.push(b)
+            vals.push(one)
+        }
+    }
+    let out: Vec<iso.json.Value> = Vec.new()
+    for i in 0..starts.len() {
+        out.push(.Array([.Uint(starts[i]), iso.json.floats(vals[i])]))
+    }
+    out
+}
+
+pub struct Like {
+    pub cosine: Option<f64>
+    pub correlation: Option<f64>
+    pub outside: f64
+}
+
+fn row_of(l: Lane, s: Seen, like: Option<Like>, late: f64, notes: Vec<iso.json.Value>, off: Vec<iso.json.Value>, judged: bool, agrees: Option<bool>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("id", .Uint(l.id))
+    o.put("name", .Str(l.name.clone()))
+    o.put("role", .Str(l.role.clone()))
+    o.put("reference", .Bool(l.reference))
+    o.put("lined_up", .Bool(l.lined))
+    o.put("at", iso.json.float(l.to.at))
+    o.put("by", iso.json.float(l.to.by))
+    o.put("late_min", if l.lined { iso.numbers.support.jopt_f(.Some(late)) } else { iso.json.Value.Null })
+    o.put("size_percent", if l.lined { iso.numbers.support.jopt_f(.Some(100.0 * s.size)) } else { iso.json.Value.Null })
+    o.put("level", iso.json.float(s.level))
+    o.put("noise", iso.json.float(l.noise))
+    o.put("best_match", iso.json.float(l.alike))
+    o.put("mirror_match", iso.json.float(l.mirrored))
+    let k = match like { .Some(v) => v, .None => Like { cosine: .None, correlation: .None, outside: 0.0 } }
+    o.put("cosine", iso.numbers.support.jopt_f(k.cosine))
+    o.put("correlation", iso.numbers.support.jopt_f(k.correlation))
+    o.put("outside_percent", match like { .Some(v) => iso.numbers.support.jopt_f(.Some(v.outside)), .None => iso.json.Value.Null })
+    o.put("agrees", if judged { iso.numbers.support.jopt_b(agrees) } else { iso.json.Value.Null })
+    o.put("notes", .Array(notes.clone()))
+    o.put("off", .Array(off.clone()))
+    .Object(o)
+}
+
+fn share_of(seen: Seen) -> f64 {
+    let t = 0.0f64
+    for v in seen.clean { if v.is_finite() { t += v } }
+    if t > 0.0 { 100.0 / t } else { 0.0 }
+}
+
+fn without_f32(v: Vec<f32>, out: Option<f32>, k: u64) -> f64 {
+    let skip: u64 = match out {
+        .Some(o) => {
+            let c: u64 = 0
+            for x in v { if x < o { c += 1 } else { break } }
+            c
+        }
+        .None => 999999999u64,
+    }
+    let idx = if k >= skip { k + 1 } else { k }
+    if idx < v.len() { v[idx].to_f64() } else { nan_f64() }
+}
+
+fn likeness(lanes: Vec<Lane>, seen: Vec<Seen>, usable: Vec<u64>, half: u64) -> Vec<Option<Like>> {
+    let n: u64 = if seen.len() > 0 { seen[0].y.len() } else { 0 }
+    let shares: Vec<f64> = Vec.new()
+    for i in 0..lanes.len() { shares.push(share_of(seen[i].clone())) }
+    if usable.len() < 2 {
+        let out: Vec<Option<Like>> = Vec.new()
+        for _ in 0..lanes.len() { out.push(.None) }
+        return out
+    }
+    let sorted: Vec<Vec<f32>> = Vec.new()
+    for k in 0..n {
+        let v: Vec<f32> = Vec.new()
+        for i in usable {
+            let x = seen[i].clean[k] * shares[i]
+            if x.is_finite() { v.push(x.to_f32()) }
+        }
+        iso.maths.stable(mut v) { a, b => iso.numbers.support.total_cmp(a.to_f64(), b.to_f64()) }
+        sorted.push(v)
+    }
+    let out: Vec<Option<Like>> = Vec.new()
+    for i in 0..lanes.len() {
+        if !lanes[i].lined { out.push(.None); continue }
+        let own: Vec<f64> = Vec.new()
+        for v in seen[i].clean { own.push(v * shares[i]) }
+        let is_ref = {
+            let yes = false
+            for u in usable { if u == i { yes = true; break } }
+            yes
+        }
+        let mid: Vec<f64> = Vec.new()
+        let lows: Vec<f64> = Vec.new()
+        let highs: Vec<f64> = Vec.new()
+        for _ in 0..n { mid.push(nan_f64()); lows.push(0.0); highs.push(0.0) }
+        for k in 0..n {
+            let outv: Option<f32> = if is_ref && own[k].is_finite() { .Some(own[k].to_f32()) } else { .None }
+            let m = sorted[k].len() - if outv is .Some(_) { 1 } else { 0 }
+            if m > 0 {
+                let a = without_f32(sorted[k], outv, (m - 1) / 2)
+                let b = without_f32(sorted[k], outv, m / 2)
+                mid[k] = (a + b) / 2.0
+                lows[k] = -without_f32(sorted[k], outv, 0)
+                highs[k] = without_f32(sorted[k], outv, m - 1)
+            }
+        }
+        let lows = widened(lows, half)
+        let highs = widened(highs, half)
+        let outside_sum = 0.0f64
+        for k in 0..n {
+            let y = own[k]
+            if y.is_finite() {
+                let below = iso.maths.max(y - highs[k], 0.0)
+                let above = iso.maths.max(-lows[k] - y, 0.0)
+                outside_sum += below + above
+            }
+        }
+        out.push(.Some(Like { cosine: cosine(own.clone(), mid.clone()), correlation: correlation(own.clone(), mid.clone()), outside: outside_sum }))
+    }
+    out
+}
+
+fn quantile_at(v: [f64], q: f64) -> f64 {
+    let x = q * (v.len() - 1).to_f64()
+    let i = x.to_u64()
+    let next = if i + 1 < v.len() { i + 1 } else { v.len() - 1 }
+    v[i] + (x - i.to_f64()) * (v[next] - v[i])
+}
+
+fn wide_of(width: f64, step: f64, n: u64) -> u64 {
+    let raw = (5.0 * width / step).ceil().to_u64()
+    let hi = if n / 3 > 2 { n / 3 } else { 2 }
+    if raw < 2 { 2 } else if raw > hi { hi } else { raw }
+}
+
+// The study -------------------------------------------------------------
+
+/// Answers the operations of this part, or nothing when `op` is not one of them.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, _data: [u8]) -> Option<iso.json.Value> fails { iso.numbers.support.Fault } {
+    if op == "together" {
+        return .Some(study(mut e, params)?)
+    }
+    if op == "thirty" {
+        let out: Vec<iso.json.Value> = Vec.new()
+        for x in thirty() {
+            let o = iso.json.Object.new()
+            o.put("name", .Str(x.0.clone()))
+            o.put("text", .Str(x.1.clone()))
+            out.push(.Object(o))
+        }
+        return .Some(.Array(out))
+    }
+    .None
+}
+
+fn sound_signal(s: iso.model.Signal, axis: Option<str>) -> bool {
+    axis_eq(s.axis, axis) && s.values.len() > 3 && s.step_min > 0.0 && s.step_min.is_finite() && s.start_min.is_finite()
+}
+
+fn noise_of_lane(y: Vec<f64>) -> f64 {
+    let nz = iso.numbers.sums.noise(y.clone())
+    if nz == 0.0 {
+        let chunks: Vec<f64> = Vec.new()
+        let start: u64 = 0
+        while start + 15 <= y.len() {
+            let s = 0.0f64
+            for k in 0..15 { s += y[start + k] }
+            chunks.push(s / 15.0)
+            start += 15
+        }
+        return iso.numbers.sums.noise(chunks) * 15.0f64.sqrt()
+    }
+    nz
+}
+
+fn expected_pair(v: Vec<[f64; 2]>, slope: f64) -> (f64, f64) {
+    let ats: Vec<f64> = Vec.new()
+    for p in v { ats.push(p[1] - slope * p[0]) }
+    let at = middle(mut ats.clone())
+    let offs: Vec<f64> = Vec.new()
+    for p in v { offs.push(p[1] - slope * p[0] - at) }
+    (at, scatter(offs, 0.0))
+}
+
+fn past_of(v: f64, line: f64, width: f64, more: f64) -> f64 {
+    let d = v - line
+    let w = width + more
+    if d.abs() > w {
+        let sign = if d > 0.0 { 1.0 } else if d < 0.0 { -1.0 } else { 0.0 }
+        d - w * sign
+    } else { 0.0 }
+}
+
+fn least_of(a: f64, b: f64) -> f64 {
+    if a * b <= 0.0 { 0.0 }
+    else if a.abs() < b.abs() { a } else { b }
+}
+
+/// The runs of a comparison as they are measured: no compounds and no calibration.
+pub fn batch_of(params: iso.json.Value) -> iso.model.Batch fails { iso.numbers.support.Fault } {
+    let method_val = if iso.numbers.support.jhas(params, "method") { iso.numbers.support.jget(params, "method") } else { iso.json.Value.Object(iso.json.Object.new()) }
+    let bo = iso.json.Object.new()
+    bo.put("method", method_val)
+    bo.put("runs", iso.numbers.support.jget(params, "runs"))
+    let batch0 = try { iso.model.Batch.from_json(iso.json.Value.Object(bo))? } catch { b => fail iso.numbers.support.Fault { text: b.text() } }
+    let method = batch0.method.clone()
+    method.compounds.clear()
+    method.calibration = iso.model.Calibration.default()
+    iso.model.Batch { method, runs: batch0.runs.clone(), saved: true }
+}
+
+fn study(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    study_with(mut e, params, { traces, step, reach => pairs_of(traces, step, reach) })?
+}
+
+/// The same with the pairing of the traces handed in, for a caller that makes the pairs on every
+/// core. `pairer` must answer what `pairs_of` answers, pair for pair.
+pub fn study_with(mut e: iso.engine.Engine, params: iso.json.Value, pairer: ([Vec<f64>], f64, f64) -> Vec<Pair>) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let batch0 = batch_of(params)?
+    let method = batch0.method.clone()
+    let from = method.integration.from_min
+    let to = method.integration.to_min
+    let runs = batch0.runs.clone()
+    if runs.len() < 2 {
+        fail iso.numbers.support.Fault { text: "Comparing takes at least two runs" }
+    }
+    if runs.len() > MOST {
+        fail iso.numbers.support.Fault { text: "${runs.len()} runs are too many to compare at once. ${MOST} is the most" }
+    }
+    let stretch = match iso.numbers.support.jget(params, "stretch") {
+        .Bool(b) => b,
+        _ => true,
+    }
+    let chosen: Option<Vec<u64>> = match iso.numbers.support.jget(params, "reference") {
+        .Array(items) => {
+            let list: Vec<u64> = Vec.new()
+            for x in items {
+                match iso.numbers.support.ju64(x) {
+                    .Some(v) => list.push(v.to_u32().to_u64()),
+                    .None => {}
+                }
+            }
+            .Some(list)
+        }
+        _ => .None,
+    }
+    match chosen {
+        .Some(list) => {
+            for id in list {
+                let present = false
+                for r in runs { if r.id.to_u64() == id { present = true; break } }
+                if !present {
+                    fail iso.numbers.support.Fault { text: "run ${id} is asked for as a reference, but it is not among the runs" }
+                }
+            }
+        }
+        .None => {}
+    }
+    let done = iso.numbers.parts.measured(mut e, method.clone(), runs.clone(), true)?
+    let lanes: Vec<Lane> = Vec.new()
+    for i in 0..runs.len() {
+        let item = runs[i]
+        let row = done[i]
+        let name = iso.numbers.sums.Row.name(row)
+        let role = row.role.clone()
+        let sig = row.run.signals[row.signal].clone()
+        let reference = false
+        match chosen {
+            .Some(list) => {
+                for x in list { if x == item.id.to_u64() { reference = true; break } }
+            }
+            .None => reference = role == "unknown" || role == "check",
+        }
+        reference = reference && role != "blank"
+        lanes.push(Lane { id: item.id.to_u64(), name, role, reference, signal: sig, peaks: row.peaks.clone(), noise: 0.0, partner: .None, alike: 0.0, mirrored: 0.0, lined: false, to: Move.NONE() })
+    }
+    if chosen is .None {
+        let any_ref = false
+        for l in lanes { if l.reference { any_ref = true; break } }
+        if !any_ref {
+            for i in 0..lanes.len() { lanes[i].reference = lanes[i].role != "blank" }
+        }
+    }
+    let axis: Option<str> = .None
+    for l in lanes {
+        if l.role == "standard" { axis = l.signal.axis.clone(); break }
+    }
+    if axis is .None && lanes.len() > 0 { axis = lanes[0].signal.axis.clone() }
+    let along = match axis { .Some(a) => a.clone(), .None => "min".clone() }
+    let starts: Vec<f64> = Vec.new()
+    let ends: Vec<f64> = Vec.new()
+    let steps: Vec<f64> = Vec.new()
+    for l in lanes {
+        if sound_signal(l.signal, axis) && l.signal.values.len() > 0 {
+            starts.push(l.signal.start_min)
+            ends.push(iso.model.Signal.time(l.signal, l.signal.values.len() - 1))
+            steps.push(l.signal.step_min)
+        }
+    }
+    if starts.len() < 2 {
+        fail iso.numbers.support.Fault { text: "Comparing takes at least two runs with more than three points" }
+    }
+    let from_v = match from { .Some(v) => v, .None => std.f64.MIN }
+    let to_v = match to { .Some(v) => v, .None => std.f64.MAX }
+    let low = iso.maths.max(from_v, middle(mut starts))
+    let high = iso.maths.min(to_v, middle(mut ends))
+    let span = high - low
+    if !(span > 0.0) || !span.is_finite() {
+        fail iso.numbers.support.Fault { text: "The runs have no stretch of time in common" }
+    }
+    let step = iso.maths.max(middle(mut steps), span / (FINE - 1).to_f64())
+    let n = (span / step).to_u64() + 1
+    if n < 8 {
+        fail iso.numbers.support.Fault { text: "The stretch of time to compare holds too few points" }
+    }
+    let widths: Vec<f64> = Vec.new()
+    for l in lanes {
+        if !sound_signal(l.signal, axis) { continue }
+        for p in l.peaks {
+            if low <= p.retention_min && p.retention_min <= high {
+                match p.width_half_min {
+                    .Some(w) => if w > 0.0 { widths.push(w) },
+                    .None => {}
+                }
+            }
+        }
+    }
+    let width0 = if widths.len() == 0 { span / 100.0 } else { middle(mut widths) }
+    let width = iso.maths.clamp(width0, step, span / 4.0)
+    let tolerance = iso.maths.max(0.5 * width, 1.5 * step)
+    let coarse = if COARSE < n { COARSE } else { n }
+    let rough = span / (coarse - 1).to_f64()
+    let traces: Vec<Vec<f64>> = Vec.new()
+    for l in lanes {
+        if !sound_signal(l.signal, axis) || l.role == "blank" {
+            let zeros: Vec<f64> = Vec.new()
+            for _ in 0..coarse { zeros.push(0.0) }
+            traces.push(zeros)
+        } else {
+            let y = filled(sample(l.signal, Move.NONE(), low, rough, coarse))
+            let g = ground(y.clone(), wide_of(width, rough, coarse))
+            let out: Vec<f64> = Vec.new()
+            for idx in 0..y.len() { out.push(iso.maths.max(y[idx] - g[idx], 0.0)) }
+            traces.push(out)
+        }
+    }
+    let reach: f64 = {
+        let rv = iso.numbers.support.jget(params, "reach_min")
+        let r: Option<f64> = iso.numbers.support.jnum(rv)
+        match r {
+            .Some(x) => if !(x > 0.0 && x < span) { r = .None },
+            .None => {}
+        }
+        match r { .Some(x) => x, .None => REACH * span }
+    }
+    let list = pairer(traces, rough, reach)
+    line_up(mut lanes, list, low, high, tolerance, stretch)
+
+    let half = {
+        let h = (0.35 * width / step).round().to_u64()
+        if h < 1 { 1 } else { h }
+    }
+    let seen: Vec<Seen> = Vec.new()
+    for l in lanes {
+        let y = if sound_signal(l.signal, axis) { sample(l.signal, l.to, low, step, n) } else {
+            let v: Vec<f64> = Vec.new()
+            for _ in 0..n { v.push(nan_f64()) }
+            v
+        }
+        let g = ground(filled(y.clone()), wide_of(width, step, n))
+        let clean: Vec<f64> = Vec.new()
+        for idx in 0..n { clean.push(iso.maths.max(y[idx] - g[idx], 0.0)) }
+        let off: Vec<f64> = Vec.new()
+        for _ in 0..n { off.push(0.0) }
+        seen.push(Seen { y, clean, size: 1.0, alike: true, level: 0.0, off })
+    }
+    for i in 0..lanes.len() {
+        let y: Vec<f64> = Vec.new()
+        for v in seen[i].y { if v.is_finite() { y.push(v) } }
+        lanes[i].noise = noise_of_lane(y)
+    }
+    // recompute noise through the lane list (noise_of_lane already handles chunks)
+    let columns = table(lanes, low, high, tolerance)
+    let usable: Vec<u64> = Vec.new()
+    for i in 0..lanes.len() {
+        if lanes[i].reference && lanes[i].lined { usable.push(i) }
+    }
+    let judged = usable.len() >= FEW
+    let common: Vec<Column> = Vec.new()
+    for c in columns {
+        let cnt: u64 = 0
+        for i in usable {
+            match c.cells[i] { .Some(_) => cnt += 1, .None => {} }
+        }
+        if 2 * cnt > usable.len() { common.push(c.clone()) }
+    }
+    let quiet = {
+        let v: Vec<f64> = Vec.new()
+        for i in usable { v.push(lanes[i].noise) }
+        middle(mut v)
+    }
+    // Keep the column beside each ratio. The median calculation reorders its input.
+    let beside: Vec<Vec<(u64, f64)>> = []
+    for i in 0..lanes.len() {
+        beside.push([])
+        if !lanes[i].lined { continue }
+        let ratios: Vec<f64> = Vec.new()
+        for j in 0..common.len() {
+            let c = common[j]
+            if !(c.height > 10.0 * quiet) { continue }
+            match c.cells[i] {
+                .Some(k) => {
+                    let own = lanes[i].peaks[k.0].height
+                    let hv: Vec<f64> = Vec.new()
+                    for r in usable {
+                        match c.cells[r] {
+                            .Some(kk) => hv.push(lanes[r].peaks[kk.0].height),
+                            .None => {}
+                        }
+                    }
+                    let all = middle(mut hv)
+                    if all > 0.0 {
+                        ratios.push(own / all)
+                        beside[i].push((j, own / all))
+                    }
+                }
+                .None => {}
+            }
+        }
+        if ratios.len() > 0 {
+            let (sz, al) = common_size(mut ratios)
+            seen[i].size = sz
+            seen[i].alike = al
+            for p in mut beside[i] { p.1 = p.1 / sz - 1.0 }
+        }
+    }
+    let band_line: Vec<f64> = Vec.new()
+    let band_width: Vec<f64> = Vec.new()
+    let band_low: Vec<f64> = Vec.new()
+    for _ in 0..n { band_line.push(nan_f64()); band_width.push(0.0); band_low.push(0.0) }
+    let band = Usual { line: band_line, width: band_width, low: band_low }
+    if usable.len() > 0 {
+        for _ in 0..3 {
+            let useen: Vec<Seen> = Vec.new()
+            for i in usable { useen.push(seen[i].clone()) }
+            band = usual(useen, quiet, half, wide_of(width, step, n))
+            for i in 0..seen.len() {
+                if !lanes[i].lined { continue }
+                let vals: Vec<f64> = Vec.new()
+                for k in 0..n {
+                    if seen[i].y[k].is_finite() && band.line[k].is_finite() {
+                        vals.push(seen[i].y[k] - (band.low[k] + (band.line[k] - band.low[k]) * seen[i].size))
+                    }
+                }
+                seen[i].level = middle(mut vals)
+            }
+        }
+    }
+    if judged {
+        let far: Vec<f64> = Vec.new()
+        for i in usable {
+            let s = seen[i].clone()
+            let mx = 0.0f64
+            for k in 0..n {
+                if s.y[k].is_finite() && band.width[k] > 0.0 {
+                    let a = (sized_of(s, band.low[k], k, s.size) - band.line[k]).abs()
+                    let b = (s.y[k] - s.level - band.line[k]).abs()
+                    let v = iso.maths.min(a, b) / band.width[k]
+                    if v > mx { mx = v }
+                }
+            }
+            far.push(mx)
+        }
+        let by = iso.maths.max(ROOM * middle(mut far), 1.0)
+        for k in 0..band.width.len() { band.width[k] *= by }
+    } else {
+        for k in 0..band.width.len() { band.width[k] *= 2.0 }
+    }
+    let offs: Vec<Vec<f64>> = Vec.new()
+    for i in 0..lanes.len() {
+        let zeros: Vec<f64> = Vec.new()
+        if !lanes[i].lined || usable.len() == 0 {
+            for _ in 0..n { zeros.push(0.0) }
+            offs.push(zeros)
+            continue
+        }
+        let front: u64 = {
+            let f: u64 = 0
+            for c in common {
+                if c.cells[i] is .Some(_) {
+                    let x = ((c.at - 2.0 * width - low) / step)
+                    let m = if x > 0.0 { x.to_u64() } else { 0 }
+                    f = if m < n { m } else { n }
+                    break
+                }
+            }
+            f
+        }
+        let has_still = front > 0
+        let still_vec: Vec<f64> = if front > 0 { sample(lanes[i].signal, Move.NONE(), low, step, front) } else { Vec.new() }
+        let l = lanes[i].clone()
+        let s = seen[i].clone()
+        let more = NOISE4 * iso.maths.max(l.noise - quiet, 0.0)
+        let sized_more = NOISE4 * iso.maths.max(l.noise / s.size - quiet, 0.0)
+        let out: Vec<f64> = Vec.new()
+        for k in 0..n {
+            if !s.y[k].is_finite() || !band.line[k].is_finite() { out.push(0.0); continue }
+            let p1 = past_of(sized_of(s, band.low[k], k, s.size), band.line[k], band.width[k], sized_more)
+            let p2 = past_of(s.y[k] - s.level, band.line[k], band.width[k], more)
+            let d = least_of(p1, p2)
+            if has_still && k < still_vec.len() && still_vec[k].is_finite() {
+                d = least_of(d, past_of(still_vec[k] - s.level, band.line[k], band.width[k], more))
+            }
+            out.push(d)
+        }
+        offs.push(out)
+    }
+    for i in 0..seen.len() { seen[i].off = offs[i].clone() }
+
+    let like = likeness(lanes, seen, usable, half)
+    let strange: Option<f64> = {
+        let vs: Vec<f64> = Vec.new()
+        for i in usable {
+            match like[i] { .Some(k) => vs.push(k.outside), .None => {} }
+        }
+        iso.maths.stable(mut vs) { a, b => iso.numbers.support.total_cmp(a, b) }
+        if judged && vs.len() > 0 {
+            let q75 = quantile_at(vs, 0.75)
+            let q25 = quantile_at(vs, 0.25)
+            .Some(iso.maths.max(q75 + 3.0 * (q75 - q25), STRANGE))
+        } else { .None }
+    }
+    let mid = (low + high) / 2.0
+    let late: Vec<f64> = Vec.new()
+    for l in lanes { late.push(Move.back(l.to, mid) - mid) }
+    let lined: Vec<u64> = Vec.new()
+    for i in 0..lanes.len() { if lanes[i].lined { lined.push(i) } }
+    let times: Vec<[f64; 2]> = Vec.new()
+    for i in lined { times.push([i.to_f64(), late[i]]) }
+    let sizes: Vec<[f64; 2]> = Vec.new()
+    for i in usable { sizes.push([i.to_f64(), iso.maths.log(seen[i].size)]) }
+    let noises: Vec<[f64; 2]> = Vec.new()
+    for i in lined { if lanes[i].noise > 0.0 { noises.push([i.to_f64(), iso.maths.log(lanes[i].noise)]) } }
+    let trend: [Option<(f64, f64)>; 3] = [real_drift_of(times.clone(), 0.1 * width), real_drift_of(sizes.clone(), 0.03), real_drift_of(noises.clone(), 0.1)]
+    let whole = {
+        let s = 0.0f64
+        for k in 0..n {
+            let v = band.line[k] - band.low[k]
+            if v.is_finite() { s += iso.maths.max(v, 0.0) }
+        }
+        s
+    }
+    let top = {
+        let mx = 0.0f64
+        for k in 0..n {
+            let v = band.line[k] - band.low[k]
+            if v.is_finite() && v > mx { mx = v }
+        }
+        mx
+    }
+    let time_slope = match trend[0] { .Some(d) => d.0, .None => 0.0 }
+    let (time_at, time_off) = expected_pair(times, time_slope)
+    let size_slope = match trend[1] { .Some(d) => d.0, .None => 0.0 }
+    let (size_at, size_off) = expected_pair(sizes, size_slope)
+    let rows: Vec<iso.json.Value> = Vec.new()
+    let said: Vec<(u64, str, f64)> = Vec.new()
+    let apart: u64 = 0
+    for i in 0..lanes.len() {
+        let l = lanes[i].clone()
+        let s = seen[i].clone()
+        let notes: Vec<iso.json.Value> = Vec.new()
+        let aside = l.role == "blank" || (l.role == "standard" && !l.reference)
+        if aside {
+            rows.push(row_of(l, s, .None, late[i], notes, Vec.new(), false, .None))
+            continue
+        }
+        if !l.lined {
+            apart += 1
+            let empty = true
+            for p in l.peaks {
+                if p.area > 0.0 && low <= p.retention_min && p.retention_min <= high { empty = false; break }
+            }
+            let other_axis = !axis_eq(l.signal.axis, axis)
+            let why = if other_axis {
+                let sa = match l.signal.axis { .Some(a) => a.clone(), .None => "min".clone() }
+                "It is measured in ${sa}, and the runs it stands beside in ${along}. The two have no scale in common"
+            } else if empty {
+                "No peak was found in this run, so there is nothing to line up".clone()
+            } else if l.alike < ALIKE {
+                let mate = match l.partner { .Some(p) => lanes[p].name.clone(), .None => "none".clone() }
+                "Even its closest match, ${mate}, is only ${iso.numbers.support.fixed(l.alike, 2)} alike. It takes ${iso.numbers.support.fixed(ALIKE, 2)} to line two runs up"
+            } else if l.alike <= l.mirrored && l.alike < SURE {
+                "It matches the mirror image of a run as well (${iso.numbers.support.fixed(l.mirrored, 2)}) as a real one (${iso.numbers.support.fixed(l.alike, 2)}), so the match means nothing"
+            } else {
+                "It resembles other runs, but neither it nor they match the reference runs. If they are the ones to go by, choose them as reference".clone()
+            }
+            let empty = empty && !other_axis
+            let other = !other_axis && !empty && l.alike >= ALIKE && (l.alike > l.mirrored || l.alike >= SURE)
+            let text = if other_axis { "is not measured along the same axis" }
+                else if empty { "holds no peak" }
+                else if other { "is too unlike the reference runs to line up with them" }
+                else { "does not line up with the others" }
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("apart"))
+            no.put("text", .Str(if other_axis { "Not measured along the same axis".clone() } else if empty { "Holds no peak".clone() } else if other { "Too unlike the reference runs to line up".clone() } else { "Does not line up".clone() }))
+            no.put("why", .Str("${why}."))
+            notes.push(.Object(no))
+            said.push((i, text.clone(), 1e9))
+            rows.push(row_of(l, s, .None, late[i], notes, Vec.new(), judged, .None))
+            continue
+        }
+        let away = late[i] - time_at - time_slope * i.to_f64()
+        if judged && away.abs() > iso.maths.max(iso.maths.max(0.5 * width, 6.0 * time_off), 3.0 * step) {
+            let word = if away > 0.0 { "late" } else { "early" }
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("time"))
+            no.put("text", .Str("${minus(away.abs(), 2)} ${along} ${word} throughout"))
+            no.put("value", iso.json.float(away))
+            let tail = if trend[0] is .Some(_) { " against the drift of the sequence" } else { "" }
+            no.put("why", .Str("Every peak came ${minus(away.abs(), 2)} ${along} ${word}${tail}. That points to the flow, the column or the start signal, not to the sample."))
+            notes.push(.Object(no))
+            said.push((i, "ran ${minus(away.abs(), 2)} ${along} ${word}", 1e6 * away.abs() / width))
+        }
+        let own = iso.maths.log(s.size)
+        let meant = size_at + size_slope * i.to_f64()
+        let stray: Vec<(u64, f64)> = []
+        if judged && s.alike && (own - meant).abs() > iso.maths.max(0.22, 5.0 * size_off) {
+            let percent = 100.0 * iso.maths.exp(own - meant)
+            for pair in beside[i] {
+                let others: Vec<f64> = []
+                for r in usable {
+                    if r == i { continue }
+                    for p in beside[r] { if p.0 == pair.0 { others.push(p.1); break } }
+                }
+                let room = iso.maths.max(FOLLOWS, SPREAD * scatter(others, 0.0))
+                if pair.1.abs() > room { stray.push(pair) }
+            }
+            iso.maths.stable(mut stray, { a,b => iso.maths.total_cmp(b.1.abs(), a.1.abs()) })
+            let all = beside[i].len()
+            let within = all - stray.len()
+            let rule = "within ${iso.numbers.support.fixed(100.0 * FOLLOWS, 0)}% of that size, or within what the reference runs differ by there"
+            let size = iso.numbers.support.fixed(percent, 0)
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("size"))
+            no.put("value", iso.json.float(percent))
+            let long = ""
+            if stray.is_empty() {
+                let each = if all == 1 { "the one peak it shares with most runs is" } else { "each of the $all peaks it shares with most runs is" }
+                no.put("text", .Str("Everything at $size%"))
+                no.put("why", .Str("Its peaks are $size% of the usual height, in the usual proportions: $each $rule. Check the injection volume, the dilution and the weighing."))
+                long = "has every peak at $size% of the usual height"
+            } else {
+                let one = stray.len() == 1
+                let at = clock(common[stray[0].0].at, along)
+                let d = stray[0].1
+                let off = iso.numbers.support.fixed(100.0 * d.abs(), 0)
+                let intro = if one { "The" } else { "${stray.len()} are not. Farthest off, the" }
+                let lies = "$intro peak at $at is $off% ${if d > 0.0 { "larger" } else { "smaller" }} once that size is taken out"
+                let which = if one { "that peak" } else { "each of those peaks" }
+                no.put("text", .Str("Most peaks at $size%"))
+                no.put("why", .Str("$within of the $all peaks it shares with most runs are $size% of the usual height, $rule. $lies. Check the injection volume, the dilution and the weighing, and look at $which by itself."))
+                long = "has most peaks at $size% of the usual height, but not ${if one { "the peak at $at" } else { "${stray.len()} of them" }}"
+            }
+            let exceptions: Vec<iso.json.Value> = []
+            for pair in stray {
+                let item = iso.json.Object.new()
+                item.put("at_min", iso.json.float(common[pair.0].at))
+                item.put("off_percent", iso.json.float(100.0 * pair.1))
+                exceptions.push(.Object(item))
+            }
+            no.put("peaks", .Uint(all))
+            no.put("follow", .Uint(within))
+            no.put("tolerance_percent", iso.json.float(100.0 * FOLLOWS))
+            no.put("exceptions", .Array(move exceptions))
+            notes.push(.Object(no))
+            said.push((i, long, 1e5 * (own - meant).abs()))
+        }
+        let least = iso.maths.max(6.0 * iso.maths.max(l.noise, quiet) / iso.maths.min(s.size, 1.0), 0.002 * top)
+        let gap = (0.4 * width / step).ceil().to_u64()
+        let list0 = marks(s.off, gap)
+        let list: Vec<Mark> = Vec.new()
+        for m in list0 {
+            if s.off[m.top].abs() > least && m.sum > 0.001 * whole { list.push(m.clone()) }
+        }
+        let spans: Vec<iso.json.Value> = Vec.new()
+        let broad: Vec<(u64, u64, bool)> = Vec.new()
+        for m in list {
+            if m.to - m.from > far_k_of(6.0, width, step) { broad.push((m.from, m.to, m.up)) }
+        }
+        if broad.len() > 0 {
+            let fa = far_k_of(6.0, width, step)
+            let a = n
+            let b = 0u64
+            for m in list {
+                if mark_in_broad(m, broad.clone(), fa) {
+                    if m.from < a { a = m.from }
+                    if m.to > b { b = m.to }
+                }
+            }
+            let up = broad[0].2
+            let ta = low + a.to_f64() * step
+            let tb = low + b.to_f64() * step
+            let sum = 0.0f64
+            for m in list { if mark_in_broad(m, broad.clone(), fa) { sum += m.sum } }
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("ground"))
+            no.put("text", .Str("Baseline ${if up { "raised" } else { "lowered" }} from ${iso.numbers.support.fixed(ta, 1)} to ${iso.numbers.support.fixed(tb, 1)} ${along}"))
+            no.put("from_min", iso.json.float(ta))
+            no.put("to_min", iso.json.float(tb))
+            no.put("at_min", iso.json.float((ta + tb) / 2.0))
+            no.put("up", .Bool(up))
+            no.put("why", .Str("Something broad lies under the peaks there, so areas on it may be off. Look for carry-over, a dirty column or a disturbed detector."))
+            notes.push(.Object(no))
+            said.push((i, "has a ${if up { "raised" } else { "lowered" }} baseline from ${iso.numbers.support.fixed(ta, 1)} to ${iso.numbers.support.fixed(tb, 1)} ${along}", 100.0 * sum / iso.maths.max(whole, 1e-300)))
+            let kept: Vec<Mark> = Vec.new()
+            for m in list { if !mark_in_broad(m, broad.clone(), fa) { kept.push(m.clone()) } }
+            list = kept
+        }
+        iso.maths.stable(mut list) { a, b => iso.numbers.support.total_cmp(b.sum, a.sum) }
+        for m in list {
+            let t = low + m.top.to_f64() * step
+            let reach = 0.75 * iso.maths.max(width, (m.to - m.from).to_f64() * step)
+            let near: Option<u64> = .None
+            let near_rare = false
+            let near_dist = 0.0f64
+            for ci in 0..columns.len() {
+                let c = columns[ci]
+                if (c.at - t).abs() <= reach {
+                    let cnt: u64 = 0
+                    for r in usable { match c.cells[r] { .Some(_) => cnt += 1, .None => {} } }
+                    let rare = 2 * cnt <= usable.len()
+                    let rare_key = rare && !m.up
+                    let dist = (c.at - t).abs()
+                    let take = match near {
+                        .None => true,
+                        .Some(_) => if rare_key != near_rare { !rare_key } else { iso.numbers.support.total_cmp(dist, near_dist) is .Less },
+                    }
+                    if take { near = .Some(ci); near_rare = rare_key; near_dist = dist }
+                }
+            }
+            let own_pk: Option<iso.model.Peak> = .None
+            let others: Vec<f64> = Vec.new()
+            let near_at = t
+            match near {
+                .Some(ci) => {
+                    let c = columns[ci]
+                    near_at = c.at
+                    match c.cells[i] { .Some(k) => own_pk = .Some(l.peaks[k.0].clone()), .None => {} }
+                    for r in 0..lanes.len() {
+                        if r != i && (lanes[r].reference || lanes[r].role == "unknown") {
+                            match c.cells[r] {
+                                .Some(k) => others.push(lanes[r].peaks[k.0].height / seen[r].size),
+                                .None => {}
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+            let all = {
+                let c: u64 = 0
+                for r in usable { if r != i { c += 1 } }
+                c
+            }
+            let usually = middle(mut others.clone())
+            let is_common = 2 * others.len() > all
+            let text: str = ""
+            let long: str = ""
+            let value: Option<f64> = .None
+            // Pattern order from the reference: (up, Some), common match, missing, other.
+            let matched = false
+            if m.up && own_pk is .Some(_) && others.len() == 0 {
+                text = "New peak at ${clock(near_at, along)}"
+                long = "has a peak at ${clock(near_at, along)} that no other run has"
+                matched = true
+            } else if m.up && own_pk is .Some(_) && !is_common {
+                let s_plural = if others.len() == 1 { "" } else { "s" }
+                let has = if others.len() == 1 { "has" } else { "have" }
+                text = "Peak at ${clock(near_at, along)} that only ${others.len()} other run${s_plural} ${has}"
+                long = "has a peak at ${clock(near_at, along)} that few others have"
+                matched = true
+            } else {
+                match own_pk {
+                    .Some(p) => {
+                        if is_common && usually > 0.0 && ((p.height / s.size > usually) == m.up) {
+                            let by = p.height / s.size / usually
+                            let words = if by >= 2.0 { "${iso.numbers.support.fixed(by, 1)} times the usual" }
+                                else { "${iso.numbers.support.fixed(100.0 * (by - 1.0).abs(), 0)}% ${if m.up { "larger" } else { "smaller" }}" }
+                            text = "Peak at ${clock(near_at, along)}: ${words}"
+                            long = if by >= 2.0 { "has the peak at ${clock(near_at, along)} at ${words}" }
+                                else { "has the peak at ${clock(near_at, along)} ${words}" }
+                            value = .Some(100.0 * by)
+                            matched = true
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            if !matched && !m.up && own_pk is .None && is_common {
+                text = "Peak at ${clock(near_at, along)} is missing"
+                long = "misses the peak at ${clock(near_at, along)}"
+                value = .Some(0.0)
+                matched = true
+            }
+            if !matched {
+                text = "${if m.up { "More" } else { "Less" }} signal at ${clock(t, along)}"
+                long = "shows ${if m.up { "more" } else { "less" }} signal than usual at ${clock(t, along)}"
+            }
+            let dup = false
+            for sv in spans {
+                match iso.numbers.support.jstr(iso.numbers.support.jget(sv, "text")) {
+                    .Some(existing) => if existing == text { dup = true; break },
+                    .None => {}
+                }
+            }
+            if dup { continue }
+            let sp = iso.json.Object.new()
+            sp.put("text", .Str(text.clone()))
+            sp.put("at_min", iso.json.float(t))
+            sp.put("from_min", iso.json.float(low + m.from.to_f64() * step))
+            sp.put("to_min", iso.json.float(low + m.to.to_f64() * step))
+            sp.put("up", .Bool(m.up))
+            spans.push(.Object(sp))
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("peak"))
+            no.put("text", .Str(text))
+            no.put("at_min", iso.json.float(t))
+            no.put("from_min", iso.json.float(low + m.from.to_f64() * step))
+            no.put("to_min", iso.json.float(low + m.to.to_f64() * step))
+            no.put("own_min", iso.json.float(Move.back(l.to, t)))
+            no.put("up", .Bool(m.up))
+            no.put("value", iso.numbers.support.jopt_f(value))
+            let held: Option<(str, f64)> = .None
+            if m.up && own_pk is .Some(p) {
+                for b in lanes {
+                    if b.role != "blank" { continue }
+                    for q in b.peaks {
+                        if q.height > 0.0 && (q.retention_min - p.retention_min).abs() <= tolerance {
+                            let part = 100.0 * q.height / p.height
+                            if held is .Some(h) { if iso.maths.total_cmp(part, h.1) is .Less { continue } }
+                            held = .Some((b.name.clone(), part))
+                        }
+                    }
+                }
+            }
+            if held is .Some(h) {
+                no.put("blank", .Str(h.0.clone()))
+                no.put("blank_percent", iso.json.float(h.1))
+                no.put("why", .Str("The rest of the run is as usual. The blank ${h.0} has a peak at this place too, ${iso.numbers.support.fixed(h.1, 0)}% as high as this one. Whether the two are the same thing is not known from this."))
+            } else {
+                no.put("why", .Str("The rest of the run is as usual, so this is in the sample, or in how it was prepared."))
+            }
+            notes.push(.Object(no))
+            said.push((i, long, 100.0 * m.sum / iso.maths.max(whole, 1e-300)))
+        }
+        // A peak can follow the usual trace and still disagree with the size of this run.
+        for pair in stray {
+            let at = common[pair.0].at
+            let named = false
+            for note in notes {
+                if note.str_at("kind") != .Some("peak") { continue }
+                if iso.numbers.support.jget(note, "at_min").as_f64() is .Some(t) {
+                    if (t - at).abs() <= width { named = true; break }
+                }
+            }
+            if named { continue }
+            let by = 1.0 + pair.1
+            let up = pair.1 > 0.0
+            let words = if by >= 2.0 { "${iso.numbers.support.fixed(by, 1)} times as large" }
+                else { "${iso.numbers.support.fixed(100.0 * pair.1.abs(), 0)}% ${if up { "larger" } else { "smaller" }}" }
+            let size = iso.numbers.support.fixed(100.0 * s.size, 0)
+            let no = iso.json.Object.new()
+            no.put("kind", .Str("peak"))
+            no.put("text", .Str("Peak at ${clock(at, along)}: at ${iso.numbers.support.fixed(100.0 * by * s.size, 0)}% of the usual height, not $size%"))
+            no.put("at_min", iso.json.float(at))
+            no.put("from_min", iso.json.float(at - width / 2.0))
+            no.put("to_min", iso.json.float(at + width / 2.0))
+            no.put("own_min", iso.json.float(Move.back(l.to, at)))
+            no.put("up", .Bool(up))
+            no.put("value", iso.json.float(100.0 * by))
+            no.put("why", .Str("The other peaks of this run are at $size% of their usual height. Against them this one is $words. As it stands it would pass for usual, so it is named here."))
+            notes.push(.Object(no))
+        }
+        match like[i] {
+            .Some(k) => match strange {
+                .Some(limit) => {
+                    if k.outside > limit && (notes.len() == 0 || k.outside >= 20.0) {
+                        let dec: u64 = if k.outside < 10.0 { 1 } else { 0 }
+                        let text = "${iso.numbers.support.fixed(k.outside, dec)}% of its signal is where no reference run has any"
+                        let no = iso.json.Object.new()
+                        no.put("kind", .Str("strange"))
+                        no.put("text", .Str(text.clone()))
+                        no.put("value", iso.json.float(k.outside))
+                        no.put("why", .Str("Held against each other, the reference runs stay below ${iso.numbers.support.fixed(limit, 1)}%. A run far above that may be another kind of sample."))
+                        let nn: Vec<iso.json.Value> = Vec.new()
+                        nn.push(.Object(no))
+                        for x in notes { nn.push(x.clone()) }
+                        notes = nn
+                        said.push((i, "has ${iso.numbers.support.fixed(k.outside, dec)}% of its signal where no reference run has any", 10.0 * k.outside))
+                    }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        let agrees = notes.len() == 0
+        rows.push(row_of(l, s, like[i], late[i], notes, sparse(seen[i].off), judged, .Some(agrees)))
+    }
+    // The verdict, largest trouble first, each run once.
+    let compared: u64 = {
+        let c: u64 = 0
+        for l in lanes { if !lane_aside(l) { c += 1 } }
+        c
+    }
+    let odd: Vec<u64> = Vec.new()
+    for s in said { if odd.len() == 0 || odd[odd.len() - 1] != s.0 { odd.push(s.0) } }
+    let agree = compared - odd.len()
+    let blanks: u64 = 0
+    for l in lanes { if l.role == "blank" { blanks += 1 } }
+    let standards = lanes.len() - compared - blanks
+    let worst: Vec<(f64, u64, str)> = Vec.new()
+    for i in odd {
+        let found: Option<(f64, u64, str)> = .None
+        for s in said {
+            if s.0 == i {
+                let take = match found {
+                    .None => true,
+                    .Some(b) => {
+                        let o = iso.numbers.support.total_cmp(s.2, b.0)
+                        o is .Greater || o is .Equal
+                    }
+                }
+                if take { found = .Some((s.2, s.0, s.1.clone())) }
+            }
+        }
+        match found { .Some(w) => worst.push(w), .None => {} }
+    }
+    iso.maths.stable(mut worst) { a, b =>
+        match iso.numbers.support.total_cmp(b.0, a.0) {
+            .Equal => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal },
+            ord => ord,
+        }
+    }
+    let verdict = if usable.len() == 0 {
+        "No reference run lines up with another, so there is nothing to compare with.".clone()
+    } else if !judged {
+        let s = if usable.len() == 1 { "" } else { "s" }
+        let is = if usable.len() == 1 { "is" } else { "are" }
+        "${usable.len()} reference run${s} ${is} too few to say what is usual. This shows where runs differ, and judges none."
+    } else if odd.len() == 0 {
+        "All ${compared} runs agree. No difference found."
+    } else {
+        "${agree} of ${compared} runs agree."
+    }
+    let verdict_text = verdict.clone()
+    if usable.len() > 0 {
+        let show = if worst.len() == 3 { 3 } else { 2 }
+        let nshow = if worst.len() < show { worst.len() } else { show }
+        for wi in 0..nshow {
+            let w = worst[wi]
+            verdict_text.push(" ${lanes[w.1].name} ${w.2}.")
+        }
+        if worst.len() > 3 {
+            verdict_text.push(" ${worst.len() - 2} more to look at.")
+        }
+    }
+    let runs_span = iso.maths.max(lanes.len().to_f64(), 2.0) - 1.0
+    let drifts: Vec<iso.json.Value> = Vec.new()
+    match trend[0] {
+        .Some(d) => {
+            let s = d.0.abs() * 60.0
+            let amount = if axis is .Some(_) { "${iso.numbers.support.fixed(d.0.abs(), 3)} ${along}" }
+                else if s >= 0.95 { "${iso.numbers.support.fixed(s, 1)} s" }
+                else { "${iso.numbers.support.fixed(s, 2)} s" }
+            let word = if d.0 < 0.0 { "earlier" } else { "later" }
+            let text = "Peaks near ${iso.numbers.support.fixed(mid, 0)} ${along} come ${amount} ${word} with every run, ${iso.numbers.support.fixed(d.0.abs() * runs_span, 2)} ${along} over the sequence."
+            let o = iso.json.Object.new()
+            o.put("what", .Str("time"))
+            o.put("per_run", iso.json.float(d.0))
+            o.put("start", iso.json.float(time_at))
+            o.put("chance", iso.numbers.support.jopt_f(.Some(d.1)))
+            o.put("text", .Str(text))
+            drifts.push(.Object(o))
+        }
+        .None => {}
+    }
+    for k in [1u64, 2u64] {
+        let what = if k == 1 { "size" } else { "noise" }
+        let name = if k == 1 { "Peaks" } else { "The noise" }
+        let tr = if k == 1 { trend[1] } else { trend[2] }
+        match tr {
+            .Some(d) => {
+                let total = 100.0 * (iso.maths.exp(d.0 * runs_span) - 1.0)
+                let grow = if k == 1 {
+                    if d.0 > 0.0 { "grow" } else { "shrink" }
+                } else if d.0 > 0.0 { "grows" } else { "falls" }
+                let o = iso.json.Object.new()
+                o.put("what", .Str(what.clone()))
+                o.put("per_run", iso.json.float(d.0))
+                o.put("start", iso.json.float(if k == 1 { size_at } else { 0.0 }))
+                o.put("text", .Str("${name} ${grow} by ${iso.numbers.support.fixed(total.abs(), 0)}% over the sequence."))
+                o.put("chance", iso.numbers.support.jopt_f(.Some(d.1)))
+                drifts.push(.Object(o))
+            }
+            .None => {}
+        }
+    }
+    let good = {
+        let g = std.f64.MAX
+        for i in lined {
+            if lanes[i].alike < g { g = lanes[i].alike }
+        }
+        g
+    }
+    let turned: Vec<f64> = Vec.new()
+    for l in lanes { if l.lined { turned.push(l.mirrored) } }
+    let mirror_typical = middle(mut turned.clone())
+    let mirror_highest = {
+        let mx = 0.0f64
+        for x in turned { if x > mx { mx = x } }
+        mx
+    }
+    let out = iso.json.Object.new()
+    out.put("verdict", .Str(verdict_text))
+    out.put("judged", .Bool(judged))
+    out.put("agree", .Uint(agree))
+    out.put("of", .Uint(compared))
+    out.put("apart", .Uint(apart))
+    out.put("blanks", .Uint(blanks))
+    out.put("standards", .Uint(standards))
+    let refs: Vec<iso.json.Value> = Vec.new()
+    for i in usable { refs.push(.Uint(lanes[i].id)) }
+    out.put("reference", .Array(refs))
+    out.put("reference_chosen", .Bool(chosen is .Some(_)))
+    let check = iso.json.Object.new()
+    check.put("weakest_match", if good < std.f64.MAX { iso.numbers.support.jopt_f(.Some(good)) } else { iso.json.Value.Null })
+    check.put("mirror_typical", iso.json.float(mirror_typical))
+    check.put("mirror_highest", iso.json.float(mirror_highest))
+    check.put("floor", iso.json.float(ALIKE))
+    out.put("check", .Object(check))
+    let grid = iso.json.Object.new()
+    grid.put("start_min", iso.json.float(low))
+    grid.put("step_min", iso.json.float(step))
+    grid.put("points", .Uint(n))
+    out.put("grid", .Object(grid))
+    out.put("outside_limit_percent", iso.numbers.support.jopt_f(strange))
+    out.put("tolerance_min", iso.json.float(tolerance))
+    out.put("peak_width_min", iso.json.float(width))
+    out.put("reach_min", iso.json.float(reach))
+    out.put("usual", .Array(digits_of(band.line)))
+    out.put("width", .Array(digits_of(band.width)))
+    out.put("ground", .Array(digits_of(band.low)))
+    out.put("runs", .Array(rows))
+    out.put("drift", .Array(drifts))
+    let peaks: Vec<iso.json.Value> = Vec.new()
+    for c in columns {
+        let po = iso.json.Object.new()
+        po.put("at_min", iso.json.float(c.at))
+        po.put("found_in", .Uint(c.found))
+        let cells: Vec<iso.json.Value> = Vec.new()
+        for i in 0..lanes.len() {
+            match c.cells[i] {
+                .Some(k) => {
+                    let p = lanes[i].peaks[k.0]
+                    let co = iso.json.Object.new()
+                    co.put("peak", .Uint(k.0))
+                    co.put("retention_min", iso.json.float(p.retention_min))
+                    co.put("area", iso.json.float(p.area))
+                    co.put("height", iso.json.float(p.height))
+                    co.put("doubtful", .Bool(k.1))
+                    cells.push(.Object(co))
+                }
+                .None => cells.push(.Null),
+            }
+        }
+        po.put("cells", .Array(cells))
+        peaks.push(.Object(po))
+    }
+    out.put("peaks", .Array(peaks))
+    match axis {
+        .Some(a) => out.put("measured_in", .Str(a)),
+        .None => {}
+    }
+    .Object(out)
+}
+
+fn real_drift_of(v: Vec<[f64; 2]>, least: f64) -> Option<(f64, f64)> {
+    if v.len() < 8 { return .None }
+    match drift(v.clone()) {
+        .Some(d) => {
+            let span_v = v[v.len() - 1][0] - v[0][0]
+            if d.1 < 0.0033 && d.0.abs() * span_v > least { .Some(d) } else { .None }
+        }
+        .None => .None,
+    }
+}
+
+fn far_k_of(k: f64, width: f64, step: f64) -> u64 { (k * width / step).to_u64() }
+
+fn mark_in_broad(m: Mark, broad: Vec<(u64, u64, bool)>, fa: u64) -> bool {
+    for b in broad {
+        if b.2 == m.up && m.from <= b.1 + fa && b.0 <= m.to + fa { return true }
+    }
+    false
+}
+
+fn lane_aside(l: Lane) -> bool { l.role == "blank" || (l.role == "standard" && !l.reference) }
+
+fn digits_of(v: Vec<f64>) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for x in v {
+        if x.is_finite() { out.push(iso.json.float(brief(x))) } else { out.push(.Null) }
+    }
+    out
+}

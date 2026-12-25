@@ -1,0 +1,459 @@
+// The command line of Isocratic and its server for agents. Ported from main.rs of 1.0.
+namespace iso.cli
+
+/// Where the first word is that is neither an option nor the value of one.
+priv fn first_word(all: [Command], args: [str]) -> Option<u64> {
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-" || !a.starts_with("-") { return .Some(i) }
+        let value = a == "-o" || a == "--out" || a == "--output"
+        if !value && a.starts_with("--") {
+            for c in all { for o in c.options { if o.name == a[2..] && !(o.takes is .Nothing) { value = true } } }
+        }
+        i += if value { 2 } else { 1 }
+    }
+    .None
+}
+
+/// Whether one of these stands among the arguments, before a "--" that ends the options.
+priv fn asks(args: [str], words: [str]) -> bool {
+    for a in args {
+        if a == "--" { return false }
+        for w in words { if a == w { return true } }
+    }
+    false
+}
+
+/// Says what was wrong with the way the program was called. The exit code is 2.
+priv fn usage(args: [str], why: str) -> u8 needs { std.sys.Host } {
+    let first = if args.len() > 0 && args[0] != "--" { args[0].clone() } else { "" }
+    if asks(args, ["--json", "--summary"]) || first == "schema" || first == "call" || first == "try" {
+        let v = object()
+        set(mut v, "error", st(why))
+        let _heard = say("${quiet(iso.json.write(v))}\n")
+    }
+    beside("isocratic: ${tidy(why)}\n")
+    2
+}
+
+/// Says why it could not be done. The exit code is 1.
+priv fn failed(why: str, json: bool) -> u8 needs { std.sys.Host } {
+    if json {
+        let v = object()
+        set(mut v, "error", st(why))
+        let _heard = say("${quiet(iso.json.write(v))}\n")
+    }
+    beside("isocratic: ${tidy(why)}\n")
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = Vec.new()
+    let odd: Option<str> = .None
+    for b in std.os.args_bytes() {
+        let text = try std.text.from_utf8_slice(b)
+        match text {
+            .Ok(s) => args.push(s),
+            .Err(_) => {
+                let shown = std.text.from_utf8_lossy(b)
+                if odd is .None { odd = .Some(shown.clone()) }
+                args.push(shown)
+            }
+        }
+    }
+    if odd is .Some(a) { return usage(args, "$a holds characters that are not text. Rename the file") }
+    let done = provide { std.tasks.PoolTasks } { try run(args) }
+    match done {
+        .Ok(code) => code,
+        .Err(stop) => usage(args, stop.why),
+    }
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let all = commands()
+    let json = asks(args, ["--json"])
+    // Options may stand in front of the command.
+    let found = first_word(all, args)
+    let word = match found {
+        .Some(i) => args[i].clone(),
+        .None => "",
+    }
+    let rest: Vec<str> = Vec.new()
+    for i in 0..args.len() { if !((found is .Some(k)) && k == i) { rest.push(args[i].clone()) } }
+    if asks(args, ["--help", "-h", "-?", "/?"]) || word == "help" {
+        let topic = ""
+        if word == "help" {
+            for a in rest { if !a.starts_with("-") { topic = a.clone(); break } }
+        } else if command(all, word) is .Some(i) {
+            topic = all[i].name.clone()
+        }
+        let shown = if topic == "" && !json { (short(), "") } else { help(topic, json) catch { Stop { why, .. } => fail wrong(why) } }
+        let _heard = say(shown.0)
+        beside(shown.1)
+        return 0
+    }
+    if word == "version" || (word == "" && asks(args, ["--version", "-V", "-v"])) {
+        let _heard = say(if json { "{\"name\":\"isocratic\",\"version\":\"${iso.engine.VERSION}\"}\n" } else { "isocratic ${iso.engine.VERSION}\n" })
+        return 0
+    }
+    if command(all, word) is .Some(i) { return start(all, i, rest)? }
+    if word == "" {
+        for a in args { if a != "--json" && a != "--" { fail wrong("there is no option $a without a command") } }
+        let text = if json { (help("", true) catch { Stop { why, .. } => fail wrong(why) }).0 } else { short() }
+        let _heard = say(text)
+        return 0
+    }
+    // No command, but a file or a folder: what most people want to see of it.
+    let several: u64 = 0
+    for a in args { if exists(a) { several += 1 } }
+    let looks_like_a_file = word == "-" || word.contains(".") || word.contains("/") || word.contains("\\") || word.contains("*") || word.contains("?")
+    if !exists(word) && !looks_like_a_file {
+        let plain: Vec<str> = Vec.new()
+        for a in args { if !a.starts_with("--") { plain.push(a.clone()) } }
+        let whole = std.text.join(plain, " ")
+        fail wrong(if exists(whole) { in_quotes(whole) } else { unknown(word) })
+    }
+    let a_run = ends_in(word, run_folders())
+    let only_json = true
+    for a in rest { if a != "--json" { only_json = false } }
+    let name = if is_project(word) { "process" } else if is_dir(word) && !a_run && several <= 1 && only_json { "folder" } else { "peaks" }
+    let .Some(i) = command(all, name) else { return 0 }
+    start(all, i, args)?
+}
+
+/// Endings of folders that are a run or hold runs.
+pub fn run_folders() -> [str; 4] { ["d", "raw", "rslt", "sirslt"] }
+
+/// A saved project ends in .isocratic, one written by hand in .json. Anything else is a run.
+pub fn is_project(file: str) -> bool needs { std.sys.Host } {
+    (file == "demo" && !exists(file)) || ends_in(file, ["isocratic", "json"])
+}
+
+priv fn start(all: [Command], at: u64, args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let c = all[at]
+    let a = parse(all, at, args) catch { Stop { why, .. } => fail wrong("$why. isocratic help ${c.name} says more") }
+    if c.most > 3 {
+        let found = try wild(a.words)
+        match found {
+            .Ok(words) => { a.words = words }
+            .Err(stop) => { return failed(stop.why, a.json) }
+        }
+    }
+    let done = try work(c.name, a)
+    match done {
+        .Ok(out) => {
+            let _heard = say(out.0)
+            out.1
+        }
+        .Err(stop) => {
+            if stop.code == 2 { fail stop }
+            // A name with spaces falls apart unless it is quoted.
+            let whole = std.text.join(a.words, " ")
+            failed(if a.words.len() > 1 && exists(whole) { in_quotes(whole) } else { stop.why }, a.json)
+        }
+    }
+}
+
+/// Windows hands *.cdf on as it stands. Every other system has looked the names up already.
+priv fn wild(words: [str]) -> Vec<str> needs { std.sys.Host } fails { Stop } {
+    let out: Vec<str> = Vec.new()
+    for w in words {
+        let pattern = std.text.lower(file_name(w) ?? "")
+        if !(pattern.contains("*") || pattern.contains("?")) || exists(w) {
+            out.push(w.clone())
+            continue
+        }
+        let folder = parent(w) ?? ""
+        let hits: Vec<str> = Vec.new()
+        let listed = std.sys.Fs.list(if folder == "" { "." } else { folder }) catch { std.sys.IoError { .. } => Vec.new() }
+        for e in listed { if !e.name.starts_with(".") && fits(pattern, std.text.lower(e.name)) { hits.push(e.name.clone()) } }
+        if hits.len() == 0 { fail no("$w: nothing here has a name like that") }
+        hits.sort_by { a, b => iso.names.by_count_and_name(a, b) }
+        for n in hits { out.push(joined(folder, n)) }
+    }
+    out
+}
+
+/// Whether a name fits a pattern with * for anything and ? for one letter.
+pub fn fits(pattern: str, name: str) -> bool {
+    let p = points(pattern)
+    let n = points(name)
+    // Where the last star stood, and how much of the name it has taken so far.
+    let i: u64 = 0
+    let k: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while k < n.len() {
+        if i < p.len() && p[i] == 42 {
+            star = .Some((i, k))
+            i += 1
+        } else if i < p.len() && (p[i] == 63 || p[i] == n[k]) {
+            i += 1
+            k += 1
+        } else if star is .Some(at) {
+            star = .Some((at.0, at.1 + 1))
+            i = at.0 + 1
+            k = at.1 + 1
+        } else { return false }
+    }
+    while i < p.len() {
+        if p[i] != 42 { return false }
+        i += 1
+    }
+    true
+}
+
+/// What a command found, for programs: one line of JSON in which nothing can steer a terminal.
+priv fn for_programs(move v: iso.json.Value) -> str {
+    outward(mut v)
+    "${quiet(iso.json.write(v))}\n"
+}
+
+/// What a command found, told plainly.
+priv fn plainly(v: iso.json.Value) -> str {
+    let v = v.clone()
+    in_its_unit(mut v)
+    tidy_all(mut v)
+    plain(v)
+}
+
+/// For programs when they ask, and plainly for people.
+priv fn either(move v: iso.json.Value, json: bool) -> str {
+    if json { for_programs(v) } else { safe(plainly(v)) }
+}
+
+priv fn runs_said(v: iso.json.Value) -> str {
+    if at(v, "runs").as_u64() == .Some(1) { "1 run" } else { "${shown_json(at(v, "runs"))} runs" }
+}
+
+/// Runs one command. Gives what to print and the exit code.
+priv fn work(name: str, a: Asked) -> (str, u8) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let words = a.words.clone()
+    let json = a.json
+    let o = a.flags.clone()
+    let f = if words.len() > 0 { words[0].clone() } else { "" }
+    let second = if words.len() > 1 { words[1].clone() } else { "" }
+    if name == "schema" { return (either(catalog(f) catch { Stop { why, .. } => fail wrong(why) }, json), 0) }
+    if name == "completions" { return (completions(f) catch { Stop { why, .. } => fail wrong(why) }, 0) }
+    if name == "calculate" { return calculate(a)? }
+    if name == "mcp" {
+        serve()
+        return ("", 0)
+    }
+    let s = session(at(o, "time_unit"), at(o, "injection"))
+    let form: Form = if yes_at(o, "summary") { .Summary } else if json { .Json } else if yes_at(o, "csv") { .Csv } else { .Words }
+    if o.str_at("changes") is .Some(from) {
+        if from == "-" && f == "-" { fail wrong("only one input can come from stdin. Give one file by name") }
+        let wanted = s.json(from, "changes")?
+        check(wanted, changes_schema(listed()), "changes")?
+        set(mut o, "changes", wanted)
+    }
+    if name == "try" {
+        if f == "-" { fail wrong("give the run or project by name. Use - for the changes") }
+        set(mut o, if is_project(f) { "project_file" } else { "file" }, .Str(f.clone()))
+        set(mut o, "allow_outside", .Bool(true))
+        set(mut o, "changes", s.json(second, "changes")?)
+        return (either(try_changes(mut s, o)?, json), 0)
+    }
+    if name == "peaks" { return ("", peaks_of_many(words, o, form)?) }
+    if name == "watch" { return ("", watch(f, o, form)?) }
+    if name == "read" {
+        let v = s.open(f)?
+        if json { return (for_programs(v), 0) }
+        return (safe(read_words(v)), 0)
+    }
+    if name == "trace" {
+        let file = f.clone()
+        if is_project(f) {
+            set(mut o, "project_file", .Str(f.clone()))
+            set(mut o, "allow_outside", .Bool(true))
+            file = ""
+        }
+        if json { return (either(s.sketch(file, o)?, true), 0) }
+        return (s.trace(file, o)?, 0)
+    }
+    if name == "compare" {
+        let v = s.compare(f, o)?
+        if yes_at(o, "summary") { return (either(brief_instrument(v), json), 0) }
+        if json { return (for_programs(v), 0) }
+        return (safe(instrument_words(v)), 0)
+    }
+    if name == "folder" {
+        let v = folder_read(mut s, j().s("folder", f).n("most", 5000).done())?
+        if json { return (for_programs(v), 0) }
+        return (safe(folder_words(v)), 0)
+    }
+    if name == "process" || name == "demo" {
+        let from = if name == "demo" { "demo" } else { f.clone() }
+        let p = s.project(from)?
+        let v = s.process_parallel(p, folder_of(from))?
+        let failed = name == "process" && (len_at(v, "failed_checks") ?? 0) > 0
+        let unit = at2(at(p, "method"), "calibration", "unit").as_str() ?? ""
+        let summary = yes_at(o, "summary")
+        let text = match at(o, "run").as_u64() {
+            .Some(n) => {
+                if summary { either(brief_run(v, n)?, json) } else {
+                    let one = one_run_words(v, unit, n)?
+                    if json {
+                        let run = idx(at(v, "runs"), n - 1)
+                        set(mut v, "runs", .Array(list_one(run)))
+                        for_programs(v)
+                    } else { safe(one) }
+                }
+            }
+            .None => {
+                if summary { either(brief_sequence(v, unit), json) } else if json { for_programs(v) } else { safe(sequence_words(v, unit, quoted(from))) }
+            }
+        }
+        return (text, if failed { 3 } else { 0 })
+    }
+    if name == "export" {
+        let v = export_file(mut s, f, second, o)?
+        if json { return (for_programs(v), 0) }
+        let text = ""
+        for t in list_at(v, "saved") { text.push("Saved ${str_of(t)}\n") }
+        for t in list_at(v, "notes") { text.push("${str_of(t)}\n") }
+        return (safe(text), 0)
+    }
+    if name == "save" {
+        let p = s.project(f)?
+        // Why changes were made by hand, and that somebody looked (docs/inside/reasons.md).
+        let kept = object()
+        let reasons: Vec<iso.json.Value> = Vec.new()
+        if o.str_at("reasons") is .Some(from) {
+            if from == "-" && (f == "-" || word_at(a.flags, "changes") == "-") { fail wrong("only one input can come from stdin. Give the others by name") }
+            let given = s.json(from, "reasons")?
+            check(given, reasons_schema(), "reasons")?
+            if given is .Array(all) { for r in all { reasons.push(r.clone()) } }
+        }
+        for text in list_at(o, "reason") { reasons.push(short_reason(str_of(text))?) }
+        if reasons.len() > 0 { set(mut kept, "reasons", .Array(reasons)) }
+        if o.str_at("review") is .Some(note) { set(mut kept, "review", st(note)) }
+        let v = s.save(p, folder_of(f), second, .None, at(o, "changes"), kept)?
+        if json { return (for_programs(v), 0) }
+        let more = ""
+        if has(v, "reasons") { more.push("Reasons kept: ${shown_json(at(v, "reasons"))}\n") }
+        if v.str_at("review") is .Some(meaning) { more.push("Review recorded. $meaning\n") }
+        if v.str_at("hand_changes") is .Some(words) { more.push("$words\n") }
+        return (safe("Saved $second with ${runs_said(v)} inside. It opens in the app\nChecks passed: ${shown_json(at(v, "passed"))}, failed: ${shown_json(at(v, "failed"))}\n$more"), 0)
+    }
+    if name == "verify" {
+        let v = s.verify_file(f)?
+        if json { return (either(v, true), 0) }
+        // One line for the changes made by hand, where there are any or a review (docs/inside/reasons.md).
+        let by_hand: iso.json.Value = if v is .Object(_) { take(mut v, "hand_changes") } else { .Null }
+        let text = either(v, false)
+        if by_hand is .Object(_) { text.push(safe("by hand: ${word_at(by_hand, "in_words")}\n")) }
+        return (text, 0)
+    }
+    if name == "call" {
+        let tools = listed()
+        let .Some(i) = tool_at(tools, f) else { fail wrong("no tool named ${tidy(f)}. Run isocratic schema for the list") }
+        let args = if words.len() == 1 { object() } else { s.json(second, "tool arguments")? }
+        // A slip in the arguments is answered with the place to look them up.
+        check_call(args, call_schema(tools[i]), f) catch { Stop { why, .. } => fail no("$why. isocratic schema tool:$f shows what it takes") }
+        let caller = session_for(Agent { name: "isocratic call", version: iso.engine.VERSION })
+        let v = invoke(tools[i], args, mut caller)?
+        // A picture is a file here. As base64 it would fill the screen of whoever reads this.
+        if (v is .Object(_)) && holds(v, "picture") {
+            let _picture = take(mut v, "picture")
+            if !(at(v, "saved") is .Str(_)) { set(mut v, "picture", .Str("left out. Pass save_as, ending in .png or .svg, to keep it")) }
+        }
+        // Full tool results have already numbered peaks on the way out.
+        in_its_unit(mut v)
+        return ("${quiet(shown_json(v))}\n", 0)
+    }
+    if name == "spectra" {
+        let file = f.clone()
+        if is_project(f) {
+            set(mut o, "project_file", .Str(f.clone()))
+            set(mut o, "allow_outside", .Bool(true))
+            file = ""
+        }
+        let v = spectra_read(mut s, file, o)?
+        if json { return (for_programs(v), 0) }
+        return (safe(folded(spectra_words(v))), 0)
+    }
+    if name == "together" {
+        if words.len() == 0 && !yes_at(o, "demo") { fail wrong("together needs files or a folder: isocratic together data/") }
+        let t = together_command(words, o, json)?
+        if json { return ("${quiet(trim_end(t))}\n", 0) }
+        return (if yes_at(o, "table") { safe(t) } else { folded(safe(t)) }, 0)
+    }
+    if name == "diff" {
+        if words.len() == 1 && o.null_at("injections") && o.null_at("runs") { fail wrong("diff takes two runs, the reference first: isocratic diff before.cdf after.cdf") }
+        let t = two_command(words, o, json)?
+        return (if json { "${quiet(trim_end(t))}\n" } else { safe(t) }, 0)
+    }
+    if name == "explain" {
+        let t = explain_command(f, o, json)?
+        return (if json { "${quiet(trim_end(t))}\n" } else { folded(safe(t)) }, 0)
+    }
+    if name == "report" {
+        set(mut o, "project_file", .Str(f.clone()))
+        set(mut o, "allow_outside", .Bool(true))
+        set(mut o, "charts", .Bool(!yes_at(o, "no_charts")))
+        if words.len() == 1 || second == "-" {
+            if json { fail wrong("give a new .html file with --json, or omit --json to print the report") }
+            let (html, _result) = report_html(mut s, o)?
+            return (html, 0)
+        }
+        set(mut o, "save_as", .Str(second.clone()))
+        let v = report_save(mut s, o)?
+        if json { return (for_programs(v), 0) }
+        return (safe("Saved $second. ${word_at(v, "verdict")}\n"), 0)
+    }
+    if name == "table" {
+        let what = second.clone()
+        let to = if words.len() > 2 { words[2].clone() } else { "" }
+        let known = false
+        for k in table_kinds() { if k == what { known = true } }
+        if !known { fail wrong("a table is ${std.text.join(list(table_kinds()), ", ")}, not \"${tidy(what)}\"") }
+        if to == "-" { to = "" }
+        if to != "" { may_write(to, table_endings())? }
+        set(mut o, "project_file", .Str(f.clone()))
+        set(mut o, "allow_outside", .Bool(true))
+        let (p, v, _ids) = changed(mut s, o)?
+        if to == "" && !json { return (table_text(p, v, what), 0) }
+        if to == "" {
+            let rows = table_rows(p, v, what)
+            if rows.len() == 0 { fail our_mistake() }
+            let rest: Vec<iso.json.Value> = Vec.new()
+            for i in 1..rows.len() { rest.push(.Array(rows[i].clone())) }
+            let response: iso.json.Value = if what == "calibration" { .Str(table_response(p, v)) } else { .Null }
+            return (for_programs(j().k("columns", .Array(rows[0].clone())).k("rows", .Array(rest)).k("amount_unit", at(v, "amount_unit")).k("response", response).s("verdict", verdict(v)).done()), 0)
+        }
+        let saved = table_write(p, v, what, to)?
+        if json { return (for_programs(saved), 0) }
+        return (safe("Saved $to with ${shown_json(at(saved, "rows"))} rows\n"), 0)
+    }
+    if name == "look" {
+        let to = if words.len() > 1 { second.clone() } else { "${file_stem(f) ?? "run"}.png" }
+        set(mut o, if is_project(f) { "project_file" } else { "file" }, .Str(f.clone()))
+        set(mut o, "save_as", .Str(to.clone()))
+        set(mut o, "allow_outside", .Bool(true))
+        let v = look_tool(mut s, o) catch { Stop { why, .. } => fail no(if words.len() < 2 && why.contains("already exists") { "$to already exists. Name another: isocratic look ${quoted(f)} new.png" } else { why.clone() }) }
+        if v is .Object(_) { let _picture = take(mut v, "picture") }
+        if json { return (for_programs(v), 0) }
+        return (safe(picture_words(v)), 0)
+    }
+    if name == "figure" { return figure_command(mut s, a)? }
+    if name == "printout" { return print_command(mut s, a)? }
+    if name == "reasons" { return reasons_command(mut s, a)? }
+    if name == "plan" {
+        let v = plan_file(mut s, f, json && !yes_at(o, "summary"))?
+        if json { return (for_programs(v), 0) }
+        return (safe(folded(plainly(v))), 0)
+    }
+    fail no("not ported yet: the command $name")
+}
+
+/// A text without the white space at its end.
+priv fn trim_end(t: str) -> str {
+    let end = t.len()
+    while end > 0 {
+        let b = std.text.byte(t, end - 1)
+        if b == 32 || b == 10 || b == 13 || b == 9 || b == 11 || b == 12 { end -= 1 } else { break }
+    }
+    t[..end].clone()
+}

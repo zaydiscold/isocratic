@@ -1,0 +1,8 @@
+namespace iso.all
+
+test "review: one signal is not two separate injections" {
+    let e = engine()
+    let _ = asked(mut e,"open",r#"{"name":"sample.csv","time_unit":"min"}"#,made(30.0))
+    let q = r#"{"source":{"sequence":[{"name":"X","type":"Unknown"},{"name":"Y","type":"Unknown"}]},"links":[{"run":1},{"run":1,"signal":0}]}"#
+    assert asked(mut e,"propose_import",q,"").null_at("confirm_with")
+}

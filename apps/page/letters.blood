@@ -1,0 +1,152 @@
+// Text as a browser sees it: what counts as a letter, as a space and as a small letter, and the order
+// of two texts. The page compared and matched text in JavaScript, and it answers the same here.
+namespace page
+
+/// The characters of a text. Patterns are matched on these, one place at a time.
+pub fn points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.len())
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+/// A text from characters.
+pub fn spelled(cs: [u32]) -> str {
+    let out = std.text.with_capacity(cs.len())
+    for c in cs { std.text.push_scalar(mut out, c) }
+    out
+}
+
+/// The character at a place, or one that is no character past the end.
+pub fn at(cs: [u32], i: u64) -> u32 { if i < cs.len() { cs[i] } else { 0x110000 } }
+
+priv fn within(table: [u32], c: u32) -> bool {
+    let low: u64 = 0
+    let high: u64 = table.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if c < table[mid * 2] { high = mid } else if c > table[mid * 2 + 1] { low = mid + 1 } else { return true }
+    }
+    false
+}
+
+/// A letter of any script.
+pub fn letter(c: u32) -> bool {
+    if c < 0x80 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+    within(LETTERS, c)
+}
+
+/// A small letter.
+pub fn small(c: u32) -> bool {
+    if c < 0x80 { return c >= 'a' && c <= 'z' }
+    within(SMALL, c)
+}
+
+pub fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// A letter of the plain alphabet, small or capital.
+pub fn plain_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// What JavaScript takes for white space, in a pattern and when it trims.
+pub fn space(c: u32) -> bool {
+    c == ' ' || (c >= 9 && c <= 13) || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// The characters of a text without the white space at its ends.
+pub fn trimmed(cs: [u32]) -> Vec<u32> {
+    let from: u64 = 0
+    let to = cs.len()
+    while from < to && space(cs[from]) { from += 1 }
+    while to > from && space(cs[to - 1]) { to -= 1 }
+    let out: Vec<u32> = Vec.with_capacity(to - from)
+    for i in from..to { out.push(cs[i]) }
+    out
+}
+
+/// `text.trim()`.
+pub fn trim(s: str) -> str { spelled(trimmed(points(s))) }
+
+/// Whether the capital sigma at `i` ends a word: a letter stands before it and none after it.
+priv fn ends_word(cs: [u32], i: u64) -> bool {
+    let k = i
+    while k > 0 && within(LOOKED_PAST, cs[k - 1]) { k -= 1 }
+    if k == 0 || !within(CASED, cs[k - 1]) { return false }
+    k = i + 1
+    while k < cs.len() && within(LOOKED_PAST, cs[k]) { k += 1 }
+    k == cs.len() || !within(CASED, cs[k])
+}
+
+/// `text.toLowerCase()`. Two letters need more than the library gives: the capital I with a dot becomes
+/// an i with the dot put above it, and a sigma that ends a word gets its other form.
+pub fn lowered(cs: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(cs.len())
+    for i in 0..cs.len() {
+        let c = cs[i]
+        if c < 0x80 {
+            out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+        } else if c == 0x130 {
+            out.push('i')
+            out.push(0x307)
+        } else if c == 0x3a3 {
+            out.push(if ends_word(cs, i) { 0x3c2 } else { 0x3c3 })
+        } else {
+            let l: u32 = std.text.lower_char(std.text.Char(c))
+            out.push(l)
+        }
+    }
+    out
+}
+
+/// `text.toLowerCase()`.
+pub fn lower(s: str) -> str { spelled(lowered(points(s))) }
+
+/// The halves a character has where JavaScript counts: one, or two for the rare ones.
+priv fn halves(cs: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(cs.len())
+    for c in cs {
+        if c < 0x10000 {
+            out.push(c)
+        } else {
+            out.push(0xd800 + ((c - 0x10000) >> 10))
+            out.push(0xdc00 + ((c - 0x10000) & 0x3ff))
+        }
+    }
+    out
+}
+
+/// Which of two texts comes first for `<`: below zero, zero or above.
+pub fn order(a: [u32], b: [u32]) -> i64 {
+    let p = halves(a)
+    let q = halves(b)
+    let n = if p.len() < q.len() { p.len() } else { q.len() }
+    for i in 0..n {
+        if p[i] != q[i] { return if p[i] < q[i] { -1 } else { 1 } }
+    }
+    if p.len() == q.len() { 0 } else if p.len() < q.len() { -1 } else { 1 }
+}
+
+/// Whether the characters from `i` on are this plain word, in small or capital letters.
+pub fn word_at(cs: [u32], i: u64, word: str) -> bool {
+    if i + word.len() > cs.len() { return false }
+    for k in 0..word.len() {
+        let c = cs[i + k]
+        let w = word.byte(k).to_u32()
+        if c != w && !(c >= 'A' && c <= 'Z' && c + 32 == w) { return false }
+    }
+    true
+}
+
+/// The same, with small and capital letters told apart.
+pub fn exactly_at(cs: [u32], i: u64, word: str) -> bool {
+    if i + word.len() > cs.len() { return false }
+    for k in 0..word.len() { if cs[i + k] != word.byte(k).to_u32() { return false } }
+    true
+}
+
+test "letters are those of a browser" {
+    assert letter('a') && letter(0xb5) && letter(0x3bc) && letter(0x4e2d) && !letter('1') && !letter('_') && !letter(0x301) && !letter(0x2167)
+    assert small('a') && small(0xdf) && !small('A') && !small(0x4e2d)
+    assert space(' ') && space(0xa0) && space(0x202f) && space(0xfeff) && !space(0x200b) && !space('_')
+    assert lower("ABC é É İ ΟΔΟΣ ΣΟΣ Σ \u{212a}") == "abc é é i\u{307} οδος σος σ k"
+    assert trim("\u{a0} a b \n") == "a b"
+    assert order(points("a"), points("b")) < 0 && order(points("ab"), points("a")) > 0 && order(points("\u{ff5e}"), points("\u{1f600}")) > 0
+}

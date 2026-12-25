@@ -1,0 +1,277 @@
+// What the Calculate page knows of an operation: its entry, a few lines of text in calc_list_*.blood.
+// This file reads an entry. Drawing it, asking the engine and showing the answer are the same code for
+// all of them, so a new operation is a new entry. docs/inside/calculate.md says what each line of one means.
+// Part: tools
+namespace page
+
+/// One thing a person gives: where it goes in the request, how it reads, and what it may be.
+pub struct CalcField {
+    /// The way down in the request, with points between. With `~` in front it stays in the form.
+    path: str,
+    need: bool,
+    label: str,
+    kind: str,
+    /// What follows the kind: how a table becomes a part of the request.
+    mode: str,
+    /// The unit of a number, the choices of a list, the columns of a table.
+    opts: str,
+    usual: str,
+    hint: str,
+    /// The field stands only while this holds.
+    when: str,
+    /// What of the open sequence fills it (calc_fill.blood).
+    from: str,
+}
+
+/// One column of a table a person fills in.
+pub struct CalcCol { key: str, label: str, need: bool, parent: bool, kind: str, unit: str, opts: str }
+
+/// One line that says what of an answer is shown, cut at its bars.
+pub struct CalcLine { kind: str, parts: Vec<str> }
+
+pub struct CalcEntry {
+    op: str,
+    group: str,
+    title: str,
+    line: str,
+    needs: str,
+    find: str,
+    example: str,
+    /// The runs an example works on, where it needs some.
+    stage: str,
+    /// What the engine is asked before that, so that those runs hold what the example needs.
+    before: str,
+    /// The file an example reads: its text, or its bytes as base64 behind `base64:`.
+    file: str,
+    fields: Vec<CalcField>,
+    lines: Vec<CalcLine>,
+}
+
+/// The fields that every calculation from scouting runs has in common, where an entry says `+ study`.
+const CALC_STUDY: str = """
+    part The column and the instrument
+    f study.dead_min*|Dead time|number|min|When a compound comes out that the column does not hold
+    f study.dwell_min*|Gradient delay|number|min|How long the mixer's solvent takes to reach the column
+    f study.flow_ml_min|Flow|number|mL/min
+    f study.goal|Resolution wanted|number||=1.5
+    f study*|Runs already made|table study|name:Run:text;program:Gradient*:lists;temp_c:Temperature:number:°C;blend_pct:Blend:number:%;ph:pH:number|Gradient as minutes and % B with / between: 0 5 / 10 95. Add a column for each compound, with its time in every run
+    f study.between_blends|Between two blends|choice|straight=Straight line,curve=Curve
+    """
+
+/// The jobs a person comes with, in the order they stand on the page.
+const CALC_JOBS: str = """
+    sure | How sure is this amount
+    holds | Does the method hold
+    control | Follow a control sample over time
+    compare | Compare two methods
+    curve | Curves and internal standards
+    peaks | Peaks, traces and spectra
+    next | Plan the next runs
+    sec | Size exclusion, polymers and retention index
+    prep | Preparative work
+    special | Chiral pairs and water samples
+    moving | Moving from another program
+    """
+
+/// The operations that have no form here: the operation, what it is called, and what is done where. They belong to
+/// the open project and its audit trail, and the Audit trail page has them.
+const CALC_ELSEWHERE: str = """
+    hand_changes | Changes made by hand, with their reasons | Every peak that was set, cut or taken out by hand, and why
+    give_reasons | Give a reason for a change made by hand | One reason for one change, or for several at once
+    review_project | Mark a project as reviewed | With a note, once every change made by hand has a reason
+    """
+
+/// The rows of such a list. It is one text and no table of texts, because the text of a table would stand in the first download.
+priv fn calc_listed(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for l in std.text.lines(text) { if trim(l) != "" { out.push(calc_cut(l, "|")) } }
+    out
+}
+pub fn calc_jobs() -> Vec<Vec<str>> { calc_listed(CALC_JOBS) }
+pub fn calc_elsewhere() -> Vec<Vec<str>> { calc_listed(CALC_ELSEWHERE) }
+
+/// The text under a key, and none where nothing stands.
+pub fn calc_told(v: J, key: str) -> str { under(v, key).said() }
+
+/// The parts of a text between bars, without the room around them.
+pub fn calc_cut(text: str, sep: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text == "" { return out }
+    for p in std.text.split(text, sep) { out.push(std.text.trim(p)) }
+    out
+}
+
+/// A sentence has bars of its own in its holes, so its line is cut only behind the condition.
+priv fn calc_parts(kind: str, body: str) -> Vec<str> {
+    if kind == "how" { return [body.clone()] }
+    if kind != "say" && kind != "also" { return calc_cut(body, "|") }
+    let (cond, text) = calc_halves(body, "|")
+    [cond, text]
+}
+
+pub fn calc_part(parts: [str], i: u64) -> str { if i < parts.len() { parts[i].clone() } else { "" } }
+
+/// What stands before the first `sep`, and what after it.
+pub fn calc_halves(text: str, sep: str) -> (str, str) {
+    let at = std.text.find(text, sep) catch { std.NotFound { .. } => { return (text.clone(), "") } }
+    (text[..at].clone(), text[at + sep.len()..].clone())
+}
+
+priv fn calc_tables() -> Vec<str> { [CALC_LIST_AMOUNTS, CALC_LIST_STUDIES, CALC_LIST_PEAKS, CALC_LIST_PLAN, CALC_LIST_SEP, CALC_LIST_MOVING] }
+
+priv fn calc_field(body: str) -> CalcField {
+    let p = calc_cut(body, "|")
+    let path = calc_part(p, 0)
+    let need = path.ends_with("*")
+    if need { path = path[..path.len() - 1].clone() }
+    if path == "." { path = "" }
+    let (kind, mode) = calc_halves(calc_part(p, 2), " ")
+    let f = CalcField { path, need, label: calc_part(p, 1), kind, mode, opts: calc_part(p, 3), usual: "", hint: "", when: "", from: "" }
+    // Behind the first four the sign in front says what a part is, so none can stand in the place of another.
+    for i in 4..p.len() {
+        let t = p[i]
+        if t == "" { continue }
+        let rest = t[1..].clone()
+        if t.starts_with("=") { f.usual = rest } else if t.starts_with("?") { f.when = rest } else if t.starts_with("<") { f.from = rest } else { f.hint = t.clone() }
+    }
+    f
+}
+
+/// The columns of a table, `key:label:kind:unit:choices` each. A star behind the label asks for a value, `^` before the key puts it on what the rows stand under.
+pub fn calc_cols(opts: str) -> Vec<CalcCol> {
+    let out: Vec<CalcCol> = []
+    for one in calc_cut(opts, ";") {
+        let p = calc_cut(one, ":")
+        let key = calc_part(p, 0)
+        let parent = key.starts_with("^")
+        if parent { key = key[1..].clone() }
+        let label = calc_part(p, 1)
+        let need = label.ends_with("*")
+        if need { label = label[..label.len() - 1].clone() }
+        let kind = calc_part(p, 2)
+        out.push(CalcCol { key, label, need, parent, kind: if kind == "" { "number" } else { kind }, unit: calc_part(p, 3), opts: calc_part(p, 4) })
+    }
+    out
+}
+
+priv fn calc_none(op: str) -> CalcEntry { CalcEntry { op: op.clone(), group: "", title: "", line: "", needs: "", find: "", example: "", stage: "", before: "", file: "", fields: [], lines: [] } }
+
+/// Every entry with its heading. The fields and the lines of the answer only of `whole`, or of all for "*".
+pub fn calc_entries(whole: str) -> Vec<CalcEntry> {
+    let out: Vec<CalcEntry> = []
+    for text in calc_tables() {
+        // The runs of a gradient study are asked for alike by five calculations.
+        let table = std.text.replace(std.text.replace(text, "+ study maybe", std.text.replace(CALC_STUDY, "\n", "|?~have=yes\n")), "+ study", CALC_STUDY)
+        let e = calc_none("")
+        for line in std.text.lines(table) {
+            let (key, body) = calc_halves(line, " ")
+            if key == "@" {
+                if e.op != "" { out.push(e) }
+                e = calc_none(body)
+            } else if key == "group" { e.group = body } else if key == "title" { e.title = body } else if key == "line" { e.line = body } else if key == "needs" { e.needs = body } else if key == "find" { e.find = body } else if e.op != whole && whole != "*" { continue } else if key == "example" { e.example = body } else if key == "stage" { e.stage = body } else if key == "before" { e.before = body } else if key == "file" { e.file = std.text.replace(body, "\\n", "\n") } else if key == "f" { e.fields.push(calc_field(body)) } else if key == "part" { let p = calc_cut(body, "|"); e.fields.push(CalcField { path: "~part${e.fields.len()}", need: false, label: calc_part(p, 0), kind: "part", mode: "", opts: "", usual: "", hint: "", when: std.text.replace(calc_part(p, 1), "?", ""), from: "" }) } else if key != "" { e.lines.push(CalcLine { kind: key, parts: calc_parts(key, body) }) }
+        }
+        if e.op != "" { out.push(e) }
+    }
+    out
+}
+
+pub fn calc_entry(op: str) -> Option<CalcEntry> {
+    for e in calc_entries(op) { if e.op == op { return .Some(e.clone()) } }
+    .None
+}
+
+/// What a name means in a list of choices, `value=words, value=words`.
+pub fn calc_choices(opts: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for one in calc_cut(opts, ",") {
+        let (value, text) = calc_halves(one, "=")
+        out.push(choice(value, if text == "" { value } else { text }))
+    }
+    out
+}
+
+/// Whether an entry answers to what was typed: every word stands somewhere in it.
+pub fn calc_matches(e: CalcEntry, job: str, typed: str) -> bool {
+    calc_words_in("${e.title} ${e.line} ${e.find} ${e.op} $job", typed)
+}
+
+/// Whether what was typed is one of the words an entry is found by.
+pub fn calc_whole_word(e: CalcEntry, typed: str) -> bool { typed != "" && calc_among(std.text.lower(trim(typed)), std.text.lower("${e.title} ${e.find}")) }
+
+/// Whether every typed word stands somewhere in a text.
+pub fn calc_words_in(text: str, typed: str) -> bool {
+    let all = std.text.lower(text)
+    for word in std.text.split_whitespace(std.text.lower(typed)) { if !all.contains(word) { return false } }
+    true
+}
+
+// Values by their way ------------------------------------------------------------
+
+/// A whole number written plainly, as the place in a list.
+priv fn calc_place(text: str) -> Option<u64> {
+    if text == "" { return .None }
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return .None } }
+    let n = std.text.parse_u64(text) catch { _ => { return .None } }
+    .Some(n)
+}
+
+/// What stands at a way down, and nothing where it leads nowhere.
+pub fn calc_at(v: J, path: str) -> J {
+    if path == "" { return v.clone() }
+    let (head, rest) = calc_halves(path, ".")
+    if v is .List(all) {
+        let .Some(i) = calc_place(head) else { return .Null }
+        return if i < all.len() { calc_at(all[i], rest) } else { .Null }
+    }
+    let .Some(kid) = v.get(head) else { return .Null }
+    if rest == "" { return kid.to_owned() }
+    calc_at(kid, rest)
+}
+
+/// The same value with `new` at the end of a way that is made where it is missing.
+pub fn calc_with(v: J, path: str, move new: J) -> J {
+    if path == "" { return new }
+    let (head, rest) = calc_halves(path, ".")
+    if calc_place(head) is .Some(i) {
+        let list: Vec<J> = []
+        if v is .List(all) { for x in all { list.push(x.clone()) } }
+        while list.len() <= i { list.push(.Null) }
+        let old = list[i].clone()
+        list[i] = calc_with(old, rest, move new)
+        return .List(list)
+    }
+    let pairs: Vec<Pair> = []
+    let made = false
+    if v is .Map(all) {
+        for p in all {
+            if p.key == head && !made {
+                made = true
+                pairs.push(Pair { key: head.clone(), value: calc_with(p.value, rest, new.clone()) })
+            } else {
+                pairs.push(Pair { key: p.key.clone(), value: p.value.clone() })
+            }
+        }
+    }
+    if !made { pairs.push(Pair { key: head, value: calc_with(.Null, rest, move new) }) }
+    .Map(pairs)
+}
+
+/// Whether a word is one of several, written with spaces between.
+pub fn calc_among(word: str, list: str) -> bool {
+    for w in std.text.split_whitespace(list) { if w == word { return true } }
+    false
+}
+
+pub fn calc_all(v: J) -> Vec<J> { if v is .List(all) { all.clone() } else { [] } }
+
+pub fn calc_map() -> J {
+    let none: Vec<Pair> = []
+    .Map(none)
+}
+
+test "calculate: a way leads down, and is made where it is missing" {
+    let v = calc_with(calc_with(calc_map(), "a.b", .Num(1.0)), "m.1.x", .Str("y"))
+    assert write(v) == "{\"a\":{\"b\":1},\"m\":[null,{\"x\":\"y\"}]}"
+    assert write(calc_at(v, "m.1.x")) == "\"y\"" && calc_at(v, "m.7") is .Null && calc_at(v, "a.b.c") is .Null
+    assert write(calc_with(v, "a.b", .Num(2.0))) == "{\"a\":{\"b\":2},\"m\":[null,{\"x\":\"y\"}]}"
+}

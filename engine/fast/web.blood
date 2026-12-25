@@ -1,0 +1,29 @@
+// The finder for WebAssembly, where there are no files and no clock:
+//   blood build iso.fast.web.main --release --target wasm32-wasip1 -o ../../bin/fast.wasm
+// Standard input holds one line with the kind of question and how often to ask it, as for
+// `fast again`, and after that the run.
+// The line "peaks 0" gives the peak table of the run instead, as `fast peaks` does.
+namespace iso.fast.web
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut data)? > 0 {}
+    let all = data.view_of()
+    let end: u64 = 0
+    while end < all.len() && all[end] != 10 { end += 1 }
+    if end == all.len() { return 2 }
+    let asked = (std.text.from_utf8_slice(all[0..end]) ?? "").split(" ")
+    if asked.len() != 2 { return 2 }
+    let run = all[end + 1..all.len()]
+    provide { std.tasks.Tasks.Deterministic } {
+        if asked[0] == "peaks" {
+            std.sys.Stdio.write_out(iso.fast.report("run", run, 1, iso.fast.find.Settings {}, [], .None))?
+            return 0
+        }
+        let .Some(cells) = iso.fast.read.table(run) else { return 1 }
+        let made = iso.fast.trace.from_table(cells, 1, iso.fast.in_seconds(run))
+        let .Some(t) = made.trace else { return 1 }
+        std.sys.Stdio.write_out(iso.fast.again(t, asked[0], std.num.parse_u64(asked[1]) ?? 0))?
+    }
+    0
+}

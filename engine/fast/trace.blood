@@ -1,0 +1,91 @@
+namespace iso.fast.trace
+
+/// One signal at even times: the time of the first point and the time from one point to the next,
+/// in minutes.
+pub struct Trace { start: f64, step: f64, y: Vec<f64> }
+
+/// What came of a table: a trace, or a reason why not, and what to know about it.
+pub struct Made { trace: Option<Trace>, notes: Vec<str> }
+
+fn refused(why: str) -> Made { Made { trace: .None, notes: [why.clone()] } }
+
+/// Takes one signal out of a table whose first column is time, in seconds where `seconds` says so.
+/// Points at the same time are averaged. Where the times are not evenly spaced, the trace is drawn
+/// again on an even grid with straight lines.
+pub fn from_table(a: iso.fast.read.Table, column: u64, seconds: bool) -> Made {
+    let n = a.cells.len() / a.wide
+    if column == 0 || column >= a.wide { return refused("There is no such column") }
+    let part = if seconds { 60.0 } else { 1.0 }
+    let t: Vec<f64> = Vec.with_capacity<f64>(n)
+    let y: Vec<f64> = Vec.with_capacity<f64>(n)
+    let notes: Vec<str> = []
+    if a.bad > 0 { notes.push("${a.bad} lines were left out, because they do not hold ${a.wide} numbers") }
+    let same: u64 = 1
+    let doubled: u64 = 0
+    for i in 0..n {
+        let (x, v) = (a.cells[i * a.wide] / part, a.cells[i * a.wide + column])
+        let k = t.len()
+        if k > 0 && x == t[k - 1] {
+            same += 1
+            doubled += 1
+            y[k - 1] = y[k - 1] + (v - y[k - 1]) / same.to_f64()
+            continue
+        }
+        if k > 0 && x < t[k - 1] { return refused("The times go backwards at ${iso.fast.find.fixed(x, 3)} min") }
+        same = 1
+        t.push(x)
+        y.push(v)
+    }
+    if doubled > 0 { notes.push("${doubled} points had the same time as the one before and were averaged with it") }
+    let n = t.len()
+    if n < 2 { return refused("There are fewer than two points") }
+    let step = (t[n - 1] - t[0]) / (n - 1).to_f64()
+    if !(step > 0.0) || !step.is_finite() { return refused("The times make no sense") }
+    let off = 0.0f64
+    for i in 0..n { off = std.num.max(off, (t[i] - t[0] - i.to_f64() * step).abs()) }
+    if off <= 0.3 * step {
+        // Times written with few decimals stray a little. More than that has to be said.
+        if off > 0.05 * step { notes.push("The times are not quite evenly spaced: some stand ${iso.fast.find.fixed(100.0 * off / step, 0)}% of a step away from an even grid. They were taken as even") }
+        return Made { trace: .Some(Trace { start: t[0], step, y: move y }), notes: move notes }
+    }
+    let gaps: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 1..n { gaps.push(t[i] - t[i - 1]) }
+    let k = gaps.len() / 10
+    let fine = std.num.max(iso.fast.find.nth(mut gaps, k), (t[n - 1] - t[0]) / (4 * n).to_f64())
+    let count = ((t[n - 1] - t[0]) / fine).to_u64() + 1
+    let out: Vec<f64> = Vec.with_capacity<f64>(count)
+    let k: u64 = 0
+    for i in 0..count {
+        let x = t[0] + i.to_f64() * fine
+        while k + 2 < n && t[k + 1] < x { k += 1 }
+        out.push(y[k] + (y[k + 1] - y[k]) * (x - t[k]) / (t[k + 1] - t[k]))
+    }
+    notes.push("The times are not evenly spaced, so the trace was drawn again on an even grid")
+    Made { trace: .Some(Trace { start: t[0], step: fine, y: move out }), notes: move notes }
+}
+
+test "equal times are averaged and uneven ones drawn again" {
+    let a = from_table(iso.fast.read.Table { cells: [0.0, 1.0, 1.0, 2.0, 1.0, 4.0, 2.0, 5.0], wide: 2, names: [], bad: 0 }, 1, false)
+    let .Some(t) = a.trace else { assert false; return }
+    assert t.y.len() == 3 && t.y[1] == 3.0 && t.step == 1.0 && a.notes.len() == 1
+    let b = from_table(iso.fast.read.Table { cells: [0.0, 0.0, 1.0, 1.0, 4.0, 4.0], wide: 2, names: [], bad: 0 }, 1, false)
+    let .Some(u) = b.trace else { assert false; return }
+    assert u.y.len() == 5 && (u.y[3] - 3.0).abs() < 1e-12
+}
+
+test "times that go backwards are refused" {
+    let a = from_table(iso.fast.read.Table { cells: [0.0, 1.0, 2.0, 2.0, 1.0, 3.0], wide: 2, names: [], bad: 0 }, 1, false)
+    assert a.trace.is_none() && a.notes.len() == 1
+}
+
+// Outsider's report, further failures: times a quarter of a step off an even grid are said, not passed over.
+test "times a little uneven are said" {
+    let a = from_table(iso.fast.read.Table { cells: [0.0, 0.0, 1.25, 10.0, 2.0, 0.0], wide: 2, names: [], bad: 0 }, 1, false)
+    let .Some(t) = a.trace else { assert false; return }
+    assert t.y.len() == 3 && t.y[0] == 0.0 && t.y[1] == 10.0 && t.y[2] == 0.0
+    let said = false
+    for n in a.notes { if n.contains("not quite evenly spaced") { said = true } }
+    assert said
+    let even = from_table(iso.fast.read.Table { cells: [0.0, 0.0, 1.0, 10.0, 2.0, 0.0], wide: 2, names: [], bad: 0 }, 1, false)
+    assert even.trace.is_some() && even.notes.len() == 0
+}

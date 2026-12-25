@@ -1,0 +1,121 @@
+// Check and describe one change against the result of the preceding changes.
+// Part: tools
+namespace page
+
+priv fn agent_number(v: J, label: str) -> f64 fails { Refused } {
+    if v is .Num(x) { if std.f64.is_finite(x) { return x } }
+    fail Refused { why: "$label must be a number" }
+}
+
+priv fn agent_setting(v: J) -> str {
+    if v is .Null { return "automatic" }
+    if v is .Bool(b) { return if b { "on" } else { "off" } }
+    v.text()
+}
+
+priv fn agent_known(list: [J], name: J, label: str) -> u64 fails { Refused } {
+    for i in 0..list.len() { if alike(under(list[i], "name"), name) { return i } }
+    fail Refused { why: "$label names ${name.text()}, which is not in the method" }
+}
+
+priv fn agent_apply(seen: Seen, args: [J]) -> J fails { Refused } {
+    let c = given(args, 0)
+    let label = "changes[${said_at(args, 1)}]"
+    let method = given(args, 2)
+    let patches: Vec<J> = []
+    let acts: Vec<str> = []
+    for k in ["edit", "clear_edit", "leave_out", "bring_back", "compound", "setting"] {
+        if !(under(c, k) is .Null) { acts.push(k.clone()) }
+    }
+    if acts.len() != 1 { fail Refused { why: "$label must do one thing: edit, clear_edit, leave_out, bring_back, compound or setting" } }
+    let act = acts[0]
+    let v = under(c, act)
+    let compounds = listed(method, "compounds")
+    if act == "compound" {
+        let i = agent_known(compounds, v, label)?
+        let words: Vec<str> = []
+        for key in ["retention_min", "window_min"] {
+            let x = under(c, key)
+            if x is .Null { continue }
+            let word = if key == "retention_min" { "looked for at" } else { "window" }
+            let value = agent_number(x, "$label.$key")?
+            words.push("$word ${fixed(counted(compounds[i], key), 3)} to ${fixed(value, 3)} ${said_at(args, 3)}")
+            put_at(mut patches, [.Str("method"), .Str("compounds"), .Num(i.to_f64()), .Str(key.clone())], x)
+        }
+        if words.len() == 0 { fail Refused { why: "$label needs retention_min or window_min" } }
+        return .List([.Str("${v.text()}: ${joined_texts(words, ", ")}"), .List(patches)])
+    }
+    if act == "setting" {
+        let key = v.text()
+        let keys = ["fixed_windows", "curve", "weight", "height", "peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "dips"]
+        let titles = ["Fixed time windows", "Curve", "Weight", "Heights in place of areas", "Narrowest peak", "Widening", "Slope", "Smallest height", "Find peaks from", "Find peaks to", "Merged peaks", "Count dips"]
+        for i in 0..keys.len() {
+            if keys[i] != key { continue }
+            if c.get("value") is .None { break }
+            let group = if i < 4 { "calibration" } else { "integration" }
+            let old = if i == 0 { under(method, key) } else { under(under(method, group), key) }
+            let x = under(c, "value")
+            if x is .Null {
+                let defaults = given(args, 4)
+                x = if i == 0 { under(defaults, key) } else { under(under(defaults, group), key) }
+                if key == "dips" && x is .Null { x = .Bool(false) }
+            }
+            let way = if i == 0 { in_method([key.clone()]) } else { in_method([group, key.clone()]) }
+            let said = "${titles[i]}: ${agent_setting(old)} to ${agent_setting(x)}"
+            put_at(mut patches, move way, x)
+            return .List([.Str(said), .List(patches)])
+        }
+        fail Refused { why: "$label needs a setting and a value" }
+    }
+    let n = seen.runs.len()
+    let r = to_number(under(c, "run")) - 1.0
+    let run = told(c, "run")
+    let i = place_at([.Num(r)], 0) ?? n
+    if i >= n { fail Refused { why: "$label: there is no run $run. This window has $n" } }
+    let unit = said_at(args, 5)
+    let name = seen.runs[i].name
+    let way: Vec<J> = [.Str("runs"), .Num(r)]
+    let said = ""
+    if act == "edit" || act == "clear_edit" {
+        way.push(.Str("edits"))
+        let edits = listed(given(args, 6), "edits")
+        let e = v.clone()
+        if act == "edit" {
+            let kind = told(v, "kind")
+            if kind != "set" && kind != "split" && kind != "remove" { fail Refused { why: "$label.edit.kind can be set, split or remove" } }
+            let fields: Vec<Pair> = [agent_pair("kind", under(v, "kind"))]
+            for k in ["start_min", "end_min", "at_min"] {
+                if (k == "at_min") == (kind == "split") { fields.push(agent_pair(k, .Num(agent_number(under(v, k), "$label.edit.$k")?))) }
+            }
+            edits.push(.Map(fields))
+            said = if kind == "set" { "draw the baseline" } else if kind == "remove" { "take out peaks" } else { "split the peak" }
+        } else {
+            let x = to_number(v) - 1.0
+            let at = if std.f64.is_nan(x) { 0.0 } else if x < 0.0 { std.f64.ceil(x) } else { std.f64.floor(x) }
+            if at >= edits.len().to_f64() { fail Refused { why: "$label: run $run has no hand edit ${v.text()}" } }
+            let index = if at < 0.0 { larger(0.0, edits.len().to_f64() + at) } else { at }
+            e = given(edits, index.to_u64())
+            if e is .Null { fail Refused { why: "$label: run $run has no hand edit ${v.text()}" } }
+            let kept: Vec<J> = []
+            for j in 0..edits.len() { if j != index.to_u64() { kept.push(edits[j].clone()) } }
+            edits = kept
+            said = "take back the hand edit"
+        }
+        if told(e, "kind") == "split" { said.push(" at ${fixed(counted(e, "at_min"), 3)} $unit") }
+        else { said.push(" from ${fixed(counted(e, "start_min"), 3)} to ${fixed(counted(e, "end_min"), 3)} $unit") }
+        put_at(mut patches, move way, .List(edits))
+    } else {
+        let ci = agent_known(compounds, v, label)?
+        let compound = told(compounds[ci], "name")
+        let out = act == "leave_out"
+        let skip: Vec<J> = []
+        let found = false
+        for x in listed(given(args, 6), "skip") { if alike(x, v) { found = true } else { skip.push(x.clone()) } }
+        if found == out { fail Refused { why: "$label: $compound is ${if out { "left out of" } else { "on" }} its curve in run $run already" } }
+        if out { skip.push(.Str(compound.clone())) }
+        way.push(.Str("skip"))
+        put_at(mut patches, move way, .List(skip))
+        said = "${if out { "leave it out of" } else { "put it back on" }} the curve of $compound"
+    }
+    .List([.Str("$name: $said"), .List(patches)])
+}

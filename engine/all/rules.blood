@@ -1,0 +1,308 @@
+// A set of rules applied to many runs: the edits it makes and, beside them, which rule made which.
+//
+// 1.0 takes no word it does not know in a run, in the method or in an edit: it would still call
+// such a project intact, and then refuse to work it. So the runs keep plain edits of 1.0, and what
+// the rules were and what each made goes into an entry of the audit trail, which 1.0 checks link by
+// link and keeps whole without reading it (docs/inside/rules-record.md has what 1.0 said to each place).
+namespace iso.all
+
+priv fn copy_of(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v.get(key) {
+        .Some(x) => x.to_owned(),
+        .None => .Null,
+    }
+}
+
+priv fn list_of(v: iso.json.Value, key: str) -> Vec<iso.json.Value> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Array(a) => {
+                let out: Vec<iso.json.Value> = Vec.with_capacity(a.len())
+                for item in a { out.push(item.clone()) }
+                out
+            }
+            _ => Vec.new(),
+        },
+        .None => Vec.new(),
+    }
+}
+
+priv fn counted(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// The operation `apply_rules`. It takes what `window_rules` takes (docs/inside/windows.md) and answers
+/// with the same, and more:
+///
+///   runs[i].by      for each edit of runs[i].edits, the rule that made it, counted from one as the
+///                   warnings count them, or null for an edit made by hand
+///   record          what belongs into the audit trail: the rules as they were written and, for
+///                   each run, its edits, `by`, and every rule with what it settled on in that run
+///                   (`span_min`, `hits`, `first_edit`, `edit_count`, the areas, `warnings`)
+///   in_words        one line for the `detail` of that entry
+///
+/// The caller gives `edits` to the usual processing and `record` to the operation `record`, as the
+/// field `rules` of an entry whose action is "Apply rules".
+pub fn apply_rules(params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let answer = iso.windows.call("window_rules", params) catch { iso.windows.Refused { why } => fail iso.engine.Refused { why } }
+    let .Some(previewed) = answer else { fail iso.engine.Refused { why: "unknown operation window_rules" } }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let kept: Vec<iso.json.Value> = Vec.new()
+    let made: u64 = 0
+    let touched: u64 = 0
+    let idle: u64 = 0
+    let rule_count = list_of(params, "rules").len()
+    for run in list_of(previewed, "runs") {
+        let edits = list_of(run, "edits")
+        let by: Vec<iso.json.Value> = Vec.with_capacity(edits.len())
+        for _k in 0..edits.len() { by.push(.Null) }
+        let rows: Vec<iso.json.Value> = Vec.new()
+        let changes = list_of(run, "changes")
+        let here: u64 = 0
+        for i in 0..changes.len() {
+            let n = changes[i].u64_at("edit_count") ?? 0
+            if changes[i].u64_at("first_edit") is .Some(first) {
+                for k in first..first + n { if k < by.len() { by[k] = .Uint(i + 1) } }
+            }
+            if n == 0 && changes[i].str_at("kind") != .Some("flat") { idle += 1 }
+            here += n
+            let row = iso.json.Object.new()
+            row.put("rule", .Uint(i + 1))
+            if changes[i] is .Object(o) { for m in o.members { row.put(m.key.clone(), m.value.clone()) } }
+            rows.push(.Object(move row))
+        }
+        made += here
+        if here > 0 { touched += 1 }
+        let short = iso.json.Object.new()
+        short.put("name", copy_of(run, "name"))
+        short.put("edits", .Array(edits.clone()))
+        short.put("by", .Array(by.clone()))
+        short.put("rules", .Array(move rows))
+        kept.push(.Object(move short))
+        let whole = iso.json.Object.new()
+        if run is .Object(o) { for m in o.members { whole.put(m.key.clone(), m.value.clone()) } }
+        whole.put("by", .Array(move by))
+        runs.push(.Object(move whole))
+    }
+    let record = iso.json.Object.new()
+    record.put("rules", copy_of(params, "rules"))
+    record.put("runs", .Array(move kept))
+    let words = "${counted(rule_count, "rule")} made ${counted(made, "edit")} in $touched of ${counted(runs.len(), "run")}"
+    if idle > 0 { words.push(". ${counted(idle, "time")} a rule made none, and the record says why") }
+    let out = iso.json.Object.new()
+    out.put("runs", .Array(move runs))
+    out.put("record", .Object(move record))
+    out.put("in_words", .Str(words))
+    .Object(move out)
+}
+
+test "applied rules say which rule made which edit, and the trail that holds them stays whole" {
+    let e = engine()
+    let asked = "{\"rules\":[{\"kind\":\"remove\",\"start_min\":9,\"end_min\":9.5},{\"kind\":\"set\",\"start_min\":1,\"end_min\":4}],\"runs\":[{\"name\":\"first\",\"times\":[0,1,2,3,4],\"values\":[0,0,2,1,0],\"peaks\":[],\"hand\":[{\"kind\":\"remove\",\"start_min\":0.1,\"end_min\":0.2}]},{\"name\":\"short\",\"times\":[0,1,2,3],\"values\":[0,0,2,1],\"peaks\":[]}]}"
+    let .Ok(said) = ask(mut e, "apply_rules", asked, "") else { assert false; return }
+    let .Ok(v) = try iso.json.read(said) else { assert false; return }
+    let runs = list_of(v, "runs")
+    assert runs.len() == 2 && iso.json.write(copy_of(runs[0], "by")) == "[2,null]" && iso.json.write(copy_of(runs[1], "by")) == "[]"
+    assert iso.json.write(copy_of(runs[0], "edits")) == "[{\"end_min\":4.0,\"kind\":\"set\",\"start_min\":1.0},{\"end_min\":0.2,\"kind\":\"remove\",\"start_min\":0.1}]"
+    assert v.str_at("in_words") == .Some("2 rules made 1 edit in 1 of 2 runs. 3 times a rule made none, and the record says why")
+    let record = copy_of(v, "record")
+    let kept = list_of(record, "runs")
+    let rows = list_of(kept[0], "rules")
+    assert rows.len() == 2 && rows[1].u64_at("rule") == .Some(2) && rows[1].u64_at("first_edit") == .Some(0) && rows[1].str_at("kind") == .Some("set") && iso.json.write(copy_of(rows[1], "span_min")) == "[1.0,4.0]"
+    assert rows[0].u64_at("edit_count") == .Some(0) && list_of(rows[0], "warnings").len() > 0
+    assert iso.json.write(copy_of(record, "rules")) == "[{\"end_min\":9.5,\"kind\":\"remove\",\"start_min\":9},{\"end_min\":4,\"kind\":\"set\",\"start_min\":1}]"
+
+    // The record goes into the trail, and a project sealed after it is whole, to 1.0 as to this version.
+    let entry = iso.json.Object.new()
+    entry.put("action", .Str("Apply rules"))
+    entry.put("detail", copy_of(v, "in_words"))
+    entry.put("rules", record)
+    let first = iso.json.Object.new()
+    first.put("previous", .Str(""))
+    first.put("entry", .Object(move entry))
+    let .Ok(one) = try call(mut e, "record", .Object(move first), "") else { assert false; return }
+    let project = iso.json.Object.new()
+    project.put("method", .Object(iso.json.Object.new()))
+    let run = iso.json.Object.new()
+    run.put("file", .Str("first.csv"))
+    run.put("edits", copy_of(runs[0], "edits"))
+    let list: Vec<iso.json.Value> = Vec.new()
+    list.push(.Object(move run))
+    project.put("runs", .Array(move list))
+    let .Ok(sealed) = try call(mut e, "seal", .Object(project.clone()), "") else { assert false; return }
+    let save = iso.json.Object.new()
+    save.put("action", .Str("Save project"))
+    save.put("contents", copy_of(sealed, "contents"))
+    let second = iso.json.Object.new()
+    second.put("previous", copy_of(one, "hash"))
+    second.put("entry", .Object(move save))
+    let .Ok(two) = try call(mut e, "record", .Object(move second), "") else { assert false; return }
+    let trail: Vec<iso.json.Value> = Vec.new()
+    trail.push(one)
+    trail.push(two)
+    project.put("trail", .Array(move trail))
+    let .Ok(sound) = try call(mut e, "verify", .Object(move project), "") else { assert false; return }
+    assert iso.json.write(copy_of(sound, "intact")) == "true"
+}
+
+/// The times and values of the trace a run of a batch is measured on.
+priv fn trace_of(e: iso.engine.Engine, run: iso.json.Value, n: u64) -> (iso.json.Value, iso.json.Value) fails { iso.engine.Refused } {
+    let id = (run.u64_at("id") ?? 0).to_u32()
+    let .Some(at) = e.at(id) else { fail iso.engine.Refused { why: "run $id is not open" } }
+    let k = e.which(id, copy_of(run, "signal"))?
+    let s = e.runs[at].signals[k]
+    let times: Vec<iso.json.Value> = Vec.with_capacity(s.values.len())
+    let values: Vec<iso.json.Value> = Vec.with_capacity(s.values.len())
+    for i in 0..s.values.len() {
+        times.push(iso.json.float(s.start_min + s.step_min * i.to_f64()))
+        values.push(iso.json.float(s.values[i]))
+    }
+    if n == 0 { fail iso.engine.Refused { why: "there is no run to apply the rules to" } }
+    (.Array(move times), .Array(move values))
+}
+
+/// `process` with `rules`: finds the peaks of every run without any edit, lets the rules settle on
+/// them run by run (docs/inside/windows.md), and processes again with the edits they make, before those
+/// made by hand. The answer is that of `process`, and beside each run's `edits` stand `by` (which
+/// rule made which edit, counted from one, null for an edit by hand) and `rules` (what each rule
+/// settled on in this run). At the top `rules` holds the record for the audit trail and one line
+/// in words (docs/inside/rules-record.md). A rule can follow a compound of the method by its name, as a
+/// marker: it stands for the peak that was taken for that compound before any edit.
+pub fn process_with_rules(mut e: iso.engine.Engine, params: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let .Object(asked) = params else { fail iso.engine.Refused { why: "process takes the method and the runs" } }
+    let runs = list_of(params, "runs")
+    let bare: Vec<iso.json.Value> = Vec.with_capacity(runs.len())
+    for r in runs {
+        let o = iso.json.Object.new()
+        if r is .Object(ro) { for m in ro.members { if m.key != "edits" { o.put(m.key.clone(), m.value.clone()) } } }
+        bare.push(.Object(move o))
+    }
+    let plain = iso.json.Object.new()
+    for m in asked.members { if m.key != "rules" && m.key != "runs" { plain.put(m.key.clone(), m.value.clone()) } }
+    let before = plain.clone()
+    before.put("runs", .Array(bare.clone()))
+    let first = e.call("process", .Object(move before), "")?
+    let found = list_of(first, "runs")
+    if found.len() != runs.len() { fail iso.engine.Refused { why: "the rules need every run measured first, and ${found.len()} of ${runs.len()} were" } }
+    let previews: Vec<iso.json.Value> = Vec.with_capacity(runs.len())
+    for i in 0..runs.len() {
+        let (times, values) = trace_of(e, runs[i], runs.len())?
+        let o = iso.json.Object.new()
+        o.put("name", match found[i].str_at("file") {
+            .Some(name) => iso.json.Value.Str(name),
+            .None => .Str("run ${i + 1}"),
+        })
+        o.put("times", move times)
+        o.put("values", move values)
+        o.put("peaks", copy_of(found[i], "peaks"))
+        if !runs[i].null_at("edits") { o.put("hand", copy_of(runs[i], "edits")) }
+        // Each compound that was found marks its peak, so a rule can follow it from run to run.
+        let markers = iso.json.Object.new()
+        for a in list_of(found[i], "amounts") {
+            if a.str_at("compound") is .Some(name) {
+                if a.u64_at("peak") is .Some(k) { markers.put(name, .Uint(k)) }
+            }
+        }
+        if markers.members.len() > 0 { o.put("markers", .Object(move markers)) }
+        for key in ["peak_width_min", "widening"] { if !first.null_at(key) { o.put(key.clone(), copy_of(first, key)) } }
+        previews.push(.Object(move o))
+    }
+    let request = iso.json.Object.new()
+    request.put("rules", copy_of(params, "rules"))
+    request.put("runs", .Array(move previews))
+    let applied = apply_rules(.Object(move request))?
+    let made = list_of(applied, "runs")
+    let kept = list_of(copy_of(applied, "record"), "runs")
+    let edited: Vec<iso.json.Value> = Vec.with_capacity(runs.len())
+    for i in 0..runs.len() {
+        let o = iso.json.Object.new()
+        if bare[i] is .Object(ro) { for m in ro.members { o.put(m.key.clone(), m.value.clone()) } }
+        o.put("edits", copy_of(made[i], "edits"))
+        edited.push(.Object(move o))
+    }
+    plain.put("runs", .Array(move edited))
+    let out = match e.call("process", .Object(move plain), "")? {
+        .Object(o) => o,
+        _ => iso.json.Object.new(),
+    }
+    let done = match out.get("runs") {
+        .Some(v) => list_of(.Object(out.clone()), "runs"),
+        .None => Vec.new(),
+    }
+    let beside: Vec<iso.json.Value> = Vec.with_capacity(done.len())
+    for i in 0..done.len() {
+        let o = iso.json.Object.new()
+        if done[i] is .Object(ro) { for m in ro.members { o.put(m.key.clone(), m.value.clone()) } }
+        if i < made.len() {
+            o.put("by", copy_of(made[i], "by"))
+            o.put("rules", copy_of(kept[i], "rules"))
+        }
+        beside.push(.Object(move o))
+    }
+    out.put("runs", .Array(move beside))
+    let told = iso.json.Object.new()
+    told.put("record", copy_of(applied, "record"))
+    told.put("in_words", copy_of(applied, "in_words"))
+    // Rules in the method have their own record under the same name. It is kept beside this one.
+    if out.get("rules") is .Some(_) { told.put("method", copy_of(.Object(out.clone()), "rules")) }
+    out.put("rules", .Object(move told))
+    .Object(move out)
+}
+
+/// A run of two peaks, at 2 and at 5 minutes, sixty points a minute.
+priv fn two_peaks() -> str {
+    let text = "min,mAU\n"
+    for i in 0..481 {
+        let t = i.to_f64() / 60.0
+        let a = (t - 2.0) / 0.08
+        let b = (t - 5.0) / 0.1
+        let y = 100.0 * iso.maths.exp(0.0 - a * a / 2.0) + 60.0 * iso.maths.exp(0.0 - b * b / 2.0)
+        text.push("${std.text.fmt_f64_fixed(t, 6)},${std.text.fmt_f64_fixed(y, 6)}\n")
+    }
+    text
+}
+
+test "process takes rules by itself and says which rule made which edit" {
+    let e = engine()
+    let opened = match ask(mut e, "open", "{\"name\":\"two.csv\"}", two_peaks()) {
+        .Ok(t) => t,
+        .Err(why) => why,
+    }
+    let .Ok(run) = try iso.json.read(opened) else { assert false; return }
+    let id = run.u64_at("id") ?? 0
+    let method = "\"method\":{\"compounds\":[{\"name\":\"first\",\"retention_min\":2.0},{\"name\":\"second\",\"retention_min\":5.0}]}"
+    let plain = match ask(mut e, "process", "{$method,\"runs\":[{\"id\":$id}]}", "") {
+        .Ok(t) => t,
+        .Err(why) => why,
+    }
+    let .Ok(before) = try iso.json.read(plain) else { assert false; return }
+    assert list_of(list_of(before, "runs")[0], "peaks").len() == 2
+    // One rule cuts the peak of the first compound in two, wherever it is. One finds nothing. One
+    // edit by hand takes the second peak out.
+    let rules = "\"rules\":[{\"kind\":\"split\",\"at_min\":{\"marker\":\"first\",\"offset_min\":0}},{\"kind\":\"remove\",\"start_min\":7,\"end_min\":7.5}]"
+    let said = match ask(mut e, "process", "{$method,$rules,\"runs\":[{\"id\":$id,\"edits\":[{\"kind\":\"remove\",\"start_min\":4.5,\"end_min\":5.5}]}]}", "") {
+        .Ok(t) => t,
+        .Err(why) => why,
+    }
+    let .Ok(v) = try iso.json.read(said) else { assert said == "JSON"; return }
+    let done = list_of(v, "runs")[0].clone()
+    assert iso.json.write(copy_of(done, "by")) == "[1,null]"
+    let edits = list_of(done, "edits")
+    assert edits.len() == 2 && iso.json.write(copy_of(edits[0], "changed")) == "true" && iso.json.write(copy_of(edits[1], "changed")) == "true"
+    let peaks = list_of(done, "peaks")
+    assert peaks.len() == 2 && iso.json.write(copy_of(peaks[0], "end_min")) == "2.0" && iso.json.write(copy_of(peaks[1], "start_min")) == "2.0"
+    let rows = list_of(done, "rules")
+    assert rows.len() == 2 && rows[0].u64_at("edit_count") == .Some(1) && iso.json.write(copy_of(rows[0], "hits")) == "[0]" && (list_of(rows[0], "span_min")[0].as_f64() is .Some(cut)) && std.f64.abs(cut - 2.0) < 1e-6 && rows[1].u64_at("edit_count") == .Some(0)
+    let told = copy_of(v, "rules")
+    assert told.str_at("in_words") == .Some("2 rules made 1 edit in 1 of 1 run. 1 time a rule made none, and the record says why")
+    assert iso.json.write(copy_of(list_of(copy_of(told, "record"), "runs")[0], "by")) == "[1,null]"
+    // The edits the rules made are plain edits of 1.0: given by hand they come to the same peaks.
+    let by_hand = match ask(mut e, "process", "{$method,\"runs\":[{\"id\":$id,\"edits\":${iso.json.write(copy_of(list_of(copy_of(told, "record"), "runs")[0], "edits"))}}]}", "") {
+        .Ok(t) => t,
+        .Err(why) => why,
+    }
+    let .Ok(same) = try iso.json.read(by_hand) else { assert false; return }
+    assert iso.json.write(copy_of(list_of(same, "runs")[0], "peaks")) == iso.json.write(copy_of(done, "peaks"))
+    // Without rules nothing changes: the engine answers as before.
+    assert ask(mut e, "process", "{$method,\"runs\":[{\"id\":$id}]}", "") == .Ok(plain)
+    // A rule that cannot be read is refused in words, and nothing is processed.
+    assert (ask(mut e, "process", "{$method,\"rules\":[{\"kind\":\"nonsense\"}],\"runs\":[{\"id\":$id}]}", "") is .Err(why)) && !why.starts_with("unknown")
+}

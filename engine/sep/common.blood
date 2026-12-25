@@ -1,0 +1,28 @@
+// Small things the whole package leans on.
+namespace iso.sep
+
+/// Why a question was not answered, in words a person can act on.
+pub struct Refused { why: str }
+
+priv fn no(move why: str) -> Refused { Refused { why } }
+
+priv fn num(x: f64) -> iso.json.Value { iso.json.float(x) }
+priv fn count(n: u64) -> iso.json.Value { .Uint(n) }
+priv fn text(s: str) -> iso.json.Value { .Str(s.clone()) }
+priv fn flag(b: bool) -> iso.json.Value { .Bool(b) }
+
+priv fn num_or_null(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => iso.json.float(v),
+        .None => .Null,
+    }
+}
+
+priv fn words(said: [str]) -> iso.json.Value { iso.json.strs(said) }
+
+/// A number in words: up to 4 places, without trailing noughts.
+priv fn in_words(x: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, 4)
+    s
+}

@@ -1,0 +1,248 @@
+namespace iso.moving
+
+priv const LEVELS: str = "Components.ConcentrationLevelCollection"
+
+priv fn compound(row: [u8], labels: [(str,str)]) -> Option<iso.json.Value> {
+    let c = sub(row,5)?
+    let p = sub(c,2)?
+    let o = iso.json.Object.new()
+    o.put("name",.Str(word(row,12)?))
+    o.put("time",.Float(real(p,9)?))
+    o.put("time_type",.Str(code(p,10)?))
+    o.put("window",.Float(real(p,14)?))
+    o.put("window_type",.Str(code(p,15)?))
+    o.put("unit",.Str(word(p,6)?))
+    o.put("curve",.Str(code(c,12)?))
+    o.put("response",.Str(code(c,8)?))
+    o.put("weighting",.Str(code(c,15)?))
+    o.put("origin",.Str(code(c,16)?))
+    let amounts: Vec<iso.json.Value> = []
+    for f in fields(row)? {
+        if f.key != 178 { continue }
+        let table = row[f.start..f.stop]
+        if word(table,1)? != LEVELS { continue }
+        for entry in fields(table)? {
+            if entry.key != 18 { continue }
+            let v = table[entry.start..entry.stop]
+            let id = word(v,1)?
+            let name: Option<str> = .None
+            for pair in labels { if pair.0 == id { name = .Some(pair.1.clone()) } }
+            if amounts.len() >= 256 || code(v,2)? != "TypeNumeric" { return .None }
+            let a = iso.json.Object.new()
+            a.put("level",.Str(name?))
+            a.put("amount",.Float(real(v,3)?))
+            amounts.push(.Object(move a))
+        }
+    }
+    o.put("levels",.Array(move amounts))
+    .Some(.Object(move o))
+}
+
+priv fn method(b: [u8], mut budget: u64) -> Option<iso.json.Value> {
+    let labels: Vec<(str,str)> = []
+    let rows: Vec<iso.json.Value> = []
+    let o = iso.json.Object.new()
+    o.put("name",.Str(word(b,28)?))
+    let fs = fields(b)?
+    for f in fs {
+        if f.key != 330 { continue }
+        let t = b[f.start..f.stop]
+        if word(t,1)? != LEVELS { continue }
+        for a in fields(t)? {
+            if a.key != 18 { continue }
+            let v = t[a.start..a.stop]
+            let id = word(v,1)?
+            let level = word(v,2)?
+            if labels.len() >= 256 || level.len() > 64 { return .None }
+            for pair in labels { if pair.0 == id || pair.1 == level { return .None } }
+            labels.push((move id,move level))
+        }
+    }
+    let tables: u64 = 0
+    for f in fs {
+        if f.key >> 3 != 43 { continue }
+        tables += 1
+        if tables > 1 || f.key != 346 { return .None }
+        let t = b[f.start..f.stop]
+        for a in fields(t)? {
+            if a.key != 18 { continue }
+            if budget == 0 { return .None }
+            budget -= 1
+            rows.push(compound(t[a.start..a.stop],labels)?)
+        }
+    }
+    o.put("table_found",.Bool(tables == 1))
+    o.put("compounds",.Array(move rows))
+    .Some(.Object(move o))
+}
+
+priv struct Extra { id: u64, name: str, kind: str, vial: str, volume: f64, method: Option<str>, factors: Vec<f64> }
+priv struct Command { entries: Vec<Extra> = [], methods: Vec<iso.json.Value> = [], compact: bool = false }
+
+priv fn command(b: [u8]) -> Option<Command> {
+    let fs = fields(b)?
+    let heads: Vec<Field> = []
+    let bodies: Vec<Field> = []
+    for f in fs {
+        if f.key == 146 { heads.push(f) }
+        if f.key == 154 { bodies.push(f) }
+    }
+    if heads.len() != bodies.len() || heads.is_empty() { return .None }
+    let out = Command {}
+    let budget: u64 = 4096
+    for i in 0..heads.len() {
+        let h = b[heads[i].start..heads[i].stop]
+        let r = b[bodies[i].start..bodies[i].stop]
+        let typ = code(h,3)?
+        if typ != "Injection" && typ != "ProcessingMethod" { continue }
+        if sub(r,25) is .Some(guid) {
+            if sub(h,5)? != guid { return .None }
+        } else {
+            if typ != "Injection" || !out.entries.is_empty() || sub(r,19).is_none() { return .None }
+            out.compact = true
+        }
+        if typ == "ProcessingMethod" {
+            out.methods.push(method(r,mut budget)?)
+            continue
+        }
+        let s = sub(r,19)?
+        let link: Option<str> = .None
+        for f in fields(r)? {
+            if f.key != 322 { continue }
+            let ref = r[f.start..f.stop]
+            if single(ref,8)?.value == 0 {
+                if link.is_some() { return .None }
+                link = .Some(word(sub(ref,2)?,5)?)
+            }
+        }
+        if out.entries.len() >= 5000 || (out.compact && !out.entries.is_empty()) { return .None }
+        let factors: Vec<f64> = []
+        if !out.compact { factors = [real(s,9)?,real(s,10)?,real(s,11)?] }
+        out.entries.push(Extra { id: single(h,64)?.value, name: word(r,28)?, kind: code(s,3)?,
+            vial: word(s,5)?, volume: real(s,6)?, method: move link, factors: move factors })
+    }
+    .Some(move out)
+}
+
+// Multi-injection archives must match the .smp number, never just a name.
+priv fn ids(x: str) -> Option<Vec<u64>> {
+    let ids: Vec<u64> = []
+    let i: u64 = 0
+    while (try x.find_from("<ChromeleonElement ",i)) is .Ok(start) {
+        let .Ok(end) = try x.find_from(">",start) else { return .None }
+        i = end+1
+        let tag = x[start..end]
+        if !tag.contains(".Injection\"") { continue }
+        let .Ok(stop) = try tag.find(".smp\"") else { return .None }
+        let .Ok(slash) = try tag[0..stop].rfind("/") else { return .None }
+        if ids.len() >= 5000 { return .None }
+        ids.push(std.num.parse_u64(tag[slash+1..stop]) ?? std.u64.MAX)
+    }
+    .Some(move ids)
+}
+
+pub fn cmbx(data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    if data.len() > 134217728 { fail refuse("The archive exceeds 128 MiB.") }
+    let parts = iso.io.archive(data,false) catch { e => fail refuse(e.message) }
+    let room: u64 = 16777216
+    let header: str = ""
+    let cmd: Vec<u8> = []
+    let count: u64 = 0
+    let filename = ""
+    for p in parts {
+        let path = p.name.ascii_lower_str()
+        if path == "header.xml" {
+            if !header.is_empty() { fail refuse("The archive has two headers.") }
+            let raw = iso.io.unpack(data,p,mut room) catch { e => fail refuse(e.message) }
+            header = std.text.from_utf8_slice(raw) ?? ""
+            if !header.trim().ends_with("</ChromeleonHeader>") || header.contains("<!") { fail refuse("The Chromeleon header is incomplete or unsupported.") }
+        }
+        if path.ends_with(".cmd") {
+            count += 1
+            filename = p.name.clone()
+            if count > 1 { fail refuse("Export one sequence at a time. There is more than one command file.") }
+            cmd = iso.io.unpack(data,p,mut room) catch { e => fail refuse(e.message) }
+        }
+    }
+    if header.is_empty() { fail refuse("The Chromeleon header is missing.") }
+    let list = if header.contains(".Signal\"") {
+        iso.io.injections(data,parts) catch { e => fail refuse(e.message) }
+    } else {
+        let .Some(entries) = without_signals(header) else { fail refuse("There is no readable Chromeleon injection list.") }
+        entries
+    }
+    if list.len() > 5000 { fail refuse("The sequence has more than 5000 injections.") }
+    let notes: Vec<iso.json.Value> = []
+    let extra = if !filename.is_empty() && header.contains(" Filename=\"$filename\"") { command(cmd) ?? Command {} } else { Command {} }
+    if extra.compact && list.len() == 1 {
+        notes.push(.Str("The only injection matches the only command entry by name and type. Its numeric identifiers differ or are absent. No dilution or weight fields were identified."))
+    }
+    let keys = ids(header) ?? []
+    let rows: Vec<iso.json.Value> = []
+    let linked: u64 = 0
+    let used = Vec.from_fn(extra.entries.len(), { _ => false })
+    for i in 0..list.len() {
+        let row = iso.json.Object.new()
+        row.put("order",.Uint(i+1))
+        row.put("name",.Str(list[i].name.clone()))
+        row.put("type",.Str(list[i].kind.clone()))
+        row.put("signals",.Uint(list[i].signals.len()))
+        for key in ["level","dilution","weight","vial","volume_ul","method"] { row.put(key.clone(),.Null) }
+        if (extra.compact && list.len() == 1) || (!extra.compact && keys.len() == list.len() && keys[i] != std.u64.MAX) {
+            let seen = false
+            for j in 0..extra.entries.len() {
+                if !extra.compact && extra.entries[j].id != keys[i] { continue }
+                if used[j] { fail refuse("Two header rows point to the same injection.") }
+                used[j] = true
+                let v = extra.entries[j]
+                if seen || v.name != list[i].name || v.kind != list[i].kind { fail refuse("The header and command disagree about an injection.") }
+                seen = true
+                linked += 1
+                row.put("vial",.Str(v.vial.clone()))
+                row.put("volume_ul",.Float(v.volume))
+                row.put("method",iso.numbers.support.jopt_str(v.method))
+                if !v.factors.is_empty() { row.put("fields_9_10_11",iso.json.floats(v.factors)) }
+            }
+        }
+        rows.push(.Object(move row))
+    }
+    if linked != rows.len() || linked != extra.entries.len() {
+        notes.push(.Str("Some command records are missing, unsupported or unmatched. Only matched records supply vial, volume and method."))
+    }
+    notes.push(.Str("Level is unresolved. Where present, fields 9 to 11 cannot be distinguished as dilution, weight or another factor."))
+    notes.push(.Str("No stored peak table was identified. A processing method, a chromatogram and a report template are not peak results."))
+    notes.push(.Str("Tables belong to their named methods. An empty unit means no unit was stated. Component fields 9 and 14 are interpreted as time and window from the mode labels. Window width convention is unresolved."))
+    let out = iso.json.Object.new()
+    out.put("sequence",.Array(move rows))
+    out.put("methods",.Array(move extra.methods))
+    out.put("peaks",.Null)
+    out.put("notes",.Array(move notes))
+    .Object(move out)
+}
+
+// Sequences exported without raw signals cannot go through the trace reader.
+priv fn without_signals(header: str) -> Option<Vec<iso.io.Injection>> {
+    let rows: Vec<iso.io.Injection> = []
+    let pos: u64 = 0
+    while (try header.find_from("<ChromeleonElement ",pos)) is .Ok(start) {
+        let .Ok(end) = try header.find_from(">",start) else { return .None }
+        pos = end+1
+        let tag = header[start..end]
+        if !tag.contains(".Injection\"") { continue }
+        if rows.len() >= 5000 { return .None }
+        let name = simple_attribute(tag,"Name")?
+        let kind = simple_attribute(tag,"InjectionType")?
+        rows.push(iso.io.Injection { name: move name, kind: move kind })
+    }
+    if rows.is_empty() { return .None }
+    .Some(move rows)
+}
+
+priv fn simple_attribute(tag: str, key: str) -> Option<str> {
+    let open = " $key=\""
+    let .Ok(at) = try tag.find(open) else { return .None }
+    let start = at+open.len()
+    let .Ok(end) = try tag.find_from("\"",start) else { return .None }
+    if tag[start..end].contains("&") { return .None }
+    .Some(tag[start..end].clone())
+}

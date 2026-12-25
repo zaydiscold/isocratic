@@ -1,0 +1,217 @@
+// What is in each tube ("sep_fractions"). Liquid seen by the detector at one time reaches the
+// collector when a further delay volume has been pumped. A tube therefore holds what passed the
+// detector between two earlier times, and its content is the signal added up over that stretch:
+// over volume for a detector that reads concentration (UV, refractive index), over time for one that
+// reads mass arriving per minute. No allowance is made for spreading in the tubing.
+namespace iso.sep
+
+priv const FRACTION_KEYS: [str; 7] = ["compounds", "flow", "delay_ml", "tubes", "detector", "target", "purity_percent"]
+priv const COMPOUND_KEYS: [str; 4] = ["name", "trace", "baseline", "response"]
+priv const TUBE_KEYS: [str; 3] = ["name", "from_min", "to_min"]
+priv const MOST_TUBES: u64 = 2000
+
+priv struct Collected {
+    name: str,
+    from: f64,
+    to: f64,
+}
+
+/// One compound's signal added up along the run: the running total at every point where the signal
+/// or the flow bends.
+priv struct Running {
+    trace: Trace,
+    over_volume: bool,
+    at: Vec<f64>,
+    total: Vec<f64>,
+    response: f64,
+}
+
+/// Two point Gauss: exact where signal and flow are each a straight line.
+priv fn step_area(tr: Trace, flow: Flow, over_volume: bool, a: f64, b: f64) -> f64 {
+    let mid = (a + b) / 2.0
+    let half = (b - a) / 2.0
+    let off = half * 0.5773502691896257
+    let one = value_at(tr, mid - off) * (if over_volume { rate_at(flow, mid - off) } else { 1.0 })
+    let two = value_at(tr, mid + off) * (if over_volume { rate_at(flow, mid + off) } else { 1.0 })
+    (one + two) * half
+}
+
+priv fn running_of(move trace: Trace, flow: Flow, over_volume: bool, response: f64) -> Running {
+    let first = trace.at[0]
+    let last = trace.at[trace.at.len() - 1]
+    let at: Vec<f64> = []
+    let k = 0u64
+    for t in trace.at {
+        while k < flow.at.len() && flow.at[k] < t {
+            if flow.at[k] > first && flow.at[k] < last { at.push(flow.at[k]) }
+            k += 1
+        }
+        at.push(t)
+    }
+    let total: Vec<f64> = Vec.with_capacity(at.len())
+    total.push(0.0)
+    for i in 1..at.len() {
+        total.push(total[i - 1] + step_area(trace, flow, over_volume, at[i - 1], at[i]))
+    }
+    Running { trace, over_volume, at, total, response }
+}
+
+/// The amount that had passed the detector by time `t`.
+priv fn passed_by(r: Running, flow: Flow, t: f64) -> f64 {
+    let n = r.at.len()
+    if t <= r.at[0] { return 0.0 }
+    if t >= r.at[n - 1] { return r.total[n - 1] / r.response }
+    let i = iso.maths.first_above(r.at, t) - 1
+    (r.total[i] + step_area(r.trace, flow, r.over_volume, r.at[i], t)) / r.response
+}
+
+priv fn tubes_of(o: iso.json.Object) -> Vec<Collected> fails { Refused } {
+    let given = list_of(o, "tubes", "the question", MOST_TUBES)?
+    let out: Vec<Collected> = []
+    let names: Vec<str> = []
+    for i in 0..given.len() {
+        let what = "tube ${i + 1}"
+        let t = object_of(given[i], what, TUBE_KEYS)?
+        let from = number_of(t, "from_min", what)?
+        let to = number_of(t, "to_min", what)?
+        if !(to > from) { fail no("$what: to_min must come after from_min") }
+        let name = maybe_text(t, "name", what)? ?? "${i + 1}"
+        names.push(name.clone())
+        out.push(Collected { name, from, to })
+    }
+    if out.len() == 0 { fail no("tubes is empty") }
+    if repeated(names) is .Some(twice) { fail no("Two tubes are called $twice") }
+    iso.maths.stable(mut out) { a, b => iso.maths.total_cmp(a.from, b.from) }
+    for i in 1..out.len() {
+        if out[i].from < out[i - 1].to - 1.0e-9 {
+            fail no("Tubes ${out[i - 1].name} and ${out[i].name} are collected at the same time")
+        }
+    }
+    out
+}
+
+/// A name that occurs twice, if any does.
+priv fn repeated(names: [str]) -> Option<str> {
+    let seen: Vec<str> = []
+    for n in names { seen.push(n.clone()) }
+    iso.maths.stable(mut seen) { a, b => std.bytes.cmp(a, b) }
+    for i in 1..seen.len() {
+        if seen[i] == seen[i - 1] { return .Some(seen[i].clone()) }
+    }
+    .None
+}
+
+priv fn fractions_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", FRACTION_KEYS)?
+    if !has(o, "flow") { fail no("the question needs flow, as [[minute, mL per minute], ...]") }
+    let flow = flow_of(part_of(o, "flow"))?
+    let delay = number_of(o, "delay_ml", "the question")?
+    if !(delay >= 0.0 && delay <= 1.0e6) { fail no("delay_ml is the volume between detector and tube, not below 0") }
+    let over_volume = match maybe_text(o, "detector", "the question")? ?? "concentration" {
+        "concentration" => true,
+        "mass_flow" => false,
+        other => { fail no("detector is \"concentration\" or \"mass_flow\", not \"$other\"") },
+    }
+    let tubes = tubes_of(o)?
+
+    let given = list_of(o, "compounds", "the question", 200)?
+    if given.len() == 0 { fail no("compounds is empty") }
+    let names: Vec<str> = []
+    let runs: Vec<Running> = []
+    let responses = 0u64
+    let warnings: Vec<str> = []
+    for i in 0..given.len() {
+        let what = "compound ${i + 1}"
+        let c = object_of(given[i], what, COMPOUND_KEYS)?
+        let name = text_of(c, "name", what)?
+        if !has(c, "trace") { fail no("$name needs a trace") }
+        let tr = trace_of(part_of(c, "trace"), name)?
+        take_baseline(mut tr, part_of(c, "baseline"), name)?
+        let response = 1.0f64
+        if maybe_number(c, "response", what)? is .Some(r) {
+            if !(r >= 1.0e-12) { fail no("$name: response is signal for each unit of amount, above 0") }
+            response = r
+            responses += 1
+        }
+        let run = running_of(move tr, flow, over_volume, response)
+        let whole = run.total[run.total.len() - 1]
+        if !(whole > 0.0) { fail no("$name: the area of its trace is not above zero") }
+        names.push(name)
+        runs.push(run)
+    }
+    if repeated(names) is .Some(twice) { fail no("Two compounds are called $twice") }
+    if responses != 0 && responses != runs.len() { fail no("Give a response for every compound or for none: without all of them the amounts cannot be compared") }
+
+    let held: Vec<Tube> = []
+    let spans: Vec<[f64; 2]> = []
+    for t in tubes {
+        let from = time_of_volume(flow, volume_at(flow, t.from) - delay)
+        let to = time_of_volume(flow, volume_at(flow, t.to) - delay)
+        let early = -HUGE
+        let a = from ?? early
+        let b = to ?? early
+        let amounts: Vec<f64> = []
+        let outside = false
+        for r in runs {
+            amounts.push(passed_by(r, flow, b) - passed_by(r, flow, a))
+            if a < r.at[0] - 1.0e-9 || b > r.at[r.at.len() - 1] + 1.0e-9 { outside = true }
+        }
+        if outside { warnings.push("Tube ${t.name} holds some liquid that passed the detector outside the recorded trace: what was in it is not known") }
+        spans.push([a, b])
+        held.push(Tube { name: t.name.clone(), amounts })
+    }
+
+    let totals: Vec<f64> = []
+    for r in runs { totals.push(r.total[r.total.len() - 1] / r.response) }
+
+    let rows: Vec<iso.json.Value> = []
+    for i in 0..held.len() {
+        let r = iso.json.Object.new()
+        r.put("name", .Str(held[i].name.clone()))
+        r.put("from_min", num(tubes[i].from))
+        r.put("to_min", num(tubes[i].to))
+        r.put("collected_ml", num(volume_at(flow, tubes[i].to) - volume_at(flow, tubes[i].from)))
+        r.put("detector_from_min", if spans[i][0] == -HUGE { iso.json.Value.Null } else { num(spans[i][0]) })
+        r.put("detector_to_min", if spans[i][1] == -HUGE { iso.json.Value.Null } else { num(spans[i][1]) })
+        r.put("amounts", by_name(names, held[i].amounts))
+        r.put("purity_percent", purities(names, held[i].amounts))
+        let recovered: Vec<f64> = []
+        for k in 0..names.len() { recovered.push(held[i].amounts[k] / totals[k] * 100.0) }
+        r.put("recovery_percent", by_name(names, recovered))
+        rows.push(.Object(r))
+    }
+
+    // What no tube caught: before the first, between tubes, after the last.
+    let before: Vec<f64> = []
+    let between: Vec<f64> = []
+    let after: Vec<f64> = []
+    let lost: Vec<f64> = []
+    for k in 0..runs.len() {
+        let b = passed_by(runs[k], flow, spans[0][0])
+        let a = totals[k] - passed_by(runs[k], flow, spans[spans.len() - 1][1])
+        let caught = 0.0f64
+        for h in held { caught += h.amounts[k] }
+        let m = totals[k] - b - a - caught
+        before.push(b)
+        after.push(a)
+        between.push(if m.abs() < 1.0e-9 * totals[k] { 0.0 } else { m })
+        lost.push((totals[k] - caught) / totals[k] * 100.0)
+    }
+    let waste = iso.json.Object.new()
+    waste.put("before", by_name(names, before))
+    waste.put("between", by_name(names, between))
+    waste.put("after", by_name(names, after))
+    waste.put("percent", by_name(names, lost))
+
+    let out = iso.json.Object.new()
+    out.put("tubes", .Array(move rows))
+    out.put("totals", by_name(names, totals))
+    out.put("waste", .Object(waste))
+    out.put("amounts_are", .Str(if responses > 0 { "signal area divided by response" } else if over_volume { "signal times mL: compounds compare only if the detector answers them alike" } else { "signal times minutes: compounds compare only if the detector answers them alike" }.clone()))
+    if has(o, "target") || has(o, "purity_percent") {
+        let (k, wanted) = goal_of(o, names)?
+        out.put("pool", best_pool(held, names, totals, k, wanted))
+    }
+    out.put("warnings", words(warnings))
+    .Object(out)
+}

@@ -1,0 +1,223 @@
+// The solvent and the time a whole sequence takes ("plan_budget"). Volume is flow times the part of
+// each solvent, summed over time, and the gradients are straight between their points, so the sum is
+// exact. Before each injection the column goes from where the last run ended to where this one
+// starts, and is equilibrated there.
+namespace iso.plan
+
+priv const BUDGET_KEYS: [str; 11] = ["flow_ml_min", "program", "blend_pct", "dead_min", "column", "dwell_min", "equilibration_min", "equilibration_volumes", "return_min", "sequence", "bottles"]
+priv const LINE_KEYS: [str; 5] = ["name", "count", "program", "flow_ml_min", "blend_pct"]
+priv const BOTTLE_KEYS: [str; 3] = ["A", "B", "C"]
+priv const COLUMN_KEYS_B: [str; 3] = ["length_mm", "id_mm", "porosity"]
+/// Column volumes of the starting mixture before an injection, when nothing else is said.
+priv const VOLUMES: f64 = 10.0
+priv const MOST_INJECTIONS: f64 = 100000.0
+
+/// Solvent in mL, A, B and C, and the minutes it took.
+@derive(Copy)
+priv struct Used {
+    a: f64,
+    b: f64,
+    c: f64,
+    min: f64,
+}
+
+/// One stretch from `p` to `q` percent of the strong solvent, in `min` minutes.
+priv fn stretch(mut u: Used, flow: f64, blend: f64, p: f64, q: f64, min: f64) {
+    let all = flow * min
+    let strong = all * (p + q) / 200.0
+    u.a += all - strong
+    u.b += strong * (1.0 - blend)
+    u.c += strong * blend
+    u.min += min
+}
+
+priv struct Batch {
+    name: str,
+    count: u64,
+    program: Vec<[f64; 2]>,
+    flow: f64,
+    blend: f64,
+    /// Minutes of equilibration at this line's flow.
+    settle: f64,
+}
+
+priv fn blend_of(o: iso.json.Object, what: str, usual: f64) -> f64 fails { Refused } {
+    match maybe_number(o, "blend_pct", what)? {
+        .Some(v) => not_below_nought(v, 100.0, "$what: blend_pct")? / 100.0,
+        .None => usual,
+    }
+}
+
+priv fn read_lines(top: iso.json.Object) -> Vec<Batch> fails { Refused } {
+    let flow = maybe_number(top, "flow_ml_min", "the sequence")?
+    let blend = blend_of(top, "the sequence", 0.0)?
+
+    // The dead time and the column volume, from whichever is given.
+    let dead = maybe_number(top, "dead_min", "the sequence")?
+    let volume: Option<f64> = .None
+    let column = part_of(top, "column")
+    if !(column is .Null) {
+        let o = object_of(column, "column", COLUMN_KEYS_B)?
+        let length = above_nought(number_of(o, "length_mm", "column")?, 2000.0, "column: length_mm")?
+        let id = above_nought(number_of(o, "id_mm", "column")?, 500.0, "column: id_mm")?
+        let porosity = above_nought(number_of(o, "porosity", "column")?, 1.0, "column: porosity")?
+        volume = .Some(column_ml(length, id, porosity))
+    }
+    if volume is .None && dead is .Some(d) {
+        above_nought(d, 1000.0, "dead_min")?
+        if flow is .Some(f) { volume = .Some(d * f) }
+    }
+    let dwell = not_below_nought(maybe_number(top, "dwell_min", "the sequence")? ?? 0.0, 1000.0, "dwell_min")?
+    let settle_min = maybe_number(top, "equilibration_min", "the sequence")?
+    let settle_volumes = maybe_number(top, "equilibration_volumes", "the sequence")?
+    if settle_min is .Some(_) && settle_volumes is .Some(_) { fail no("Give equilibration_min or equilibration_volumes, not both") }
+    if settle_min is .Some(m) { not_below_nought(m, 1000.0, "equilibration_min")? }
+    if settle_volumes is .Some(v) { not_below_nought(v, 1000.0, "equilibration_volumes")? }
+
+    let given = list_of(top, "sequence", "the sequence")?
+    if given.len() < 1 || given.len() > 1000 { fail no("A sequence takes from 1 to 1000 lines") }
+    let usual: Option<Vec<[f64; 2]>> = .None
+    let whole = part_of(top, "program")
+    if !(whole is .Null) { usual = .Some(program_of(whole, "the sequence: program")?) }
+    let out: Vec<Batch> = []
+    let injections = 0.0
+    for i in 0..given.len() {
+        let o = object_of(given[i], "line ${i + 1}", LINE_KEYS)?
+        let name = name_of(o, "name", "line ${i + 1}")?
+        let n = number_of(o, "count", name)?
+        if !(n >= 1.0 && n.floor() == n && n <= MOST_INJECTIONS) { fail no("$name: count must be a whole number from 1 up") }
+        injections += n
+        if injections > MOST_INJECTIONS { fail no("The sequence has more than $MOST_INJECTIONS injections") }
+        let own = part_of(o, "program")
+        let program: Vec<[f64; 2]> = []
+        if !(own is .Null) {
+            program = program_of(own, name)?
+        } else if usual is .Some(p) {
+            for point in p { program.push(point) }
+        } else {
+            fail no("$name needs a program, or give one for the whole sequence")
+        }
+        let f = match maybe_number(o, "flow_ml_min", name)? {
+            .Some(v) => v,
+            .None => flow ?? 0.0,
+        }
+        above_nought(f, 1000.0, "$name: flow_ml_min")?
+        let settle = match settle_min {
+            .Some(m) => m,
+            .None => match volume {
+                // The delay volume has to pass too before the column sees the starting mixture.
+                .Some(v) => dwell * (flow ?? f) / f + (settle_volumes ?? VOLUMES) * v / f,
+                .None => { fail no("Give equilibration_min, or the column or dead_min so that the column volumes can be worked out") },
+            },
+        }
+        out.push(Batch { name, count: n.to_u64(), program, flow: f, blend: blend_of(o, name, blend)?, settle })
+    }
+    out
+}
+
+priv fn solvents(u: Used, three: bool) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("A", num(u.a))
+    o.put("B", num(u.b))
+    if three { o.put("C", num(u.c)) }
+    .Object(o)
+}
+
+priv fn budget(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the sequence", BUDGET_KEYS)?
+    let lines = read_lines(top)?
+    let back = not_below_nought(maybe_number(top, "return_min", "the sequence")? ?? 0.0, 1000.0, "return_min")?
+
+    let have: [Option<f64>; 3] = [.None, .None, .None]
+    let bottles = part_of(top, "bottles")
+    if !(bottles is .Null) {
+        let o = object_of(bottles, "bottles", BOTTLE_KEYS)?
+        for k in 0..3 {
+            if maybe_number(o, BOTTLE_KEYS[k], "bottles")? is .Some(v) { have[k] = .Some(not_below_nought(v, 1e9, "bottles")?) }
+        }
+    }
+
+    let three = false
+    for l in lines {
+        if l.blend > 0.0 { three = true }
+    }
+
+    let total_ = Used { a: 0.0, b: 0.0, c: 0.0, min: 0.0 }
+    let shown_lines: Vec<iso.json.Value> = []
+    let dry: [Option<iso.json.Value>; 3] = [.None, .None, .None]
+    let injection: u64 = 0
+    // Where the last run ended: percent, and its blend.
+    let ended: Option<[f64; 2]> = .None
+    for l in lines {
+        let mine = Used { a: 0.0, b: 0.0, c: 0.0, min: 0.0 }
+        let program = l.program.view_of()
+        let first = program[0][1]
+        let last = program[program.len() - 1]
+        for _ in 0..l.count {
+            injection += 1
+            let started = total_.min + mine.min
+            if ended is .Some(e) { stretch(mut mine, l.flow, l.blend, e[0], first, back) }
+            stretch(mut mine, l.flow, l.blend, first, first, l.settle)
+            stretch(mut mine, l.flow, l.blend, first, first, program[0][0])
+            for i in 1..program.len() {
+                stretch(mut mine, l.flow, l.blend, program[i - 1][1], program[i][1], program[i][0] - program[i - 1][0])
+            }
+            ended = .Some([last[1], l.blend])
+            let used: [f64; 3] = [total_.a + mine.a, total_.b + mine.b, total_.c + mine.c]
+            for k in 0..3 {
+                if dry[k] is .Some(_) { continue }
+                if have[k] is .Some(h) && used[k] > h {
+                    let o = iso.json.Object.new()
+                    o.put("after_min", num(started))
+                    o.put("injection", count(injection))
+                    o.put("name", text(l.name))
+                    dry[k] = .Some(.Object(o))
+                }
+            }
+        }
+        total_.a += mine.a
+        total_.b += mine.b
+        total_.c += mine.c
+        total_.min += mine.min
+        let o = iso.json.Object.new()
+        o.put("count", count(l.count))
+        o.put("minutes", num(mine.min))
+        o.put("name", text(l.name))
+        o.put("solvent_ml", solvents(mine, three))
+        shown_lines.push(.Object(o))
+    }
+
+    let shown_bottles: Vec<iso.json.Value> = []
+    let need: [f64; 3] = [total_.a, total_.b, total_.c]
+    for k in 0..3 {
+        if k == 2 && !three && have[2] is .None { continue }
+        let o = iso.json.Object.new()
+        o.put("have_ml", match have[k] {
+            .Some(h) => num(h),
+            .None => .Null,
+        })
+        o.put("need_ml", num(need[k]))
+        o.put("runs_out", match dry[k] {
+            .Some(v) => v.clone(),
+            .None => .Null,
+        })
+        o.put("solvent", .Str("${BOTTLE_KEYS[k]}"))
+        shown_bottles.push(.Object(o))
+    }
+
+    let notes: Vec<str> = []
+    notes.push("Nothing is added for priming, purging, seal wash or the shutdown. Keep a margin in every bottle")
+    if part_of(top, "equilibration_min") is .Null {
+        let volumes = in_words(maybe_number(top, "equilibration_volumes", "the sequence")? ?? VOLUMES)
+        notes.push("Before each injection: the delay volume and $volumes column volumes of the starting mixture, a rule of thumb")
+    }
+    let o = iso.json.Object.new()
+    o.put("bottles", .Array(shown_bottles))
+    o.put("injections", count(injection))
+    o.put("lines", .Array(shown_lines))
+    o.put("minutes", num(total_.min))
+    o.put("notes", word_list(notes))
+    o.put("solvent_ml", solvents(total_, three))
+    o.put("total_ml", num(total_.a + total_.b + total_.c))
+    .Object(o)
+}

@@ -1,0 +1,329 @@
+// What the engine keeps between calls: the open runs, the next id, and the peaks found last time.
+// And the places where the other packages plug in what they do.
+namespace iso.engine
+
+/// A call the engine does not answer, in the words the caller sees.
+pub struct Refused { why: str }
+
+/// The peaks found last time in one signal of one run, with the settings used. A hand edit in one
+/// run then costs nothing in the others.
+pub struct Kept { run: u32, signal: u64, blank: u32, settings: str, found: iso.model.Found }
+
+/// The same for settings a result is tried with to see how steady it is.
+pub struct Aside { key: str, kept: Vec<Kept> }
+
+/// Measurements of the unedited trace. They survive a change to the method.
+pub struct Scan { noise: f64, grain: f64, odd: Vec<u64> }
+
+/// One entry per measured signal. Widths depend on the integration settings too.
+pub struct Reading {
+    run: u32, signal: u64, scan: Option<Scan>, key: str, widths: iso.model.Widths,
+}
+
+/// Which peak each compound is.
+pub struct Matches {
+    /// The peak of each compound, by its place in the list.
+    peaks: Vec<Option<u64>>,
+    /// Where each compound was looked for.
+    at: Vec<f64>,
+    follows: bool,
+}
+
+pub fn Matches.default() -> Matches { Matches { peaks: Vec.new(), at: Vec.new(), follows: false } }
+
+/// One run on its way through a sequence.
+pub struct Decision {
+    rejected_peak: Option<u64> = .None
+    compound: u64
+    kind: str
+    detail: iso.json.Value
+    why: str = ""
+}
+
+pub struct Row {
+    decisions: Vec<Decision> = []
+    /// Which of the batch's runs this is, counted from 0.
+    item: u64,
+    scan: Option<Scan> = .None,
+    /// Where its run is among the engine's open runs: `e.runs[row.run]`.
+    run: u64,
+    /// "unknown", "standard", "check" or "blank".
+    role: str,
+    /// Which signal of the run.
+    signal: u64,
+    peaks: Vec<iso.model.Peak>,
+    matches: Matches,
+    notes: Vec<str>,
+    /// What every change by hand came to.
+    done: Vec<iso.model.Done>,
+    /// What the rules of the method did to the peaks of this run.
+    trims: Vec<iso.model.Trim>,
+    /// The trace with the run's blank taken off, when one was asked for. None searches the run's own.
+    taken: Option<Taken>,
+}
+
+/// One run of the demo, as the part that makes it hands it over.
+pub struct Demo { file: str, role: str, amount: Option<f64>, signal: iso.model.Signal, spectra: iso.model.Spectra }
+
+/// The demo: its runs, and the compounds with their times.
+pub struct Demos { runs: Vec<Demo>, compounds: Vec<iso.model.Named> }
+
+/// Two runs on their way to being one: the run that stays and the part that is added to it.
+pub struct Joining { run: iso.model.Run, part: iso.model.Run }
+
+/// What the engine's own operations need from the packages above it. Each is empty until
+/// `iso.all` plugs it in; an operation that needs an empty one says "not ported yet" and names it.
+///
+/// A part only reads what it is given and hands back a value of its own, except the two that put a
+/// run in order. One that can refuse hands back `.Err` with the words.
+pub struct Parts {
+    confirm: Option<fn(mut Engine, move iso.model.Batch, move iso.model.Settings, mut Vec<Row>)> = .None,
+    /// iso.io: reads a file into a run. Given the name, the bytes, the time unit if one was said, and
+    /// the injection asked for (null for none). Fills format, sample, acquired, operator, method,
+    /// signals, spectra, marks, notes, hints and injection; the engine sets file, sha256 and id.
+    read: Option<fn(str, [u8], Option<str>, iso.json.Value) -> std.Result<iso.model.Run, str>> = .None,
+    /// iso.io: of the files beside a run, the ones no reader shows, and a note about them.
+    unread: Option<fn([str]) -> (Vec<str>, Option<str>)> = .None,
+    /// iso.io: the peak tables in a report of the instrument software.
+    tables: Option<fn([u8]) -> Vec<iso.model.VendorSignal>> = .None,
+    /// iso.io: whether a table with this description belongs to the signal of this name.
+    same_signal: Option<fn(str, str) -> bool> = .None,
+    /// iso.peaks: brings a run that was just read into order (spectra.rs `settle`).
+    settle: Option<fn(mut iso.model.Run)> = .None,
+    /// iso.peaks: adds what another file of the same injection holds (spectra.rs `join`).
+    join: Option<fn(mut Joining)> = .None,
+    scan: Option<fn(iso.model.Signal) -> Scan> = .None,
+    /// iso.peaks: the widths to expect in a trace (integrate.rs `widths_for`).
+    widths_for: Option<fn(iso.model.Signal, iso.model.Settings) -> iso.model.Widths> = .None,
+    /// iso.peaks: the peaks of a trace before any change by hand (integrate.rs `find`).
+    find: Option<fn(iso.model.Signal, iso.model.Settings, Option<Scan>) -> iso.model.Found> = .None,
+    /// iso.peaks: replays the edits and measures what depends on neighbours (integrate.rs `complete`).
+    /// Trace, settings, what `find` found, the edits, and the void time if it applies.
+    complete: Option<fn(iso.model.Signal, iso.model.Settings, iso.model.Found, [iso.model.Edit], Option<f64>, Option<Scan>) -> iso.model.Found> = .None,
+    /// iso.numbers: which peak each compound is (identify.rs `identify`). Compounds, peaks, fixed windows.
+    identify: Option<fn([iso.model.Compound], [iso.model.Peak], bool) -> Matches> = .None,
+    /// iso.numbers: says how far the windows moved, if they did (identify.rs `Matches::moved`).
+    moved: Option<fn(Matches, [iso.model.Compound], str) -> Option<str>> = .None,
+    /// iso.numbers: whether a list of related substances can be meant (related.rs `Related::sound`).
+    /// Nothing when it can, the refusal when it cannot.
+    related_sound: Option<fn(iso.model.Related, [iso.model.Compound]) -> Option<str>> = .None,
+    /// iso.numbers: what a run of a sequence says that cannot be meant (sums.rs `sensible`).
+    /// Method, item, run, role and whether the project was saved by a program. Notes, or the refusal.
+    item_sensible: Option<fn(iso.model.Method, iso.model.Item, iso.model.Run, str, bool) -> std.Result<Vec<str>, str>> = .None,
+    /// iso.numbers: whether the areas of two traces can be set against each other (sums.rs `comparable`).
+    comparable: Option<fn(iso.model.Signal, iso.model.Signal) -> bool> = .None,
+    /// iso.numbers: from peaks to amounts and checks (sums.rs `work_out`). The rows point into the
+    /// batch's runs and the engine's open runs.
+    work_out: Option<fn(Engine, iso.model.Batch, [Row]) -> std.Result<iso.json.Value, str>> = .None,
+    /// iso.numbers: the runs of the demo (demo.rs `runs` with `recorded`, and `COMPOUNDS`).
+    demo: Option<fn() -> Demos> = .None,
+    /// iso.traces, 2.0's own: a trace with the blank run's trace of the same detector taken off.
+    take_blank: Option<fn(iso.model.Signal, iso.model.Run) -> std.Result<Taken, str>> = .None,
+    /// iso.peaks, 2.0's own: `complete` with the rules of the method carried out after the hand edits.
+    ruled: Option<fn(iso.model.Signal, iso.model.Settings, iso.model.Found, [iso.model.Edit], Option<f64>, [iso.model.Cut], Option<Scan>) -> iso.model.Ruled> = .None,
+}
+
+pub struct Engine {
+    /// The open runs in the order they were opened, so by rising id.
+    runs: Vec<iso.model.Run>,
+    /// The id given out last.
+    next: u32,
+    found: Vec<Kept>,
+    readings: Vec<Reading>,
+    /// Oldest first.
+    aside: Vec<Aside>,
+    parts: Parts,
+    /// What calls needed and did not find: names of parts and operations that are not plugged in.
+    /// Whoever wants to know clears it before a call and looks after it.
+    lacking: Vec<str>,
+    stage: Stage,
+}
+
+/// What an engine holds from one call to the next, without its parts. A program that cannot keep
+/// function pointers between calls (a browser's wasm instance) keeps this and plugs the parts in
+/// again each time.
+pub struct Held { runs: Vec<iso.model.Run>, next: u32, readings: Vec<Reading>, found: Vec<Kept>, aside: Vec<Aside> }
+
+pub fn Held.none() -> Held { Held { readings: Vec.new(), runs: Vec.new(), next: 0, found: Vec.new(), aside: Vec.new() } }
+
+/// Takes out what the engine holds and leaves it empty.
+pub fn Engine.give(mut e: Engine) -> Held {
+    let h = Held { readings: move e.readings, runs: move e.runs, next: e.next, found: move e.found, aside: move e.aside }
+    e.readings = Vec.new()
+    e.runs = Vec.new()
+    e.found = Vec.new()
+    e.aside = Vec.new()
+    h
+}
+
+/// Puts back what `give` took out.
+pub fn Engine.take(mut e: Engine, move h: Held) {
+    e.readings = move h.readings
+    e.runs = move h.runs
+    e.next = h.next
+    e.found = move h.found
+    e.aside = move h.aside
+}
+
+/// Where the run with this id is among the open runs.
+pub fn Engine.at(e: Engine, id: u32) -> Option<u64> {
+    for i in 0..e.runs.len() {
+        if e.runs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// An id out of a value, as 1.0 takes one: a whole number, of which the low 32 bits count.
+pub fn id_of(v: iso.json.Value) -> Option<u32> {
+    match v.as_u64() {
+        .Some(n) => .Some(as_id(n)),
+        .None => .None,
+    }
+}
+
+/// Where the run a value names is among the open runs: `e.runs[e.place(id)?]`.
+pub fn Engine.place(e: Engine, id: iso.json.Value) -> u64 fails { Refused } {
+    if id_of(id) is .Some(n) {
+        if e.at(n) is .Some(i) { return i }
+    }
+    fail Refused { why: "no such run" }
+}
+
+/// Where the run that `params[key]` names is among the open runs: `e.runs[e.run_of(params, "run")?]`.
+pub fn Engine.run_of(e: Engine, params: iso.json.Value, key: str) -> u64 fails { Refused } {
+    match params.get(key) {
+        .Some(v) => e.place(v)?,
+        .None => fail Refused { why: "no such run" },
+    }
+}
+
+/// The signal a run asks for by number or by name. The first one when it does not say.
+pub fn signal_of(run: iso.model.Run, which: iso.json.Value) -> u64 fails { Refused } {
+    let n = run.signals.len()
+    let number: Option<u64> = match which {
+        .Null => .Some(0),
+        .Str(s) => {
+            let at: Option<u64> = .None
+            for i in 0..n {
+                if at is .None && run.signals[i].name == s { at = .Some(i) }
+            }
+            if at is .None {
+                let (from, to) = trimmed(s)
+                at = parse_usize(s[from..to])
+            }
+            at
+        }
+        _ => match which.as_f64() {
+            .Some(x) => if x >= 0.0 && x - x.trunc() == 0.0 { .Some(x.to_u64()) } else { .None },
+            .None => .None,
+        },
+    }
+    if number is .Some(i) {
+        if i < n { return i }
+    }
+    let names = std.bytes.Bytes.new()
+    for i in 0..n {
+        if i > 0 { names.push_str(", ") }
+        names.push_u64(i)
+        names.push_str(" (")
+        names.push_str(run.signals[i].name)
+        names.push_byte(')')
+    }
+    fail Refused { why: "${run.file} has no signal ${iso.json.write(which)}. It has ${std.bytes.Bytes.into_str_lossy(move names)}" }
+}
+
+/// The signal that `params[key]` names in the run at `at`. The first one when it does not say.
+pub fn Engine.signal_in(e: Engine, at: u64, params: iso.json.Value, key: str) -> u64 fails { Refused } {
+    match params.get(key) {
+        .Some(v) => signal_of(e.runs[at], v)?,
+        .None => signal_of(e.runs[at], .Null)?,
+    }
+}
+
+/// The number of a signal in an open run, asked for by number or by name.
+pub fn Engine.which(e: Engine, id: u32, signal: iso.json.Value) -> u64 fails { Refused } {
+    let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+    signal_of(e.runs[at], signal)?
+}
+
+/// What a signal of an open run is measured along, when that is not minutes.
+pub fn Engine.axis(e: Engine, id: u32, signal: iso.json.Value) -> Option<str> {
+    let .Some(at) = e.at(id) else { return .None }
+    let i = signal_of(e.runs[at], signal) catch { Refused { .. } => return .None }
+    e.runs[at].signals[i].axis.clone()
+}
+
+/// Drops what was found in the signals of a run from number `first` on, because they changed.
+pub fn Engine.forget(mut e: Engine, id: u32, first: u64) {
+    e.readings.retain { r => r.run != id || r.signal < first }
+    discard(mut e.found, id, first)
+    for a in mut e.aside { discard(mut a.kept, id, first) }
+}
+
+priv fn discard(mut kept: Vec<Kept>, id: u32, first: u64) {
+    let i: u64 = 0
+    while i < kept.len() {
+        if (kept[i].run == id && kept[i].signal >= first) || kept[i].blank == id {
+            kept.swap(i, kept.len() - 1)
+            kept.truncate(kept.len() - 1)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Where the peaks kept for a signal of a run are, if any are.
+pub fn Engine.kept(e: Engine, id: u32, signal: u64) -> Option<u64> {
+    e.kept_for(id, signal, 0)
+}
+
+pub fn Engine.kept_for(e: Engine, id: u32, signal: u64, blank: u32) -> Option<u64> {
+    for i in 0..e.found.len() {
+        if e.found[i].run == id && e.found[i].signal == signal && e.found[i].blank == blank { return .Some(i) }
+    }
+    .None
+}
+
+/// Takes a run in under the next id.
+pub fn Engine.add(mut e: Engine, move run: iso.model.Run) -> u32 {
+    e.next += 1
+    run.id = e.next
+    e.runs.push(move run)
+    e.next
+}
+
+/// Closes a run. Says whether it was open.
+pub fn Engine.close(mut e: Engine, id: u32) -> bool {
+    e.forget(id, 0)
+    let .Some(at) = e.at(id) else { return false }
+    let n = e.runs.len()
+    let i = at
+    while i + 1 < n {
+        e.runs.swap(i, i + 1)
+        i += 1
+    }
+    e.runs.truncate(n - 1)
+    true
+}
+
+/// Notes that a part is not there yet, and gives the refusal to fail with.
+pub fn Engine.lacks(mut e: Engine, part: str, home: str) -> Refused {
+    let known = false
+    for x in e.lacking {
+        if x == part { known = true }
+    }
+    if !known { e.lacking.push(part.clone()) }
+    Refused { why: "not ported yet: $part of $home is not plugged in" }
+}
+
+/// A run's number out of a request. Runs count up from 1 in 32 bits. 1.0 cut a longer number down,
+/// so 4294967297 named run 1. Here it names the last number there is, which no run gets.
+pub fn as_id(n: u64) -> u32 { if n > 0xffffffff { 0xffffffff } else { n.to_u32() } }
+
+test "a number too long for a run names no run" {
+    assert as_id(1) == 1
+    assert as_id(0) == 0
+    assert as_id(4294967295) == 0xffffffff
+    assert as_id(4294967296) == 0xffffffff
+    assert as_id(4294967297) == 0xffffffff
+}

@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+priv fn valid_library(lib: Vec<Compound>, m: u64) -> bool {
+    if lib.len() > 2048 { return false }
+    for j in 0..lib.len() {
+        let c = lib[j]
+        if c.name.is_empty() || !c.time.is_finite() || c.spectrum.len() != m || !c.width.is_finite() || c.width <= 0.0 { return false }
+        for h in 0..j { if lib[h].name == c.name { return false } }
+        for v in c.spectrum { if v < 0.0 || !v.is_finite() || v > 1.0e20 { return false } }
+        if iso.matrix.dot(c.spectrum, c.spectrum) <= 0.0 { return false }
+    }
+    true
+}
+
+priv fn from_peak(p: iso.split.Peak, name: str, shift: f64, learned: bool) -> Compound {
+    Compound { name: name.clone(), time: p.apex - shift, spectrum: p.spectrum.clone(), width: p.sigma, learned }
+}
+
+priv fn usable(c: Component) -> bool {
+    c.warning.is_empty() || c.warning.starts_with("Only one profile")
+}
+
+priv fn shift_of(a: Analysis, lib: Vec<Compound>, opt: Settings) -> f64 {
+    let offsets: Vec<f64> = []
+    for c in a.components {
+        if !usable(c) { continue }
+        let top = 0.0f64
+        let runner = 0.0f64
+        let diff = 0.0f64
+        for ref in lib {
+            let dt = c.peak.apex - ref.time
+            if dt.abs() > opt.max_shift { continue }
+            let sim = cosine(c.peak.spectrum, ref.spectrum)
+            if sim > top {
+                diff = dt
+                runner = top
+                top = sim
+            } else { runner = std.num.max(runner, sim) }
+        }
+        if top >= std.num.max(0.995, opt.min_cosine) && top - runner > 0.003 { offsets.push(diff) }
+    }
+    median(move offsets)
+}
+
+priv fn match_cost(p: iso.split.Peak, ref: Compound, shift: f64, opt: Settings) -> f64 {
+    let dt = (p.apex - ref.time - shift).abs()
+    let gate = 1.6 * std.num.max(ref.width, p.sigma)
+    if dt > gate || (p.apex - ref.time).abs() > opt.max_shift + gate { return 1.0e9 }
+    let s = cosine(p.spectrum, ref.spectrum)
+    if s < opt.min_cosine { return 1.0e9 }
+    (1.0 - s) / std.num.max(1.0e-6, 1.0 - opt.min_cosine) + dt * dt / (gate * gate)
+}
+
+/// Require a unique spectral and time match in both directions.
+pub fn identify(mut a: Analysis, lib: Vec<Compound>, opt: Settings) {
+    a.shift = shift_of(a, lib, opt)
+    let selected: Vec<u64> = []
+    for c in a.components {
+        let best = 1.0e9f64
+        let second = 1.0e9f64
+        let idx = lib.len()
+        for k in 0..lib.len() {
+            let d = match_cost(c.peak, lib[k], a.shift, opt)
+            if d < best {
+                second = best
+                best = d
+                idx = k
+            } else { second = std.num.min(second, d) }
+        }
+        if idx != lib.len() && second < best + 0.12 { idx = lib.len() + 1 }
+        selected.push(idx)
+    }
+    for j in 0..selected.len() {
+        let k = selected[j]
+        a.components[j].identity = ""
+        a.components[j].identity_warning = ""
+        if k == lib.len() {
+            a.components[j].identity_warning = "No matching time and UV spectrum."
+            continue
+        }
+        let conflict = k > lib.len()
+        for h in 0..selected.len() { if h != j && selected[h] == k { conflict = true } }
+        if conflict {
+            a.components[j].identity_warning = "More than one assignment fits. Check a standard or improve separation."
+            continue
+        }
+        a.components[j].identity = lib[k].name.clone()
+        if lib[k].learned { a.components[j].identity_warning = "Provisional identity. Confirm with a standard." }
+    }
+}
+
+// A single named standard may contain the internal standard as well.
+// Mixed calibrants need a separate library or a prior named injection.
+priv fn learn(mut s: Series, opt: Settings) {
+    for phase in 0..2u64 {
+        for a in s.runs {
+            if a.standards.len() != 1 { continue }
+            let level = a.standards[0]
+            if level.concentration <= 0.0 || (level.name == opt.internal_standard) != (phase == 0) { continue }
+            let have_internal = opt.internal_standard.is_empty()
+            for ref in s.compounds { if ref.name == opt.internal_standard { have_internal = true } }
+            if phase == 1 && a.istd > 0.0 && !have_internal { continue }
+            let exists = false
+            for ref in s.compounds { if ref.name == level.name { exists = true } }
+            if exists || s.compounds.len() >= 2048 { continue }
+            let shift = shift_of(a, s.compounds, opt)
+            let idx = a.components.len()
+            let top = 0.0f64
+            let next = 0.0f64
+            for j in 0..a.components.len() {
+                let c = a.components[j]
+                if !usable(c) { continue }
+                let assigned = false
+                for ref in s.compounds {
+                    if match_cost(c.peak, ref, shift, opt) < 1.0 { assigned = true }
+                }
+                if assigned { continue }
+                if c.peak.area > top {
+                    next = top
+                    top = c.peak.area
+                    idx = j
+                } else { next = std.num.max(next, c.peak.area) }
+            }
+            if idx != a.components.len() && top > 1.5 * next {
+                s.compounds.push(from_peak(a.components[idx].peak, level.name, shift, false))
+            }
+        }
+    }
+}
+
+priv fn discover(mut a: Analysis, mut lib: Vec<Compound>, opt: Settings) {
+    for j in 0..a.components.len() {
+        if lib.len() >= 2048 { break }
+        let c = a.components[j]
+        if !usable(c) || !c.identity_warning.starts_with("No matching") { continue }
+        let close = false
+        for ref in lib {
+            if cosine(c.peak.spectrum, ref.spectrum) >= opt.min_cosine && (c.peak.apex - a.shift - ref.time).abs() <= 3.0 * ref.width { close = true }
+        }
+        if close { continue }
+        let next = lib.len() + 1
+        let name = "Unknown $next"
+        for _ in 0..=lib.len() {
+            let taken = false
+            for ref in lib { if name == ref.name { taken = true } }
+            if !taken { break }
+            next += 1
+            name = "Unknown $next"
+        }
+        lib.push(from_peak(c.peak, name, a.shift, true))
+        a.components[j].identity = name
+        a.components[j].identity_warning = "Provisional identity. Confirm with a standard."
+    }
+}
+
+// References may resolve identity but cannot restore missing acquisition
+// time. Retain a previous sampling warning on the same detected profile.
+priv fn protect_edges(a: Analysis, mut updated: Analysis, w: Window) {
+    for c in a.components {
+        if c.start != w.start || !(c.warning.starts_with("Too few samples") || c.warning.starts_with("A peak reaches the edge")) { continue }
+        for j in 0..updated.components.len() {
+            let v = updated.components[j]
+            if v.start == w.start && (c.peak.apex - v.peak.apex).abs() < std.num.max(c.peak.sigma, v.peak.sigma) && v.warning.is_empty() {
+                updated.components[j].warning = c.warning.clone()
+            }
+        }
+    }
+}
+
+// Challenge a provisional split with the named references in that window.
+// Retain it only if it explains the raw observations and recovers each time.
+priv fn challenge(mut a: Analysis, r: Run, lib: Vec<Compound>, opt: Settings) {
+    let n = r.times.len()
+    let step = (r.times[n - 1] - r.times[0]) / (n - 1).to_f64()
+    let .Some(bg) = background(r, opt) else { return }
+    let groups = windows(bg, opt)
+    if groups.len() > opt.max_windows { return }
+    let updated = Analysis { name: a.name.clone() }
+    for w in groups {
+        let rows: Vec<f64> = []
+        let indexes: Vec<u64> = []
+        for k in 0..lib.len() {
+            let ref = lib[k]
+            let time = ref.time + a.shift
+            let slack = std.num.max(2.0 * step, ref.width)
+            if ref.learned || time + slack < r.times[w.first] || time > r.times[w.last - 1] + slack { continue }
+            indexes.push(k)
+            if indexes.len() > 4 { break }
+            for v in ref.spectrum { rows.push(v) }
+        }
+        let old = 0u64
+        let strong = 0u64
+        let matched: Vec<u64> = []
+        for c in a.components {
+            if c.start != w.start { continue }
+            old += 1
+            if usable(c) { strong += 1 }
+            for k in indexes {
+                if c.identity == lib[k].name { matched.push(k) }
+            }
+        }
+        let keep = true
+        if strong <= indexes.len() && indexes.len() > 0 && indexes.len() <= 4 {
+            let f = process(r, bg, w, opt, rows)
+            let ok = f.warning.is_empty() && f.peaks.len() == indexes.len()
+            if ok {
+                for k in 0..indexes.len() {
+                    let ref = lib[indexes[k]]
+                    if (f.peaks[k].apex - a.shift - ref.time).abs() > 1.6 * ref.width { ok = false }
+                }
+            }
+            if ok {
+                append_window(mut updated, r, w, f)
+                keep = false
+            }
+        }
+        if keep && matched.len() == old && old > 0 && old < indexes.len() && indexes.len() <= 4 {
+            let subset: Vec<f64> = []
+            for k in matched {
+                for v in lib[k].spectrum { subset.push(v) }
+            }
+            let f = process(r, bg, w, opt, subset)
+            if f.warning.is_empty() && f.peaks.len() == matched.len() {
+                append_window(mut updated, r, w, f)
+                keep = false
+            }
+        }
+        if keep {
+            for c in a.components { if c.start == w.start { updated.components.push(c.clone()) } }
+            if old == 0 {
+                updated.rejected += 1
+                updated.warning = a.warning.clone()
+            }
+        } else {
+            protect_edges(a, mut updated, w)
+        }
+    }
+    a.rejected = updated.rejected
+    a.warning = updated.warning
+    a.components = updated.components
+    a.components.sort_by { x, y => if x.peak.apex < y.peak.apex { .Less } else if x.peak.apex > y.peak.apex { .Greater } else { .Equal } }
+}
+
+// A fitted library omits transfer error from the conditional curvature.
+// Calibrate the tailed group separately. Never shrink the competing-shape hull.
+priv fn transfer_error(mut a: Analysis) {
+    for c in mut a.components {
+        let area = c.peak.area
+        if c.peak.tau == 0.0 { continue }
+        let left = 2.07 * (area - c.peak.lower)
+        let right = 2.07 * (c.peak.upper - area)
+        c.peak.lower = std.num.max(0.0, area - left)
+        c.peak.upper = area + right
+        if std.num.max(left, right) > 0.1 * area && c.warning.is_empty() {
+            c.warning = "The area range after transfer between injections exceeds 10%. Check a standard."
+        }
+    }
+}
+
+/// First build a named library from reference injections, then align all runs.
+pub fn process_all(runs: Vec<Run>, library: Vec<Compound>, opt: Settings) -> Series {
+    let s = Series {}
+    if runs.is_empty() { return move s }
+    let grid = runs[0].wavelengths
+    if !valid_library(library, grid.len()) {
+        s.warning = "Use unique reference names, positive widths and spectra on the same grid."
+        return move s
+    }
+    s.compounds = library.clone()
+    for r in runs {
+        if !valid(r, opt) || r.wavelengths.len() != grid.len() {
+            s.warning = "Invalid run or different wavelength grid."
+            return move s
+        }
+        for j in 0..grid.len() {
+            if grid[j] != r.wavelengths[j] {
+                s.warning = "Resample the reference spectra and all runs onto the same wavelength grid."
+                return move s
+            }
+        }
+        s.runs.push(analyze(r, opt))
+    }
+    learn(mut s, opt)
+    let lib = s.compounds.clone()
+    for j in 0..s.runs.len() {
+        let a = s.runs[j].clone()
+        identify(mut a, lib, opt)
+        if !s.compounds.is_empty() && !a.components.is_empty() {
+            challenge(mut a, runs[j], lib, opt)
+            identify(mut a, lib, opt)
+        }
+        if !s.compounds.is_empty() { transfer_error(mut a) }
+        if opt.discover { discover(mut a, mut lib, opt) }
+        s.runs[j] = move a
+    }
+    s.compounds = move lib
+    calibrate(mut s, opt)
+    move s
+}

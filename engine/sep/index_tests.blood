@@ -1,0 +1,95 @@
+// The retention index pass marks of docs/inside/separations.md.
+namespace iso.sep
+
+priv fn ladder(carbons: [u64], times: [f64]) -> str {
+    let out: Vec<str> = []
+    for i in 0..times.len() {
+        let c = carbons[i]
+        let t = times[i]
+        out.push("{\"carbon\":$c,\"at_min\":$t}")
+    }
+    let body = std.text.join(out, ",")
+    "[$body]"
+}
+
+priv fn index_at(kind: str, alkanes: str, at: f64, extra: str) -> iso.json.Value fails { Refused, iso.json.Bad } {
+    answer("sep_index", "{\"kind\":\"$kind\",\"alkanes\":$alkanes,\"peaks\":[{\"at_min\":$at}]$extra}")?
+}
+
+test "I1 a measured programmed ladder" {
+    let carbons: [u64; 3] = [2, 3, 4]
+    let times: [f64; 3] = [3.582, 11.216, 16.693]
+    let alkanes = ladder(carbons, times)
+    let peaks: [f64; 4] = [7.482, 15.071, 16.256, 16.470]
+    let printed: [f64; 4] = [251.1, 370.4, 392.0, 395.9]
+    for k in 0..4 {
+        let out = index_at("programmed", alkanes, peaks[k], "")?
+        assert close(number(out, "peaks.0.index"), printed[k], 0.05)
+    }
+}
+
+test "I2 I3 I6 more printed cases" {
+    let c78: [u64; 2] = [7, 8]
+    let t78: [f64; 2] = [3.851, 5.094]
+    // The source prints 757.99: its 0.721 / 1.243 is written 0.5799, and it is 0.58005.
+    assert close(number(index_at("programmed", ladder(c78, t78), 4.572, "")?, "peaks.0.index"), 758.0048, 0.0001)
+    let c1011: [u64; 2] = [10, 11]
+    let t1011: [f64; 2] = [8.37, 10.55]
+    assert close(number(index_at("programmed", ladder(c1011, t1011), 9.02, "")?, "peaks.0.index"), 1029.8, 0.05)
+    assert close(number(index_at("isothermal", ladder(c1011, t1011), 9.02, ",\"dead_min\":1.2")?, "peaks.0.index"), 1032.7, 0.05)
+    let flat: [f64; 2] = [5.0, 10.0]
+    assert close(number(index_at("isothermal", ladder(c1011, flat), 7.0, ",\"dead_min\":0")?, "peaks.0.index"), 1048.54, 0.005)
+}
+
+test "I4 an isothermal ladder that follows its law" {
+    let carbons: [u64; 6] = [6, 7, 8, 9, 10, 11]
+    let times: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..6 { times[i] = 1.2 + 0.035 * iso.maths.pow(2.05, carbons[i].to_f64()) }
+    let alkanes = ladder(carbons, times)
+    let peaks: [f64; 3] = [9.57, 17.40, 71.8]
+    let printed: [f64; 3] = [763.0, 855.0, 1060.0]
+    for k in 0..3 {
+        let out = index_at("isothermal", alkanes, peaks[k], ",\"dead_min\":1.2")?
+        assert close(number(out, "peaks.0.index"), printed[k], 0.5)
+        assert close(number(out, "peaks.0.index_from_line"), printed[k], 0.5)
+        assert number(out, "ladder.worst_departure_from_a_line") < 0.000001
+    }
+}
+
+test "I5 an assignment worked through a straight line" {
+    let carbons: [u64; 6] = [4, 5, 6, 7, 8, 9]
+    // Seconds divided by 60.
+    let seconds: [f64; 6] = [134.9, 159.2, 200.7, 271.6, 392.7, 599.6]
+    let times: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..6 { times[i] = seconds[i] / 60.0 }
+    let dead: f64 = 100.7 / 60.0
+    let out = index_at("isothermal", ladder(carbons, times), 163.9 / 60.0, ",\"dead_min\":$dead")?
+    assert close(number(out, "peaks.0.index_from_line"), 514.5, 0.05)
+    assert close(number(out, "peaks.0.index"), 514.4, 0.05)
+}
+
+test "I7 a ladder in the wrong order, and a peak outside it" {
+    let carbons: [u64; 3] = [7, 8, 9]
+    let times: [f64; 3] = [3.0, 5.0, 8.0]
+    let alkanes = ladder(carbons, times)
+    let out = index_at("programmed", alkanes, 9.0, "")?
+    assert shown(out, "peaks.0.index") == "null"
+    assert said(out, "peaks.0.why").contains("after the last alkane (C9)")
+    assert said(index_at("programmed", alkanes, 2.0, "")?, "peaks.0.why").contains("before the first alkane (C7)")
+    let beyond = index_at("programmed", alkanes, 9.0, ",\"extrapolate\":true")?
+    assert close(number(beyond, "peaks.0.index"), 933.3333, 0.001)
+    assert shown(beyond, "peaks.0.extrapolated") == "true"
+    let early = index_at("isothermal", alkanes, 0.5, ",\"dead_min\":1,\"extrapolate\":true")?
+    assert said(early, "peaks.0.why").contains("dead time")
+    // The order given does not matter; the order in which they come out does.
+    let shuffled = "[{\"carbon\":9,\"at_min\":8},{\"carbon\":7,\"at_min\":3},{\"carbon\":8,\"at_min\":5}]"
+    assert close(number(index_at("programmed", shuffled, 4.0, "")?, "peaks.0.index"), 750.0, 0.0001)
+    let peaks = "\"peaks\":[]"
+    assert refused("sep_index", "{\"kind\":\"programmed\",\"alkanes\":[{\"carbon\":7,\"at_min\":5},{\"carbon\":8,\"at_min\":3}],$peaks}")?.contains("does not come out after")
+    assert refused("sep_index", "{\"kind\":\"programmed\",\"alkanes\":[{\"carbon\":7,\"at_min\":5},{\"carbon\":7,\"at_min\":6}],$peaks}")?.contains("given twice")
+    assert refused("sep_index", "{\"kind\":\"programmed\",\"alkanes\":[{\"carbon\":7,\"at_min\":5}],$peaks}")?.contains("at least 2")
+    assert refused("sep_index", "{\"kind\":\"isothermal\",\"alkanes\":$alkanes,$peaks}")?.contains("needs dead_min")
+    assert refused("sep_index", "{\"kind\":\"isothermal\",\"dead_min\":4,\"alkanes\":$alkanes,$peaks}")?.contains("dead time")
+    assert refused("sep_index", "{\"alkanes\":$alkanes,$peaks}")?.contains("needs kind")
+    assert refused("sep_index", "{\"kind\":\"linear\",\"alkanes\":$alkanes,$peaks}")?.contains("\"isothermal\" or \"programmed\"")
+}

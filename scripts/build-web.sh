@@ -1,7 +1,11 @@
 #!/bin/sh
-# Builds the engine for browsers, then packs the app into one file that works offline.
-set -e
+# Builds the page: dist/isocratic.html, one file that works offline, and dist/web, what the website serves.
+# Needs Blood, Node, Python 3, wasm-ld, WABT (wasm-strip, wasm-objdump), Binaryen (wasm-opt, wasm-split) and Brotli.
+set -eu
 cd "$(dirname "$0")/.."
-cargo build --profile web --target wasm32-unknown-unknown -p isocratic-wasm
-cp target/wasm32-unknown-unknown/web/isocratic_wasm.wasm apps/web/isocratic.wasm
-node scripts/pack.mjs
+export PATH="$PATH:$HOME/.blood/bin"
+[ -d node_modules ] || npm ci
+[ -x target/bin/isocratic ] || blood build --release iso.cli.main -o target/bin/isocratic
+sh bench/browser.sh
+node apps/web/page/stage.mjs
+rm -rf dist; mkdir -p dist; cp -R target/page/dist/isocratic.html target/page/dist/web dist/

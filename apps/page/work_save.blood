@@ -1,0 +1,34 @@
+// What a saved project holds (work.js). The page keeps the runs and the bytes of their files and writes the text. Here is
+// which keys of a run go in and in which order, and which runs share the bytes of one archive.
+namespace page
+
+// A key goes in where it says something: `!` marks those that always stand there, `?` lists that go in where they hold anything.
+priv const WORK_KEPT: str = "file sha256 sample time_unit role! amount! amounts! dilution! prep edits! skip! repeat_group block blank reference signal! kept! bands? vendor demo injection beside? data_from data also"
+
+/// What a run stores besides what the page knows of it. `runs` holds the SHA-256 of each file, and nothing for a run of
+/// the demo, which needs no bytes. Runs of one archive share those of the first of them.
+priv fn work_stored(runs: [J], i: u64) -> J {
+    if runs[i] is .Null { return work_map("injection beside also", [.Null, .Null, .Null]) }
+    for k in 0..i {
+        if alike(runs[k], runs[i]) { return work_map("data_from", [work_num(k)]) }
+    }
+    work_map("data", [.Bool(true)])
+}
+
+/// `[keys, what each run stores, the word for the trail, what is said when it is written]`, each key as `[name, 0 where it says something, 1 always, 2 where it holds anything]`.
+priv fn work_saved(runs: [J], name: J) -> J {
+    let keys: Vec<J> = []
+    for k in std.text.split(WORK_KEPT, " ") {
+        let how: f64 = if k.ends_with("!") { 1.0 } else if k.ends_with("?") { 2.0 } else { 0.0 }
+        keys.push(.List([.Str(if how > 0.0 { k[..k.len() - 1].clone() } else { k.clone() }), .Num(how)]))
+    }
+    let more: Vec<J> = []
+    for i in 0..runs.len() { put(mut more, work_stored(runs, i)) }
+    .List([.List(keys), .List(more), .Str("Save project"), .Str(work_says("Saved #", [name.clone()]))])
+}
+
+test "runs of one archive share its bytes, and a run of the demo has none" {
+    let text = write(work_saved(work_list([read("[\"1\",null,\"1\",\"2\"]")?], 0), .Str("S")))
+    assert text.starts_with("[[[\"file\",0],[\"sha256\",0],[\"sample\",0],[\"time_unit\",0],[\"role\",1],") && text.contains("[\"bands\",2]")
+    assert text.ends_with("[{\"data\":true},{\"injection\":null,\"beside\":null,\"also\":null},{\"data_from\":0},{\"data\":true}],\"Save project\",\"Saved S\"]")
+}

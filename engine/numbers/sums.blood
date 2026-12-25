@@ -1,0 +1,2745 @@
+// From peaks to amounts, checks and a word on every sample. The engine has measured the peaks;
+// this is what follows from them across the whole sequence.
+namespace iso.numbers.sums
+
+/// One run on its way through a sequence.
+pub struct Row {
+    pub decisions: Vec<iso.engine.Decision> = []
+    pub sums: Vec<GroupArea> = []
+    pub item: iso.model.Item
+    pub run: iso.model.Run
+    pub role: str
+    pub signal: u64
+    pub peaks: Vec<iso.model.Peak>
+    /// Which peak each compound is.
+    pub matches: iso.numbers.identify.Matches
+    pub notes: Vec<str>
+    /// What every change by hand came to.
+    pub done: Vec<iso.model.Done>
+    pub scan: Option<iso.engine.Scan> = .None
+    /// The blank run already taken off this trace. It is not set against the run a second time.
+    pub taken: Option<u32>
+}
+
+pub fn Row.name(r: Row) -> str {
+    match r.item.sample {
+        .Some(s) => if s.trim().len() > 0 { s.clone() } else { r.run.sample.clone() },
+        .None => r.run.sample.clone(),
+    }
+}
+
+priv fn is_role(r: Row, role: str) -> bool { r.role == role }
+
+/// Standards and checks hold something known.
+priv fn known_role(r: Row) -> bool { r.role == "standard" || r.role == "check" }
+
+priv fn lead_idx(rows: [Row]) -> Option<u64> {
+    for i in 0..rows.len() {
+        if rows[i].role == "standard" { return .Some(i) }
+    }
+    if rows.len() > 0 { .Some(0) } else { .None }
+}
+
+/// What the sequence is about: minutes when nothing is said, or millilitres. The first standard says
+/// it, or else the first run. The method counts the same way.
+pub fn axis(rows: [Row]) -> Option<str> {
+    match lead_idx(rows) {
+        .Some(i) => rows[i].run.signals[rows[i].signal].axis.clone(),
+        .None => .None,
+    }
+}
+
+/// The trace that says what the sequence is about.
+pub fn lead(rows: [Row]) -> Option<iso.model.Signal> {
+    match lead_idx(rows) {
+        .Some(i) => .Some(rows[i].run.signals[rows[i].signal].clone()),
+        .None => .None,
+    }
+}
+
+/// What a unit counts, and how much of that one of it is: a mAU is a thousandth of an AU.
+priv fn counts(unit: str) -> Option<(str, f64)> {
+    let u = iso.numbers.support.lower(unit.trim())
+    let u = iso.numbers.support.replace_all(u, "μ", "u")
+    let u = iso.numbers.support.replace_all(u, "µ", "u")
+    let u = iso.numbers.support.replace_all(u, ".", "")
+    let u = iso.numbers.support.replace_all(u, " ", "")
+    let bases: [str; 13] = ["counts", "riu", "rfu", "cps", "abs", "au", "lu", "eu", "s/cm", "%", "v", "a", "s"]
+    for bi in 0..13 {
+        let base = bases[bi].clone()
+        if u.ends_with(base) && u.len() >= base.len() {
+            let prefix = u[..u.len() - base.len()].clone()
+            let size: f64 = 0.0
+            let ok = true
+            if prefix == "" { size = 1.0 }
+            else if prefix == "k" { size = 1e3 }
+            else if prefix == "m" { size = 1e-3 }
+            else if prefix == "u" { size = 1e-6 }
+            else if prefix == "n" { size = 1e-9 }
+            else if prefix == "p" { size = 1e-12 }
+            else if prefix == "f" { size = 1e-15 }
+            else { ok = false }
+            if ok {
+                return .Some((if base == "abs" { "au".clone() } else { base.clone() }, size))
+            }
+        }
+    }
+    .None
+}
+
+/// How many times larger the numbers of `b` would be in the unit of `a`.
+pub fn in_units_of(a: iso.model.Signal, b: iso.model.Signal) -> Option<f64> {
+    let ca = counts(a.units)
+    let cb = counts(b.units)
+    match ca {
+        .Some(x) => match cb {
+            .Some(y) => if x.0 == y.0 { .Some(y.1 / x.1) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn plain_units(s: iso.model.Signal) -> str {
+    let u = iso.numbers.support.lower(s.units.trim())
+    iso.numbers.support.replace_all(u, "μ", "µ")
+}
+
+priv fn unit_none(u: str) -> bool { u == "" || u == "units" }
+
+priv fn opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+/// Whether the areas of two traces can be set against each other.
+pub fn comparable(a: iso.model.Signal, b: iso.model.Signal) -> bool {
+    if !opt_str_eq(a.axis, b.axis) { return false }
+    // Almost always the same word, and this is asked for every sample with every blank.
+    if a.units == b.units { return true }
+    let x = plain_units(a)
+    let y = plain_units(b)
+    if x == y || unit_none(x) || unit_none(y) { return true }
+    match in_units_of(a, b) {
+        .Some(v) => v == 1.0,
+        .None => false,
+    }
+}
+
+/// The same measurements used by the peak finder, also when a row came from the stage tape.
+pub fn noise(y: [f64]) -> f64 { iso.peaks.noise(y) }
+pub fn strays(sig: iso.model.Signal) -> Vec<u64> { iso.peaks.strays(sig) }
+
+// Refusals and words on sensible input ---------------------------------
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+/// Refuses what cannot be meant in one run, and says in words what can stand but should be known.
+pub fn sensible(m: iso.model.Method, item: iso.model.Item, run: iso.model.Run, role: str, saved: bool) -> Vec<str> fails { iso.numbers.support.Fault } {
+    let bad = false
+    match item.amount {
+        .Some(a) => if !(a >= 0.0) { bad = true },
+        .None => {}
+    }
+    for a in item.amounts {
+        if !(a.value >= 0.0) { bad = true }
+    }
+    if bad { fail refuse("${run.file}: an amount cannot be below zero") }
+    match item.dilution {
+        .Some(d) => if !(d > 0.0) { fail refuse("${run.file}: the dilution must be above zero") },
+        .None => {}
+    }
+    match item.prep {
+        .Some(p) => {
+            let why = try { iso.numbers.assay.Prep.sound(p)?; "" } catch { e => e.text }
+            if why.len() > 0 { fail refuse("${run.file}: $why") }
+            let d_bad = false
+            match item.dilution {
+                .Some(d) => if iso.numbers.assay.Prep.dilutes(p) && d != 1.0 { d_bad = true },
+                .None => {}
+            }
+            if d_bad {
+                fail refuse("${run.file}: the preparation already holds a dilution. Give one or the other, or it counts twice")
+            }
+        }
+        .None => {}
+    }
+    let notes: Vec<str> = Vec.new()
+    let pairs: Vec<(str, str)> = Vec.new()
+    for a in item.amounts { pairs.push(("amounts", a.name.clone())) }
+    for s in item.skip { pairs.push(("skip", s.clone())) }
+    match item.prep {
+        .Some(p) => {
+            for l in p.label_claims { pairs.push(("label_claims", l.name.clone())) }
+        }
+        .None => {}
+    }
+    for pair in pairs {
+        let word = pair.0
+        let name = pair.1
+        let present = false
+        for c in m.compounds { if c.name == name { present = true } }
+        if present { continue }
+        let known: Vec<str> = Vec.new()
+        for c in m.compounds { known.push(c.name.clone()) }
+        let listed = if known.len() == 0 { "none" } else { iso.numbers.support.join_str(known, ", ") }
+        let text = "${word} names \"${name}\", which is not a compound of this method. It has ${listed}"
+        if !saved { fail refuse("${run.file}: $text") }
+        notes.push(text)
+    }
+    match item.dilution {
+        .Some(d) => {
+            if role == "standard" && d != 1.0 {
+                let text = "a dilution on a standard changes nothing. Give the amount it has as injected"
+                if !saved { fail refuse("${run.file}: $text") }
+                notes.push(text)
+            }
+        }
+        .None => {}
+    }
+    if role == "unknown" {
+        let own = match item.dilution { .Some(d) => d, .None => 1.0 }
+        match run.hints.dilution {
+            .Some(d) => {
+                let prep_dilutes = false
+                match item.prep { .Some(p) => { prep_dilutes = iso.numbers.assay.Prep.dilutes(p) }, .None => {} }
+                if d > 0.0 && (d / own - 1.0).abs() > 1e-9 && !prep_dilutes {
+                    let times = if own == 1.0 { "no dilution" } else { "${iso.numbers.assay.digits(own)} times" }
+                    notes.push("The file says this sample was diluted ${iso.numbers.assay.digits(d)} times. The amounts here count $times")
+                }
+            }
+            .None => {}
+        }
+        match run.hints.weight {
+            .Some(w) => {
+                if w > 0.0 && w != 1.0 {
+                    match item.prep {
+                        .Some(p) => {
+                            match p.weight {
+                                .None => {
+                                    notes.push("The file states a sample weight of ${iso.numbers.assay.digits(w)}. The amounts here do not use it")
+                                }
+                                .Some(pw) => {
+                                    if (pw / w - 1.0).abs() > 1e-9 {
+                                        notes.push("The file states a sample weight of ${iso.numbers.assay.digits(w)}. The amounts here use ${iso.numbers.assay.digits(pw)}")
+                                    }
+                                }
+                            }
+                        }
+                        .None => {
+                            notes.push("The file states a sample weight of ${iso.numbers.assay.digits(w)}. The amounts here do not use it")
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    match item.prep {
+        .Some(p) => {
+            if role != "blank" {
+                match p.weight {
+                    .Some(_) => {
+                        let flask = false
+                        for s in p.volumes {
+                            match s { .Flask(_) => { flask = true }, _ => {} }
+                        }
+                        if !flask { notes.push("The preparation has a weight but no volume, so nothing is worked out from it") }
+                    }
+                    .None => {}
+                }
+            }
+            if role == "standard" && p.weight is .None && p.volumes.len() > 0 {
+                notes.push("The preparation has a volume but no weight, so it gives this standard no amount")
+            }
+        }
+        .None => {}
+    }
+    notes
+}
+
+// The sums -------------------------------------------------------------
+
+/// Drift from which a word is due when nothing takes it out, in percent.
+priv const DRIFT: f64 = 2.0
+/// A sample with less than this part of what the others hold may not have been injected at all.
+priv const EMPTY: f64 = 0.1
+/// One standard serves samples from 80 to 120% of it.
+priv const NEAR_ONE: [f64; 2] = [0.8, 1.2]
+
+pub struct Curved {
+    pub fit: Option<iso.model.Fit>
+    pub problem: Option<str>
+}
+
+pub struct Point {
+    pub row: u64
+    pub amount: f64
+    pub response: f64
+    pub skipped: bool
+    pub zero: bool
+}
+
+pub fn Point.used(p: Point) -> bool { !p.skipped && !p.zero }
+
+pub struct Cause {
+    pub text: str
+    pub of: Vec<u64>
+    pub shown: Option<(u64, str)>
+    pub hint: Option<str>
+}
+
+pub fn Cause.new(text: str, of: Vec<u64>) -> Cause { Cause { text: text.clone(), of: of.clone(), hint: .None, shown: .None } }
+
+pub struct Tally { pub passed: u64, pub failed: u64 }
+
+pub fn Tally.add(mut t: Tally, ok: bool) -> bool {
+    if ok { t.passed += 1 } else { t.failed += 1 }
+    ok
+}
+
+pub struct Bracket {
+    pub a: Option<u64>
+    pub b: Option<u64>
+    pub curved: Curved
+}
+
+/// The note on a dip where the standards give a peak, or the other way round.
+priv const OTHER_WAY: str = "points the other way than in the standards"
+/// Warnings of a peak after which its amount cannot simply be used, and the same in short.
+priv const WRONG_SIZE: [(str, str); 4] = [
+    ("Flat top", "is cut off at the limit of the detector, so there is more of it than this"),
+    ("Cut off", "is not complete, because the trace ends on it"),
+    ("Fitted curves did not match", "is merged with a neighbour, and how much belongs to which is not known"),
+    ("These peaks have another shape", "is merged with a neighbour, and how much belongs to which is not certain"),
+]
+
+pub fn max_i32(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+pub fn opt_f_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+priv fn joined(names: Vec<str>) -> str {
+    if names.len() == 0 { return "" }
+    if names.len() == 1 { return names[0].clone() }
+    let out = ""
+    for i in 0..names.len() - 1 {
+        if i > 0 { out.push(", ") }
+        out.push(names[i])
+    }
+    out.push(" and ")
+    out.push(names[names.len() - 1])
+    out
+}
+
+priv fn size_of(p: iso.model.Peak, height: bool) -> f64 {
+    if height { p.height } else { p.area }
+}
+
+priv fn contained(xs: [u64], v: u64) -> bool {
+    for x in xs { if x == v { return true } }
+    false
+}
+
+priv fn joins_sets(sets: [Vec<u64>], a: Option<u64>, b: Option<u64>, row: u64) -> bool {
+    match a { .Some(s) => if contained(sets[s], row) { return true }, .None => {} }
+    match b { .Some(s) => if contained(sets[s], row) { return true }, .None => {} }
+    false
+}
+
+priv fn ids_at(rows: [Row], sets: [Vec<u64>], s: Option<u64>) -> iso.json.Value {
+    match s {
+        .Some(k) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for n in sets[k] { out.push(.Uint(rows[n].item.id.to_u64())) }
+            .Array(out)
+        }
+        .None => .Null,
+    }
+}
+
+priv fn bracket_list_index(bs: [Bracket], a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    for i in 0..bs.len() {
+        let same = true
+        match bs[i].a {
+            .Some(x) => match a { .Some(y) => if x != y { same = false }, .None => { same = false } },
+            .None => match a { .Some(_) => { same = false }, .None => {} },
+        }
+        match bs[i].b {
+            .Some(x) => match b { .Some(y) => if x != y { same = false }, .None => { same = false } },
+            .None => match b { .Some(_) => { same = false }, .None => {} },
+        }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+priv fn opt_u64_to_f(a: Option<u64>) -> Option<f64> {
+    match a { .Some(x) => .Some(x.to_f64()), .None => .None }
+}
+
+priv fn bracket_order(a: Bracket, b: Bracket) -> std.Ordering {
+    let ka = match a.a { .None => 0u64, .Some(x) => x + 2 }
+    let kb = match b.a { .None => 0u64, .Some(x) => x + 2 }
+    if ka < kb { return .Less }
+    if ka > kb { return .Greater }
+    let aa = match a.a { .None => 0u64, .Some(x) => x + 1 }
+    let ab = match b.a { .None => 0u64, .Some(x) => x + 1 }
+    if aa < ab { return .Less }
+    if aa > ab { return .Greater }
+    let ba = match a.b { .None => 0u64, .Some(x) => x + 1 }
+    let bb = match b.b { .None => 0u64, .Some(x) => x + 1 }
+    if ba < bb { return .Less }
+    if ba > bb { return .Greater }
+    .Equal
+}
+
+priv fn weighted(p: Point, height: bool, sets: [Vec<u64>], a: Option<u64>, b: Option<u64>) -> bool {
+    if !Point.used(p) { return false }
+    if sets.len() == 0 && a is .None && b is .None { return true }
+    joins_sets(sets, a, b, p.row)
+}
+
+priv fn through_all(points: [Point], curve: iso.model.Curve, weight: iso.model.Weight) -> Curved {
+    let used: Vec<[f64; 2]> = Vec.new()
+    for p in points {
+        if Point.used(p) { used.push([p.amount, p.response]) }
+    }
+    match try { iso.numbers.calibrate.fit(used, curve, weight)? } {
+        .Ok(v) => Curved { fit: .Some(v), problem: .None },
+        .Err(e) => Curved { fit: .None, problem: .Some(e.text) },
+    }
+}
+
+priv fn through_sets(points: [Point], curve: iso.model.Curve, weight: iso.model.Weight, sets: [Vec<u64>], a: Option<u64>, b: Option<u64>) -> Curved {
+    let used: Vec<[f64; 2]> = Vec.new()
+    for p in points {
+        if weighted(p, true, sets, a, b) { used.push([p.amount, p.response]) }
+    }
+    match try { iso.numbers.calibrate.fit(used, curve, weight)? } {
+        .Ok(v) => Curved { fit: .Some(v), problem: .None },
+        .Err(e) => Curved { fit: .None, problem: .Some(e.text) },
+    }
+}
+
+/// Whether a curve meets the limits the method sets on curves. Nothing where none applies to it.
+priv fn good_enough(f: iso.model.Fit, limits: iso.model.Limits) -> Option<bool> {
+    let straight: Option<bool> = match limits.min_r2 {
+        .Some(l) => match f.r2 { .Some(r) => .Some(r >= l), .None => .None },
+        .None => .None,
+    }
+    let alike: Option<bool> = match limits.max_factor_rsd_percent {
+        .Some(l) => match f.factor_rsd_percent { .Some(r) => .Some(r <= l), .None => .None },
+        .None => .None,
+    }
+    match alike {
+        .Some(ok) => .Some(ok && (straight ?? true)),
+        .None => straight,
+    }
+}
+
+priv fn fits_row(r: Row, rows: [Row], head: Option<u64>) -> bool {
+    match head {
+        .Some(h) => comparable(rows[h].run.signals[rows[h].signal], r.run.signals[r.signal]),
+        .None => true,
+    }
+}
+
+priv fn trace_of(r: Row) -> str { r.run.signals[r.signal].name.clone() }
+
+priv fn alike_rows(a: Row, b: Row) -> bool {
+    a.run.signals[a.signal].name == b.run.signals[b.signal].name && comparable(a.run.signals[a.signal], b.run.signals[b.signal])
+}
+
+priv fn on_channel(r: Row, rows: [Row], head: Option<u64>, channel: Option<str>) -> bool {
+    if !fits_row(r, rows, head) { return false }
+    match channel {
+        .Some(ch) => ch == trace_of(r),
+        .None => true,
+    }
+}
+
+priv fn amounts_given(r: Row, c: u64, m: iso.model.Method, height: bool) -> Option<f64> {
+    let name = m.compounds[c].name
+    for a in r.item.amounts {
+        if a.name == name { return .Some(a.value) }
+    }
+    let w: Option<f64> = .None
+    if known_role(r) {
+        match r.item.prep {
+            .Some(p) => match iso.numbers.assay.Prep.concentration(p) {
+                .Some(q) => w = .Some(q.0),
+                .None => {}
+            }
+            .None => {}
+        }
+    }
+    match w {
+        .Some(v) => .Some(v),
+        .None => r.item.amount,
+    }
+}
+
+priv fn added_amount(r: Row, i: u64, m: iso.model.Method) -> Option<f64> {
+    let name = m.compounds[i].name
+    for a in r.item.amounts {
+        if a.name == name {
+            if a.value > 0.0 { return .Some(a.value) }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn inside_amount(r: Row, internal: Option<u64>, anyone: bool, m: iso.model.Method) -> Option<f64> {
+    match internal {
+        .Some(i) => if anyone { added_amount(r, i, m) } else { .Some(1.0) },
+        .None => .None,
+    }
+}
+
+priv fn plain_amount(r: Row, c: u64, height: bool) -> Option<f64> {
+    if held_reason(r,c) != "" { return .None }
+    if group_result(r,c) is .Some(g) { return .Some(g.area) }
+    match r.matches.peaks[c] {
+        .Some(k) => .Some(size_of(r.peaks[k], height)),
+        .None => .None,
+    }
+}
+
+priv fn response_of(r: Row, c: u64, internal: Option<u64>, anyone: bool, m: iso.model.Method, height: bool) -> Option<f64> {
+    if m.calibration.options() {
+        let area = plain_amount(r,c,false) ?? return .None
+        if area < 0.0 { return .None }
+        let y = area
+        if m.calibration.basis is .Some("relative_area") {
+            y = iso.calibration.relative(area,everything_of(r)) ?? return .None
+        }
+        return (try iso.calibration.corrected(y,m.compounds[c].factor ?? 1.0)).ok()
+    }
+    if m.compounds[c].internal.is_some() || m.compounds[c].curve.is_some() {
+        let area = plain_amount(r,c,height) ?? return .None
+        if area <= 0.0 { return .None }
+        let response = area
+        if internal is .Some(i) {
+            if r.role == "standard" && r.item.skip.contains(m.compounds[i].name) { return .None }
+            let marker = plain_amount(r,i,height) ?? return .None
+            let spike = added_amount(r,i,m) ?? return .None
+            response = iso.calibration.normalise(area,spike,marker) ?? return .None
+        }
+        return .Some(iso.calibration.corrected(response,m.compounds[c].factor ?? 1.0) ?? return .None)
+    }
+    match internal {
+        .Some(i) => {
+            if i != c {
+                let beside = match plain_amount(r, i, height) {
+                    .Some(v) => if v > 0.0 { v } else { return .None },
+                    .None => return .None,
+                }
+                let own = match plain_amount(r, c, height) { .Some(v) => v, .None => return .None }
+                let scale = match inside_amount(r, internal, anyone, m) { .Some(v) => v, .None => return .None }
+                return .Some(own / beside * scale)
+            }
+            plain_amount(r, c, height)
+        }
+        .None => plain_amount(r, c, height),
+    }
+}
+
+priv fn everything_of(r: Row) -> f64 {
+    let sum = 0.0f64
+    for p in r.peaks { sum += iso.maths.max(p.area, 0.0) }
+    sum
+}
+
+priv fn copy_rows(a: Row, b: Row) -> bool {
+    let x = a.run.signals[a.signal]
+    let y = b.run.signals[b.signal]
+    if a.run.sha256.len() == 0 || b.run.sha256.len() == 0 { return false }
+    if x.start_min != y.start_min || x.step_min != y.step_min { return false }
+    if x.values.len() != y.values.len() { return false }
+    for i in 0..x.values.len() {
+        if x.values[i] != y.values[i] { return false }
+    }
+    true
+}
+
+priv fn flat_row(r: Row) -> bool {
+    let v = r.run.signals[r.signal].values
+    if v.len() == 0 { return true }
+    for y in v {
+        if y != v[0] { return false }
+    }
+    true
+}
+
+pub fn work_out(m: iso.model.Method, rows: [Row]) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let limits = m.limits
+    let height = m.calibration.height
+    let mode = m.calibration.bracketing
+    let internal: Option<u64> = .None
+    match m.calibration.internal {
+        .Some(name) => {
+            for c in 0..m.compounds.len() {
+                if m.compounds[c].name == name { internal = .Some(c); break }
+            }
+        }
+        .None => {}
+    }
+    let anyone = false
+    match internal {
+        .Some(i) => {
+            for r in rows {
+                if added_amount(r, i, m) is .Some(_) { anyone = true; break }
+            }
+        }
+        .None => {}
+    }
+    if has_decisions(m) { check_units(m,rows)? }
+    let links = links_of(m,internal,anyone)
+    let ours = axis(rows)
+    let along = match ours { .Some(a) => a.clone(), .None => "min".clone() }
+    let tally = Tally { passed: 0, failed: 0 }
+    let problems: Vec<iso.json.Value> = Vec.new()
+    let bad: Vec<Vec<Cause>> = Vec.new()
+    let look: Vec<Vec<Cause>> = Vec.new()
+    for _ in 0..rows.len() {
+        bad.push(Vec.new())
+        look.push(Vec.new())
+    }
+    match internal {
+        .Some(i) => {
+            if anyone {
+                for n in 0..rows.len() {
+                    if rows[n].role != "blank" && added_amount(rows[n], i, m) is .None {
+                        Tally.add(mut tally, false)
+                        let text = "The amount of the internal standard ${m.compounds[i].name} is missing in this run, while others state it"
+                        let o = iso.json.Object.new()
+                        o.put("run", .Uint(rows[n].item.id.to_u64()))
+                        o.put("problem", .Str(text.clone()))
+                        problems.push(.Object(o))
+                        bad[n].push(Cause.new(text, Vec.new()))
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+
+    // ---- Curves ----
+    let roles: Vec<str> = Vec.new()
+    for r in rows { roles.push(r.role.clone()) }
+    let sets = iso.numbers.assay.sets_of(roles)
+    let sides: Vec<(Option<u64>, Option<u64>)> = Vec.new()
+    for n in 0..rows.len() { sides.push(iso.numbers.assay.between(sets, n)) }
+    let head = lead_idx(rows)
+    let channel: Option<str> = .None
+    for r in rows {
+        if r.role == "standard" {
+            let found = false
+            for p in r.matches.peaks {
+                if p is .Some(_) { found = true; break }
+            }
+            if found { channel = .Some(trace_of(r)); break }
+        }
+    }
+    let beside_of: Vec<Vec<(Option<u64>, Option<u64>)>> = Vec.new()
+    let curves: Vec<iso.json.Object> = Vec.new()
+    let overall: Vec<Curved> = Vec.new()
+    let own: Vec<Vec<Bracket>> = Vec.new()
+    let curve_points_count: Vec<u64> = Vec.new()
+    let curve_pass: Vec<Option<bool>> = Vec.new()
+    let curve_problem: Vec<Option<str>> = Vec.new()
+    let drifts: Vec<iso.json.Value> = Vec.new()
+    let drifted: Vec<(str, f64, bool)> = Vec.new()
+
+    for c in 0..m.compounds.len() {
+        let q = m.compounds[c]
+        let link = links[c]
+        let internal = link.marker
+        let anyone = link.stated
+        if link.is_marker || link.owner != c {
+            let o = iso.json.Object.new()
+            o.put("compound", .Str(q.name.clone()))
+            o.put("fit", .Null)
+            o.put("problem", .Null)
+            if link.is_marker { o.put("internal", .Bool(true)) }
+            else { o.put("curve",.Str(m.compounds[link.owner].name.clone())); o.put("factor",iso.json.float(q.factor ?? 1.0)) }
+            o.put("points", .Array(Vec.new()))
+            curves.push(o)
+            overall.push(Curved { fit: .None, problem: .None })
+            own.push(Vec.new())
+            beside_of.push(sides.clone())
+            curve_points_count.push(0)
+            curve_pass.push(.None)
+            curve_problem.push(.None)
+            continue
+        }
+        let shared = q.internal.is_some() || q.group.is_some() || link.lends
+        let guarded = shared || m.calibration.options() || !q.qualifiers.is_empty() || q.reference_spectrum.is_some()
+        let one_point = m.calibration.curve is .OnePoint
+        let divides_by_amount = iso.curves.leaves_zero(m.calibration.curve, m.calibration.weight)
+        let missing = ""
+        let points: Vec<Point> = Vec.new()
+        for n in 0..rows.len() {
+            let r = rows[n]
+            if r.role != "standard" || !on_channel(r, rows, head, channel) { continue }
+            let g = amounts_given(r, c, m, height)
+            let resp = response_of(r, c, internal, anyone, m, height)
+            if guarded && g.is_some() && resp.is_none() && !r.item.skip.contains(q.name) {
+                missing = "Standard ${r.item.id} has no usable response for ${q.name}"
+            }
+            if q.internal.is_some() && g.is_some() && resp.is_none() && !r.item.skip.contains(q.name) {
+                missing = "Standard ${r.item.id} has no usable response for ${q.name} and its internal standard ${q.internal ?? ""}"
+            }
+            match g {
+                .Some(x) => match resp {
+                    .Some(y) => {
+                        let skipped = false
+                        for s in r.item.skip { if s == q.name { skipped = true } }
+                        points.push(Point { row: n, amount: x, response: y, skipped, zero: x == 0.0 && divides_by_amount })
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+        }
+        let curve_o = iso.json.Object.new()
+        if m.calibration.source is .Some(s) { points = source_points(s,q.name)? }
+        let all = if m.calibration.options() {
+            curve_o.put("sequence",.Str(origin(m.calibration)))
+            curve_o.put("basis",.Str(match m.calibration.basis { .Some(v) => v.clone(), .None => "area" }))
+            curve_o.put("replicates",.Str(match m.calibration.replicates { .Some(v) => v.clone(), .None => "injections" }))
+            curve_o.put("weight",.Str(match m.calibration.spread { .Some(v) => v.clone(), .None => "none" }))
+            fit_options(points,m.calibration,mut curve_o)
+        } else if shared && m.calibration.curve is .Linear && m.calibration.weight is .None && m.calibration.bracketing is .None {
+            fit_options(points,m.calibration,mut curve_o)
+        } else { through_all(points, m.calibration.curve, m.calibration.weight) }
+        if missing != "" { all = Curved { fit: .None, problem: .Some(missing.clone()) } }
+        let stated = false
+        for r in rows {
+            if r.role == "standard" {
+                let skipped = false
+                for s in r.item.skip { if s == q.name { skipped = true } }
+                if !skipped {
+                    match amounts_given(r, c, m, height) {
+                        .Some(a) => if a > 0.0 { stated = true },
+                        .None => {}
+                    }
+                }
+            }
+        }
+        let expected = true
+        match m.related {
+            .Some(rel) => expected = rel.main == q.name,
+            .None => {}
+        }
+        let pass: Option<bool> = .None
+        if missing != "" || (m.calibration.options() && all.fit.is_none()) { pass = .Some(false) }
+        else if points.len() == 0 && stated && expected {
+            let showed = false
+            for r in rows {
+                if r.role == "standard" {
+                    match r.matches.peaks[c] {
+                        .Some(_) => { showed = true; break }
+                        .None => {}
+                    }
+                }
+            }
+            all.problem = .Some(if showed { "No standard has a response that can be used".clone() } else { "${q.name} was not found in any standard" })
+            pass = .Some(false)
+        } else {
+            if all.fit is .None {
+                let any = false
+                for p in points {
+                    if Point.used(p) || (one_point && m.calibration.weight is .None && !p.skipped) { any = true; break }
+                }
+                if any { pass = .Some(false) }
+            }
+        }
+        let counted: Vec<bool> = Vec.new()
+        for s in 0..sets.len() {
+            let has = false
+            for p in points {
+                if Point.used(p) && contained(sets[s], p.row) { has = true; break }
+            }
+            counted.push(has)
+        }
+        let none = true
+        for x in counted { if x { none = false; break } }
+        let near: Vec<(Option<u64>, Option<u64>)> = Vec.new()
+        for n in 0..sides.len() {
+            let a0 = sides[n].0
+            let b0 = sides[n].1
+            let a: Option<u64> = .None
+            match a0 {
+                .Some(hi) => {
+                    let s = hi.to_i64()
+                    while s >= 0 {
+                        let su = s.to_u64()
+                        if none || counted[su] { a = .Some(su); break }
+                        s -= 1
+                    }
+                }
+                .None => {}
+            }
+            let b: Option<u64> = .None
+            match b0 {
+                .Some(lo) => {
+                    let s = lo
+                    while s < sets.len() {
+                        if none || counted[s] { b = .Some(s); break }
+                        s += 1
+                    }
+                }
+                .None => {}
+            }
+            near.push((a, b))
+        }
+        let brackets: Vec<Bracket> = Vec.new()
+        if mode is .Each {
+            for n in 0..rows.len() {
+                if rows[n].role == "blank" { continue }
+                let (a, b) = near[n]
+                let have = false
+                for k in brackets {
+                    let same = true
+                    match k.a { .Some(x) => match a { .Some(y) => if x != y { same = false }, .None => { same = false } }, .None => match a { .Some(_) => { same = false }, .None => {} } }
+                    match k.b { .Some(x) => match b { .Some(y) => if x != y { same = false }, .None => { same = false } }, .None => match b { .Some(_) => { same = false }, .None => {} } }
+                    if same { have = true }
+                }
+                if !have {
+                    let cur = through_sets(points, m.calibration.curve, m.calibration.weight, sets, a, b)
+                    brackets.push(Bracket { a, b, curved: cur })
+                }
+            }
+        }
+        let notes: Vec<str> = Vec.new()
+        let rough: Option<str> = .None
+        match all.fit {
+            .Some(f) => {
+                match f.lod {
+                    .Some(l) => if f.low > 5.0 * l {
+                        rough = .Some("This detection limit is a rough estimate, because even the lowest standard lies far above it")
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        for p in points { if p.zero { notes.push("A standard with amount 0 is left out because this calculation divides by the amount"); break } }
+        match iso.curves.no_weight(m.calibration.curve) {
+            .Some(why) => if !(m.calibration.weight is .None) { notes.push(why.clone()) },
+            .None => {}
+        }
+        match all.fit {
+            .Some(f) => {
+                match iso.numbers.calibrate.bend(f) {
+                    .Some(b) => notes.push(b.clone()),
+                    .None => {}
+                }
+                if f.curve is .Some(_) && f.r2 is .None && limits.min_r2 is .Some(_) {
+                    notes.push("This curve has no r², so the limit on r² is not tested")
+                }
+                if one_point && f.high > 1.1 * f.low {
+                    notes.push("The standards go from ${iso.numbers.assay.digits(f.low)} to ${iso.numbers.assay.digits(f.high)}. One point treats them as one level, so use a line instead")
+                }
+            }
+            .None => {}
+        }
+        if sets.len() > 1 {
+            match all.fit {
+                .Some(f) => {
+                    let level: Vec<f64> = Vec.new()
+                    for s in 0..sets.len() {
+                        let v: Vec<f64> = Vec.new()
+                        for p in points {
+                            if Point.used(p) && p.amount > 0.0 && iso.numbers.calibrate.response(f, p.amount) > 0.0 && contained(sets[s], p.row) {
+                                v.push(p.response / iso.numbers.calibrate.response(f, p.amount))
+                            }
+                        }
+                        if v.len() > 0 { level.push(iso.numbers.assay.mean(v)) }
+                    }
+                    if level.len() > 1 && level[0] > 0.0 {
+                        let percent = 100.0 * (level[level.len() - 1] / level[0] - 1.0)
+                        let ok: Option<bool> = .None
+                        match limits.max_drift_percent {
+                            .Some(l) => ok = .Some(Tally.add(mut tally, percent.abs() <= l)),
+                            .None => {}
+                        }
+                        let is_true = false
+                        match ok { .Some(v) => is_true = v, .None => {} }
+                        if !(mode is .Each) && percent.abs() >= DRIFT && !is_true {
+                            notes.push("The standards drift by ${iso.numbers.support.signed_fixed(percent, 1)}% from first to last, and this curve takes the middle of that. Bracketing takes it out")
+                        }
+                        let over = match ok {
+                            .Some(v) => !v,
+                            .None => false,
+                        }
+                        drifted.push((q.name.clone(), percent, over))
+                        let o = iso.json.Object.new()
+                        o.put("compound", .Str(q.name.clone()))
+                        o.put("percent", iso.json.float(percent))
+                        o.put("sets", .Uint(level.len()))
+                        o.put("limit", iso.numbers.support.jopt_f(limits.max_drift_percent))
+                        o.put("pass", iso.numbers.support.jopt_b(ok))
+                        drifts.push(.Object(o))
+                    }
+                }
+                .None => {}
+            }
+        }
+        let good_all: Option<bool> = match all.fit { .Some(f) => good_enough(f, limits), .None => .None }
+        match pass {
+            .Some(ok) => { Tally.add(mut tally, ok) }
+            .None => {
+                if mode is .Each {
+                    let each: Vec<bool> = Vec.new()
+                    for k in brackets {
+                        let g: Option<bool> = match k.curved.fit { .Some(f) => good_enough(f, limits), .None => .None }
+                        match g { .Some(v) => each.push(v), .None => {} }
+                    }
+                    for ok in each { Tally.add(mut tally, ok) }
+                    if each.len() > 0 {
+                        let every = true
+                        for ok in each { if !ok { every = false } }
+                        pass = .Some(every)
+                    }
+                } else {
+                    match good_all {
+                        .Some(ok) => pass = .Some(Tally.add(mut tally, ok)),
+                        .None => {}
+                    }
+                }
+            }
+        }
+        let table: Vec<iso.json.Value> = Vec.new()
+        for p in points {
+            let back: Option<f64> = .None
+            if mode is .Each {
+                match bracket_list_index(brackets, near[p.row].0, near[p.row].1) {
+                    .Some(bi) => match brackets[bi].curved.fit {
+                        .Some(f) => back = iso.numbers.calibrate.amount(f, p.response),
+                        .None => {}
+                    }
+                    .None => {}
+                }
+            } else {
+                match all.fit {
+                    .Some(f) => back = iso.numbers.calibrate.amount(f, p.response),
+                    .None => {}
+                }
+            }
+            let err: Option<f64> = match back {
+                .Some(b) => if p.amount > 0.0 { .Some((b / p.amount - 1.0) * 100.0) } else { .None },
+                .None => .None,
+            }
+            let po = iso.json.Object.new()
+            if m.calibration.source.is_some() {
+                po.put("sequence",.Str(origin(m.calibration)))
+                po.put("run",.Null)
+            } else { po.put("run", .Uint(rows[p.row].item.id.to_u64())) }
+            po.put("amount", iso.json.float(p.amount))
+            po.put("response", iso.json.float(p.response))
+            po.put("skipped", .Bool(p.skipped))
+            po.put("zero", .Bool(p.zero))
+            po.put("back", iso.numbers.support.jopt_f(back))
+            po.put("error_percent", iso.numbers.support.jopt_f(err))
+            table.push(.Object(po))
+        }
+        curve_o.put("compound", .Str(q.name.clone()))
+        curve_o.put("fit", match all.fit { .Some(f) => iso.model.Fit.to_json(f), .None => .Null })
+        curve_o.put("problem", iso.numbers.support.jopt_str(all.problem))
+        if all.fit is .Some(f) && f.origin.is_some() {
+            curve_o.put("equation",.Str("Response = ${f.coefficients[0]} + ${f.coefficients[1]} times amount"))
+        }
+        curve_o.put("notes", iso.json.strs(notes))
+        match all.fit {
+            .Some(f) => match iso.numbers.calibrate.in_words(f) {
+                .Some(words) => curve_o.put("equation", .Str(words)),
+                .None => {}
+            },
+            .None => {}
+        }
+        curve_o.put("detection_note", iso.numbers.support.jopt_str(rough))
+        curve_o.put("points", .Array(table))
+        match pass { .Some(ok) => curve_o.put("pass", .Bool(ok)), .None => {} }
+        if mode is .Each {
+            iso.maths.stable(mut brackets) { a, b => bracket_order(a, b) }
+            let out_b: Vec<iso.json.Value> = Vec.new()
+            for k in brackets {
+                let bo = iso.json.Object.new()
+                bo.put("before", ids_at(rows, sets, k.a))
+                bo.put("after", ids_at(rows, sets, k.b))
+                bo.put("fit", match k.curved.fit { .Some(f) => iso.model.Fit.to_json(f), .None => .Null })
+                bo.put("problem", iso.numbers.support.jopt_str(k.curved.problem))
+                match k.curved.fit {
+                    .Some(f) => match iso.numbers.calibrate.in_words(f) {
+                        .Some(words) => bo.put("equation", .Str(words)),
+                        .None => {}
+                    },
+                    .None => {}
+                }
+                let g: Option<bool> = match k.curved.fit { .Some(f) => good_enough(f, limits), .None => .None }
+                bo.put("pass", iso.numbers.support.jopt_b(g))
+                let rr: Vec<iso.json.Value> = Vec.new()
+                for n in 0..rows.len() {
+                    if rows[n].role == "unknown" && opt_f_eq(opt_u64_to_f(near[n].0), opt_u64_to_f(k.a)) && opt_f_eq(opt_u64_to_f(near[n].1), opt_u64_to_f(k.b)) {
+                        rr.push(.Uint(rows[n].item.id.to_u64()))
+                    }
+                }
+                bo.put("runs", .Array(rr))
+                out_b.push(.Object(bo))
+            }
+            curve_o.put("brackets", .Array(out_b))
+        }
+        curves.push(curve_o)
+        let solved_problem = all.problem.clone()
+        overall.push(all)
+        own.push(brackets)
+        beside_of.push(near)
+        curve_points_count.push(points.len())
+        curve_pass.push(pass)
+        curve_problem.push(solved_problem)
+    }
+
+    for c in 0..links.len() {
+        let owner = links[c].owner
+        if owner == c { continue }
+        let count = curve_points_count[owner]
+        let pass = curve_pass[owner]
+        let why = curve_problem[owner].clone()
+        let brackets = own[owner].clone()
+        let near = beside_of[owner].clone()
+        curve_points_count[c] = count
+        curve_pass[c] = pass
+        curve_problem[c] = why
+        own[c] = brackets
+        beside_of[c] = near
+    }
+
+    // How wide each compound is in the standards. A peak hidden under it in a sample shows as extra width.
+    let usual: Vec<Option<f64>> = Vec.new()
+    for c in 0..m.compounds.len() {
+        let w: Vec<f64> = Vec.new()
+        for r in rows {
+            if r.role != "standard" { continue }
+            match r.matches.peaks[c] {
+                .Some(k) => match r.peaks[k].width_half_min {
+                    .Some(v) => w.push(v),
+                    .None => {}
+                }
+                .None => {}
+            }
+        }
+        iso.numbers.support.sort_f64s(mut w)
+        if w.len() > 0 { usual.push(.Some(w[w.len() / 2])) } else { usual.push(.None) }
+    }
+    // The least that a sample in this sequence usually holds, when there are enough to say.
+    let hold: Vec<(u64, f64)> = Vec.new()
+    for n in 0..rows.len() {
+        if rows[n].role == "unknown" { hold.push((n, everything_of(rows[n]))) }
+    }
+    // The response of the internal standard in the standards, for one unit of it.
+    let beside: Option<f64> = .None
+    match internal {
+        .Some(i) => {
+            let v: Vec<f64> = Vec.new()
+            for r in rows {
+                if r.role == "standard" && on_channel(r, rows, head, channel) {
+                    match plain_amount(r, i, height) {
+                        .Some(pv) => match inside_amount(r, internal, anyone, m) {
+                            .Some(iv) => v.push(pv / iv),
+                            .None => {}
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            if v.len() > 0 {
+                let mn = iso.numbers.assay.mean(v)
+                if mn > 0.0 { beside = .Some(mn) }
+            }
+        }
+        .None => {}
+    }
+
+    if internal.is_none() && limits.internal_range_percent is .Some(range) {
+        for i in 0..links.len() {
+            if !links[i].is_marker { continue }
+            let readings: Vec<f64> = []
+            let marker = m.compounds[i].name
+            for r in rows {
+                if r.role != "standard" || r.item.skip.contains(marker) { continue }
+                if plain_amount(r,i,false) is .Some(area) && added_amount(r,i,m) is .Some(spike) {
+                    readings.push(area/spike)
+                }
+            }
+            if readings.is_empty() { continue }
+            let mean = iso.numbers.assay.mean(readings)
+            if mean <= 0.0 { continue }
+            let affected: Vec<u64> = []
+            for c in 0..links.len() { if links[c].marker == .Some(i) { affected.push(c) } }
+            for n in 0..rows.len() {
+                let r = rows[n]
+                if r.role != "unknown" { continue }
+                if plain_amount(r,i,false) is .Some(area) && added_amount(r,i,m) is .Some(spike) {
+                    let percent = 100.0*area/spike/mean
+                    if percent < range[0] || percent > range[1] {
+                        look[n].push(Cause.new("Internal standard $marker gives ${iso.numbers.support.fixed(percent,0)}% of its usual response per unit. The range is ${range[0]} to ${range[1]}%.",affected.clone()))
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Up or down ----
+    let down: Vec<Option<bool>> = Vec.new()
+    for c in 0..m.compounds.len() {
+        let seen: Vec<bool> = Vec.new()
+        for r in rows {
+            if r.role == "standard" {
+                match dips_of(r, c) {
+                    .Some(d) => seen.push(d),
+                    .None => {}
+                }
+            }
+        }
+        if seen.len() > 0 {
+            let yes: u64 = 0
+            for d in seen { if d { yes += 1 } }
+            down.push(.Some(2 * yes > seen.len()))
+        } else {
+            down.push(.None)
+        }
+    }
+    let has_standards: bool = {
+        let any = m.calibration.source.is_some()
+        for r in rows { if r.role == "standard" { any = true; break } }
+        any
+    }
+    // ---- Every run ----
+    let runs: Vec<iso.json.Object> = Vec.new()
+    let untested: Vec<iso.json.Value> = Vec.new()
+    let values: Vec<Vec<Option<f64>>> = Vec.new()
+    let claims: Vec<Vec<Option<f64>>> = Vec.new()
+    let all_checks: Vec<Vec<iso.json.Value>> = Vec.new()
+    let all_notes: Vec<Vec<Option<str>>> = Vec.new()
+    let all_flags: Vec<Vec<Vec<str>>> = Vec.new()
+    let all_related: Vec<Option<iso.json.Value>> = Vec.new()
+    // What every row below asks of all the others, worked out once: a sequence of 10,000 samples would
+    // otherwise be sorted and searched 10,000 times.
+    let blank_rows: Vec<u64> = Vec.new()
+    for n in 0..rows.len() { if rows[n].role == "blank" { blank_rows.push(n) } }
+    let in_standards: Vec<bool> = Vec.with_capacity(m.compounds.len())
+    for c in 0..m.compounds.len() {
+        let there = false
+        for r in rows { if r.role == "standard" && r.matches.peaks[c].is_some() { there = true; break } }
+        in_standards.push(there)
+    }
+    let held: Vec<(u64, f64)> = Vec.with_capacity(hold.len())
+    for h in hold { held.push((h.0, h.1)) }
+    iso.maths.stable(mut held) { a, b => iso.maths.total_cmp(a.1, b.1) }
+    let held_at: Vec<Option<u64>> = Vec.with_capacity(rows.len())
+    for _ in 0..rows.len() { held_at.push(.None) }
+    for i in 0..held.len() { held_at[held[i].0] = .Some(i) }
+    for n in 0..rows.len() {
+        let amounts: Vec<iso.json.Object> = Vec.new()
+        let checks: Vec<iso.json.Value> = Vec.new()
+        let notes0: Vec<str> = Vec.new()
+        for s in rows[n].notes { notes0.push(s.clone()) }
+        let rnotes = notes0
+        let row_values: Vec<Option<f64>> = Vec.new()
+        let claimed: Vec<Option<f64>> = Vec.new()
+        for _ in 0..m.compounds.len() {
+            row_values.push(.None)
+            claimed.push(.None)
+        }
+        let flags_per: Vec<Vec<str>> = Vec.new()
+        let notes_per: Vec<Option<str>> = Vec.new()
+        for c in 0..m.compounds.len() {
+            let q = m.compounds[c]
+            let item = rows[n].item
+            let left_out = rows[n].role == "standard" && item.skip.contains(q.name)
+            let holds = amounts_given(rows[n], c, m, height)
+            let link = links[c]
+            let internal = link.marker
+            let anyone = link.stated
+            let reason = held_reason(rows[n],c)
+            if reason == "" && q.internal.is_some() && rows[n].role != "blank" && internal is .Some(i) {
+                if rows[n].role == "standard" && item.skip.contains(m.compounds[i].name) { reason = "Excluded internal standard ${m.compounds[i].name}" }
+                else if added_amount(rows[n],i,m).is_none() { reason = "Missing amount of internal standard ${m.compounds[i].name}" }
+                else if (plain_amount(rows[n],i,height) ?? 0.0) <= 0.0 { reason = "Missing or failed internal standard ${m.compounds[i].name}" }
+            }
+            let guarded = link.lends || m.calibration.options() || q.internal.is_some() || q.curve.is_some() ||
+                q.group.is_some() || !q.qualifiers.is_empty() || q.reference_spectrum.is_some()
+            if reason == "" && guarded && rows[n].role != "blank" && curve_pass[c] is .Some(false) {
+                reason = match curve_problem[c] { .Some(text) => text.clone(), .None => "The curve failed its check" }
+            }
+            if reason != "" && !left_out {
+                bad[n].push(Cause.new("${q.name}: $reason", [c]))
+                do_check(mut tally, mut checks, q.name, "Confirmation", .Some(0.0), .Some(1.0), true)
+            }
+            let group = group_result(rows[n],c)
+            let match_k: Option<u64> = if group is .Some(g) { .Some(g.first) } else { rows[n].matches.peaks[c] }
+            match match_k {
+                .None => {
+                    let ao = iso.json.Object.new()
+                    ao.put("compound", .Str(q.name.clone()))
+                    label_response(mut ao,m,c,.None)
+                    ao.put("peak", .Null)
+                    ao.put("amount", .Null)
+                    ao.put("stated", iso.numbers.support.jopt_f(holds))
+                    ao.put("note", .Str(if reason != "" { reason.clone() } else { "not found" }))
+                    ao.put("flags", .Array(Vec.new()))
+                    ao.put("manual", .Bool(false))
+                    amounts.push(ao)
+                    let somewhere = in_standards[c]
+                    let main = true
+                    match m.related {
+                        .Some(x) => main = x.main == q.name,
+                        .None => {}
+                    }
+                    if known_role(rows[n]) && !opt_f_eq(holds, .Some(0.0)) && (somewhere || (rows[n].role == "check" && main && holds is .Some(_))) {
+                        do_check(mut tally, mut checks, q.name, "Found", .Some(0.0), .Some(1.0), true)
+                    }
+                    flags_per.push(Vec.new())
+                    notes_per.push(.Some("not found".clone()))
+                    continue
+                }
+                .Some(k) => {
+                    let p = rows[n].peaks[k]
+                    let y = response_of(rows[n], c, internal, anyone, m, height)
+                    let f = fit_at(overall, own, beside_of, mode, n, link.owner)
+                    let turned = upside_of(rows[n], c, down)
+                    match internal {
+                        .Some(i) => if upside_of(rows[n], i, down) { turned = true },
+                        .None => {}
+                    }
+                    let on_curve: Option<f64> = .None
+                    if !turned && reason == "" {
+                        match f {
+                            .Some(ff) => match y {
+                                .Some(yv) => on_curve = iso.numbers.calibrate.amount(ff, yv),
+                                .None => {}
+                            }
+                            .None => {}
+                        }
+                    }
+                    let value: Option<f64> = match on_curve {
+                        .Some(v) => {
+                            if rows[n].role == "standard" { .Some(v) }
+                            else { .Some(v * match item.dilution { .Some(d) => d, .None => 1.0 }) }
+                        }
+                        .None => .None,
+                    }
+                    let one = m.calibration.curve is .OnePoint
+                    let note: Option<str> = if reason != "" { .Some(reason.clone()) } else if turned {
+                        .Some(OTHER_WAY.clone())
+                    } else if links[c].is_marker {
+                        .Some("internal standard".clone())
+                    } else if internal is .Some(_) && inside_amount(rows[n], internal, anyone, m) is .None {
+                        .Some("internal standard amount missing".clone())
+                    } else if y is .None && guarded {
+                        .Some("No usable response for ${q.name}")
+                    } else if y is .None {
+                        .Some("internal standard not found".clone())
+                    } else {
+                        match f {
+                            .Some(ff) => match y {
+                                .Some(yv) => match on_curve {
+                                    .None => {
+                                        if yv > iso.numbers.calibrate.response(ff, ff.low) { .Some("above highest standard".clone()) }
+                                        else { .Some("does not fit the curve".clone()) }
+                                    }
+                                    .Some(v) => {
+                                        let out: Option<str> = .None
+                                        if one {
+                                            if rows[n].role != "standard" && (v < NEAR_ONE[0] * ff.low || v > NEAR_ONE[1] * ff.high) {
+                                                out = .Some("outside 80 to 120% of the standard".clone())
+                                            }
+                                        } else {
+                                            let below_lod = match ff.lod { .Some(l) => v < l && ff.low <= 5.0 * l, .None => false }
+                                            let below_low = v < ff.low * 0.999 && rows[n].role != "standard"
+                                            let above_high = v > ff.high * 1.001 && rows[n].role != "standard"
+                                            let below_loq = match ff.loq { .Some(l) => v < l && ff.low <= 5.0 * l, .None => false }
+                                            if below_lod { out = .Some("below detection limit".clone()) }
+                                            else if below_low { out = .Some("below lowest standard".clone()) }
+                                            else if above_high { out = .Some("above highest standard".clone()) }
+                                            else if rows[n].role != "standard" && below_loq { out = .Some("below quantitation limit".clone()) }
+                                        }
+                                        out
+                                    }
+                                }
+                                .None => .None,
+                            }
+                            .None => .None,
+                        }
+                    };
+                    let error: Option<f64> = .None
+                    match value {
+                        .Some(v) => match holds {
+                            .Some(h) => if h > 0.0 && !links[c].is_marker {
+                                error = .Some((v / h - 1.0) * 100.0)
+                            },
+                            .None => {}
+                        }
+                        .None => {}
+                    }
+                    let flags: Vec<str> = Vec.new()
+                    if group.is_none() {
+                        for w in p.warnings { flags.push(w.clone()) }
+                        match iso.numbers.identify.rival(c, m.compounds, rows[n].peaks, rows[n].matches) {
+                            .Some(o) => {
+                                flags.push("A peak ${iso.numbers.support.fixed(o.area / p.area, 0)} times as large lies in the same time window, at ${iso.numbers.support.fixed(o.retention_min, 3)} ${along}. Check that this is the right one")
+                            }
+                            .None => {}
+                        }
+                        match p.width_half_min {
+                            .Some(w) => match usual[c] {
+                                .Some(u) => if rows[n].role != "standard" && w > 1.3 * u {
+                                    flags.push("${iso.numbers.support.fixed((w / u - 1.0) * 100.0, 0)}% wider than in the standards. Another peak may be hidden under it")
+                                },
+                                .None => {}
+                            }
+                            .None => {}
+                        }
+                    }
+                    match f {
+                        .Some(ff) => if rows[n].role != "standard" && value is .Some(_) {
+                            match iso.numbers.calibrate.bend(ff) {
+                                .Some(b) => flags.push(b.clone()),
+                                .None => {}
+                            }
+                        },
+                        .None => {}
+                    }
+                    match internal {
+                        .Some(i) => if i != c {
+                            match rows[n].matches.peaks[i] {
+                                .Some(ik) => {
+                                    for w in rows[n].peaks[ik].warnings {
+                                        for wi in 0..4 {
+                                            if w.starts_with(WRONG_SIZE[wi].0) {
+                                                flags.push("Internal standard: $w")
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                .None => {}
+                            }
+                        },
+                        .None => {}
+                    }
+                    let ao = iso.json.Object.new()
+                    ao.put("compound", .Str(q.name.clone()))
+                    label_response(mut ao,m,c,y)
+                    if group is .Some(g) {
+                        ao.put("peak",.Null)
+                        ao.put("area",.Float(g.area))
+                        ao.put("peaks",.Array(g.ids.clone()))
+                        ao.put("overlaps",.Uint(g.overlaps))
+                    } else { ao.put("peak", .Uint(k)) }
+                    ao.put("amount", iso.numbers.support.jopt_f(value))
+                    ao.put("stated", iso.numbers.support.jopt_f(holds))
+                    ao.put("note", iso.numbers.support.jopt_str(note))
+                    ao.put("error_percent", iso.numbers.support.jopt_f(error))
+                    ao.put("flags", iso.json.strs(flags))
+                    ao.put("manual", .Bool(if group is .Some(g) { g.manual } else { p.manual }))
+                    if rows[n].role == "unknown" && !links[c].is_marker {
+                        match value {
+                            .Some(v) => {
+                                match item.prep {
+                                    .Some(prep) => {
+                                        let use_prep = prep.weight is .None
+                                        for s in prep.volumes {
+                                            match s { .Flask(_) => { use_prep = true }, _ => {} }
+                                        }
+                                        if use_prep {
+                                            match iso.numbers.assay.Prep.content(prep, q.name, v) {
+                                                .Some(done_v) => {
+                                                    claimed[c] = iso.numbers.support.jnum(iso.numbers.support.jget(done_v, "percent_of_label"))
+                                                    ao.put("prepared", done_v)
+                                                }
+                                                .None => {}
+                                            }
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    if !(mode is .None) && rows[n].role != "blank" {
+                        let (ba, bb) = beside_of[c][n]
+                        let br = iso.json.Object.new()
+                        br.put("before", ids_at(rows, sets, ba))
+                        br.put("after", ids_at(rows, sets, bb))
+                        ao.put("bracket", .Object(br))
+                    }
+                    amounts.push(ao)
+                    row_values[c] = value
+                    if known_role(rows[n]) {
+                        if group.is_none() {
+                            // Resolution counts towards the nearer neighbour, on whichever side it is.
+                            let has_side = (k > 0) || k + 1 < rows[n].peaks.len()
+                            if has_side {
+                                let worst: Option<f64> = .Some(std.f64.MAX)
+                                let any_missing = false
+                                let recs: Vec<Option<f64>> = Vec.new()
+                                if k > 0 { recs.push(p.resolution) }
+                                if k + 1 < rows[n].peaks.len() { recs.push(rows[n].peaks[k + 1].resolution) }
+                                for x in recs {
+                                    match x { .Some(v) => { worst = .Some(iso.maths.min(worst ?? std.f64.MAX, v)) }, .None => { any_missing = true } }
+                                }
+                                let final_worst: Option<f64> = if any_missing { .None } else { worst }
+                                do_check(mut tally, mut checks, q.name, "Resolution", final_worst, limits.min_resolution, true)
+                            }
+                            let fronts = match p.tailing { .Some(t) => t < 1.0, .None => false }
+                            do_check(mut tally, mut checks, q.name, "Tailing", p.tailing, if fronts { limits.min_tailing } else { limits.max_tailing }, fronts)
+                            do_check(mut tally, mut checks, q.name, "Plates", p.plates, limits.min_plates, true)
+                            if p.signal_to_noise is .Some(_) || p.noise_widths is .None {
+                                do_check(mut tally, mut checks, q.name, "Signal to noise", p.signal_to_noise, limits.min_signal_to_noise, true)
+                            } else if limits.min_signal_to_noise is .Some(_) {
+                                let uo = iso.json.Object.new()
+                                uo.put("run", .Uint(rows[n].item.id.to_u64()))
+                                uo.put("compound", .Str(q.name.clone()))
+                                uo.put("check", .Str("Signal to noise"))
+                                uo.put("why", .Str("this trace has no noise to measure"))
+                                untested.push(.Object(uo))
+                            }
+                        }
+                        if left_out || links[c].is_marker || limits.max_error_percent is .None {
+                        } else {
+                            let holds_pos = match holds { .Some(a) => a > 0.0, .None => false }
+                            let err_gate = error is .Some(_) || (holds_pos && has_standards && (rows[n].role == "check" || f is .Some(_)))
+                            if err_gate {
+                                do_check(mut tally, mut checks, q.name, "Error %", error, limits.max_error_percent, false)
+                            } else {
+                                let handled = false
+                                if rows[n].role == "check" && opt_f_eq(holds, .Some(0.0)) {
+                                    match value {
+                                        .Some(v) => match f {
+                                            .Some(ff) => {
+                                                do_check(mut tally, mut checks, q.name, "None expected", .Some(iso.maths.max(v, 0.0)), .Some(ff.low), false)
+                                                handled = true
+                                            }
+                                            .None => {}
+                                        }
+                                        .None => {}
+                                    }
+                                }
+                                if !handled {
+                                    let none_or_pos = match holds {
+                                        .None => true,
+                                        .Some(a) => a > 0.0 && !has_standards,
+                                    }
+                                    if none_or_pos {
+                                        let why = if holds is .None { "no amount is stated for it" } else { "there is no standard to compare with" }
+                                        let uo = iso.json.Object.new()
+                                        uo.put("run", .Uint(rows[n].item.id.to_u64()))
+                                        uo.put("compound", .Str(q.name.clone()))
+                                        uo.put("check", .Str("Error %"))
+                                        uo.put("why", .Str(why.clone()))
+                                        untested.push(.Object(uo))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    flags_per.push(flags)
+                    notes_per.push(note)
+                }
+            }
+        }
+
+        // ---- Related substances ----
+        let related: Option<iso.json.Value> = .None
+        match m.related {
+            .Some(q) => {
+                if rows[n].role == "unknown" && !ref_row(rows[n], q) {
+                    let main_c: u64 = 0
+                    for c in 0..m.compounds.len() {
+                        if m.compounds[c].name == q.main { main_c = c; break }
+                    }
+                    let used: Vec<u64> = Vec.new()
+                    for j in 0..rows.len() {
+                        if ref_row(rows[j], q) { used.push(j) }
+                    }
+                    let v: Vec<f64> = Vec.new()
+                    for j in used {
+                        match plain_amount(rows[j], main_c, height) {
+                            .Some(val) => if val > 0.0 { v.push(val) },
+                            .None => {}
+                        }
+                    }
+                    let reference: Option<(f64, Option<f64>)> = if v.len() > 0 && v.len() == used.len() {
+                        let sn: Option<f64> = .None
+                        for j in used {
+                            match rows[j].matches.peaks[main_c] {
+                                .Some(mk) => match rows[j].peaks[mk].signal_to_noise {
+                                    .Some(sv) => {
+                                        match sn {
+                                            .Some(old) => sn = .Some(iso.maths.min(old, sv)),
+                                            .None => sn = .Some(sv),
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                                .None => {}
+                            }
+                        }
+                        .Some((iso.numbers.assay.mean(v), sn))
+                    } else { .None }
+                    let blanks: Vec<iso.numbers.related.Blank> = Vec.new()
+                    let later: Vec<iso.numbers.related.Blank> = Vec.new()
+                    for j in blank_rows {
+                        if alike_rows(rows[j], rows[n]) && rows[n].taken != .Some(rows[j].item.id) {
+                            let b = iso.numbers.related.Blank { name: Row.name(rows[j]), peaks: rows[j].peaks.clone() }
+                            if j > n { later.push(move b) } else { blanks.push(move b) }
+                        }
+                    }
+                    let no_blanks = blanks.len() == 0
+                    let sample = iso.numbers.related.Sample { peaks: rows[n].peaks.clone(), found: rows[n].matches.peaks.clone(), blanks, later, units: rows[n].run.signals[rows[n].signal].units.clone(), reference, height, internal, along: along.clone() }
+                    let table0 = iso.numbers.related.table(q, m.compounds, sample)
+                    if no_blanks && !sample.later.is_empty() && table0.null_at("problem") {
+                        let names: Vec<str> = []
+                        for b in sample.later { names.push(b.name.clone()) }
+                        let text = if names.len() == 1 {
+                            "The only blank, ${names[0]}, ran after this sample, so nothing here was set against it as background. Only a blank that stands before the sample counts as background"
+                        } else {
+                            "The blanks ${joined(names)} ran after this sample, so nothing here was set against them as background. Only a blank that stands before the sample counts as background"
+                        }
+                        table0 = iso.numbers.support.jset(table0, "notes", iso.numbers.support.jpush(iso.numbers.support.jget(table0, "notes"), .Str(text)))
+                    }
+                    for p in iso.numbers.support.jvals(iso.numbers.support.jget(table0, "peaks")) {
+                        let .Some(l) = iso.numbers.support.jget(p, "limit_not_tested").as_f64() else { continue }
+                        let name = match p.str_at("compound") {
+                            .Some(c) => "the peak of $c",
+                            .None => "the peak at ${iso.numbers.support.fixed(iso.numbers.support.jget(p, "retention_min").as_f64() ?? 0.0, 3)} $along",
+                        }
+                        let u = iso.json.Object.new()
+                        u.put("run", .Uint(rows[n].item.id.to_u64()))
+                        u.put("compound", iso.numbers.support.jget(p, "compound"))
+                        u.put("check", .Str("Impurity %"))
+                        u.put("why", .Str("$name is ${p.str_at("ignored") ?? ""}, so it was set aside and not held against its limit of ${iso.numbers.assay.digits(l)}%"))
+                        untested.push(.Object(u))
+                    }
+                    let other: Vec<str> = Vec.new()
+                    for j in blank_rows {
+                        if !alike_rows(rows[j], rows[n]) { other.push(Row.name(rows[j])) }
+                    }
+                    let table = if other.len() > 0 {
+                        let text = "The blank${if other.len() == 1 { "" } else { "s" }} ${joined(other)} ${if other.len() == 1 { "was recorded" } else { "were recorded" }} on another channel or in another unit, so nothing here was set against ${if other.len() == 1 { "it" } else { "them" }}"
+                        if no_blanks { look[n].push(Cause.new(text.clone(), Vec.new())) }
+                        iso.numbers.support.jset(table0, "notes", iso.numbers.support.jpush(iso.numbers.support.jget(table0, "notes"), .Str(text)))
+                    } else { table0 }
+                    let over: Vec<str> = Vec.new()
+                    for pv in iso.numbers.support.jvals(iso.numbers.support.jget(table, "peaks")) {
+                        if iso.numbers.support.jbool(iso.numbers.support.jget(pv, "pass")) is .Some(false) {
+                            let name = match iso.numbers.support.jstr(iso.numbers.support.jget(pv, "compound")) {
+                                .Some(s) => s,
+                                .None => "the peak at ${iso.numbers.support.fixed(iso.numbers.support.jnum(iso.numbers.support.jget(pv, "retention_min")) ?? 0.0, 2)} ${along}",
+                            }
+                            over.push("${name} at ${iso.numbers.assay.digits(iso.numbers.support.jnum(iso.numbers.support.jget(pv, "rounded")) ?? 0.0)}%")
+                        }
+                    }
+                    if iso.numbers.support.jbool(iso.numbers.support.jget(table, "total_pass")) is .Some(false) {
+                        over.push("all together at ${iso.numbers.assay.digits(iso.numbers.support.jnum(iso.numbers.support.jget(table, "total_rounded")) ?? 0.0)}%")
+                    }
+                    if over.len() > 0 {
+                        look[n].push(Cause.new("Impurities above the limit: ${iso.numbers.support.join_str(over, ", ")}", Vec.new()))
+                    }
+                    match iso.numbers.support.jstr(iso.numbers.support.jget(table, "problem")) {
+                        .Some(ptext) => {
+                            let po = iso.json.Object.new()
+                            po.put("run", .Uint(rows[n].item.id.to_u64()))
+                            po.put("problem", .Str("Related substances: ${ptext}"))
+                            problems.push(.Object(po))
+                            bad[n].push(Cause.new("Related substances: ${ptext}", Vec.new()))
+                            Tally.add(mut tally, false)
+                        }
+                        .None => {}
+                    }
+                    for pv in iso.numbers.support.jvals(iso.numbers.support.jget(table, "peaks")) {
+                        let passv = iso.numbers.support.jbool(iso.numbers.support.jget(pv, "pass"))
+                        if passv is .Some(_) {
+                            let name = match iso.numbers.support.jstr(iso.numbers.support.jget(pv, "compound")) {
+                                .Some(s) => s,
+                                .None => "Peak at ${iso.numbers.support.fixed(iso.numbers.support.jnum(iso.numbers.support.jget(pv, "retention_min")) ?? 0.0, 3)} ${along}",
+                            }
+                            let passed = match passv { .Some(b) => b, .None => false }
+                            Tally.add(mut tally, passed)
+                            let co = iso.json.Object.new()
+                            co.put("compound", .Str(name))
+                            co.put("check", .Str("Impurity %"))
+                            co.put("value", iso.numbers.support.jget(pv, "rounded"))
+                            co.put("limit", iso.numbers.support.jget(pv, "limit"))
+                            co.put("at_least", .Bool(false))
+                            co.put("pass", .Bool(passed))
+                            checks.push(.Object(co))
+                        }
+                    }
+                    match iso.numbers.support.jbool(iso.numbers.support.jget(table, "total_pass")) {
+                        .Some(tp) => {
+                            Tally.add(mut tally, tp)
+                            let co = iso.json.Object.new()
+                            co.put("compound", .Str("All impurities"))
+                            co.put("check", .Str("Total %"))
+                            co.put("value", iso.numbers.support.jget(table, "total_rounded"))
+                            co.put("limit", iso.numbers.support.jget(table, "total_limit"))
+                            co.put("at_least", .Bool(false))
+                            co.put("pass", .Bool(tp))
+                            checks.push(.Object(co))
+                        }
+                        .None => {}
+                    }
+                    related = .Some(table)
+                }
+            }
+            .None => {}
+        }
+
+        // ---- What stands out about this run ----
+        if rows[n].role == "unknown" {
+            let own = everything_of(rows[n])
+            let (others, usually) = middle_without(held, held_at[n])
+            if others >= 3 && own < EMPTY * usually {
+                let text = "All peaks together hold ${iso.numbers.support.fixed(100.0 * own / usually, 1)}% of what the other samples usually do. The injection may have failed"
+                look[n].push(Cause.new(text.clone(), Vec.new()))
+                rnotes.push(text)
+            }
+        }
+        if rows[n].role == "unknown" {
+            match internal {
+                .Some(i) => match beside {
+                    .Some(usual_v) => match limits.internal_range_percent {
+                        .Some(range) => {
+                            let py = plain_amount(rows[n], i, height)
+                            let pa = inside_amount(rows[n], internal, anyone, m)
+                            match py {
+                                .Some(yv) => match pa {
+                                    .Some(av) => {
+                                        let part = 100.0 * yv / av / usual_v
+                                        if !(range[0] <= part && part <= range[1]) {
+                                            look[n].push(Cause.new("The internal standard ${m.compounds[i].name} answers with ${iso.numbers.support.fixed(part, 0)}% of what it does in the standards. ${iso.numbers.support.fixed(range[0], 0)} to ${iso.numbers.support.fixed(range[1], 0)}% is allowed", Vec.new()))
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                                .None => {}
+                            }
+                        }
+                        .None => {}
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+        }
+        values.push(row_values)
+        claims.push(claimed)
+        all_checks.push(checks.clone())
+        all_notes.push(notes_per.clone())
+        all_flags.push(flags_per.clone())
+        all_related.push(related.clone())
+        let run_o = iso.json.Object.new()
+        run_o.put("id", .Uint(rows[n].item.id.to_u64()))
+        run_o.put("file", .Str(rows[n].run.file.clone()))
+        run_o.put("sample", .Str(Row.name(rows[n])))
+        run_o.put("role", .Str(rows[n].role.clone()))
+        run_o.put("sha256", .Str(rows[n].run.sha256.clone()))
+        let scan = match rows[n].scan {
+            .Some(s) => s.clone(),
+            .None => iso.peaks.scan(rows[n].run.signals[rows[n].signal]),
+        }
+        run_o.put("noise", iso.json.float(scan.noise))
+        run_o.put("notes", iso.json.strs(rnotes))
+        let peaks_json: Vec<iso.json.Value> = Vec.new()
+        for pk in rows[n].peaks { peaks_json.push(iso.model.Peak.to_json(pk)) }
+        run_o.put("peaks", .Array(peaks_json))
+        let amounts_json: Vec<iso.json.Value> = Vec.new()
+        for a in amounts { amounts_json.push(.Object(a.clone())) }
+        run_o.put("amounts", .Array(amounts_json))
+        run_o.put("checks", .Array(checks))
+        let odd = scan.odd
+        if odd.len() > 0 {
+            let sv: Vec<iso.json.Value> = Vec.new()
+            for k in odd { sv.push(.Uint(k)) }
+            run_o.put("strays", .Array(sv))
+        }
+        match rows[n].item.dilution {
+            .Some(d) => run_o.put("dilution", iso.json.float(d)),
+            .None => {}
+        }
+        if rows[n].done.len() > 0 {
+            let dv: Vec<iso.json.Value> = Vec.new()
+            for dn in rows[n].done { dv.push(iso.model.Done.to_json(dn)) }
+            run_o.put("edits", .Array(dv))
+        }
+        match related {
+            .Some(t) => run_o.put("related", t),
+            .None => {}
+        }
+        if known_role(rows[n]) {
+            match rows[n].item.prep {
+                .Some(p) => match iso.numbers.assay.Prep.concentration(p) {
+                    .Some(qc) => {
+                        let po = iso.json.Object.new()
+                        po.put("amount", iso.json.float(qc.0))
+                        po.put("sum", .Str(qc.1))
+                        run_o.put("prepared", .Object(po))
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+        }
+        runs.push(run_o)
+    }
+
+    if !m.tests.is_empty() || !m.columns.is_empty() {
+        custom(m,rows,values,mut runs,mut all_checks,mut bad,mut untested,mut tally)?
+    }
+    // ---- Repeats ----
+    let groups: Vec<(str, Vec<u64>)> = Vec.new()
+    for i in 0..rows.len() {
+        if rows[i].role == "blank" { continue }
+        let what = if rows[i].role == "unknown" {
+            iso.numbers.support.lower(Row.name(rows[i]).trim())
+        } else {
+            let amounts_here: Vec<Option<f64>> = Vec.new()
+            for c in 0..m.compounds.len() {
+                if links[c].is_marker { continue }
+                amounts_here.push(amounts_given(rows[i], c, m, height))
+            }
+            iso.numbers.support.debug_opt_f_vec(amounts_here)
+        }
+        let declared = (rows[i].item.repeat_group ?? "").trim()
+        let key = if declared.is_empty() { "${rows[i].role} 0$what" } else { "${rows[i].role} 1${iso.numbers.support.lower(declared)}" }
+        group_add(mut groups, key, i)
+    }
+    let twins: Vec<Option<u64>> = Vec.new()
+    for n in 0..rows.len() {
+        let twin: Option<u64> = .None
+        if rows[n].role != "blank" && !flat_row(rows[n]) {
+            for j in 0..n {
+                if rows[j].role == rows[n].role && copy_rows(rows[n], rows[j]) {
+                    twin = .Some(j)
+                    break
+                }
+            }
+        }
+        twins.push(twin)
+    }
+    let repeats: Vec<iso.json.Value> = Vec.new()
+    let loose: Vec<Cause> = Vec.new()
+    let shaky: Vec<Cause> = Vec.new()
+    for gi in 0..groups.len() {
+        if groups[gi].1.len() <= 1 { continue }
+        let first = rows[groups[gi].1[0]]
+        let known = known_role(first)
+        let group = (first.item.repeat_group ?? "").trim().clone()
+        let by = if !group.is_empty() { "repeat_group" } else if known { "amount" } else { "name" }
+        let shared = Row.name(first).trim().clone()
+        let guessed = "These runs are taken as repeats because they share the name $shared. If they are different samples, give each a repeat_group of its own"
+        for c in 0..m.compounds.len() {
+            if links[c].is_marker { continue }
+            let q = m.compounds[c]
+            let internal = links[c].marker
+            let anyone = links[c].stated
+            let list: Vec<u64> = Vec.new()
+            for i in groups[gi].1 {
+                if rows[i].role == "standard" && rows[i].item.skip.contains(q.name) { continue }
+                list.push(i)
+            }
+            if list.len() < 2 { continue }
+            let amount = !known && curve_points_count[c] > 0
+            let y: Vec<f64> = Vec.new()
+            let a: Vec<f64> = Vec.new()
+            for i in list {
+                match response_of(rows[i], c, internal, anyone, m, height) {
+                    .Some(v) => y.push(v),
+                    .None => {}
+                }
+                match values[i][c] {
+                    .Some(v) => a.push(v),
+                    .None => {}
+                }
+            }
+            let v = if amount { a.clone() } else { y.clone() }
+            if y.len() == 0 { continue }
+            let missing = list.len() - v.len()
+            let sp_v = spread_of(v.clone())
+            let rsd: Option<f64> = match sp_v { .Some(s) => .Some(s.1), .None => .None }
+            let copied: u64 = {
+                let cnt: u64 = 0
+                for i in list {
+                    match twins[i] {
+                        .Some(t) => if contained(list, t) { cnt += 1 },
+                        .None => {}
+                    }
+                }
+                cnt
+            }
+            let ok: Option<bool> = match limits.max_rsd_percent {
+                .Some(l) => {
+                    let rsd_ok = match rsd { .Some(r) => r <= l, .None => false }
+                    .Some(Tally.add(mut tally, missing == 0 && copied == 0 && rsd_ok))
+                }
+                .None => .None,
+            }
+            let said: Vec<str> = Vec.new()
+            if missing > 0 {
+                said.push("${missing} of ${list.len()} ${if missing == 1 { "has" } else { "have" }} no ${if amount { "amount" } else { "response" }}")
+            }
+            if !amount && !known {
+                let dil0 = match rows[list[0]].item.dilution { .Some(d) => d, .None => 1.0 }
+                for i in list {
+                    let di = match rows[i].item.dilution { .Some(d) => d, .None => 1.0 }
+                    if di != dil0 {
+                        said.push("These were not diluted alike, so their responses differ for that reason too")
+                        break
+                    }
+                }
+            }
+            if copied > 0 {
+                said.push("${copied} of ${list.len()} ${if copied == 1 { "is" } else { "are each" }} a copy of another, so this says nothing about how well the instrument repeats")
+            }
+            let over_ok = match ok { .Some(v) => !v, .None => false }
+            let on_name = by == "name" && over_ok
+            if on_name { said.push(guessed.clone()) }
+            if over_ok && (copied == 0 || missing > 0) {
+                let spread_text = match rsd {
+                    .Some(r) => "${iso.numbers.support.fixed(r, 2)}%",
+                    .None => "an unknown amount, because one is missing".clone(),
+                }
+                let text = "Repeats of ${q.name} spread by ${spread_text}${if on_name { ". $guessed" } else { "" }}"
+                if rows[list[0]].role == "standard" {
+                    let low_text = iso.numbers.support.lower(text)
+                    let qlow = iso.numbers.support.lower(q.name)
+                    loose.push(Cause.new("Standards: ${iso.numbers.support.replace_first(low_text, qlow, q.name)}", {
+                        let of: Vec<u64> = Vec.new()
+                        of.push(c)
+                        of
+                    }))
+                } else {
+                    if rows[list[0]].role == "check" {
+                        let low_text = iso.numbers.support.lower(text)
+                        let qlow = iso.numbers.support.lower(q.name)
+                        shaky.push(Cause.new("Checks: ${iso.numbers.support.replace_first(low_text, qlow, q.name)}", {
+                            let of: Vec<u64> = Vec.new()
+                            of.push(c)
+                            of
+                        }))
+                    }
+                    for i in list {
+                        let of: Vec<u64> = Vec.new()
+                        of.push(c)
+                        look[i].push(Cause.new(text.clone(), of))
+                    }
+                }
+            }
+            let r_o = iso.json.Object.new()
+            r_o.put("compound", .Str(q.name.clone()))
+            let run_ids: Vec<iso.json.Value> = Vec.new()
+            for i in list { run_ids.push(.Uint(rows[i].item.id.to_u64())) }
+            r_o.put("by", .Str(by.clone()))
+            r_o.put("of_sample", if by == "name" { .Str(shared.clone()) } else { .Null })
+            r_o.put("group", if group.is_empty() { .Null } else { .Str(group.clone()) })
+            r_o.put("runs", .Array(run_ids))
+            r_o.put("count", .Uint(v.len()))
+            r_o.put("injections", .Uint(list.len()))
+            r_o.put("missing", .Uint(missing))
+            r_o.put("mean", iso.numbers.support.jopt_f(middle_f(v.clone())))
+            r_o.put("rsd_percent", iso.numbers.support.jopt_f(rsd))
+            r_o.put("of", .Str(if amount { "amount" } else { "response" }))
+            r_o.put("response_mean", iso.numbers.support.jopt_f(middle_f(y.clone())))
+            r_o.put("response_rsd_percent", iso.numbers.support.jopt_f(match spread_of(y) { .Some(s) => .Some(s.1), .None => .None }))
+            r_o.put("amount_mean", iso.numbers.support.jopt_f(middle_f(a.clone())))
+            r_o.put("amount_rsd_percent", iso.numbers.support.jopt_f(match spread_of(a) { .Some(s) => .Some(s.1), .None => .None }))
+            r_o.put("notes", iso.json.strs(said))
+            r_o.put("pass", iso.numbers.support.jopt_b(ok))
+            repeats.push(.Object(r_o))
+        }
+    }
+
+    // Places and widths in minutes say nothing about a run in millilitres, nor areas in mAU about one in AU.
+    let known_idx: Vec<u64> = Vec.new()
+    for n in 0..rows.len() { if rows[n].role == "unknown" { known_idx.push(n) } }
+    for n in 0..rows.len() {
+        if fits_row(rows[n], rows, head) { continue }
+        Tally.add(mut tally, false)
+        let theirs = rows[n].run.signals[rows[n].signal]
+        let text = if opt_str_eq(theirs.axis, ours) {
+            let head_units = match head { .Some(h) => rows[h].run.signals[rows[h].signal].units.clone(), .None => "".clone() }
+            "measured in ${theirs.units}, while the ${if has_standards { "first standard" } else { "first run" }} was measured in ${head_units}. Areas in one cannot be set against areas in the other, so no compounds were looked for. Export all runs in the same unit"
+        } else {
+            let their_along = match theirs.axis { .Some(a) => a.clone(), .None => "min".clone() }
+            "measured in ${their_along}, while the method counts in ${along}. Its peaks were found with automatic settings, and no compounds were looked for"
+        };
+        let po = iso.json.Object.new()
+        po.put("run", .Uint(rows[n].item.id.to_u64()))
+        po.put("problem", .Str(text.clone()))
+        problems.push(.Object(po))
+        bad[n].push(Cause.new("It was ${text}", Vec.new()))
+        if known_role(rows[n]) {
+            for k in known_idx {
+                look[k].push(Cause { text: "${Row.name(rows[n])} was measured in another unit, so it does not count", of: Vec.new(), hint: .None, shown: .Some((n + 1, "Unit".clone())) })
+            }
+        }
+    }
+    // A copy of a standard always agrees with it, so as a check it proves nothing.
+    for n in 0..rows.len() {
+        if rows[n].role != "check" { continue }
+        let first: Option<u64> = .None
+        for j in 0..rows.len() {
+            if rows[j].role == "standard" && copy_rows(rows[n], rows[j]) { first = .Some(j); break }
+        }
+        match first {
+            .Some(f) => {
+                Tally.add(mut tally, false)
+                let text = "holds exactly the same data as the standard ${Row.name(rows[f])}, so it proves nothing"
+                let po = iso.json.Object.new()
+                po.put("run", .Uint(rows[n].item.id.to_u64()))
+                po.put("problem", .Str(text.clone()))
+                problems.push(.Object(po))
+                for k in known_idx {
+                    look[k].push(Cause { text: "Check ${Row.name(rows[n])} $text", of: Vec.new(), hint: .None, shown: .Some((n + 1, "Same data".clone())) })
+                }
+            }
+            .None => {}
+        }
+    }
+    // Nor are two copies of one injection two measurements.
+    for n in 0..rows.len() {
+        match twins[n] {
+            .Some(first) => {
+                Tally.add(mut tally, false)
+                let what = if Row.name(rows[first]) == Row.name(rows[n]) { "run ${first + 1}" } else { "${Row.name(rows[first])}, run ${first + 1}" }
+                let text = "holds exactly the same data as ${what}, so it is not a second measurement"
+                let po = iso.json.Object.new()
+                po.put("run", .Uint(rows[n].item.id.to_u64()))
+                po.put("problem", .Str(text.clone()))
+                problems.push(.Object(po))
+                for pair in [(n, first), (first, n)] {
+                    let k = pair.0
+                    let other = pair.1
+                    let already = cause_shown_same_data(look[k])
+                    if rows[n].role == "unknown" && (k == n || !already) {
+                        look[k].push(Cause { text: "It holds exactly the same data as run ${other + 1}, so the two are one measurement", of: Vec.new(), hint: .None, shown: .Some((other + 1, "Same data".clone())) })
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    match channel {
+        .Some(first_channel) => {
+            for n in 0..rows.len() {
+                if rows[n].role != "blank" && fits_row(rows[n], rows, head) && !on_channel(rows[n], rows, head, channel) {
+                    Tally.add(mut tally, false)
+                    let text = "measured on ${trace_of(rows[n])}, while the first standard was measured on ${first_channel}"
+                    let po = iso.json.Object.new()
+                    po.put("run", .Uint(rows[n].item.id.to_u64()))
+                    po.put("problem", .Str(text.clone()))
+                    problems.push(.Object(po))
+                    bad[n].push(Cause.new("It was ${text}", Vec.new()))
+                    if known_role(rows[n]) {
+                        for k in known_idx {
+                            look[k].push(Cause { text: "${Row.name(rows[n])} was $text, so it does not count", of: Vec.new(), hint: .None, shown: .Some((n + 1, "Channel".clone())) })
+                        }
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+
+    // ---- A word on every sample ----
+    let held: Vec<u64> = Vec.new()
+    for c in 0..m.compounds.len() {
+        if links[c].is_marker { continue }
+        held.push(c)
+    }
+    let measured0: Vec<u64> = Vec.new()
+    for c in held {
+        if curve_points_count[c] > 0 { measured0.push(c) }
+    }
+    let measured = if measured0.len() == 0 { held } else { measured0 }
+    // computed per run below into two lists
+    let fault_hard: Vec<Vec<Cause>> = Vec.new()
+    let fault_soft: Vec<Vec<Cause>> = Vec.new()
+    for k in 0..runs.len() {
+        fault_hard.push(failed_in(rows, all_checks[k].clone(), k, true, m, height, internal, anyone))
+        fault_soft.push(failed_in(rows, all_checks[k].clone(), k, false, m, height, internal, anyone))
+    }
+    let check_groups: Vec<Vec<u64>> = {
+        let swapped: Vec<str> = Vec.new()
+        for r in roles {
+            if r == "check" { swapped.push("standard".clone()) }
+            else if r == "standard" { swapped.push("unknown".clone()) }
+            else { swapped.push(r.clone()) }
+        }
+        let groups: Vec<Vec<u64>> = []
+        for g in iso.numbers.assay.sets_of(swapped) {
+            let last = ""
+            let chunk: Vec<u64> = []
+            for k in g {
+                let block = iso.numbers.support.lower((rows[k].item.block ?? "").trim())
+                if !chunk.is_empty() && block != last {
+                    groups.push(move chunk)
+                    chunk = []
+                }
+                chunk.push(k)
+                last = block
+            }
+            if !chunk.is_empty() { groups.push(move chunk) }
+        }
+        groups
+    }
+    let any_known = false
+    for r in rows { if known_role(r) { any_known = true; break } }
+    if any_known || has_decisions(m) {
+        for n in 0..rows.len() {
+            if rows[n].role != "unknown" { continue }
+            let (a, b) = sides[n]
+            let serving: Vec<u64> = if mode is .Each {
+                let near: Vec<u64> = Vec.new()
+                for s in beside_of {
+                    match s[n].0 { .Some(x) => near.push(x), .None => {} }
+                    match s[n].1 { .Some(x) => near.push(x), .None => {} }
+                }
+                match a { .Some(x) => near.push(x), .None => {} }
+                match b { .Some(x) => near.push(x), .None => {} }
+                near.sort()
+                let uniq: Vec<u64> = Vec.new()
+                for x in near {
+                    if uniq.len() == 0 || uniq[uniq.len() - 1] != x { uniq.push(x) }
+                }
+                let out: Vec<u64> = Vec.new()
+                for s in uniq {
+                    for x in sets[s] { out.push(x) }
+                }
+                out
+            } else {
+                let out: Vec<u64> = Vec.new()
+                for s in sets {
+                    for x in s { out.push(x) }
+                }
+                out
+            }
+            let (before, after) = iso.numbers.assay.between(check_groups.clone(), n)
+            let near: Vec<u64> = Vec.new()
+            match before {
+                .Some(s) => for x in check_groups[s] { near.push(x) },
+                .None => {}
+            }
+            match after {
+                .Some(s) => for x in check_groups[s] { near.push(x) },
+                .None => {}
+            }
+            for which in 0..2 {
+                let list = if which == 0 { serving.clone() } else { near.clone() }
+                let what = if which == 0 { "Standard" } else { "Check" }
+                for k in list {
+                    let raw_name = Row.name(rows[k])
+                    let name = if iso.numbers.support.lower(raw_name).starts_with(iso.numbers.support.lower(what)) {
+                        raw_name
+                    } else {
+                        "${what} ${raw_name}"
+                    }
+                    let place = ""
+                    let hint: Option<str> = .None
+                    if what == "Check" {
+                        place = ", in run ${k + 1} ${if k < n { "before" } else { "after" }} this sample"
+                        let closest = k
+                        for j in list {
+                            if ((closest < j && j < n) || (n < j && j < closest)) && fault_hard[j].is_empty() { closest = j }
+                        }
+                        if closest != k {
+                            let passed = Row.name(rows[closest])
+                            hint = .Some("$passed stands between that check and this sample, and passed. If a new block starts with $passed, give it a block of its own")
+                        }
+                    }
+                    let suffix = if hint is .Some(h) { "$place. $h" } else { place.clone() }
+                    for c in fault_hard[k] {
+                        bad[n].push(Cause { text: "${name}: ${c.text}$suffix", of: c.of.clone(), hint: hint.clone(), shown: c.shown.clone() })
+                    }
+                    for c in fault_soft[k] {
+                        look[n].push(Cause { text: "${name}: ${c.text}$suffix", of: c.of.clone(), hint: hint.clone(), shown: c.shown.clone() })
+                    }
+                }
+            }
+            if before is .Some(b) {
+                let open = (rows[check_groups[b][0]].item.block ?? "").trim().clone()
+                let wait = true
+                if after is .Some(aft) {
+                    let next = (rows[check_groups[aft][0]].item.block ?? "").trim()
+                    wait = !next.is_empty() && iso.numbers.support.lower(next) != iso.numbers.support.lower(open)
+                }
+                if !open.is_empty() && wait {
+                    look[n].push(Cause.new("The block \"$open\" has no check after this sample, so nothing shows yet that the instrument held until then. The result waits for that check", []))
+                }
+            }
+            for c in loose { bad[n].push(c.clone()) }
+            for c in shaky { look[n].push(c.clone()) }
+            if !(mode is .None) && has_standards && (a is .None || b is .None) {
+                bad[n].push(Cause.new("There is no standard ${if a is .None { "before" } else { "after" }} it, so nothing shows that the instrument held", Vec.new()))
+            } else if !(mode is .None) && has_standards {
+                for c in measured {
+                    let pair = beside_of[c][n]
+                    if pair.0 is .None || pair.1 is .None {
+                        let of: Vec<u64> = Vec.new()
+                        of.push(c)
+                        bad[n].push(Cause.new("The standard ${if pair.0 is .None { "before" } else { "after" }} it was left out for ${m.compounds[c].name}, so nothing shows that the instrument held", of))
+                    }
+                }
+            }
+            match internal {
+                .Some(i) => {
+                    if rows[n].matches.peaks[i] is .None && has_standards {
+                        let not_found = false
+                        for k in 0..all_notes[n].len() {
+                            let nn = all_notes[n][k]
+                            if nn is .Some(_) {
+                                match nn { .Some(s) => if s == "internal standard not found" { not_found = true }, .None => {} }
+                            }
+                        }
+                        if !not_found {
+                            bad[n].push(Cause.new("The internal standard ${m.compounds[i].name} was not found", Vec.new()))
+                        }
+                    }
+                }
+                .None => {}
+            }
+            for c in 0..m.compounds.len() {
+                let q = m.compounds[c]
+                // bracket for this sample
+                let bracket: Option<Curved> = if mode is .Each {
+                    match bracket_list_index(own[c], beside_of[c][n].0, beside_of[c][n].1) {
+                        .Some(bi) => .Some(Curved { fit: copy_fit_opt(own[c][bi].curved.fit), problem: own[c][bi].curved.problem.clone() }),
+                        .None => .None,
+                    }
+                } else { .None }
+                let own_problem: Option<str> = match bracket {
+                    .Some(k) => k.problem.clone(),
+                    .None => .None,
+                }
+                let failed = false
+                if opt_bool_eq(curve_pass[c], .Some(false)) {
+                    match bracket {
+                        .None => failed = true,
+                        .Some(k) => {
+                            if k.fit is .None || short_curve(k, limits.min_r2) { failed = true }
+                        }
+                    }
+                }
+                if failed || (own_problem is .Some(_) && curve_points_count[c] > 0) {
+                    let why = "its curve does not meet the limit".clone()
+                    match own_problem {
+                        .Some(w) => why = w.clone(),
+                        .None => match curve_problem[c] { .Some(w) => why = w.clone(), .None => {} }
+                    }
+                    let text = if why.starts_with(q.name) { why.clone() } else { "${q.name}: ${why}" }
+                    let of: Vec<u64> = Vec.new()
+                    of.push(c)
+                    bad[n].push(Cause.new(text, of))
+                }
+                if c == 0 && limits.max_blank_percent is .Some(_) {
+                    let other_blank = false
+                    for j in blank_rows {
+                        if !alike_rows(rows[j], rows[n]) { other_blank = true; break }
+                    }
+                    if other_blank {
+                        look[n].push(Cause.new("A blank could not be set against this sample, because it was measured in another unit or on another channel", Vec.new()))
+                    }
+                }
+                let most = 0.0f64
+                let later = 0.0f64
+                for j in blank_rows {
+                    let r = rows[j]
+                    if alike_rows(r, rows[n]) {
+                        match plain_amount(r, c, height) {
+                            .Some(v) => if j > n { later = iso.maths.max(later, v) } else { most = iso.maths.max(most, v) },
+                            .None => {}
+                        }
+                    }
+                }
+                let py = plain_amount(rows[n], c, height)
+                let py_pos = false
+                match py { .Some(y) => py_pos = y > 0.0, .None => {} }
+                match limits.max_blank_percent {
+                    .Some(l) => {
+                        if py_pos && !links[c].is_marker {
+                            let y = match py { .Some(v) => v, .None => 0.0 }
+                            if 100.0 * most / y > l {
+                                let of: Vec<u64> = Vec.new()
+                                of.push(c)
+                                let part = iso.numbers.support.fixed(100.0 * most / y, 0)
+                                let text = if rows[n].taken is .Some(_) { "A blank holds $part% as much ${q.name} as is left in this sample after its own blank was taken off" } else { "A blank holds $part% as much ${q.name} as this sample" }
+                                look[n].push(Cause.new(text, of))
+                            }
+                            if 100.0 * later / y > l {
+                                look[n].push(Cause.new("A blank run after this sample holds ${iso.numbers.support.fixed(100.0 * later / y, 0)}% as much ${q.name} as it does. That can be carryover as well as background", [c]))
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                let note: str = match all_notes[n][c] {
+                    .Some(s) => s.clone(),
+                    .None => "".clone(),
+                }
+                if note == "above highest standard" || note == "does not fit the curve" || note == "outside 80 to 120% of the standard" {
+                    // Rust replace("above highest","above the highest").replace("does not fit","off") on the phrase
+                    let shown_note = if note == "does not fit the curve" { "off the curve".clone() } else if note == "above highest standard" { "above the highest standard".clone() } else { note.clone() }
+                    let of: Vec<u64> = Vec.new()
+                    of.push(c)
+                    look[n].push(Cause.new("${q.name} is ${shown_note}", of))
+                }
+                if note == "below detection limit" || note == "below lowest standard" || note == "below quantitation limit" {
+                    let below = false
+                    match values[n][c] { .Some(v) => below = v < 0.0, .None => {} }
+                    let text = if below {
+                        "${q.name} comes out below zero, which no sample holds. Read it as less than the lowest standard"
+                    } else {
+                        let shown_note = if note == "below detection limit" { "below the detection limit".clone() }
+                        else if note == "below lowest standard" { "below the lowest standard".clone() }
+                        else { "below the quantitation limit".clone() }
+                        "${q.name} is ${shown_note}"
+                    }
+                    let of: Vec<u64> = Vec.new()
+                    of.push(c)
+                    look[n].push(Cause.new(text, of))
+                }
+                if note == OTHER_WAY {
+                    let of: Vec<u64> = Vec.new()
+                    of.push(c)
+                    bad[n].push(Cause.new("${q.name} points the other way than in the standards, one up and one down, so this is not the same thing and has no amount", of))
+                }
+                let off: Option<str> = .None
+                for f in all_flags[n][c] {
+                    for wi in 0..4 {
+                        if f.starts_with(WRONG_SIZE[wi].0) { off = .Some(WRONG_SIZE[wi].1.clone()); break }
+                    }
+                    if off is .Some(_) { break }
+                }
+                match off {
+                    .Some(why) => {
+                        let text = if links[c].is_marker {
+                            "The internal standard ${q.name} ${why}. Every amount is divided by it"
+                        } else {
+                            "${q.name} ${why}"
+                        }
+                        let of: Vec<u64> = Vec.new()
+                        of.push(c)
+                        look[n].push(Cause.new(text, of))
+                    }
+                    .None => {}
+                }
+                if note == "internal standard not found" {
+                    let of: Vec<u64> = Vec.new()
+                    of.push(c)
+                    bad[n].push(Cause.new("The internal standard was not found, so there is no amount of ${q.name}", of))
+                }
+            }
+            for (name, percent, over) in drifted {
+                let of: Vec<u64> = Vec.new()
+                match place_of(name, m) { .Some(p) => of.push(p), .None => {} }
+                if over {
+                    bad[n].push(Cause.new("The standards of ${name} drift by ${iso.numbers.support.signed_fixed(percent, 1)}%, more than allowed", of))
+                } else if limits.max_drift_percent is .None && !(mode is .Each) && percent.abs() >= DRIFT {
+                    look[n].push(Cause.new("The standards of ${name} drift by ${iso.numbers.support.signed_fixed(percent, 1)}% and nothing takes it out", of))
+                }
+            }
+            // A fault of one compound says nothing about the others. A fault of the internal standard does.
+            let whole = false
+            for bc in bad[n] {
+                let all_of = bc.of.len() == 0
+                for c in bc.of { if same_internal(internal, c) { all_of = true } }
+                if all_of { whole = true; break }
+            }
+            let lost_list: Vec<bool> = Vec.new()
+            for c in 0..m.compounds.len() {
+                let l = whole
+                for bc in bad[n] { if contained(bc.of, c) { l = true } }
+                lost_list.push(l)
+            }
+            let rest = if look[n].len() == 0 { "usable" } else { "look" }
+            let all_lost = true
+            for c in measured { if !lost_list[c] { all_lost = false } }
+            let state = if bad[n].len() == 0 { rest }
+            else if all_lost { "not usable" }
+            else { "partly usable" }
+            let reasons: Vec<str> = Vec.new()
+            let causes: Vec<iso.json.Value> = Vec.new()
+            // hard causes then soft causes
+            for pass_i in 0..2 {
+                let src = if pass_i == 0 { bad[n].clone() } else { look[n].clone() }
+                let hard = pass_i == 0
+                for bc in src {
+                    let dup = false
+                    for rtext in reasons { if rtext == bc.text { dup = true; break } }
+                    if dup { continue }
+                    reasons.push(bc.text.clone())
+                    let all_of = bc.of.len() == 0
+                    for c in bc.of { if same_internal(internal, c) { all_of = true } }
+                    let compounds: Vec<iso.json.Value> = Vec.new()
+                    if !all_of {
+                        for c in bc.of { compounds.push(.Str(m.compounds[c].name.clone())) }
+                    }
+                    let vo = iso.json.Object.new()
+                    vo.put("text", .Str(bc.text.clone()))
+                    vo.put("hard", .Bool(hard))
+                    vo.put("compounds", .Array(compounds))
+                    match bc.shown {
+                        .Some((place, check)) => {
+                            vo.put("place", .Uint(place))
+                            vo.put("check", .Str(check.clone()))
+                        }
+                        .None => {}
+                    }
+                    if bc.hint is .Some(h) { vo.put("hint", .Str(h.clone())) }
+                    causes.push(.Object(vo))
+                }
+            }
+            let verdict_o = iso.json.Object.new()
+            verdict_o.put("state", .Str(state.clone()))
+            verdict_o.put("reasons", iso.json.strs(reasons))
+            if state == "partly usable" {
+                let nu: Vec<iso.json.Value> = Vec.new()
+                for c in 0..m.compounds.len() {
+                    if lost_list[c] { nu.push(.Str(m.compounds[c].name.clone())) }
+                }
+                verdict_o.put("not_usable", .Array(nu))
+                verdict_o.put("others", .Str(rest))
+            }
+            runs[n].put("verdict", .Object(verdict_o))
+            runs[n].put("causes", .Array(causes))
+        }
+    }
+
+    let uniform_v: Option<iso.json.Value> = .None
+    match m.uniformity {
+        .Some(u) => {
+            let c: u64 = 0
+            for cc in 0..m.compounds.len() {
+                if m.compounds[cc].name == u.compound { c = cc; break }
+            }
+            let all_idx: Vec<u64> = Vec.new()
+            let all_claim: Vec<Option<f64>> = Vec.new()
+            for n in 0..rows.len() {
+                if rows[n].role != "unknown" { continue }
+                let is_unit = false
+                match rows[n].item.prep {
+                    .Some(p) => {
+                        if p.weight is .None {
+                            if p.label_claim is .Some(_) { is_unit = true }
+                            else {
+                                for l in p.label_claims { if l.name == u.compound { is_unit = true; break } }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+                if is_unit {
+                    all_idx.push(n)
+                    all_claim.push(claims[n][c])
+                }
+            }
+            let units: Vec<(u64, f64)> = Vec.new()
+            let uvals: Vec<f64> = Vec.new()
+            for i in 0..all_idx.len() {
+                match all_claim[i] {
+                    .Some(val) => {
+                        units.push((rows[all_idx[i]].item.id.to_u64(), val))
+                        uvals.push(val)
+                    }
+                    .None => {}
+                }
+            }
+            let v0 = iso.numbers.assay.acceptance(uvals, u.target_percent)
+            let missing: Vec<u64> = Vec.new()
+            for i in 0..all_idx.len() {
+                if all_claim[i] is .None { missing.push(all_idx[i]) }
+            }
+            let copies: Vec<u64> = Vec.new()
+            for i in 0..all_idx.len() {
+                let n = all_idx[i]
+                let is_copy = false
+                match twins[n] {
+                    .Some(t) => {
+                        for j in 0..all_idx.len() { if all_idx[j] == t { is_copy = true; break } }
+                    }
+                    .None => {}
+                }
+                if is_copy { copies.push(n) }
+            }
+            let void: Vec<u64> = Vec.new()
+            for i in 0..all_idx.len() {
+                let n = all_idx[i]
+                let rv = iso.numbers.support.oget(runs[n], "verdict")
+                let state = iso.numbers.support.jstr(iso.numbers.support.jget(rv, "state")) ?? ""
+                let bad_unit = state == "not usable"
+                if !bad_unit {
+                    for x in iso.numbers.support.jvals(iso.numbers.support.jget(rv, "not_usable")) {
+                        match iso.numbers.support.jstr(x) {
+                            .Some(s) => if s == u.compound { bad_unit = true; break },
+                            .None => {}
+                        }
+                    }
+                }
+                if bad_unit { void.push(n) }
+            }
+            let stop_text: Option<str> = .None
+            let stop_which: Vec<u64> = Vec.new()
+            if missing.len() > 0 {
+                stop_text = .Some("${missing.len()} of ${all_idx.len()} units ${if missing.len() == 1 { "has" } else { "have" }} no amount of ${u.compound} (${named_list(missing.clone(), rows)}). Without ${if missing.len() == 1 { "it" } else { "them" }} the test cannot be judged")
+                stop_which = missing.clone()
+            } else if copies.len() > 0 {
+                stop_text = .Some("${copies.len()} of ${all_idx.len()} units hold the data of another one (${named_list(copies.clone(), rows)}), and one injection is one unit. The test cannot be judged")
+                stop_which = copies.clone()
+            } else if void.len() > 0 {
+                stop_text = .Some("The amount of ${u.compound} is not usable in ${void.len()} of ${all_idx.len()} units (${named_list(void.clone(), rows)}). The test cannot be judged on them")
+                stop_which = void.clone()
+            }
+            if all_idx.len() == 0 {
+                v0 = iso.numbers.support.jset(v0, "problem", .Str("No run here is a unit. Give each tablet or capsule what its label says it holds, as label_claim in its preparation, and no weight"))
+            }
+            let v = iso.numbers.support.jset(v0, "compound", .Str(u.compound.clone()))
+            let ur: Vec<iso.json.Value> = Vec.new()
+            for x in units {
+                let o = iso.json.Object.new()
+                o.put("run", .Uint(x.0))
+                o.put("percent_of_label", iso.json.float(x.1))
+                ur.push(.Object(o))
+            }
+            let ur_value = iso.json.Value.Array(ur)
+            let v = iso.numbers.support.jset(v, "runs", ur_value.clone())
+            let v = match stop_text {
+                .Some(text) => {
+                    let vo = iso.json.Object.new()
+                    vo.put("units", .Uint(all_idx.len()))
+                    vo.put("problem", .Str(text))
+                    vo.put("pass", .Bool(Tally.add(mut tally, false)))
+                    let wo: Vec<iso.json.Value> = Vec.new()
+                    for n in stop_which { wo.push(.Uint(rows[n].item.id.to_u64())) }
+                    vo.put("without", .Array(wo))
+                    vo.put("compound", .Str(u.compound.clone()))
+                    vo.put("runs", ur_value)
+                    iso.json.Value.Object(vo)
+                }
+                .None => {
+                    if iso.numbers.support.jis_null(iso.numbers.support.jget(v, "problem")) {
+                        let verdict = iso.numbers.support.jstr(iso.numbers.support.jget(v, "verdict")) ?? ""
+                        iso.numbers.support.jset(v, "pass", .Bool(Tally.add(mut tally, verdict == "pass")))
+                    } else { v }
+                }
+            }
+            uniform_v = .Some(v)
+        }
+        .None => {}
+    }
+    let out = iso.json.Object.new()
+    if has_decisions(m) { report_decisions(mut out,m,rows,runs) }
+    out.put("engine", .Str(iso.model.VERSION))
+    let runs_json: Vec<iso.json.Value> = Vec.with_capacity(runs.len())
+    for ro in move runs { runs_json.push(.Object(move ro)) }
+    out.put("runs", .Array(runs_json))
+    let curves_json: Vec<iso.json.Value> = Vec.new()
+    for co in curves { curves_json.push(.Object(co.clone())) }
+    out.put("curves", .Array(curves_json))
+    out.put("repeats", .Array(repeats))
+    out.put("problems", .Array(problems))
+    let untested_n = untested.len()
+    out.put("untested", .Array(untested))
+    out.put("not_tested", .Uint(untested_n))
+    if drifts.len() > 0 { out.put("drift", .Array(drifts)) }
+    match uniform_v { .Some(uv) => out.put("uniformity", uv), .None => {} }
+    out.put("passed", .Uint(tally.passed))
+    out.put("failed", .Uint(tally.failed))
+    .Object(out)
+}
+
+// Helpers for work_out --------------------------------------------------
+
+priv fn same_internal(internal: Option<u64>, c: u64) -> bool {
+    match internal {
+        .Some(i) => i == c,
+        .None => false,
+    }
+}
+
+priv fn dips_of(r: Row, c: u64) -> Option<bool> {
+    match r.matches.peaks[c] {
+        .Some(k) => .Some(r.peaks[k].dip),
+        .None => .None,
+    }
+}
+
+priv fn upside_of(r: Row, c: u64, down: [Option<bool>]) -> bool {
+    if r.role == "standard" { return false }
+    match down[c] {
+        .Some(a) => match dips_of(r, c) {
+            .Some(b) => a != b,
+            .None => false,
+        }
+        .None => false,
+    }
+}
+
+priv fn copy_fit(f: iso.model.Fit) -> iso.model.Fit {
+    let levels: Vec<[f64; 2]> = Vec.new()
+    for p in f.levels { levels.push(p) }
+    iso.model.Fit { origin: f.origin, coefficients: f.coefficients, r2: f.r2, lod: f.lod, loq: f.loq, low: f.low, high: f.high, curve: f.curve, cubic: f.cubic, levels, factor_rsd_percent: f.factor_rsd_percent }
+}
+
+priv fn copy_fit_opt(f: Option<iso.model.Fit>) -> Option<iso.model.Fit> {
+    match f {
+        .Some(v) => .Some(copy_fit(v)),
+        .None => .None,
+    }
+}
+
+priv fn fit_at(overall: [Curved], own: [Vec<Bracket>], beside_of: [Vec<(Option<u64>, Option<u64>)>], mode: iso.model.Bracketing, n: u64, c: u64) -> Option<iso.model.Fit> {
+    if mode is .Each {
+        match bracket_list_index(own[c], beside_of[c][n].0, beside_of[c][n].1) {
+            .Some(bi) => return copy_fit_opt(own[c][bi].curved.fit),
+            .None => return .None,
+        }
+    }
+    copy_fit_opt(overall[c].fit)
+}
+
+priv fn opt_bool_eq(a: Option<bool>, b: Option<bool>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false },
+        .None => match b { .Some(_) => false, .None => true },
+    }
+}
+
+priv fn do_check(mut tally: Tally, mut checks: Vec<iso.json.Value>, compound: str, what: str, value: Option<f64>, limit: Option<f64>, least: bool) {
+    match limit {
+        .Some(l) => {
+            let ok = false
+            match value {
+                .Some(v) => ok = if least { v >= l } else { v.abs() <= l },
+                .None => {}
+            }
+            Tally.add(mut tally, ok)
+            let o = iso.json.Object.new()
+            o.put("compound", .Str(compound.clone()))
+            o.put("check", .Str(what.clone()))
+            o.put("value", iso.numbers.support.jopt_f(value))
+            o.put("limit", iso.json.float(l))
+            o.put("at_least", .Bool(least))
+            o.put("pass", .Bool(ok))
+            checks.push(.Object(o))
+        }
+        .None => {}
+    }
+}
+
+priv fn ref_row(r: Row, q: iso.model.Related) -> bool {
+    if !(q.against is .Reference) { return false }
+    match q.reference {
+        .Some(w) => std.text.eq_ignore_ascii_case(Row.name(r).trim(), w.sample.trim()),
+        .None => false,
+    }
+}
+
+priv fn spread_of(v: Vec<f64>) -> Option<(f64, f64)> {
+    if v.len() <= 1 { return .None }
+    let m = iso.numbers.assay.mean(v)
+    if !(m > 0.0) { return .None }
+    let d = iso.numbers.assay.deviation(v)
+    .Some((m, 100.0 * d / m))
+}
+
+priv fn middle_f(v: Vec<f64>) -> Option<f64> {
+    if v.len() == 0 { return .None }
+    .Some(iso.numbers.assay.mean(v))
+}
+
+priv fn group_add(mut groups: Vec<(str, Vec<u64>)>, key: str, idx: u64) {
+    for i in 0..groups.len() {
+        if groups[i].0 == key {
+            groups[i].1.push(idx)
+            return
+        }
+    }
+    let one: Vec<u64> = Vec.new()
+    one.push(idx)
+    let at = groups.len()
+    for i in 0..groups.len() {
+        if std.text.cmp(key, groups[i].0) is .Less { at = i; break }
+    }
+    groups.push((key.clone(), one))
+    let last = groups.len() - 1
+    let i = last
+    while i > at {
+        let tmp = groups[i - 1].clone()
+        groups[i - 1] = groups[i].clone()
+        groups[i] = tmp
+        i -= 1
+    }
+}
+
+priv fn cause_shown_same_data(cs: Vec<Cause>) -> bool {
+    for c in cs {
+        match c.shown {
+            .Some((_, what)) => if what == "Same data" { return true },
+            .None => {}
+        }
+    }
+    false
+}
+
+priv fn place_of(name: str, m: iso.model.Method) -> Option<u64> {
+    for c in 0..m.compounds.len() {
+        if m.compounds[c].name == name { return .Some(c) }
+    }
+    .None
+}
+
+priv fn short_curve(k: Curved, min_r2: Option<f64>) -> bool {
+    match min_r2 {
+        .Some(l) => match k.fit {
+            .Some(f) => match f.r2 { .Some(r) => r < l, .None => false },
+            .None => false,
+        }
+        .None => false,
+    }
+}
+
+priv fn named_list(which: Vec<u64>, rows: [Row]) -> str {
+    let some: Vec<str> = Vec.new()
+    let i = 0
+    while i < which.len() && i < 3 {
+        some.push(Row.name(rows[which[i]]))
+        i += 1
+    }
+    if which.len() > 3 {
+        "${iso.numbers.support.join_str(some, ", ")} and ${which.len() - 3} more"
+    } else { joined(some) }
+}
+
+priv fn failed_in(rows: [Row], checks: Vec<iso.json.Value>, at: u64, hard: bool, m: iso.model.Method, height: bool, internal: Option<u64>, anyone: bool) -> Vec<Cause> {
+    let by: Vec<(str, str, Vec<str>)> = Vec.new()
+    for cv in checks {
+        let pass = iso.numbers.support.jbool(iso.numbers.support.jget(cv,"pass"))
+        if pass is .Some(false) || (cv.get("custom").is_some() && pass.is_none()) {
+            let what = iso.numbers.support.jstr(iso.numbers.support.jget(cv, "check")) ?? ""
+            let is_hard = cv.get("custom").is_some() || what == "Confirmation" || what == "Error %" || what == "Found" || what == "None expected"
+            if is_hard == hard {
+                let words = if pass.is_none() { "$what could not be tested" }
+                else if what == "Error %" { "too far from the stated amount".clone() }
+                else if what == "Found" { "not found".clone() }
+                else if what == "None expected" { "found where none is stated".clone() }
+                else { "${iso.numbers.support.lower(what)} outside the limit" }
+                let compound = (iso.numbers.support.jstr(iso.numbers.support.jget(cv, "compound")) ?? "").clone()
+                let found = false
+                for i in 0..by.len() {
+                    if by[i].0 == words && by[i].1 == what {
+                        by[i].2.push(compound.clone())
+                        found = true
+                        break
+                    }
+                }
+                if !found {
+                    let who: Vec<str> = Vec.new()
+                    who.push(compound.clone())
+                    by.push((words, what, who))
+                }
+            }
+        }
+    }
+    // BTreeMap order: words then what
+    iso.maths.stable(mut by) { a, b =>
+        match std.text.cmp(a.0, b.0) {
+            .Equal => std.text.cmp(a.1, b.1),
+            ord => ord,
+        }
+    }
+    let out: Vec<Cause> = Vec.new()
+    for i in 0..by.len() {
+        let words = by[i].0.clone()
+        let what = by[i].1.clone()
+        let who = by[i].2.clone()
+        let text = "${joined(who.clone())}, ${words}"
+        let of: Vec<u64> = Vec.new()
+        let all_known = true
+        for w in who {
+            match place_of(w, m) {
+                .Some(c) => of.push(c),
+                .None => { all_known = false; break }
+            }
+        }
+        if !all_known {
+            let empty: Vec<u64> = Vec.new()
+            out.push(Cause { text, of: empty, hint: .None, shown: .Some((at + 1, what.clone())) })
+        } else {
+            out.push(Cause { text, of, hint: .None, shown: .Some((at + 1, what.clone())) })
+        }
+    }
+    out
+}
+
+pub fn Row.from_json(v: iso.json.Value) -> Row fails { iso.json.Bad } {
+    let item = iso.model.Item.from_json(iso.numbers.support.jget(v, "item"))?
+    let run = iso.model.Run.from_json(iso.numbers.support.jget(v, "run"))?
+    let role = iso.json.to_str(iso.numbers.support.jget(v, "role"))?
+    let signal = iso.json.to_u64(iso.numbers.support.jget(v, "signal"))?
+    let peaks: Vec<iso.model.Peak> = Vec.new()
+    for x in iso.numbers.support.jvals(iso.numbers.support.jget(v, "peaks")) {
+        peaks.push(iso.model.Peak.from_json(x)?)
+    }
+    let matches = iso.numbers.identify.Matches.from_json(iso.numbers.support.jget(v, "matches"))?
+    let notes: Vec<str> = Vec.new()
+    for x in iso.numbers.support.jvals(iso.numbers.support.jget(v, "notes")) {
+        notes.push(iso.json.to_str(x)?)
+    }
+    let done: Vec<iso.model.Done> = Vec.new()
+    for x in iso.numbers.support.jvals(iso.numbers.support.jget(v, "done")) {
+        done.push(iso.model.Done.from_json(x)?)
+    }
+    Row { item, run, role, signal, peaks, matches, notes, done, taken: .None }
+}
+
+/// How many are left of a sorted list without the one at `own`, and the one in the middle of them.
+priv fn middle_without(held: [(u64, f64)], own: Option<u64>) -> (u64, f64) {
+    let n = if own.is_some() { held.len() - 1 } else { held.len() }
+    if n == 0 { return (0, 0.0) }
+    let i = n / 2
+    if own is .Some(p) && i >= p { i += 1 }
+    (n, held[i].1)
+}
+
+test "the middle of the others is the middle of the list without one" {
+    for many in 1u64..12 {
+        for step in [1u64, 3, 5] {
+            let held: Vec<(u64, f64)> = Vec.new()
+            // Values repeat, so the one taken out has equals beside it.
+            for i in 0..many { held.push((i, (i * step % 4).to_f64())) }
+            iso.maths.stable(mut held) { a, b => iso.maths.total_cmp(a.1, b.1) }
+            for p in 0..many {
+                let others: Vec<f64> = Vec.new()
+                for i in 0..many { if i != p { others.push(held[i].1) } }
+                let (n, middle) = middle_without(held, .Some(p))
+                assert n == many - 1
+                assert n == 0 || middle == others[n / 2]
+            }
+            let (all, middle) = middle_without(held, .None)
+            assert all == many && middle == held[many / 2].1
+        }
+    }
+}

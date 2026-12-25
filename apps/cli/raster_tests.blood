@@ -1,0 +1,103 @@
+// The drawer against 1.0: a small drawing with every form that look.blood writes. The numbers are
+// those of the picture that resvg 0.51 made of it, as 1.0 calls it.
+namespace iso.cli
+
+priv fn ink_sample() -> str {
+    let out = ""
+    for part in [
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 32\" width=\"48\" height=\"32\" font-family=\"Inter, Helvetica, Arial, sans-serif\">",
+        "<title>a &lt;b&gt; \"c\"</title>",
+        "<rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>",
+        "<path d=\"M2.00 4.50L46.00 4.50\" stroke=\"#e6ebed\" stroke-width=\"1\"/>",
+        "<path d=\"M5.50 2.00L5.50 30.00\" stroke=\"#a9b5ba\" stroke-width=\"1\"/>",
+        "<clipPath id=\"whole\"><rect x=\"6.0\" y=\"6.4\" width=\"38.0\" height=\"20.0\"/></clipPath><g clip-path=\"url(#whole)\">",
+        "<rect x=\"6.00\" y=\"6.40\" width=\"9.30\" height=\"20.00\" fill=\"#f3f5f6\"/>",
+        "<path d=\"M8.00 25.00L12.20 18.31L16.00 9.00L20.40 21.70L24.00 25.00\" fill=\"#2b7a78\" fill-opacity=\"0.3\"/>",
+        "<path d=\"M4.00 24.00L8.00 25.00L12.20 18.31L16.00 -20000.00L20.40 21.70L24.00 25.00L50.00 23.10\" fill=\"none\" stroke=\"#1d2a30\" stroke-width=\"1.35\" stroke-linejoin=\"round\"/>",
+        "<path d=\"M26.00 24.00L30.00 12.00L31.00 24.00L40.00 20.00\" fill=\"none\" stroke=\"#b3541e\" stroke-width=\"2.4\"/>",
+        "<circle cx=\"36.30\" cy=\"11.20\" r=\"1.9\" fill=\"#1d2a30\"/>",
+        "</g>",
+        "<path transform=\"translate(33.10 21.80) scale(0.011)\" d=\"M220 11Q168 11 126 -7Q85 -26 61 -63Q37 -100 37 -154Q37 -200 54 -230Q72 -260 101 -278Q131 -296 168 -305Q205 -315 245 -319Q293 -324 322 -328Q352 -332 366 -341Q380 -350 380 -368L380 -371Q380 -398 369 -416Q358 -435 337 -445Q316 -455 285 -455Q253 -455 230 -445Q206 -435 192 -420Q177 -404 170 -386L53 -410Q69 -459 103 -490Q136 -522 183 -537Q230 -553 284 -553Q323 -553 362 -544Q401 -534 434 -513Q467 -492 487 -456Q507 -419 507 -365L507 0L385 0L385 -75L380 -75Q368 -52 347 -32Q325 -13 294 -1Q262 11 220 11ZM252 -83Q292 -83 321 -99Q349 -114 365 -140Q381 -166 381 -196L381 -260Q374 -255 360 -251Q345 -247 327 -243Q308 -240 290 -238Q273 -235 260 -233Q232 -230 209 -221Q186 -212 173 -196Q160 -180 160 -155Q160 -131 172 -115Q184 -99 205 -91Q226 -83 252 -83Z\" fill=\"#1d2a30\" stroke=\"#fff\" stroke-width=\"318\" stroke-linejoin=\"round\" paint-order=\"stroke\"/>",
+        "<path transform=\"translate(33.10 21.80) scale(0.011)\" d=\"M220 11Q168 11 126 -7Q85 -26 61 -63Q37 -100 37 -154Q37 -200 54 -230Q72 -260 101 -278Q131 -296 168 -305Q205 -315 245 -319Q293 -324 322 -328Q352 -332 366 -341Q380 -350 380 -368L380 -371Q380 -398 369 -416Q358 -435 337 -445Q316 -455 285 -455Q253 -455 230 -445Q206 -435 192 -420Q177 -404 170 -386L53 -410Q69 -459 103 -490Q136 -522 183 -537Q230 -553 284 -553Q323 -553 362 -544Q401 -534 434 -513Q467 -492 487 -456Q507 -419 507 -365L507 0L385 0L385 -75L380 -75Q368 -52 347 -32Q325 -13 294 -1Q262 11 220 11ZM252 -83Q292 -83 321 -99Q349 -114 365 -140Q381 -166 381 -196L381 -260Q374 -255 360 -251Q345 -247 327 -243Q308 -240 290 -238Q273 -235 260 -233Q232 -230 209 -221Q186 -212 173 -196Q160 -180 160 -155Q160 -131 172 -115Q184 -99 205 -91Q226 -83 252 -83Z\" fill=\"#1d2a30\"/>",
+        "</svg>",
+    ] { out.push(part) }
+    out
+}
+
+test "a small drawing has the dots of 1.0" {
+    let s = ink_picture(ink_sample(), 48, 32)?
+    let bytes = std.bytes.Bytes.new()
+    for d in s.dots { bytes.push_u32_le(d) }
+    assert std.hash.crc32(bytes.view_of()) == 1411154627
+    // Background, a thin line, an axis, a wash, a peak, a point and a line drawn by hand.
+    let known = [(0u64, 0u64, 0xffffffffu32), (20u64, 4u64, 0xffedebe6u32), (5u64, 20u64, 0xffbab5a9u32), (10u64, 8u64, 0xfff6f5f3u32), (16u64, 16u64, 0xffd6d7bfu32), (36u64, 11u64, 0xff302a1du32), (30u64, 14u64, 0xff1e54b3u32)]
+    for k in known { assert s.dots[k.1 * 48 + k.0] == k.2 }
+}
+
+priv fn ink_read_u32(b: [u8], i: u64) -> u32 { (b[i].to_u32() << 24) | (b[i + 1].to_u32() << 16) | (b[i + 2].to_u32() << 8) | b[i + 3].to_u32() }
+
+priv fn ink_gap(a: i64, b: i64) -> i64 { if a < b { b - a } else { a - b } }
+priv fn ink_nearest(a: i64, b: i64, c: i64) -> i64 {
+    let p = ink_gap(a + b - c, a)
+    let q = ink_gap(a + b - c, b)
+    let r = ink_gap(a + b - c, c)
+    if p <= q && p <= r { a } else if q <= r { b } else { c }
+}
+
+test "the file holds the dots" {
+    let png = picture_png(ink_sample(), 48, 32)?
+    let b = png.view_of()
+    assert ink_read_u32(b, 0) == 0x89504e47 && ink_read_u32(b, 4) == 0x0d0a1a0a
+    let at: u64 = 8
+    let names = ""
+    let packed: Vec<u8> = []
+    while at < b.len() {
+        let n = ink_read_u32(b, at).to_u64()
+        assert ink_read_u32(b, at + 8 + n) == std.hash.crc32(b[at + 4..at + 8 + n])
+        names.push(std.text.from_utf8_lossy(b[at + 4..at + 8].to_vec()))
+        if names == "IHDR" {
+            assert ink_read_u32(b, at + 8) == 48 && ink_read_u32(b, at + 12) == 32
+            assert b[at + 16] == 8 && b[at + 17] == 6
+        }
+        if names == "IHDRIDAT" { packed = b[at + 8..at + 8 + n].to_vec() }
+        at += 12 + n
+    }
+    assert names == "IHDRIDATIEND"
+    let end = packed.len() - 4
+    let raw = std.compress.deflate.inflate_raw(packed[2..end], 100000)?
+    assert ink_read_u32(packed.view_of(), end) == std.compress.deflate.adler32(raw.view_of())
+    let s = ink_picture(ink_sample(), 48, 32)?
+    assert raw.len() == 32 * (48 * 4 + 1)
+    let line: u64 = 48 * 4 + 1
+    let dots: Vec<u8> = []
+    for y in 0..32 {
+        let way = raw[y * line]
+        assert way >= 1 && way <= 4
+        for x in 0..192 {
+            let left: i64 = if x < 4 { 0 } else { dots[y * 192 + x - 4].to_i64() }
+            let above: i64 = if y == 0 { 0 } else { dots[(y - 1) * 192 + x].to_i64() }
+            let corner: i64 = if x < 4 || y == 0 { 0 } else { dots[(y - 1) * 192 + x - 4].to_i64() }
+            let from = if way == 1 { left } else if way == 2 { above } else if way == 3 { (left + above) / 2 } else { ink_nearest(left, above, corner) }
+            let v = (raw[y * line + 1 + x].to_i64() + from) & 255
+            dots.push(v.to_u8())
+            assert v.to_u32() == (s.dots[y * 48 + x / 4] >> ((x % 4) * 8).to_u32()) & 255
+        }
+    }
+}
+
+priv fn ink_said(svg: str, w: u32, h: u32) -> str {
+    let _png = picture_png(svg, w, h) catch { Stop { why, .. } => { return why } }
+    "drawn"
+}
+
+test "what cannot be drawn is refused" {
+    assert ink_said(ink_sample(), 0, 32) == "the picture has no size"
+    assert ink_said(ink_sample(), 48, 0) == "the picture has no size"
+    assert ink_said("", 4, 4) == "the picture could not be drawn: it does not end"
+    assert ink_said("<svg><rect width=\"1\" height=\"1\"/>", 4, 4) == "the picture could not be drawn: it does not end"
+    assert ink_said("<svg><text>a</text></svg>", 4, 4) == "the picture could not be drawn: text is not known here"
+    assert ink_said("<svg><path d=\"M1 1L2 x\"/></svg>", 4, 4).starts_with("the picture could not be drawn: a number is missing")
+    assert ink_said("<svg><path d=\"M1 1L2 2\" fill=\"red\"/></svg>", 4, 4) == "the picture could not be drawn: the colour red is not known here"
+    assert ink_said("<svg><g clip-path=\"url(#a)\"></g></svg>", 4, 4) == "the picture could not be drawn: a group has no window"
+    assert ink_said("<svg><path d=\"\"/></svg>", 4, 4) == "drawn"
+}

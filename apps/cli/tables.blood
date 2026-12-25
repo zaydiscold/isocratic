@@ -1,0 +1,475 @@
+// Results as a table for a spreadsheet or a script: one row per result, one thing per column.
+// Ported from table.rs of 1.0.
+namespace iso.cli
+
+/// A cell as the app writes it. A number stays a number. Text that a spreadsheet would run as a
+/// formula gets a quote in front.
+pub fn table_cell(v: iso.json.Value, tabs: bool) -> str {
+    let s = match v {
+        .Null => "",
+        .Bool(b) => if b { "yes" } else { "no" },
+        .Str(t) => t.clone(),
+        .Array(_) => shown_json(v),
+        .Object(_) => shown_json(v),
+        _ => { return table_number(v.as_f64() ?? 0.0) }
+    }
+    let number = false
+    if rust_f64(std.text.trim(s)) is .Some(x) { number = std.f64.is_finite(x) }
+    if !number && runs_as_formula(s) { s = "'$s" }
+    if tabs { tidy(s) } else { in_csv(s) }
+}
+
+/// Whether a text starts like something a spreadsheet would run.
+pub fn runs_as_formula(s: str) -> bool {
+    if s == "" { return false }
+    let b = std.text.byte(s, 0)
+    b == '=' || b == '+' || b == '-' || b == '@' || b == '\t' || b == '\r'
+}
+
+/// A text as it stands in CSV: in quotes where it holds what parts cells or rows.
+pub fn in_csv(s: str) -> str {
+    if s.contains("\"") || s.contains(",") || s.contains("\n") || s.contains("\r") { "\"${std.text.replace(s, "\"", "\"\"")}\"" } else { s.clone() }
+}
+
+/// A number as Rust prints one with {}. JSON and `laid_out` write the same digits but for one case:
+/// where the exact value lies halfway between the two shortest ways to write it, which only happens
+/// to numbers of sixteen digits or more, JSON takes the even digit and Rust the one further from zero.
+pub fn rust_display(f: f64) -> str {
+    let s = laid_out(f)
+    if s.len() < 17 { return s }
+    let dot = std.text.find(s, ".") catch { std.NotFound { .. } => { return s } }
+    // How many places the exact value has: one for every halving it takes to reach a whole number.
+    // Halfway means exactly one place more than was written.
+    let places = s.len() - dot
+    let whole = std.f64.abs(f)
+    let five: u64 = 1
+    for _ in 0..places {
+        // Eighteen digits are the most that lie halfway between two numbers of seventeen.
+        if whole == std.f64.trunc(whole) || places > 26 { return s }
+        whole = whole * 2.0
+        five = five * 5
+    }
+    if whole != std.f64.trunc(whole) || whole * five.to_f64() >= 1e18 { return s }
+    // The exact digits end in the 5 that is left out here, and the one before it goes up. It is no
+    // 9, or there would be a shorter way to write this.
+    let last = whole.to_u64() * five / 10 % 10 + 1
+    "${s[..s.len() - 1]}$last"
+}
+
+/// A number with every digit it has, in the form that both spreadsheets and scripts read.
+pub fn table_number(f: f64) -> str {
+    let size = std.f64.abs(f)
+    if !std.f64.is_finite(f) { return "" }
+    if f == 0.0 { return "0" }
+    if size >= 1e-6 && size < 1e21 { return rust_display(f) }
+    // JSON writes a number of this size with the same digits, exponent and sign.
+    let s = shown_json(iso.json.float(f))
+    if size > 1.0 { return s }
+    // The last digit is the one place where a small number can differ (see `rust_display`).
+    let e = std.text.find(s, "e") catch { std.NotFound { .. } => { return s } }
+    let long = rust_display(f)
+    "${s[..e - 1]}${long[long.len() - 1..]}${s[e..]}"
+}
+
+priv fn said_all(v: iso.json.Value, k: str) -> str { std.text.join(words_at(v, k), ". ") }
+
+priv fn role_word(r: iso.json.Value) -> str {
+    for x in [("standard", "Standard"), ("check", "Check"), ("blank", "Blank")] { if is_at(r, "role", x.0) { return x.1.clone() } }
+    "Sample"
+}
+
+priv fn head_row(heads: [str]) -> Vec<iso.json.Value> { arr(texts(heads)) }
+
+/// `v.get(key).cloned()`: a null that is there counts, a key that is not there does not.
+priv fn held(v: iso.json.Value, key: str) -> Option<iso.json.Value> { if holds(v, key) { .Some(at(v, key)) } else { .None } }
+
+/// What the request states for a compound of a run. `asked` is the run as it stands there.
+priv fn raw_stated(asked: iso.json.Value, name: str) -> iso.json.Value {
+    let own = at2(asked, "amounts", name)
+    if own is .Null { at(asked, "amount") } else { own }
+}
+
+/// The engine says what each run really states and what dilution it used. Older results only have
+/// the request, so those are the fallback when the fields are absent.
+priv fn stated_of(asked: iso.json.Value, a: iso.json.Value) -> iso.json.Value { held(a, "stated") ?? raw_stated(asked, word_at(a, "compound")) }
+
+priv fn dilution_of(asked: iso.json.Value, r: iso.json.Value) -> iso.json.Value { held(r, "dilution") ?? at(asked, "dilution") }
+
+/// What the columns of a table depend on in all its runs together.
+priv struct Columns {
+    /// Runs counted in anything but minutes say so in columns of their own, as in the app.
+    own: bool,
+    units: Vec<str>,
+    /// What speaks against a sample goes with every number taken from it.
+    judged: bool,
+    area: str,
+    height: str,
+}
+
+/// " (mAU)" when every run says the same, and nothing otherwise.
+priv fn agreed(all: [str]) -> str {
+    if all.len() == 0 || all[0] == "" { return "" }
+    for x in all { if x != all[0] { return "" } }
+    " (${all[0]})"
+}
+
+priv fn columns_of(v: iso.json.Value) -> Columns {
+    let own = false
+    let judged = false
+    let units: Vec<str> = Vec.new()
+    let areas: Vec<str> = Vec.new()
+    let heights: Vec<str> = Vec.new()
+    for r in list_at(v, "runs") {
+        if r.str_at("measured_in") is .Some(_) { own = true }
+        if object_is(r, "verdict") { judged = true }
+        units.push(along(r))
+        let u = r.str_at("units")
+        heights.push(word_at(r, "units"))
+        areas.push(match r.str_at("area_unit") {
+            .Some(a) => a.clone(),
+            .None => match u {
+                .Some(x) => "$x x s",
+                .None => "",
+            },
+        })
+    }
+    units.sort()
+    units.dedup()
+    Columns { own: own, units: units, judged: judged, area: "Area${agreed(areas)}", height: "Height${agreed(heights)}" }
+}
+
+/// The heading with the units of the runs in it, and the columns that only some tables have.
+priv fn headed(heads: [str], c: Columns) -> Vec<iso.json.Value> {
+    let out: Vec<str> = Vec.new()
+    for h in heads {
+        if c.own && h.ends_with(" (min)") {
+            let bare = h[..h.len() - 6]
+            out.push(if c.units.len() > 1 { bare.clone() } else { "$bare (${c.units[0]})" })
+        } else {
+            out.push(h.clone())
+        }
+        if h == "Set by hand" && c.judged {
+            out.push("Verdict")
+            out.push("Why")
+        }
+    }
+    if c.own {
+        out.push("Counted in")
+        out.push("Unit of area")
+    }
+    head_row(out)
+}
+
+/// What is held against the run, behind "Set by hand".
+priv fn push_verdict(mut row: Vec<iso.json.Value>, r: iso.json.Value, c: Columns) {
+    if !c.judged { return }
+    let v = at(r, "verdict")
+    let lost = words_at(v, "not_usable")
+    row.push(if lost.len() == 0 { at(v, "state") } else { .Str("${word_at(v, "state")}: not ${std.text.join(lost, " and not ")}") })
+    row.push(.Str(said_all(v, "reasons")))
+}
+
+priv fn push_ends(mut row: Vec<iso.json.Value>, r: iso.json.Value, c: Columns) {
+    if !c.own { return }
+    row.push(.Str(along(r)))
+    row.push(if r.null_at("area_unit") { .Str("${r.str_at("units") ?? "signal"} x s") } else { at(r, "area_unit") })
+}
+
+/// The columns that every row of a run starts with.
+priv fn run_row(n: u64, r: iso.json.Value) -> Vec<iso.json.Value> {
+    let row: Vec<iso.json.Value> = Vec.new()
+    row.push(.Uint(n + 1))
+    for k in ["sample", "file", "signal"] { row.push(at(r, k)) }
+    row.push(.Str(role_word(r)))
+    row
+}
+
+priv fn amounts_table(p: iso.json.Value, v: iso.json.Value, unit: str) -> Vec<Vec<iso.json.Value>> {
+    let c = columns_of(v)
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    out.push(headed(["Run", "Sample", "File", "Signal", "Type", "Compound", "Amount", "Unit", "Stated amount", "Error %", "Dilution", "Note", "Warnings", "Set by hand", "Peak", "Retention (min)", c.area.clone(), c.height.clone()], c))
+    let asked = at(p, "runs")
+    let runs = list_at(v, "runs")
+    for n in 0..runs.len() {
+        let r = runs[n]
+        let ask = idx(asked, n)
+        let peaks = at(r, "peaks")
+        for a in list_at(r, "amounts") {
+            let k = a.u64_at("peak")
+            let peak: iso.json.Value = match k {
+                .Some(i) => idx(peaks, i),
+                .None => .Null,
+            }
+            let row = run_row(n, r)
+            row.push(at(a, "compound"))
+            row.push(at(a, "amount"))
+            row.push(.Str(unit.clone()))
+            row.push(stated_of(ask, a))
+            row.push(at(a, "error_percent"))
+            row.push(dilution_of(ask, r))
+            row.push(at(a, "note"))
+            row.push(.Str(said_all(a, "flags")))
+            row.push(.Bool(yes_at(a, "manual")))
+            push_verdict(mut row, r, c)
+            row.push(match k {
+                .Some(i) => .Uint(i + 1),
+                .None => .Null,
+            })
+            for f in ["retention_min", "area", "height"] { row.push(at(peak, f)) }
+            push_ends(mut row, r, c)
+            out.push(row)
+        }
+    }
+    out
+}
+
+/// The same rows as Every peak as CSV in the app.
+priv fn peaks_table(p: iso.json.Value, v: iso.json.Value, unit: str) -> Vec<Vec<iso.json.Value>> {
+    let c = columns_of(v)
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    let amount = if unit == "" { "Amount" } else { "Amount ($unit)" }
+    out.push(headed(["Run", "Sample", "File", "Signal", "Type", "Compound", "Retention (min)", c.area.clone(), c.height.clone(), "Area %", amount, "Stated amount", "Dilution", "Note", "Warnings", "Set by hand", "Start (min)", "End (min)", "Width at half height (min)", "Tailing", "Plates", "Resolution", "S/N", "Baseline", "SHA-256"], c))
+    let asked = at(p, "runs")
+    let runs = list_at(v, "runs")
+    for n in 0..runs.len() {
+        let r = runs[n]
+        let ask = idx(asked, n)
+        let amounts = list_at(r, "amounts")
+        let peaks = list_at(r, "peaks")
+        for k in 0..peaks.len() {
+            let q = peaks[k]
+            let a = amount_at_peak(amounts, k)
+            let row = run_row(n, r)
+            row.push(at(a, "compound"))
+            for f in ["retention_min", "area", "height", "area_percent"] { row.push(at(q, f)) }
+            row.push(at(a, "amount"))
+            row.push(if a is .Null { .Null } else { stated_of(ask, a) })
+            row.push(dilution_of(ask, r))
+            row.push(at(a, "note"))
+            row.push(.Str(if a is .Null { said_all(q, "warnings") } else { said_all(a, "flags") }))
+            row.push(.Bool(yes_at(q, "manual")))
+            push_verdict(mut row, r, c)
+            for f in ["start_min", "end_min", "width_half_min", "tailing", "plates", "resolution", "signal_to_noise", "kind"] { row.push(at(q, f)) }
+            row.push(at(r, "sha256"))
+            push_ends(mut row, r, c)
+            out.push(row)
+        }
+    }
+    out
+}
+
+priv fn result_word(x: iso.json.Value) -> iso.json.Value { .Str(if yes_at(x, "pass") { "passed" } else { "failed" }) }
+
+priv fn decided_at(x: iso.json.Value) -> bool { x.get("pass") is .Some(.Bool(_)) }
+
+/// A check on the sequence as a whole, which stands beside no run.
+priv fn whole_row(compound: iso.json.Value, check: str, value: iso.json.Value, limit: iso.json.Value, limit_is: str, x: iso.json.Value) -> Vec<iso.json.Value> {
+    let row: Vec<iso.json.Value> = Vec.new()
+    for _ in 0..3 { row.push(.Null) }
+    row.push(compound.clone())
+    row.push(.Str(check.clone()))
+    row.push(value.clone())
+    row.push(limit.clone())
+    row.push(.Str(limit_is.clone()))
+    row.push(result_word(x))
+    row
+}
+
+/// The runs in a list of a bracket, as text. What is neither a number nor a text is an empty one.
+priv fn run_names(b: iso.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for r in list_at(b, key) {
+        if r is .Null { continue }
+        out.push(match r.as_u64() {
+            .Some(n) => "$n",
+            .None => str_of(r),
+        })
+    }
+    out
+}
+
+/// What a bracket serves, or the standards it stands on when it serves nothing yet.
+priv fn bracket_runs(b: iso.json.Value) -> Vec<str> {
+    let runs: Vec<str> = Vec.new()
+    for t in run_names(b, "runs") { if t != "" { runs.push(t.clone()) } }
+    if runs.len() == 0 { for k in ["before", "after"] { for t in run_names(b, k) { runs.push(t.clone()) } } }
+    runs.sort()
+    runs.dedup()
+    runs
+}
+
+/// The run a result names by its place from 1.
+priv fn run_named(v: iso.json.Value, x: iso.json.Value) -> iso.json.Value {
+    if x.u64_at("run") is .Some(n) { if n > 0 { return idx(at(v, "runs"), n - 1) } }
+    .Null
+}
+
+/// Which check a problem of a run counts as.
+priv fn problem_check(x: iso.json.Value) -> str {
+    let t = word_at(x, "problem")
+    if t.starts_with("measured in ") { "Fits the method" } else if t.starts_with("holds exactly") { "Data of its own" } else { "Same signal as the standards" }
+}
+
+priv fn checks_table(p: iso.json.Value, v: iso.json.Value) -> Vec<Vec<iso.json.Value>> {
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    out.push(head_row(["Run", "Sample", "File", "Compound", "Check", "Value", "Limit", "Limit is", "Result"]))
+    for r in list_at(v, "runs") {
+        for c in list_at(r, "checks") {
+            let row: Vec<iso.json.Value> = Vec.new()
+            for k in ["run", "sample", "file"] { row.push(at(r, k)) }
+            for k in ["compound", "check"] { row.push(at(c, k)) }
+            row.push(if c.null_at("value") { .Str("could not be measured") } else { at(c, "value") })
+            row.push(at(c, "limit"))
+            row.push(.Str(least_or_most(c)))
+            row.push(result_word(c))
+            out.push(row)
+        }
+    }
+    // What is tested for the sequence as a whole.
+    let limits = at2(p, "method", "limits")
+    let min_r2 = held(limits, "min_r2") ?? iso.json.float(0.995)
+    for c in list_at(v, "curves") {
+        let brackets: Vec<iso.json.Value> = Vec.new()
+        for b in list_at(c, "brackets") { if decided_at(b) { brackets.push(b.clone()) } }
+        if brackets.len() > 0 {
+            // With bracketing each bracket has its own decision and the runs it serves.
+            for b in brackets {
+                let runs = bracket_runs(b)
+                let check = if runs.len() == 0 { "R2 of the curve" } else { "R2 of the curve, runs ${std.text.join(runs, " ")}" }
+                out.push(whole_row(at(c, "compound"), check, at2(b, "fit", "r2"), min_r2, "at least", b))
+            }
+        } else if !c.null_at("pass") {
+            out.push(whole_row(at(c, "compound"), "R2 of the curve", at2(c, "fit", "r2"), min_r2, "at least", c))
+        }
+    }
+    for g in list_at(v, "repeats") {
+        if !decided_at(g) { continue }
+        let runs: Vec<str> = Vec.new()
+        for r in list_at(g, "runs") { runs.push(shown_json(r)) }
+        out.push(whole_row(at(g, "compound"), "Spread of runs ${std.text.join(runs, " ")}, %", at(g, "rsd_percent"), at(limits, "max_rsd_percent"), "at most", g))
+    }
+    for d in list_at(v, "drift") {
+        if decided_at(d) { out.push(whole_row(at(d, "compound"), "Drift of the standards, %", at(d, "percent"), at(d, "limit"), "at most", d)) }
+    }
+    let u = at(v, "uniformity")
+    if decided_at(u) {
+        let problem = u.get("problem") is .Some(.Str(_))
+        let limit: iso.json.Value = if problem { .Null } else if u.null_at("limit") { iso.json.float(15.0) } else { at(u, "limit") }
+        out.push(whole_row(at(u, "compound"), "Content uniformity", at(u, if problem { "problem" } else { "acceptance_value" }), limit, "at most", u))
+    }
+    for x in list_at(v, "problems") {
+        let r = run_named(v, x)
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(at(x, "run"))
+        row.push(at(r, "sample"))
+        row.push(at(r, "file"))
+        row.push(.Null)
+        row.push(.Str(problem_check(x)))
+        row.push(at(x, "problem"))
+        row.push(.Null)
+        row.push(.Null)
+        row.push(.Str("failed"))
+        out.push(row)
+    }
+    out
+}
+
+priv fn push_curve(mut row: Vec<iso.json.Value>, c: iso.json.Value) {
+    let f = at(c, "fit")
+    let k = at(f, "coefficients")
+    for i in 0..3 { row.push(idx(k, i)) }
+    for key in ["r2", "lod", "loq"] { row.push(at(f, key)) }
+    row.push(at(c, "problem"))
+}
+
+priv fn calibration_table(v: iso.json.Value) -> Vec<Vec<iso.json.Value>> {
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    out.push(head_row(["Compound", "Run", "Sample", "Stated amount", "Response", "Amount found", "Error %", "Used", "c0", "c1", "c2", "R2", "Detection limit", "Quantitation limit", "Problem"]))
+    for c in list_at(v, "curves") {
+        let points = list_at(c, "points")
+        for q in points {
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(at(c, "compound"))
+            row.push(at(q, "run"))
+            row.push(at(run_named(v, q), "sample"))
+            for k in ["amount", "response", "back", "error_percent"] { row.push(at(q, k)) }
+            row.push(.Bool(!yes_at(q, "skipped") && !yes_at(q, "zero")))
+            push_curve(mut row, c)
+            out.push(row)
+        }
+        if points.len() == 0 {
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(at(c, "compound"))
+            row.push(.Null)
+            row.push(if yes_at(c, "internal") { .Str("internal standard") } else { .Null })
+            for _ in 0..5 { row.push(.Null) }
+            push_curve(mut row, c)
+            out.push(row)
+        }
+    }
+    out
+}
+
+/// The heading and the rows of one table.
+pub fn table_rows(p: iso.json.Value, v: iso.json.Value, what: str) -> Vec<Vec<iso.json.Value>> {
+    let unit = word_at(at2(p, "method", "calibration"), "unit")
+    if what == "amounts" { return amounts_table(p, v, unit) }
+    if what == "peaks" { return peaks_table(p, v, unit) }
+    if what == "checks" { return checks_table(p, v) }
+    calibration_table(v)
+}
+
+/// What stands under "Response" in the calibration table: the unit is not in the name of the column,
+/// because a table for a spreadsheet keeps the same names for every method.
+pub fn table_response(p: iso.json.Value, v: iso.json.Value) -> str {
+    let c = at2(p, "method", "calibration")
+    let height = yes_at(c, "height")
+    let unit = "signal"
+    for r in list_at(v, "runs") {
+        if r.str_at(if height { "units" } else { "area_unit" }) is .Some(u) {
+            unit = u
+            break
+        }
+    }
+    let what = if height { "height in $unit" } else { "area in $unit" }
+    if c.str_at("internal") is .Some(_) { "$what, divided by that of the internal standard" } else { what }
+}
+
+pub fn table_lines(rows: [Vec<iso.json.Value>], tabs: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for r in rows {
+        let cells: Vec<str> = Vec.new()
+        for c in r { cells.push(table_cell(c, tabs)) }
+        out.push(std.text.join(cells, if tabs { "\t" } else { "," }))
+    }
+    out
+}
+
+/// One table as plain CSV for whatever reads the output of this program.
+pub fn table_text(p: iso.json.Value, v: iso.json.Value, what: str) -> str {
+    let out = ""
+    for l in table_lines(table_rows(p, v, what), false) { out.push("$l\n") }
+    out
+}
+
+/// One table as it stands in the file `to`, and how many rows it has below its heading.
+pub fn table_bytes(p: iso.json.Value, v: iso.json.Value, what: str, to: str) -> (str, u64) {
+    let rows = table_rows(p, v, what)
+    let lines = table_lines(rows, std.text.ascii_lower_str(to).ends_with(".tsv"))
+    // The mark in front tells Excel that µ and é are written in UTF-8.
+    ("\u{feff}${std.text.join(lines, "\r\n")}", rows.len() - 1)
+}
+
+test "a number halfway between two ways to write it goes away from zero" {
+    assert rust_display(797673595354399.25) == "797673595354399.3" && rust_display(-797673595354399.25) == "-797673595354399.3" && rust_display(797673595354399.75) == "797673595354399.8"
+    assert rust_display(0.000101566314697265625) == "0.00010156631469726563" && rust_display(2.9999996815635463) == "2.9999996815635463" && rust_display(0.14131624173181478) == "0.14131624173181478"
+    assert table_number(1.0 / 33554432.0) == "2.9802322387695313e-8" && table_number(-5.0 / 8388608.0) == "-5.960464477539063e-7" && table_number(1.5e-9) == "1.5e-9" && table_number(5e-324) == "5e-324"
+    assert rust_display(0.1) == "0.1" && rust_display(25.0) == "25" && rust_display(1e15) == "1000000000000000"
+}
+
+test "nothing in a table can run as a formula" {
+    for x in [("\"-2+3+cmd|' C calc'!A0\"", "'-2+3+cmd|' C calc'!A0"), ("\"=1+1\"", "'=1+1"), ("\"@x\"", "'@x"), ("\"a\\n=b\"", "\"a\n=b\""), ("-5", "-5"), ("\"-5\"", "-5"), ("\"a\\\"b,c\"", "\"a\"\"b,c\""), ("0.1", "0.1"), ("1.5e-9", "1.5e-9"), ("2.5e22", "2.5e+22"), ("null", "")] {
+        assert table_cell(js(x.0), false) == x.1
+    }
+    assert table_cell(.Str("a\tb\n"), true) == "a b "
+}

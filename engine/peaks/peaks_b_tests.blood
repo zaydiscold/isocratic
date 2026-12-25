@@ -1,0 +1,207 @@
+// The tests of tests/peaks.rs of Isocratic 1.0, with the same expected values: the second eleven.
+// What they share is in peaks_a_tests.blood.
+namespace iso.peaks
+
+/// One step of the tests' own noise, a number from 0 up to 1.
+fn even_step(mut r: u64) -> f64 {
+    r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (r >> 33).to_f64() / 2147483648.0
+}
+
+// Real noise is not independent from point to point. Its slow part must not become peaks.
+test "slow noise makes no peaks" {
+    for seed in 1..9u64 {
+        let r = seed
+        let v: f64 = 0.0
+        let values: Vec<f64> = Vec.with_capacity(9000)
+        for i in 0..9000u64 {
+            v = 0.97 * v + even_step(mut r) - 0.5
+            values.push(v)
+        }
+        let sig = iso.model.Signal.default()
+        sig.name = "blank"
+        sig.units = "mAU"
+        sig.step_min = 1.0 / 300.0
+        sig.values = values
+        assert auto(sig).peaks.len() == 0
+    }
+}
+
+// A baseline that wanders far more than the detector rustles is full of bumps. They are not peaks,
+// and whoever wants them can have them.
+test "bumps of a wandering baseline are left out" {
+    let r: u64 = 5
+    let v: f64 = 0.0
+    let w: f64 = 0.0
+    let wander: Vec<f64> = Vec.with_capacity(9000)
+    for i in 0..9000u64 {
+        v = 0.98 * v + even_step(mut r) - 0.5
+        w = 0.98 * w + 0.02 * v
+        wander.push(w)
+    }
+    let sig = made(30.0, 0.004) { t => bell(t, 12.0, 60.0, 0.06) + bell(t, 20.0, 25.0, 0.08) }
+    for i in 0..9000u64 { sig.values[i] = sig.values[i] + 0.15 * wander[i] }
+    let f = auto(sig)
+    assert near(at_time(f, 12.0), bell_area(60.0, 0.06), 0.03)
+    assert near(at_time(f, 20.0), bell_area(25.0, 0.08), 0.05)
+    let set = iso.model.Settings.default()
+    set.min_height = .Some(0.05)
+    let all = with_set(sig, set)
+    assert all.peaks.len() >= 20 && 3 * f.peaks.len() <= all.peaks.len()
+    assert noted(f, "less than 3 times above the noise and were left out")
+}
+
+// The steadiness check measures with a narrower width. A wide peak must not vanish there.
+test "a width set far too narrow still finds the wide peak" {
+    let sig = made(40.0, 0.01) { t => bell(t, 5.0, 3.0, 0.02) + bell(t, 20.0, 1000.0, 0.45) }
+    for width in [0.015f64, 0.02, 0.025, 0.03, 0.05, 0.08, 0.2] {
+        let set = iso.model.Settings.default()
+        set.peak_width_min = .Some(width)
+        let f = with_set(sig, set)
+        assert near(at_time(f, 20.0), bell_area(1000.0, 0.45), 0.02)
+        assert !noted(f, "not in any peak")
+    }
+}
+
+test "adding a constant or scaling changes nothing else" {
+    let sig = made(12.0, 0.03) { t => 0.1 * t + bell(t, 3.0, 40.0, 0.05) + bell(t, 3.2, 20.0, 0.05) + bell(t, 8.0, 9.0, 0.07) }
+    let plain = auto(sig)
+    let changes: [(f64, f64); 3] = [(1000.0, 1.0), (0.0, 1000.0), (-50.0, 0.001)]
+    for c in changes {
+        let moved = sig.clone()
+        for i in 0..moved.values.len() { moved.values[i] = (sig.values[i] + c.0) * c.1 }
+        let other = auto(moved)
+        assert plain.peaks.len() == other.peaks.len()
+        for i in 0..plain.peaks.len() {
+            assert (other.peaks[i].area / c.1 / plain.peaks[i].area - 1.0).abs() < 1e-3
+        }
+    }
+}
+
+// A solvent step climbs far more than the peaks on it, and never comes down.
+test "a steep rise is not a peak" {
+    let steps: [(f64, f64); 4] = [(40.0, 1.5), (100.0, 0.8), (40.0, 0.4), (-30.0, 0.8)]
+    for s in steps {
+        let (rise, wide) = (s.0, s.1)
+        let f = auto(made(20.0, 0.02) { t => rise / (1.0 + iso.maths.exp(-(t - 10.0) / wide)) + bell(t, 4.0, 20.0, 0.1) + bell(t, 16.5, 20.0, 0.1) })
+        assert f.peaks.len() == 2
+        for p in f.peaks { assert near(p, bell_area(20.0, 0.1), 0.05) }
+    }
+    // On the rise itself.
+    let f = auto(made(20.0, 0.02) { t => 40.0 / (1.0 + iso.maths.exp(-(t - 10.0) / 1.5)) + bell(t, 9.0, 20.0, 0.1) })
+    assert f.peaks.len() == 1
+    assert (f.peaks[0].area / bell_area(20.0, 0.1) - 1.0).abs() < 0.05 || f.peaks[0].warnings.len() > 0
+}
+
+// Gas chromatography: the front climbs from the ground to the top within a few points, while other
+// peaks in the same run are many times wider. Smoothing meant for those must not round the front off.
+test "a front of a few points keeps its foot and its top" {
+    let c = Curve { area: 1.0, centre: 2.5, sigma: 0.0035, tau: 0.012 }
+    let top = 0.0
+    for i in 0..4000u64 { top = iso.maths.max(top, c.at(2.4 + i.to_f64() * 1e-4)) }
+    let all = NEG_ZERO
+    for i in 0..400000u64 { all += 47000.0 * c.at(2.4 + i.to_f64() * 1e-5) / top }
+    let true_area = all * 1e-5 * 60.0
+    let sig = made(14.0, 0.05) { t =>
+        let sum = NEG_ZERO
+        for k in 0..6u64 { sum += bell(t, 5.0 + 1.4 * k.to_f64(), 900.0, 0.05) }
+        4.0 + 47000.0 * c.at(t) / top + sum
+    }
+    let f = auto(sig)
+    assert f.peaks.len() == 7
+    let p = at_time(f, 2.5)
+    assert near(p, true_area, 0.01)
+    // Or the baseline starts partway up the front.
+    assert p.baseline[0].abs() < 8.0
+    let highest = 0.0
+    for v in sig.values { highest = iso.maths.max(highest, v) }
+    assert (p.height / (highest - 4.0) - 1.0).abs() < 0.03
+}
+
+// Two peaks that hardly part share the ground on both sides, however narrow the search was.
+test "no baseline climbs the side of a peak" {
+    let sig = made(12.0, 0.05) { t => bell(t, 5.0, 3000.0, 0.04) + bell(t, 5.13, 1400.0, 0.02) + bell(t, 5.3, 2000.0, 0.04) + bell(t, 9.0, 500.0, 0.05) }
+    for width in [0.02f64, 0.03, 0.05, 0.08] {
+        let set = iso.model.Settings.default()
+        set.peak_width_min = .Some(width)
+        set.widening = .Some(0.0)
+        set.overlap = .Drop
+        let f = with_set(sig, set)
+        let tall: u64 = 0
+        for p in f.peaks {
+            if p.height > 100.0 {
+                tall += 1
+                assert p.baseline[0].abs() < 0.02 * 3000.0 && p.baseline[1].abs() < 0.02 * 3000.0
+            }
+        }
+        // 1.0's test does not ask for this. Without it the loop could pass on nothing.
+        assert tall > 0
+    }
+}
+
+/// One of five shapes with nothing in them: steady climbs and falls, a bend, column bleed.
+fn empty_shape(k: u64, t: f64) -> f64 {
+    if k == 0 { 0.0 } else if k == 1 { 0.06 * t } else if k == 2 { -0.2 * t } else if k == 3 { 3.0 / (1.0 + iso.maths.exp(-(t - 9.0))) } else { 0.8 * iso.maths.exp(0.3 * (t - 20.0)) }
+}
+
+test "a run with nothing in it has no peaks" {
+    // The width is given or measured.
+    let widths: [Option<f64>; 4] = [.None, .Some(0.06), .Some(0.126), .Some(0.4)]
+    for k in 0..5u64 {
+        for width in widths {
+            let sig = made(20.0, 0.012) { t => empty_shape(k, t) }
+            let set = iso.model.Settings.default()
+            set.peak_width_min = width
+            assert with_set(sig, set).peaks.len() == 0
+        }
+    }
+}
+
+test "a peak cut off by the end of the run is marked or left out aloud" {
+    // The end comes this many standard deviations after the top.
+    let ends: [(f64, f64); 8] = [(-0.5, 2.0), (0.0, 2.0), (0.3, 2.0), (0.3, 20.0), (0.6, 20.0), (1.0, 2.0), (1.0, 20.0), (2.0, 2.0)]
+    for e in ends {
+        let (after, height) = (e.0, e.1)
+        let f = auto(made(10.0 + after * 0.05, 0.02) { t => 0.1 * t + bell(t, 4.0, 5.0, 0.05) + bell(t, 10.0, height, 0.05) })
+        let (late, early) = (f.peaks.len(), 0u64)
+        for i in 0..f.peaks.len() {
+            if f.peaks[i].retention_min > 9.0 && late == f.peaks.len() { late = i }
+            if f.peaks[i].retention_min < 9.0 { early += 1 }
+        }
+        if late < f.peaks.len() { assert says(f.peaks[late], "Cut off") } else { assert noted(f, "cut off and was left out") }
+        assert early == 1
+    }
+}
+
+/// The solvent climbs for ten minutes and comes back within one.
+fn ramp(t: f64) -> f64 {
+    let u = iso.maths.clamp((t - 6.0) / 11.0, 0.0, 1.0)
+    let q = iso.maths.clamp((t - 17.5) / 0.8, 0.0, 1.0)
+    40.0 * u * u * (3.0 - 2.0 * u) * (1.0 - q * q * (3.0 - 2.0 * q))
+}
+
+test "a hump as long as the gradient is doubted" {
+    // The peak on it is seconds wide.
+    let f = auto(made(20.0, 0.02) { t => ramp(t) + bell(t, 3.0, 20.0, 0.05) })
+    assert near(at_time(f, 3.0), bell_area(20.0, 0.05), 0.02)
+    assert at_time(f, 3.0).warnings.len() == 0
+    for p in f.peaks {
+        if p.retention_min > 5.0 { assert says(p, "Far wider than the other peaks") }
+    }
+    // A broad main peak among specks is a main peak.
+    let f = auto(made(20.0, 0.02) { t =>
+        let sum = NEG_ZERO
+        for k in 1..8u64 { sum += bell(t, k.to_f64() * 0.9, 1.0, 0.02) }
+        bell(t, 10.0, 200.0, 0.6) + sum
+    })
+    assert at_time(f, 10.0).warnings.len() == 0
+}
+
+test "small peaks beside a giant solvent are kept" {
+    // Counts from a GC detector: the solvent is a million times the noise.
+    let sig = made(30.0, 30.0) { t => bell(t, 2.0, 4e8, 0.05) + bell(t, 9.0, 2e4, 0.05) + bell(t, 15.0, 1e3, 0.05) + bell(t, 22.0, 5e5, 0.06) }
+    let f = auto(sig)
+    assert f.peaks.len() == 4
+    assert near(at_time(f, 9.0), bell_area(2e4, 0.05), 0.02)
+    assert near(at_time(f, 15.0), bell_area(1e3, 0.05), 0.06)
+}

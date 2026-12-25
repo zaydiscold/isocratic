@@ -1,0 +1,70 @@
+// Lists of the types as JSON, for the places that send or take a list by itself.
+namespace iso.model
+
+/// A list of peaks, read as serde reads a `Vec<Peak>`.
+pub fn peaks_from_json(v: iso.json.Value) -> Vec<Peak> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Peak> = Vec.with_capacity(items.len())
+            for item in items { out.push(Peak.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+pub fn peaks_to_json(xs: [Peak]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.to_json()) }
+    .Array(move out)
+}
+
+/// The instrument software's peaks on one trace.
+pub fn vendor_peaks_from_json(v: iso.json.Value) -> Vec<VendorPeak> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<VendorPeak> = Vec.with_capacity(items.len())
+            for item in items { out.push(VendorPeak.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+pub fn vendor_peaks_to_json(xs: [VendorPeak]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(xs.len())
+    for x in xs { out.push(x.to_json()) }
+    .Array(move out)
+}
+
+/// One such list for every trace of a run, as a project keeps them.
+pub fn vendor_tables_from_json(v: iso.json.Value) -> Vec<Vec<VendorPeak>> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Vec<VendorPeak>> = Vec.with_capacity(items.len())
+            for item in items { out.push(vendor_peaks_from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+pub fn dones_from_json(v: iso.json.Value) -> Vec<Done> fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: Vec<Done> = Vec.with_capacity(items.len())
+            for item in items { out.push(Done.from_json(item)?) }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+}
+
+test "lists read and refuse as serde does" {
+    let none = try { peaks_from_json(.Null)?.len() } catch { b => b.text().len() }
+    assert none == "invalid type: null, expected a sequence".len()
+    let v = iso.json.read("[[],[]]") catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    let tables = vendor_tables_from_json(v) catch { iso.json.Bad { .. } => Vec.new() }
+    assert tables.len() == 2 && tables[0].len() == 0
+    assert iso.json.write(vendor_peaks_to_json(tables[0])) == "[]"
+}

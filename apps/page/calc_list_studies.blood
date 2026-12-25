@@ -1,0 +1,179 @@
+// Entries of the Calculate page: whether a method holds, control samples over time, and two methods beside each other.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_STUDIES: str = """
+    @ suitability_tests
+    group holds
+    title System suitability against limits
+    line Whether plates, resolution, tailing or the spread of replicate injections stay within the limits you set.
+    needs The peaks of each injection as they were measured, and one row for every limit.
+    find SST USP pharmacopoeia tailing resolution plates RSD replicate precision
+    f runs*|Injections and their peaks|table group peaks|^name:Injection*:text;name:Peak*:text;retention_min:Time:number:min;area:Area:number;height:Height:number;width_half_min:Width at half height:number:min;width_tangent_min:Width of the tangents:number:min;tailing:Tailing:number;asymmetry:Asymmetry:number;signal_to_noise:Signal to noise:number|An empty first cell means the injection above|<tests.runs
+    f tests*|Limits|table objects|name:Test*:text;metric:What is tested*:choice::area=Area,height=Height,amount=Amount,area_percent=Area in percent,retention_min=Retention time,width_half_min=Width at half height,width_tangent_min=Width of the tangents,tailing=Tailing,asymmetry=Asymmetry,signal_to_noise=Signal to noise,retention_factor=Retention factor,peak_to_valley=Peak to valley,plates_half=Plates by half height,plates_tangent=Plates by tangents,resolution_half=Resolution by half heights,resolution_tangent=Resolution by tangents;peak:Peak*:name;other:Other peak:name;runs:Injections*:texts;statistic:Take*:choice::value=The value,mean=The mean,maximum=The largest,rsd=The relative spread in %,difference=The largest difference;min:At least:number;max:At most:number|The other peak is for a resolution or a difference. Injections by name with commas between|<tests.limits
+    say #tests?pass:false>0|{#tests?pass:false|n=limit is/limits are} not met
+    say #tests?why>0|{#tests?why|n=test could/tests could} not be made
+    say |{#tests?pass:true|n=limit is/limits are} met
+    also #tests?pass:false>0|{#tests?pass:true} of {#tests} met.
+    use |Check this in the method too|tests|A limit on a single value then holds for every run, and the Checks page tells of it
+    table Tests|tests|name:Test;peak:Peak;other:Other peak;metric:Measured:is=area/Area,height/Height,amount/Amount,area_percent/Area in percent,retention_min/Retention time,width_half_min/Width at half height,width_tangent_min/Width of the tangents,tailing/Tailing,asymmetry/Asymmetry,signal_to_noise/Signal to noise,retention_factor/Retention factor,peak_to_valley/Peak to valley,plates_half/Plates by half height,plates_tangent/Plates by tangents,resolution_half/Resolution by half heights,resolution_tangent/Resolution by tangents;value:Result:4;min:At least:4;max:At most:4;pass:Verdict:pass;why:Why there is none
+    table Plates both ways|tests|name:Test;plates_half.value:By half height:4;plates_tangent.value:By tangents:4|plates_half
+    table Resolution both ways|tests|name:Test;resolution_half.value:By half heights:4;resolution_tangent.value:By tangents:4|resolution_half
+    how {tests.0.plates_half.formula}
+    how {tests.0.plates_tangent.formula}
+    how {tests.0.resolution_half.formula}
+    how {tests.0.resolution_tangent.formula}
+    example {"runs":[{"name":"x","peaks":[{"name":"A","retention_min":4,"width_half_min":0.2,"width_tangent_min":0.4}]}],"tests":[{"name":"N","metric":"plates_half","peak":"A","runs":["x"],"statistic":"value","min":2000}]}
+    @ qualify
+    group holds
+    title Confirm a compound by a second signal
+    line Whether a peak has the same ratio between two signals as the standards have, the check that it is the compound you think.
+    needs Open runs with more than one signal: another wavelength, added on the Spectra page, or another detector.
+    find qualifier quantifier ion ratio identity confirmation second wavelength transition
+    f run*|Run to confirm|run
+    f compound*|Compound|compound|||<compound.name
+    f main*|Signal it is measured on|signal|||<signal
+    f retention_min*|Expected at|number|min||<compound.time
+    f window_min*|Give or take|number|min||<compound.window
+    f standards|Standards to compare with|runs standard||The expected ratio is the mean of theirs
+    f qualifiers*|Signals that confirm|table objects|signal:Signal*:signal;ratio:Expected ratio:number;relative_percent:Off by at most:number:%;absolute:Or off by at most:number|Give a ratio only when no standards are chosen. One tolerance for each signal
+    part For the search
+    f integration.peak_width_min|Peak width|number|min
+    f integration.widening|Wider peaks later|number
+    say found=true|✓ {compound} is confirmed in {run|run}
+    say found=false&checks.0|✗ {compound} is not confirmed in {run|run}
+    say |{compound} was not found in {run|run}
+    warn why
+    use found=true|Confirm it this way in every run|qualifiers|The method takes the signals and their tolerances. A ratio that is not given comes from its standards
+    also found=true|Every signal has the ratio it should have. That fits the compound, and does not prove that nothing else hides under the peak.
+    fig Found at|retention_min|4|min
+    fig Area on the main signal|main_area|4
+    table Ratios|checks|signal:Signal;retention_min:Peak at:4:min;area:Area:4;ratio:Ratio:4;expected:Expected:4;bounds:Allowed:4;within:Within:pass;standard_ratios:In the standards:list;why:Why
+    stage demo
+    before [{"op":"bands","params":{"run":{"$":"id","run":3},"bands":[{"nm":230,"width":4},{"nm":260,"width":4}]}},{"op":"bands","params":{"run":{"$":"id","run":4},"bands":[{"nm":230,"width":4},{"nm":260,"width":4}]}},{"op":"bands","params":{"run":{"$":"id","run":5},"bands":[{"nm":230,"width":4},{"nm":260,"width":4}]}},{"op":"bands","params":{"run":{"$":"id","run":9},"bands":[{"nm":230,"width":4},{"nm":260,"width":4}]}}]
+    example {"run":9,"compound":"Caffeine","main":"DAD 273 nm","retention_min":8.47,"window_min":0.15,"standards":[3,4,5],"qualifiers":[{"signal":"230 nm, 4 nm wide","relative_percent":10},{"signal":"260 nm, 4 nm wide","relative_percent":10}]}
+    @ validation
+    group holds
+    title Validation of a method
+    line Linearity, accuracy, repeatability, intermediate precision and the limits of detection and quantitation, in one study.
+    needs At least five amounts with their responses. For accuracy and precision, what was found again at three or more of them.
+    find ICH Q2 validation linearity accuracy precision repeatability LOD LOQ detection quantitation lack of fit range
+    f ~compound|Compound|compound||?@open
+    f levels*|Levels|table objects|amount:Amount*:number:~unit;responses:Responses*:numbers;found:Amounts found again:numbers;groups:The same by day:lists|Several values in one cell with spaces between, and days with / between: 9 11 / 10 12 11|<levels
+    f blanks|Responses of the blank|numbers||For the limits of detection. Empty takes the scatter about the line
+    part Limits to hold it to
+    f limits.min_r2|R² at least|number
+    f limits.min_p|Lack of fit, p at least|number
+    f limits.min_recovery|Recovery at least|number|%
+    f limits.max_recovery|Recovery at most|number|%
+    f limits.max_repeat_rsd|Repeatability at most|number|%
+    f limits.max_intermediate_rsd|Intermediate precision at most|number|%
+    f limits.max_dl|Detection limit at most|number|~unit
+    f limits.max_ql|Quantitation limit at most|number|~unit
+    f limits.range_low|Range has to start at|number|~unit
+    f limits.range_high|Range has to reach|number|~unit
+    part
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say meets_supplied_limits=true|✓ Meets every limit you set
+    say meets_supplied_limits=false|✗ {#checks?:false|n=limit is/limits are} not met
+    say |Linear with R² {linearity.r2|5}
+    also |Studied from {studied_range|4} {~unit}. These numbers do not judge specificity, matrix effects or the design of the study.
+    fig R²|linearity.r2|6
+    fig Slope|linearity.slope|5
+    fig Intercept|linearity.intercept|4
+    fig Lack of fit, p|linearity.p|4
+    fig Detection limit|linearity.dl|3|~unit
+    fig Quantitation limit|linearity.ql|3|~unit
+    table Limits you set|checks|^:Limit:is=min_r2/R² at least,min_p/Lack of fit p at least,min_recovery/Recovery at least,max_recovery/Recovery at most,max_repeat_rsd/Repeatability at most,max_intermediate_rsd/Intermediate precision at most,max_dl/Detection limit at most,max_ql/Quantitation limit at most,range_low/Range starts low enough,range_high/Range reaches high enough;.:Met:pass
+    chart xy|Amount (~unit)|Response|slope:linearity.intercept:linearity.slope:Fitted line;dots:=levels:amount:responses:Standards
+    table Accuracy|levels|amount:Amount:4:~unit;accuracy.mean_percent:Mean recovery:.1:%;accuracy.ci95:95% interval of the mean:.1:%;accuracy.recoveries:Each recovery (%):.1
+    table Precision|levels|amount:Amount:4:~unit;precision.mean:Mean:4:~unit;precision.repeat_sd:Repeatability:4:~unit;precision.repeat_rsd:Repeatability:.2:%;precision.repeat_sd_ci95:95% interval:4:~unit;precision.intermediate_sd:Intermediate:4:~unit;precision.intermediate_rsd:Intermediate:.2:%;precision.intermediate_sd_ci95_approx:95% interval, about:4:~unit
+    table Where the precision comes from|levels|amount:Amount:4:~unit;precision.group_sizes:Values each day:list;precision.effective_size:Values a day, in effect:4;precision.ms_between:Mean square between days:4;precision.ms_within:Mean square within a day:4;precision.df_between:Free between;precision.df_within:Free within;precision.intermediate_df:Free, intermediate:4;precision.between_variance_raw:Variance between days as worked out:4;precision.between_variance:As used:4
+    table Lack of fit|linearity|^:Quantity:is=f/F ratio,df_lack/Degrees of freedom of the lack of fit,df_pure/Degrees of freedom of the pure error,ss_lack/Sum of squares of the lack of fit,ss_pure/Sum of squares of the pure error,sigma/Scatter behind the detection limit;.:Value:4|^!=residuals&^!=r2&^!=slope&^!=intercept&^!=p&^!=dl&^!=ql&^!=sigma_source
+    table How far each response lies from the line|linearity.residuals|#:Response;.:Off the line:4
+    how {formula}
+    how {linearity.sigma_source|in=The scatter for the detection limit: _.}
+    hide inputs
+    example {"levels":[{"amount":10,"responses":[21,22],"found":[9,10,11],"groups":[[9,11],[10,12,11],[13,12,14,13]]},{"amount":20,"responses":[39,42]},{"amount":30,"responses":[59,60,61],"found":[29,30,31],"groups":[[29,31],[28,32],[29,31]]},{"amount":40,"responses":[83,81]},{"amount":50,"responses":[100,101],"found":[49,50,51],"groups":[[48,49],[50,51],[52,53]]}],"limits":{"min_p":0.05,"min_recovery":90,"range_low":10,"range_high":50}}
+    @ compare_methods
+    group compare
+    title Agreement of two methods
+    line Whether a new method can stand in for the old one: how far apart they are, and whether that grows with the amount.
+    needs At least five samples measured by both.
+    find Bland-Altman Deming Passing-Bablok TOST equivalence bias method comparison agreement regression paired
+    f pairs*|Samples measured twice|table pairs|:Old method*:number:~unit;:New method*:number:~unit|One row for each sample
+    f margin*|Largest difference that does not matter|number|~unit|Decide it before looking at the answer
+    f variance_y_over_x*|Scatter of the new against the old|number||The variance of the new method divided by that of the old. 1 when both scatter alike
+    f ~unit|Unit|text||=mg/L|<unit
+    say tost.equivalent_mean=true|On average the two agree within {tost.margin|4} {~unit}
+    say |Agreement within {tost.margin|4} {~unit} is not shown
+    also |The new method reads {bland_altman.bias|4} {~unit} more on average. Of single samples, 95 in 100 should differ between {bland_altman.low|4} and {bland_altman.high|4} {~unit}.
+    also passing_bablok.cusum.reject_linearity=true|The two are not related by a straight line, so the slopes below do not hold.
+    fig Mean difference|bland_altman.bias|4|~unit
+    fig 95% interval of it|bland_altman.bias_ci95|4|~unit
+    fig Samples|n
+    chart xy|Mean of both (~unit)|New less old (~unit)|band:bland_altman.low:bland_altman.high:Where 95 in 100 should lie;level:bland_altman.bias:Mean difference;dots:means:.:@differences.#:Samples
+    chart xy|Old method (~unit)|New method (~unit)|slope:passing_bablok.intercept:passing_bablok.slope:Passing-Bablok;slope:deming.intercept:deming.slope:Deming;dots:=pairs:.0:.1:Samples
+    table Limits of agreement|bland_altman|^:Quantity:is=bias/Mean difference,low/Lower limit,high/Upper limit,sd/Standard deviation of the differences;.:Value:4:~unit;@bland_altman.^_ci95:95% interval:4:~unit|^!=difference&^!=intervals&^!=bias_ci95&^!=low_ci95&^!=high_ci95
+    table Lines through the samples|passing_bablok|^:Passing-Bablok:is=slope/Slope,intercept/Intercept,slope_ci95/95% interval of the slope,intercept_ci95/95% interval of the intercept,shift/Slopes under minus one;.:Value:4|^!=cusum
+    table Deming|deming|^:Deming:is=slope/Slope,intercept/Intercept,variance_y_over_x/Scatter of the new against the old;.:Value:4
+    table Test of a straight line|passing_bablok.cusum|^:Quantity:is=above/Samples above the line,below/Samples below the line,statistic/Largest run,critical_5_percent/Allowed at 5%,reject_linearity/Not a straight line;.:Value:4
+    table Test of equivalence|tost|^:Quantity:is=alpha/Risk taken,ci90/90% interval of the mean difference,df/Degrees of freedom,equivalent_mean/Within the margin,margin/Margin,p_lower/p against the lower margin,p_upper/p against the upper margin,t_lower/t against the lower margin,t_upper/t against the upper margin;.:Value:4
+    table Samples|differences|#:Sample;=pairs.#.0:Old:4:~unit;=pairs.#.1:New:4:~unit;.:New less old:4:~unit;@means.#:Mean:4:~unit
+    how {bland_altman.intervals}
+    how Differences are {bland_altman.difference}, where x is the old method and y the new.
+    example {"variance_y_over_x":2,"margin":1,"pairs":[[7,7.9],[8.3,8.2],[10.5,9.6],[9,9],[5.1,6.5],[8.2,7.3],[10.2,10.2],[10.3,10.6]]}
+    @ trends
+    group control
+    title Control chart
+    line Whether the results of a control sample still behave as they did, with the rules that say when they do not.
+    needs At least two results from when all was well, and the results since.
+    find Westgard Shewhart Levey-Jennings quality control QC sigma Western Electric Nelson trend drift xbar
+    f ~compound|Compound|compound||?@open
+    f chart*|Each result is|choice|individuals=One value,xbar=A group of values|=individuals
+    f baseline*|Results while all was well|table list|.:Result*:number:~unit|These set the limits|?chart=individuals|<check.first
+    f results*|Results since|table list|.:Result*:number:~unit|In the order they were measured|?chart=individuals|<check.later
+    f baseline*|Groups while all was well|table list|.:Values of one group*:numbers|The same number of values in every row, with spaces between|?chart=xbar
+    f results*|Groups since|table list|.:Values of one group*:numbers|?chart=xbar
+    f ~unit|Unit|text
+    say #points?rules>0|{#points?rules|n=result breaks/results break} a rule
+    say |No result breaks a rule
+    also |The limits come from {#baseline|n=result/results} taken while all was well: mean {limits.center|4} {~unit}, standard deviation {limits.sigma|4} {~unit}.
+    fig Mean|limits.center|4|~unit
+    fig Standard deviation|limits.sigma|4|~unit
+    fig Three standard deviations|limits.three_sigma|4|~unit
+    fig Two standard deviations|limits.two_sigma|4|~unit
+    fig Mean moving range|limits.mr_center|4|~unit
+    chart control|Results in order|Result (~unit)
+    table Results since|points|index:Result;value:Value:4:~unit;moving_range:Moving range:4:~unit;rules:Rules broken:broke
+    hide chart
+    example {"chart":"individuals","baseline":[49.6,47.6,49.9,51.3,47.8,51.2,52.6,52.4,53.6,52.1],"results":[60,51,55,54,54,54,54,54]}
+    @ project_trends
+    group control
+    title Control chart from finished sequences
+    line The same rules over sequences that are already worked out: one point for every control in each of them.
+    needs A sequence with controls. The open one is taken as it stands. For many saved sequences there is the command line.
+    find Westgard Shewhart Levey-Jennings trend over projects batches history QC retention plates
+    f settings.compound*|Compound|compound|||<compound.name
+    f settings.metric*|What to follow|choice|amount=Amount,error_percent=Error in percent,retention_min=Retention time,width_half_min=Width at half height,area=Area,height=Height,plates=Plates,resolution=Resolution,asymmetry=Asymmetry,tailing=Tailing,signal_to_noise=Signal to noise|=amount
+    f settings.role*|In the|choice|check=Controls,standard=Standards,unknown=Samples|=check
+    f settings.sample|Only the sample called|text
+    f settings.chart*|Each point is|choice|individuals=One run,xbar=The runs of one sequence|=individuals
+    f settings.baseline*|Results while all was well|table list|.:Result*:number|These set the limits|?settings.chart=individuals
+    f settings.baseline*|Groups while all was well|table list|.:Values of one group*:numbers|The same number of values in every row, with spaces between|?settings.chart=xbar
+    f projects*|Finished sequences|data|||<project
+    say #points?rules>0|{#points?rules|n=result breaks/results break} a rule
+    say |No result breaks a rule
+    also |{compound}, {metric|is=amount/amount,error_percent/error in percent,retention_min/retention time,width_half_min/width at half height,area/area,height/height,plates/plates,resolution/resolution,asymmetry/asymmetry,tailing/tailing,signal_to_noise/signal to noise}{unit|in= in _}. Mean of the baseline {limits.center|4}, standard deviation {limits.sigma|4}.
+    fig Mean|limits.center|4|
+    fig Standard deviation|limits.sigma|4|
+    fig Three standard deviations|limits.three_sigma|4|
+    fig Two standard deviations|limits.two_sigma|4|
+    fig Mean moving range|limits.mr_center|4|
+    fig Unit|unit
+    fig Signal|signal
+    chart control|Results in order|Result
+    table Results|points|index:Result;@sources.#.project:Sequence;@sources.#.sample:Sample;@sources.#.file:File;value:Value:4;moving_range:Moving range:4;rules:Rules broken:broke;@sources.#.failed_checks_in_project:Failed checks there
+    hide chart role baseline
+    example {"settings":{"chart":"individuals","baseline":[9,10,11],"metric":"area","compound":"X","role":"check"},"projects":[{"name":"one","result":{"runs":[{"role":"check","sample":"A","signal":"UV","area_unit":"mAU s","amounts":[{"compound":"X","peak":2}],"peaks":[{"peak":1,"area":1},{"peak":2,"area":12}]}]}},{"name":"two","result":{"runs":[{"role":"check","sample":"A","signal":"UV","area_unit":"mAU s","amounts":[{"compound":"X","peak":1}],"peaks":[{"peak":1,"area":14}]}]}}]}
+    """

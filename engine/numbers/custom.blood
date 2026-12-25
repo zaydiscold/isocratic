@@ -1,0 +1,133 @@
+namespace iso.numbers.sums
+
+priv fn measurements(m: iso.model.Method, row: Row, amounts: [Option<f64>], label: str) -> iso.json.Value {
+    let peaks: Vec<iso.json.Value> = []
+    for c in 0..m.compounds.len() {
+        let fields = iso.json.Object.new()
+        if row.matches.peaks[c] is .Some(k) {
+            if row.peaks[k].to_json() is .Object(o) { fields = o.clone() }
+        } else if group_result(row,c) is .Some(g) { fields.put("area",.Float(g.area)) }
+        else { continue }
+        fields.put("name",.Str(m.compounds[c].name.clone()))
+        fields.put("amount",iso.numbers.support.jopt_f(amounts[c]))
+        if held_reason(row,c) != "" { fields.put("failed",.Bool(true)) }
+        peaks.push(.Object(fields))
+    }
+    let run = iso.json.Object.new()
+    run.put("name",.Str(label.clone()))
+    run.put("peaks",.Array(peaks))
+    .Object(run)
+}
+
+priv fn column_result(t: iso.json.Value, row: Row, table: iso.json.Value) -> iso.json.Object {
+    let run = iso.json.Object.new()
+    run.put("peaks",iso.numbers.support.jget(table,"peaks"))
+    let values = iso.json.Object.new()
+    values.put("dilution",.Float(row.item.dilution ?? 1.0))
+    if row.item.amount is .Some(a) { values.put("amount",.Float(a)) }
+    if row.item.prep is .Some(p) && p.weight is .Some(w) { values.put("weight",.Float(w)) }
+    run.put("values",.Object(values))
+    let o = t.as_object() ?? return iso.json.Object.new()
+    let result = o.to_owned()
+    let formula = t.str_at("formula") ?? ""
+    match try iso.calibration.formula_value(formula,.Object(run)) {
+        .Ok(x) => {
+            result.put("value",.Float(x))
+            if t.get("min").is_some() || t.get("max").is_some() {
+                let lo = iso.numbers.support.jget(t,"min").as_f64() ?? -std.f64.MAX
+                let hi = iso.numbers.support.jget(t,"max").as_f64() ?? std.f64.MAX
+                result.put("pass",.Bool(x >= lo && x <= hi))
+            }
+        }
+        .Err(err) => result.put("why",.Str(err.why)),
+    }
+    result
+}
+
+priv fn record_check(mut o: iso.json.Object, row: Row, mut checks: Vec<iso.json.Value>,
+                     mut bad: Vec<Cause>, mut untested: Vec<iso.json.Value>, mut tally: Tally) {
+    let title = iso.numbers.support.oget(o,"check")
+    let name = title.as_str() ?? ""
+    let pass = iso.numbers.support.oget(o,"pass").as_bool()
+    if pass is .Some(ok) { tally.add(ok) }
+    else {
+        o.put("pass",.Null)
+        o.put("run",.Uint(row.item.id.to_u64()))
+        untested.push(.Object(o.clone()))
+    }
+    if pass != .Some(true) {
+        let why = iso.numbers.support.oget(o,"why")
+        bad.push(Cause.new("$name: ${why.as_str() ?? "outside the method limits"}",[]))
+    }
+    checks.push(.Object(o.clone()))
+}
+
+priv fn custom(m: iso.model.Method, rows: [Row], amounts: [Vec<Option<f64>>], mut runs: Vec<iso.json.Object>,
+               mut checks: Vec<Vec<iso.json.Value>>, mut bad: Vec<Vec<Cause>>, mut untested: Vec<iso.json.Value>,
+               mut tally: Tally) fails { iso.numbers.support.Fault } {
+    let tables: Vec<iso.json.Value> = []
+    for n in 0..rows.len() {
+        tables.push(measurements(m,rows[n],amounts[n],"${n+1}"))
+        if rows[n].role == "blank" { continue }
+        let columns: Vec<iso.json.Value> = []
+        for column in m.columns {
+            let o = column_result(column,rows[n],tables[n])
+            o.put("check",iso.numbers.support.jget(column,"name"))
+            o.put("compound",.Str("Run"))
+            o.put("custom",.Bool(true))
+            if column.get("min").is_some() || column.get("max").is_some() {
+                record_check(mut o,rows[n],mut checks[n],mut bad[n],mut untested,mut tally)
+            }
+            columns.push(.Object(o))
+        }
+        if !columns.is_empty() { runs[n].put("columns",.Array(columns)) }
+    }
+    for t in m.tests {
+        let .Object(spec) = t else { fail refuse("Give a test object") }
+        let selected: Vec<u64> = []
+        let names: Vec<str> = []
+        let named = t.get("runs").is_some()
+        if named {
+            for v in iso.numbers.support.jvals(iso.numbers.support.jget(t,"runs")) {
+                let label = v.as_str() ?? ""
+                let found = false
+                for i in 0..rows.len() {
+                    if rows[i].role == "blank" || rows[i].name() != label { continue }
+                    if found { fail refuse("tests.runs names more than one row called $label") }
+                    selected.push(i)
+                    found = true
+                }
+                if !found { fail refuse("tests.runs has no row called $label") }
+            }
+        } else {
+            for i in 0..rows.len() { if rows[i].role != "blank" { selected.push(i) } }
+        }
+        for i in selected { names.push("${i+1}") }
+        for n in selected {
+            let test_row = spec.clone()
+            test_row.put("runs",if named { iso.json.strs(names) } else { iso.json.strs(["${n+1}"]) })
+            let o = spec.clone()
+            o.put("compound",iso.numbers.support.jget(t,"peak"))
+            o.put("check",iso.numbers.support.jget(t,"name"))
+            o.put("custom",.Bool(true))
+            iso.calibration.evaluate(mut o,tables,.Object(test_row)) catch {
+                iso.calibration.Refused { why } => o.put("why",.Str(why))
+            }
+            if named { o.put("samples",iso.numbers.support.jget(t,"runs")) }
+            record_check(mut o,rows[n],mut checks[n],mut bad[n],mut untested,mut tally)
+            if named {
+                if iso.numbers.support.oget(o,"pass").as_bool() != .Some(true) {
+                    for k in 0..rows.len() {
+                        if k != n && rows[k].role == "unknown" {
+                            bad[k].push(Cause.new("Sequence test ${t.str_at("name") ?? ""} did not pass",[]))
+                        }
+                    }
+                }
+                break
+            }
+        }
+    }
+    for n in 0..rows.len() {
+        runs[n].put("checks",.Array(checks[n].clone()))
+    }
+}

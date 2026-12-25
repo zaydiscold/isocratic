@@ -1,0 +1,57 @@
+// Whether the numbers in the sentences of steady.blood are written the way Rust writes them.
+// The lines come from tools/numbers_text, the Rust side: `sh tools/prove_numbers_text.sh` makes
+// many more than the few kept here.
+namespace iso.numbers.steady
+
+/// Sixteen hex digits as a number.
+priv fn bits_of(hex: str) -> u64 {
+    let v: u64 = 0
+    for i in 0..hex.len() {
+        let c = hex.byte(i)
+        let d: u64 = if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+        v = (v << 4) | d
+    }
+    v
+}
+
+test "numbers as text follow Rust" {
+    provide { std.sys.Host } {
+        let path = match std.sys.Env.var("ISO_TEXT_FILE") {
+            .Some(p) => p,
+            .None => "engine/numbers/stage/text.tsv",
+        }
+        let lines = std.sys.Fs.read_text(path)?
+        let names = ["full", "brief", "two", "printed", "{:.8e}", "{:.3e}", "{:.*}", "{}", "{:?}", "{:e}"]
+        let n: u64 = 0
+        let wrong: u64 = 0
+        let said = ""
+        for line in lines.lines() {
+            if line.len() == 0 { continue }
+            let c = line.split("\t")
+            assert c.len() == 12
+            let v = std.f64.from_bits(bits_of(c[0]))
+            let places = std.num.parse_u64(c[7]) ?? 0
+            let got: Vec<str> = Vec.new()
+            got.push(full(v))
+            got.push(brief(v))
+            got.push(two(v))
+            got.push(if printed(v).to_bits() == bits_of(c[4]) { c[4].clone() } else { "other bits" })
+            got.push(iso.numbers.support.sci(v, 8))
+            got.push(iso.numbers.support.sci(v, 3))
+            got.push(iso.numbers.support.fixed(v, places))
+            got.push(iso.numbers.support.shortest(v))
+            got.push(iso.numbers.support.debug_f64(v))
+            got.push(iso.numbers.support.sci_short(v))
+            let column: [u64; 10] = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+            for k in 0..10 {
+                if got[k] != c[column[k]] {
+                    wrong += 1
+                    if wrong <= 20 { said.push("\n${names[k]} of ${c[0]} (${places} places): ${got[k]}, and Rust has ${c[column[k]]}") }
+                }
+            }
+            n += 1
+        }
+        assert n > 0
+        if wrong > 0 { std.test.fail_msg("${wrong} texts of ${n} numbers differ${said}") }
+    }
+}

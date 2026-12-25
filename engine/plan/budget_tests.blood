@@ -1,0 +1,47 @@
+// Solvent and time of a sequence (docs/inside/methods.md, pass mark). Worked by hand:
+//
+// 1 mL/min, 5 to 95% in 10 min, held to 12, 1 min back, 5 min to settle. One injection takes
+// 5 min settling at 5% (B 0.25), the ramp at 50% on average (B 5), the hold (B 1.9): 17 min, B 7.15,
+// A 9.85. Each later one has 1 min back from 95 to 5 first (B 0.5): 18 min, B 7.65, A 10.35.
+// Twelve: 215 min, B 91.3, A 123.7. A 100 mL bottle of A holds 9 injections (9.85 + 8 x 10.35 =
+// 92.65) and runs dry in the tenth, which starts after 161 min.
+namespace iso.plan
+
+priv fn worked() -> str {
+    "{\"flow_ml_min\":1,\"program\":[[0,5],[10,95],[12,95]],\"return_min\":1,\"equilibration_min\":5,\"sequence\":[{\"name\":\"blank\",\"count\":2},{\"name\":\"sample\",\"count\":10}],\"bottles\":{\"A\":100,\"B\":100}}"
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+test "the worked sequence: each solvent, the time, and where a bottle runs dry" {
+    let out = asked("plan_budget", iso.json.read(worked())?)?
+    assert number(out, "injections") == 12.0
+    assert near(number(out, "minutes"), 215.0)
+    assert near(number(out, "solvent_ml.A"), 123.7)
+    assert near(number(out, "solvent_ml.B"), 91.3)
+    assert near(number(out, "total_ml"), 215.0)
+    assert near(number(out, "lines.0.minutes"), 35.0)
+    assert near(number(out, "lines.1.solvent_ml.B"), 76.5)
+    assert number(out, "bottles.0.runs_out.injection") == 10.0
+    assert said(out, "bottles.0.runs_out.name") == "sample"
+    assert near(number(out, "bottles.0.runs_out.after_min"), 161.0)
+    assert shown(out, "bottles.1.runs_out") == "null"
+}
+
+test "a blend splits the strong solvent, and column volumes set the settling time" {
+    let out = asked("plan_budget", iso.json.read("{\"flow_ml_min\":2,\"blend_pct\":25,\"dead_min\":0.5,\"dwell_min\":0.3,\"program\":[[0,10],[10,50]],\"sequence\":[{\"name\":\"s\",\"count\":1}]}")?)?
+    // Settling: 0.3 min of delay and 10 volumes of 1 mL at 2 mL/min, 5.3 min at 10%.
+    assert near(number(out, "minutes"), 15.3)
+    let strong = 2.0 * 5.3 * 0.1 + 2.0 * 10.0 * 0.3
+    assert near(number(out, "solvent_ml.B"), 0.75 * strong)
+    assert near(number(out, "solvent_ml.C"), 0.25 * strong)
+    assert near(number(out, "solvent_ml.A"), 30.6 - strong)
+}
+
+test "a line may have its own program and flow, and what is missing is asked for" {
+    let out = asked("plan_budget", iso.json.read("{\"flow_ml_min\":1,\"equilibration_min\":0,\"sequence\":[{\"name\":\"run\",\"count\":1,\"program\":[[0,0],[10,100]]},{\"name\":\"wash\",\"count\":1,\"program\":[[0,100],[3,100]],\"flow_ml_min\":2}]}")?)?
+    assert near(number(out, "solvent_ml.B"), 11.0)
+    assert near(number(out, "solvent_ml.A"), 5.0)
+    assert why("plan_budget", iso.json.read("{\"flow_ml_min\":1,\"program\":[[0,5],[10,95]],\"sequence\":[{\"name\":\"s\",\"count\":1}]}")?).contains("equilibration_min")
+    assert why("plan_budget", iso.json.read("{\"flow_ml_min\":1,\"equilibration_min\":1,\"sequence\":[{\"name\":\"s\",\"count\":1}]}")?).contains("needs a program")
+}

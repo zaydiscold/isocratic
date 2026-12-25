@@ -1,0 +1,124 @@
+namespace iso.peaks
+
+priv fn foot_line(sig: iso.model.Signal, a: u64, b: u64) -> Vec<f64> {
+    let line: Vec<f64> = Vec.new()
+    for i in a..b + 1 {
+        line.push(sig.values[a] + (sig.values[b] - sig.values[a]) * (i - a).to_f64() / (b - a).to_f64())
+    }
+    line
+}
+
+priv fn cut_piece(sig: iso.model.Signal, a: u64, b: u64, line: [f64]) -> iso.model.Peak fails { iso.engine.Refused } {
+    let p = measure(sig, sig.values, Span { start: a, apex: a, end: b }, line, "MM")
+    let top = index(sig, p.retention_min)
+    if !(p.area > 0.0 && p.height > 0.0 && p.area < 1e100 && top > a && top < b) {
+        fail iso.engine.Refused { why: "Choose limits around a positive peak with an interior maximum" }
+    }
+    if sig.values[top] == sig.values[top - 1] || sig.values[top] == sig.values[top + 1] {
+        fail iso.engine.Refused { why: "The top is flat. Check the detector range" }
+    }
+    p.manual = true
+    p
+}
+
+priv fn fit_pieces(sig: iso.model.Signal, a: u64, b: u64, base: [f64], pieces: [iso.model.Peak]) -> Vec<iso.model.Peak> fails { iso.engine.Refused } {
+    let t: Vec<f64> = Vec.new()
+    let y: Vec<f64> = Vec.new()
+    for i in a..b + 1 {
+        t.push(sig.time(i))
+        y.push(sig.values[i] - base[i - a])
+    }
+    let seeds: Vec<Curve> = Vec.new()
+    let h = MOST
+    for p in pieces {
+        let sigma = (p.width_half_min ?? ((p.end_min - p.start_min) / 2.0)) / 2.6
+        seeds.push(Curve { area: p.area / sig.area_factor(), centre: p.retention_min - 0.2 * sigma, sigma, tau: 0.4 * sigma })
+        h = iso.maths.min(h, p.height)
+    }
+    let out: Vec<iso.model.Peak> = Vec.new()
+    if y.len() >= 10 * pieces.len() && separate(t, y, seeds, h * 1e-6, h * 1e-12) is .Some(f) {
+        if f.curves.len() == pieces.len() && good(f, h, 0.0) {
+            for k in 0..pieces.len() {
+                let p = fitted(pieces[k], f.curves[k], sig.area_factor(), pieces)
+                if !(p.retention_min > p.start_min && p.retention_min < p.end_min && p.area > 0.0 && p.area < 1e100) {
+                    fail iso.engine.Refused { why: "A fitted top left its interval" }
+                }
+                out.push(move p)
+            }
+            return out
+        }
+    }
+    fail iso.engine.Refused { why: "Too few readings or the fitted curves miss the trace. No cut was substituted" }
+}
+
+/// The same calculation serves both preview and replay. A skim gives the tail back to the first peak.
+pub fn comparison(sig: iso.model.Signal, start: f64, end: f64, valley: Option<f64>, way: u64) -> Vec<iso.model.Peak> fails { iso.engine.Refused } {
+    if !(way < 5 && sig.values.len() >= 5 && sig.step_min > 0.0 && start >= sig.start_min && start < end && end <= sig.time(sig.values.len() - 1)) {
+        fail iso.engine.Refused { why: "Choose increasing limits inside the trace" }
+    }
+    let (a, b) = (index(sig, start), index(sig, end))
+    if b < a + 4 || b - a > 20000 { fail iso.engine.Refused { why: "Select 5 to 20001 readings" } }
+    for i in a..b + 1 {
+        if !(sig.values[i].abs() < 1e60) || sig.bridged(i) { fail iso.engine.Refused { why: "The group includes a gap or invalid reading" } }
+    }
+    let base = foot_line(sig, a, b)
+    let pieces: Vec<iso.model.Peak> = Vec.new()
+    if valley is .Some(t) {
+        if !(t > start && t < end) { fail iso.engine.Refused { why: "The valley must be inside the group" } }
+        let m = index(sig, t)
+        if m < a + 2 || m + 2 > b || sig.values[m] > sig.values[m - 1] || sig.values[m] > sig.values[m + 1] {
+            fail iso.engine.Refused { why: "Choose a local minimum between two peaks" }
+        }
+        if way == 3 {
+            pieces.push(cut_piece(sig, a, m, foot_line(sig, a, m))?)
+            pieces.push(cut_piece(sig, m, b, foot_line(sig, m, b))?)
+            return pieces
+        }
+        pieces.push(cut_piece(sig, a, m, base[..m - a + 1])?)
+        pieces.push(cut_piece(sig, m, b, base[m - a..])?)
+        let v = sig.values[m] - base[m - a]
+        if way == 1 || way == 2 {
+            if !(v > 0.0 && pieces[0].height > pieces[1].height) { fail iso.engine.Refused { why: "A skim needs a smaller peak on a raised right tail" } }
+            let top = index(sig, pieces[1].retention_min)
+            let last = b
+            let slope = -v / (b - m).to_f64()
+            for i in top + 1..b {
+                let s = (sig.values[i] - base[i - a] - v) / (i - m).to_f64()
+                if s < slope { slope = s; last = i }
+            }
+            let line: Vec<f64> = Vec.new()
+            let curve: Vec<[f64; 2]> = Vec.new()
+            let outline: Vec<[f64; 2]> = Vec.new()
+            for i in a..m { outline.push([sig.time(i), sig.values[i]]) }
+            for i in m..last + 1 {
+                let x = (i - m).to_f64() / (last - m).to_f64()
+                let tail = if way == 1 { v + slope * (i - m).to_f64() } else { v + slope * (last - m).to_f64() * (1.0 - iso.maths.exp(-3.0 * x)) / (1.0 - iso.maths.exp(-3.0)) }
+                if tail < -1e-8 * v { fail iso.engine.Refused { why: "The tangent falls below the group baseline" } }
+                let level = base[i - a] + tail
+                line.push(level)
+                curve.push([sig.time(i), level])
+                outline.push([sig.time(i), level])
+            }
+            for i in last + 1..b + 1 { outline.push([sig.time(i), sig.values[i]]) }
+            let rider = cut_piece(sig, m, last, line)?
+            rider.baseline_curve = .Some(move curve)
+            let parent = pieces[0].clone()
+            parent.area += pieces[1].area - rider.area
+            if !(parent.area > 0.0) { fail iso.engine.Refused { why: "The skim leaves no parent area" } }
+            parent.end_min = sig.time(b)
+            parent.baseline[1] = base[b - a]
+            parent.riders = rider.area
+            parent.outline = .Some(move outline)
+            return [move parent, move rider]
+        }
+    } else {
+        if way == 1 || way == 2 { fail iso.engine.Refused { why: "A skim needs a valley and a second peak" } }
+        pieces.push(cut_piece(sig, a, b, base)?)
+    }
+    if way == 4 { return fit_pieces(sig, a, b, base, pieces)? }
+    pieces
+}
+
+pub fn preview_signal(sig: iso.model.Signal) -> iso.model.Signal {
+    with_values(sig, bridged(sig, strays(sig)))
+}

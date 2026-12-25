@@ -1,0 +1,518 @@
+// The C library under the Python package. An engine is a number (a handle). Questions go in as an
+// operation name, JSON text and the bytes of a file; the reply is JSON text, fetched with a second
+// call. Traces and spectra are copied straight into the caller's buffers.
+//
+// A status of 0 means the engine trapped: the runtime hands back zero and keeps the words for
+// blood_last_trap_msg. That engine stays held for good, so the caller drops it.
+namespace pylib
+
+pub const ABI: u32 = 2
+
+pub const OK: i32 = 1
+/// The engine said no. The reply holds its words.
+pub const REFUSED: i32 = 2
+/// Part of the engine is not there yet. The reply names it.
+pub const MISSING: i32 = 3
+/// No engine under this handle.
+pub const GONE: i32 = 4
+/// The engine is in use by another thread.
+pub const BUSY: i32 = 5
+
+/// What an engine holds between calls. The engine itself cannot be kept in the registry, because the
+/// places its parts plug into are not safe to hand between threads, so it is put together for every
+/// call. `lend` and `give_back` name every field: a new one in the engine stops the build.
+priv struct Session {
+    runs: Vec<iso.model.Run>,
+    next: u32,
+    found: Vec<iso.engine.Kept>,
+    readings: Vec<iso.engine.Reading>,
+    aside: Vec<iso.engine.Aside>,
+    stage: iso.engine.Stage,
+    /// What the last call answered, until it is read.
+    reply: str,
+    /// The long arrays of the last call.
+    arrays: Vec<Vec<f64>>,
+}
+
+priv const KEY: std.hot.BoxKey<Session> = std.hot.box_key<Session>()
+
+/// Runs `body` on the engine behind a handle. Negative numbers say why it could not.
+priv fn held(h: u64, body: (mut Session) -> i64) -> i64 {
+    match std.hot.try_box_ticket<Session>(h, KEY) {
+        .Invalid => -GONE.to_i64(),
+        .Busy => -BUSY.to_i64(),
+        .Claimed { value: ticket } => {
+            let (lease, s) = std.hot.box_open(move ticket)
+            let out = body(mut s)
+            std.hot.box_restore(move lease, move s)
+            out
+        }
+    }
+}
+
+priv fn lend(mut s: Session) -> iso.engine.Engine {
+    let iso.engine.Engine { runs: _, next: _, found: _, readings: _, aside: _, parts, lacking, stage: _ } = iso.all.engine()
+    iso.engine.Engine {
+        runs: std.mem.replace(mut s.runs, Vec.new()),
+        next: s.next,
+        found: std.mem.replace(mut s.found, Vec.new()),
+        readings: std.mem.replace(mut s.readings, Vec.new()),
+        aside: std.mem.replace(mut s.aside, Vec.new()),
+        parts: move parts,
+        lacking: move lacking,
+        stage: std.mem.replace(mut s.stage, iso.engine.Stage.none()),
+    }
+}
+
+priv fn give_back(mut s: Session, move e: iso.engine.Engine) {
+    let iso.engine.Engine { runs, next, found, readings, aside, parts: _, lacking: _, stage } = move e
+    s.runs = move runs
+    s.next = next
+    s.found = move found
+    s.readings = move readings
+    s.aside = move aside
+    s.stage = move stage
+}
+
+/// Where the run with this number is among the open ones.
+priv fn place(s: Session, run: u32) -> Option<u64> {
+    for i in 0..s.runs.len() {
+        if s.runs[i].id == run { return .Some(i) }
+    }
+    .None
+}
+
+priv fn status(n: i64) -> i32 { if n < 0 { (-n).to_i32() } else { n.to_i32() } }
+
+priv fn say(mut s: Session, code: i32, move text: str, mut size: u64) -> i64 {
+    size = text.len()
+    s.reply = move text
+    code.to_i64()
+}
+
+priv fn parsed(text: [u8]) -> std.Result<iso.json.Value, str> {
+    match try iso.json.read_exact(text) {
+        .Ok(v) => .Ok(v),
+        .Err(b) => .Err(b.text()),
+    }
+}
+
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn listed(names: Vec<str>) -> str { std.text.join(names, ", ") }
+
+// One question ---------------------------------------------------------------
+
+/// Every operation goes through the engine's one door, `iso.all.call`.
+priv fn answer(mut s: Session, mut e: iso.engine.Engine, op: str, v: iso.json.Value, data: [u8], mut size: u64) -> i64 {
+    e.lacking.clear()
+    match try iso.all.call(mut e, op, v, data) {
+        .Ok(r) => {
+            // A reply made while a part was missing is not an answer.
+            if e.lacking.len() > 0 {
+                let what = "not ported yet: ${listed(e.lacking)}"
+                return say(mut s, MISSING, move what, mut size)
+            }
+            say(mut s, OK, iso.json.write(r), mut size)
+        }
+        .Err(r) => {
+            let code = if e.lacking.len() > 0 { MISSING } else { REFUSED }
+            say(mut s, code, r.why.clone(), mut size)
+        }
+    }
+}
+
+// Opening without sending the numbers through JSON ----------------------------
+
+/// The run as `open` answers it, with every trace's values and original readings left out.
+priv fn meta(mut e: iso.engine.Engine, at: u64) -> str {
+    let n = e.runs[at].signals.len()
+    let kept: Vec<Vec<f64>> = Vec.with_capacity(n)
+    let readings: Vec<Option<iso.model.Measured>> = Vec.with_capacity(n)
+    for i in 0..n {
+        kept.push(std.mem.replace(mut e.runs[at].signals[i].values, Vec.new()))
+        readings.push(std.mem.replace(mut e.runs[at].signals[i].measured, .None))
+    }
+    let text = iso.json.write(e.runs[at].to_json())
+    for i in 0..n {
+        let back = std.mem.replace(mut kept[i], Vec.new())
+        e.runs[at].signals[i].values = move back
+        let was = std.mem.replace(mut readings[i], .None)
+        e.runs[at].signals[i].measured = move was
+    }
+    text
+}
+
+/// What `open` does, ending in the number of the run.
+priv fn opened(mut e: iso.engine.Engine, name: str, data: [u8], p: iso.json.Value) -> std.Result<u32, str> {
+    e.lacking.clear()
+    if p.null_at("beside") && p.null_at("join") {
+        let injection: iso.json.Value = iso.json.Value.Null
+        if p.get("injection") is .Some(x) { injection = x.to_owned() }
+        return match try e.open_one(name, data, p.str_at("time_unit"), injection) {
+            .Ok(id) => .Ok(id),
+            .Err(r) => .Err(r.why.clone()),
+        }
+    }
+    // A file joined to a run, or files beside it: the engine's own `open` handles those.
+    let o = iso.json.Object.new()
+    if p is .Object(given) {
+        for m in given.members { o.put(m.key.clone(), m.value.clone()) }
+    }
+    o.put("name", .Str(name.clone()))
+    let named: iso.json.Value = .Object(move o)
+    match try iso.all.call(mut e, "open", named, data) {
+        .Ok(reply) => match reply.u64_at("id") {
+            .Some(id) => .Ok((id & 0xffffffff).to_u32()),
+            .None => .Err("the engine gave no run"),
+        },
+        .Err(r) => .Err(r.why.clone()),
+    }
+}
+
+// Splitting a diode array window ----------------------------------------------
+
+priv fn take_f64(o: iso.json.Object, key: str, otherwise: f64) -> f64 fails { iso.json.Bad } {
+    match o.get(key) {
+        .Some(v) => if v is .Null { otherwise } else { iso.json.to_f64(v)? },
+        .None => otherwise,
+    }
+}
+
+priv fn take_opt(o: iso.json.Object, key: str) -> Option<f64> fails { iso.json.Bad } {
+    match o.get(key) {
+        .Some(v) => if v is .Null { .None } else { .Some(iso.json.to_f64(v)?) },
+        .None => .None,
+    }
+}
+
+priv fn take_u64(o: iso.json.Object, key: str, otherwise: u64) -> u64 fails { iso.json.Bad } {
+    match o.get(key) {
+        .Some(v) => if v is .Null { otherwise } else { iso.json.to_usize(v)? },
+        .None => otherwise,
+    }
+}
+
+priv fn take_list(o: iso.json.Object, key: str) -> Vec<f64> fails { iso.json.Bad } {
+    match o.get(key) {
+        .Some(v) => if v is .Null { Vec.new() } else { iso.json.to_f64s(v)? },
+        .None => Vec.new(),
+    }
+}
+
+priv fn known(v: iso.json.Value, names: [str]) -> iso.json.Object fails { iso.json.Bad } {
+    let .Object(o) = v else { fail iso.json.wrong_type(v, "a map of settings") }
+    for m in o.members {
+        let found = false
+        for n in names {
+            if m.key == n { found = true }
+        }
+        if !found { fail iso.json.unknown_field(m.key, names) }
+    }
+    o.clone()
+}
+
+priv fn settings_of(v: iso.json.Value) -> iso.split.Settings fails { iso.json.Bad } {
+    let o = known(v, ["void_until", "max_peaks", "drift_cycles", "check_tails", "baseline_degree", "ceiling", "noise", "offsets"])?
+    let tails = match o.get("check_tails") {
+        .Some(x) => if x is .Null { false } else { iso.json.to_bool(x)? },
+        .None => false,
+    }
+    iso.split.Settings {
+        void_until: take_opt(o, "void_until")?,
+        max_peaks: take_u64(o, "max_peaks", 4)?,
+        drift_cycles: take_f64(o, "drift_cycles", 0.0)?,
+        check_tails: tails,
+        baseline_degree: take_u64(o, "baseline_degree", 1)?,
+        ceiling: take_f64(o, "ceiling", 0.0)?,
+        noise: take_list(o, "noise")?,
+        offsets: take_list(o, "offsets")?,
+    }
+}
+
+priv fn detector_of(v: iso.json.Value) -> iso.split.Detector fails { iso.json.Bad } {
+    let o = known(v, ["wings", "profile_scatter", "transfer_scatter", "limit", "void_until"])?
+    for need in ["wings", "profile_scatter", "transfer_scatter", "limit"] {
+        if !o.has(need) { fail iso.json.missing(need) }
+    }
+    iso.split.Detector {
+        wings: take_u64(o, "wings", 0)?,
+        profile_scatter: take_f64(o, "profile_scatter", 0.0)?,
+        transfer_scatter: take_f64(o, "transfer_scatter", 0.0)?,
+        limit: take_f64(o, "limit", 0.0)?,
+        void_until: take_opt(o, "void_until")?,
+    }
+}
+
+priv fn report_value(r: iso.split.Report) -> iso.json.Value {
+    let peaks: Vec<iso.json.Value> = Vec.with_capacity(r.peaks.len())
+    for p in r.peaks {
+        let o = iso.json.Object.new()
+        o.put("apex", iso.json.float(p.apex))
+        o.put("area", iso.json.float(p.area))
+        o.put("lower", iso.json.float(p.lower))
+        o.put("upper", iso.json.float(p.upper))
+        o.put("sigma", iso.json.float(p.sigma))
+        o.put("tau", iso.json.float(p.tau))
+        o.put("slow_tau", iso.json.float(p.slow_tau))
+        o.put("slow_fraction", iso.json.float(p.slow_fraction))
+        o.put("load", iso.json.float(p.load))
+        o.put("skew", iso.json.float(p.skew))
+        o.put("spectrum", iso.json.floats(p.spectrum))
+        peaks.push(.Object(move o))
+    }
+    let o = iso.json.Object.new()
+    o.put("peaks", .Array(move peaks))
+    o.put("warning", .Str(r.warning.clone()))
+    o.put("masked", .Uint(r.masked))
+    o.put("reduced_chi_square", iso.json.float(r.reduced_chi_square))
+    .Object(move o)
+}
+
+priv fn assay_reply(mut s: Session, a: iso.split.Assay, mut size: u64) -> i64 {
+    let v = report_value(a.report)
+    let .Object(o) = v else { return say(mut s, REFUSED, "no report", mut size) }
+    o.put("relative_residual", iso.json.float(a.relative_residual))
+    o.put("noise_rms", iso.json.float(a.noise_rms))
+    s.arrays.push(a.baseline.clone())
+    s.arrays.push(a.profiles.clone())
+    s.arrays.push(a.residual.clone())
+    s.arrays.push(a.unexplained.clone())
+    say(mut s, OK, iso.json.write(.Object(move o)), mut size)
+}
+
+// The C face ------------------------------------------------------------------
+
+/// Copies an array out when the caller's buffer has the right size.
+priv fn copy_f64(src: Vec<f64>, mut out: [f64]) {
+    if out.len() == src.len() {
+        for i in 0..src.len() { out[i] = src[i] }
+    }
+}
+
+priv fn copy_f32(src: Vec<f32>, mut out: [f32]) {
+    if out.len() == src.len() {
+        for i in 0..src.len() { out[i] = src[i] }
+    }
+}
+
+@export("iso_abi")
+pub fn iso_abi() -> u32 { ABI }
+
+/// A new engine with nothing open. 0 when there is no room for one.
+@export("iso_new")
+pub fn iso_new() -> u64 {
+    let s = Session { runs: Vec.new(), next: 0, found: Vec.new(), readings: Vec.new(), aside: Vec.new(), stage: iso.engine.Stage.none(), reply: "", arrays: Vec.new() }
+    match std.hot.try_box_new_shared_with_key(move s, KEY) {
+        .Ok(id) => id,
+        .Err(_) => 0,
+    }
+}
+
+/// Lets an engine and everything it holds go.
+@export("iso_free")
+pub fn iso_free(h: u64) -> i32 {
+    match std.hot.try_box_ticket<Session>(h, KEY) {
+        .Invalid => GONE,
+        .Busy => BUSY,
+        .Claimed { value: ticket } => {
+            let (lease, s) = std.hot.box_open(move ticket)
+            std.hot.box_retire<Session>(move lease)
+            drop(move s)
+            OK
+        }
+    }
+}
+
+priv fn drop(move s: Session) {}
+
+/// Any operation. `size` gets the length of the reply, which `iso_reply` then copies out.
+@export("iso_call")
+pub fn iso_call(h: u64, op: [u8], params: [u8], data: [u8], mut size: u64) -> i32 {
+    status(held(h) { s =>
+        s.arrays.clear()
+        match parsed(params) {
+            .Ok(v) => {
+                let e = lend(mut s)
+                let out = answer(mut s, mut e, utf8(op), v, data, mut size)
+                give_back(mut s, move e)
+                out
+            }
+            .Err(why) => say(mut s, REFUSED, why.clone(), mut size),
+        }
+    })
+}
+
+/// `open` with the traces left in the engine. `options` takes what `open` takes but the name.
+@export("iso_open")
+pub fn iso_open(h: u64, name: [u8], options: [u8], data: [u8], mut size: u64) -> i32 {
+    status(held(h) { s =>
+        s.arrays.clear()
+        let p = match parsed(options) {
+            .Ok(v) => v.clone(),
+            .Err(why) => return say(mut s, REFUSED, why.clone(), mut size),
+        }
+        let e = lend(mut s)
+        let out = match opened(mut e, utf8(name), data, p) {
+            .Ok(id) => match e.at(id) {
+                .Some(at) => say(mut s, OK, meta(mut e, at), mut size),
+                .None => say(mut s, REFUSED, "no such run", mut size),
+            },
+            .Err(why) => {
+                let code = if e.lacking.len() > 0 { MISSING } else { REFUSED }
+                say(mut s, code, why.clone(), mut size)
+            }
+        }
+        give_back(mut s, move e)
+        out
+    })
+}
+
+/// Copies the last reply out. `out` must have the length that was said.
+@export("iso_reply")
+pub fn iso_reply(h: u64, mut out: [u8]) -> i32 {
+    status(held(h) { s =>
+        if out.len() != s.reply.len() { return REFUSED.to_i64() }
+        let _n = std.slice.copy_from(mut out, s.reply)
+        s.reply = ""
+        OK.to_i64()
+    })
+}
+
+/// Array `index` of the last call: its length, copied into `out` when that is the right size.
+/// -1 when there is no such array.
+@export("iso_array")
+pub fn iso_array(h: u64, index: u64, mut out: [f64]) -> i64 {
+    held(h) { s =>
+        if index >= s.arrays.len() { return -1 }
+        let n = s.arrays[index].len()
+        copy_f64(s.arrays[index], mut out)
+        n.to_i64()
+    }
+}
+
+/// The values of one trace: their number, copied into `out` when that is the right size.
+/// -1 when there is no such trace.
+@export("iso_signal")
+pub fn iso_signal(h: u64, run: u32, signal: u64, mut out: [f64]) -> i64 {
+    held(h) { s =>
+        let .Some(at) = place(s, run) else { return -1 }
+        if signal >= s.runs[at].signals.len() { return -1 }
+        let n = s.runs[at].signals[signal].values.len()
+        copy_f64(s.runs[at].signals[signal].values, mut out)
+        n.to_i64()
+    }
+}
+
+/// The detector's own readings of a trace that was drawn again at even steps: their times, or their
+/// values when `values` is 1. 0 when the file's own points were even. -1 when there is no such trace.
+@export("iso_measured")
+pub fn iso_measured(h: u64, run: u32, signal: u64, values: u32, mut out: [f64]) -> i64 {
+    held(h) { s =>
+        let .Some(at) = place(s, run) else { return -1 }
+        if signal >= s.runs[at].signals.len() { return -1 }
+        match s.runs[at].signals[signal].measured {
+            .Some(m) => {
+                let n = if values == 1 { m.values.len() } else { m.time_min.len() }
+                if values == 1 { copy_f64(m.values, mut out) } else { copy_f64(m.time_min, mut out) }
+                n.to_i64()
+            }
+            .None => 0,
+        }
+    }
+}
+
+/// The spectra of a run, time by time. -1 when the run has none.
+@export("iso_spectra")
+pub fn iso_spectra(h: u64, run: u32, mut out: [f32]) -> i64 {
+    held(h) { s =>
+        let .Some(at) = place(s, run) else { return -1 }
+        match s.runs[at].spectra {
+            .Some(sp) => {
+                let n = sp.values.len()
+                copy_f32(sp.values, mut out)
+                n.to_i64()
+            }
+            .None => -1,
+        }
+    }
+}
+
+/// The time of every row of the spectra, or the wavelength of every column when `columns` is 1.
+@export("iso_axis")
+pub fn iso_axis(h: u64, run: u32, columns: u32, mut out: [f64]) -> i64 {
+    held(h) { s =>
+        let .Some(at) = place(s, run) else { return -1 }
+        match s.runs[at].spectra {
+            .Some(sp) => {
+                let n = if columns == 1 { sp.wavelengths } else { sp.times }
+                if out.len() == n {
+                    for i in 0..n { out[i] = if columns == 1 { sp.nm(i) } else { sp.time(i) } }
+                }
+                n.to_i64()
+            }
+            .None => -1,
+        }
+    }
+}
+
+/// Faults on purpose with the engine in hand, so that tests can show the process survives it.
+@export("iso_fault")
+pub fn iso_fault(h: u64, at: u64) -> i32 {
+    status(held(h) { s => s.arrays[at].len().to_i64() })
+}
+
+/// Splits a window of a diode array run into compounds (iso.split `split`).
+@export("iso_split")
+pub fn iso_split(h: u64, times: [f64], wavelengths: [f64], data: [f64], references: [f64], options: [u8], mut size: u64) -> i32 {
+    status(held(h) { s =>
+        s.arrays.clear()
+        let v = match parsed(options) {
+            .Ok(v) => v.clone(),
+            .Err(why) => return say(mut s, REFUSED, why.clone(), mut size),
+        }
+        let settings = match try settings_of(v) {
+            .Ok(x) => x,
+            .Err(b) => return say(mut s, REFUSED, b.text(), mut size),
+        }
+        let report = iso.split.split(times, wavelengths, data, references, settings)
+        say(mut s, OK, iso.json.write(report_value(report)), mut size)
+    })
+}
+
+/// Integrates known spectra directly (iso.split `assay`). Arrays 0 to 3 are the baseline, the
+/// profiles, the residual and what is unexplained.
+@export("iso_assay")
+pub fn iso_assay(h: u64, times: [f64], wavelengths: [f64], data: [f64], references: [f64], options: [u8], mut size: u64) -> i32 {
+    status(held(h) { s =>
+        s.arrays.clear()
+        let v = match parsed(options) {
+            .Ok(v) => v.clone(),
+            .Err(why) => return say(mut s, REFUSED, why.clone(), mut size),
+        }
+        let detector = match try detector_of(v) {
+            .Ok(x) => x,
+            .Err(b) => return say(mut s, REFUSED, b.text(), mut size),
+        }
+        let a = iso.split.assay(times, wavelengths, data, references, detector)
+        assay_reply(mut s, a, mut size)
+    })
+}
+
+/// Splits two compounds from measured peak shapes, without spectra (iso.split `measured_pair`).
+@export("iso_pair")
+pub fn iso_pair(h: u64, times: [f64], wavelengths: [f64], data: [f64], kernels: [f64], length: u64, options: [u8], mut size: u64) -> i32 {
+    status(held(h) { s =>
+        s.arrays.clear()
+        let v = match parsed(options) {
+            .Ok(v) => v.clone(),
+            .Err(why) => return say(mut s, REFUSED, why.clone(), mut size),
+        }
+        let detector = match try detector_of(v) {
+            .Ok(x) => x,
+            .Err(b) => return say(mut s, REFUSED, b.text(), mut size),
+        }
+        let a = iso.split.measured_pair(times, wavelengths, data, kernels, length, detector)
+        assay_reply(mut s, a, mut size)
+    })
+}

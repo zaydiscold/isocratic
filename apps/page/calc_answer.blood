@@ -1,0 +1,533 @@
+// What of an answer is shown, and how it reads. An entry says it in a few words: templates with holes
+// for sentences, a path and a format for a number, columns for a table. Every number on the page
+// carries the place in the engine's reply it was taken from, so a test can hold the two together.
+// Part: tools
+namespace page
+
+/// Everything the lines of an answer may speak of: the entry, the form, the request and the reply.
+pub struct CalcSaid { e: CalcEntry, state: J, params: J, reply: J, runs: J }
+
+/// One row of a table of the answer: what stands in it, what it stands under, and its place in the reply.
+pub struct CalcAt { v: J, under: Vec<J>, at: str, i: u64 }
+
+priv fn calc_join(at: str, more: str) -> str { if at == "" { more.clone() } else if more == "" { at.clone() } else { "$at/$more" } }
+
+/// What a row can say of what it stands under: its plain values, not the lists in it, which the rows come from.
+priv fn calc_slim(v: J) -> J {
+    let out: Vec<Pair> = []
+    if v is .Map(all) { for p in all { if !(p.value is .List(_)) && !(p.value is .Map(_)) { out.push(p.clone()) } } }
+    .Map(out)
+}
+
+/// The rows a path with stars leads to: `runs.*.intervals` is every interval of every run.
+pub fn calc_rows_at(v: J, path: str) -> Vec<CalcAt> {
+    let now: Vec<CalcAt> = [CalcAt { v: v.clone(), under: [], at: "", i: 0 }]
+    let parts = calc_cut(path, ".")
+    parts.push("*")
+    for part in parts {
+        let next: Vec<CalcAt> = []
+        for one in now {
+            if part == "*" {
+                if one.v is .List(all) {
+                    for i in 0..all.len() {
+                        next.push(CalcAt { v: all[i].clone(), under: one.under.clone(), at: calc_join(one.at, "$i"), i })
+                    }
+                } else if one.v is .Map(all) {
+                    // An object as rows: each key with what stands under it.
+                    for i in 0..all.len() { next.push(CalcAt { v: all[i].value.clone(), under: [.Str(all[i].key.clone())], at: calc_join(one.at, all[i].key), i }) }
+                }
+            } else {
+                let above: Vec<J> = one.under.clone()
+                above.push(calc_slim(one.v))
+                next.push(CalcAt { v: calc_at(one.v, part), under: above, at: calc_join(one.at, part), i: one.i })
+            }
+        }
+        now = next
+    }
+    now
+}
+
+priv fn calc_slashed(path: str) -> str { std.text.replace(path, ".", "/") }
+
+/// What a word of an entry stands for, and where in the reply it stands, if it is from there.
+/// `=x` is of the request, `~x` of the form, `#x` counts a list, and in a row `^x` is of what stands
+/// above, `@x` of a list beside, `#` is its number and `.` the row itself.
+pub fn calc_pick(t: CalcSaid, row: Option<CalcAt>, path: str) -> (J, str) {
+    let (v, at) = calc_found(t, row, path)
+    if (path.ends_with("why") || path.ends_with("note")) && v is .Str(s) { return (.Str(calc_in_words(t.e, s)), at) }
+    (v, at)
+}
+
+priv fn calc_found(t: CalcSaid, row: Option<CalcAt>, path: str) -> (J, str) {
+    if path.starts_with("=") {
+        let way = path[1..].clone()
+        if row is .Some(r) { way = std.text.replace(way, "#", "${r.i}") }
+        return (calc_at(t.params, way), "")
+    }
+    if path.starts_with("~") { return (.Str(calc_text(t.e, t.state, path)), "") }
+    if path == "#" { if row is .Some(r) { return (.Num((r.i + 1).to_f64()), "") } }
+    if path.starts_with("#") {
+        let (way, want) = calc_halves(path[1..].clone(), "?")
+        let n: u64 = 0
+        for r in if way.starts_with("=") { calc_rows_at(t.params, way[1..].clone()) } else { calc_rows_at(t.reply, way) } { if want == "" || calc_is(calc_at(r.v, calc_halves(want, ":").0), calc_halves(want, ":").1) { n += 1 } }
+        return (.Num(n.to_f64()), "")
+    }
+    if row is .Some(r) {
+        if path.starts_with("%") { return (calc_axis_at(listed(t.reply, "axes"), r.i, (read_number(path[1..].clone()) ?? 0.0).to_u64()), "") }
+        if path == "." { return (r.v.clone(), r.at.clone()) }
+        // `.0` is the first of a row that is a list.
+        if path.starts_with(".") { return (calc_at(r.v, path[1..].clone()), calc_join(r.at, calc_slashed(path[1..].clone()))) }
+        if path.starts_with("+") {
+            // The time of a reading that stands in a plain list: `+start,step`.
+            let (start, step) = calc_halves(path[1..].clone(), ",")
+            return (.Num(std.f64.floor(((calc_pick(t, .None, start).0.number() ?? 0.0) + (calc_pick(t, .None, step).0.number() ?? 1.0) * r.i.to_f64()) * 1.0e6 + 0.5) / 1.0e6), "")
+        }
+        if path == "^" { return (if r.under.len() > 0 { r.under[r.under.len() - 1].clone() } else { .Null }, "") }
+        if path.starts_with("@") {
+            let way = std.text.replace(path[1..].clone(), "#", "${r.i}")
+            if way.ends_with(".^") {
+                // The same name in a list beside this one.
+                let (key, _) = calc_pick(t, row, "^")
+                way = way[..way.len() - 2].clone()
+                return (under(calc_at(t.reply, way), key.said()), calc_join(calc_slashed(way), key.said()))
+            }
+            return (calc_at(t.reply, way), calc_slashed(way))
+        }
+        if path.starts_with("^") {
+            let k = r.under.len()
+            while k > 0 {
+                k -= 1
+                let v = calc_at(r.under[k], path[1..].clone())
+                if !(v is .Null) { return (v, "") }
+            }
+            return (.Null, "")
+        }
+        return (calc_at(r.v, path), calc_join(r.at, calc_slashed(path)))
+    }
+    (calc_at(t.reply, path), calc_slashed(path))
+}
+
+/// Whether a value is what an entry asks for. Without a word it only has to be there.
+priv fn calc_is(v: J, want: str) -> bool {
+    if want == "" { return calc_there(v) }
+    v.said() == want
+}
+
+priv fn calc_there(v: J) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Num(_) => true,
+        .Str(s) => s != "",
+        .List(all) => all.len() > 0,
+        .Map(all) => all.len() > 0,
+    }
+}
+
+/// Whether a condition holds: `path`, `!path`, `path=word`, `path!=word`, `path>1`, `path<1`, several with `&` between.
+pub fn calc_holds(t: CalcSaid, row: Option<CalcAt>, cond: str) -> bool {
+    for one in calc_cut(cond, "&") {
+        let no = one.starts_with("!")
+        let c = if no { one[1..].clone() } else { one.clone() }
+        let mark = if c.starts_with("=") { "=" } else { "" }
+        let rest = c[mark.len()..].clone()
+        let yes = false
+        let known = false
+        for op in ["!=", ">", "<", "="] {
+            if known || !rest.contains(op) { continue }
+            known = true
+            let (path, want) = calc_halves(rest, op)
+            let (v, _) = calc_pick(t, row, "$mark$path")
+            if op == "=" { yes = v.said() == want } else if op == "!=" { yes = v.said() != want } else if v is .Num(x) {
+                // Against a number, or against another value of the answer.
+                let y = read_number(want) ?? calc_pick(t, row, want).0.number() ?? std.f64.NAN
+                yes = if op == ">" { x > y } else { x < y }
+            }
+        }
+        if !known { yes = calc_there(calc_pick(t, row, c).0) }
+        if yes == no { return false }
+    }
+    true
+}
+
+// Writing a value -----------------------------------------------------------------
+
+/// The runs of an example go by their number, and open ones by what the engine calls them.
+priv fn calc_run_name(runs: J, id: J) -> str {
+    if calc_told(id, "$") != "" {
+        let want = under(id, "run").said()
+        let all = calc_all(runs)
+        for r in all { if calc_told(r, "n") == want { return calc_told(r, "name") } }
+        return calc_run_name(runs, under(id, "run"))
+    }
+    for r in calc_all(runs) { if under(r, "id").said() == id.said() { return calc_told(r, "name") } }
+    "Run ${id.text()}"
+}
+
+/// A minus that says nothing goes, as in −0.00.
+priv fn calc_unsigned(text: str) -> str {
+    if !text.starts_with("-") { return text.clone() }
+    for i in 1..text.len() { if text.byte(i) >= '1' && text.byte(i) <= '9' { return "−${text[1..]}" } }
+    text[1..].clone()
+}
+
+pub fn calc_digits(x: f64, fmt: str) -> str {
+    if fmt.starts_with(".") { return calc_unsigned(fixed(x, (read_number(fmt[1..].clone()) ?? 2.0).to_u64())) }
+    if fmt == "" && std.f64.floor(x) == x && std.f64.abs(x) < 1e9 { return calc_unsigned(fixed(x, 0)) }
+    // In a column with fractions the whole numbers have as many digits as the rest.
+    if fmt.starts_with("+") { return calc_unsigned(short(x, (read_number(fmt[1..].clone()) ?? 4.0).to_u64())) }
+    let digits = (read_number(fmt) ?? 4.0).to_u64()
+    if std.f64.floor(x) == x && std.f64.abs(x) < 1e6 { return calc_unsigned(fixed(x, 0)) }
+    calc_unsigned(short(x, digits))
+}
+
+const CALC_FACTORS: str = "gradient_min=Gradient time/min,start=Start/% B,end=End/% B,temp_c=Temperature/°C,blend_pct=Blend/%,ph=pH,flow_ml_min=Flow/mL/min,dwell_min=Gradient delay/min"
+
+/// What can be changed in a gradient run, by the engine's name for it: in words, and its unit.
+pub fn calc_factor(name: str) -> [str; 2] {
+    for c in calc_choices(CALC_FACTORS) { if c.value == name { let (words, unit) = calc_halves(c.text, "/"); return [words, unit] } }
+    [name.clone(), ""]
+}
+
+/// The name of an axis of a map with its unit.
+pub fn calc_axis_name(axis: J) -> str {
+    let f = calc_factor(calc_told(axis, "of"))
+    if f[1] == "" { f[0].clone() } else { "${f[0]} (${f[1]})" }
+}
+
+/// Where a cell of a map stands on one of its axes. The first axis moves fastest.
+pub fn calc_axis_at(axes: [J], i: u64, k: u64) -> J {
+    if k >= axes.len() { return .Null }
+    let rest = i
+    for j in 0..k { rest = rest / larger_count(listed(axes[j], "values").len(), 1) }
+    let all = listed(axes[k], "values")
+    if all.len() == 0 { .Null } else { all[rest % all.len()].clone() }
+}
+
+/// A value as a person reads it, without its unit.
+pub fn calc_show(v: J, fmt: str, runs: J) -> str {
+    let (kind, more) = calc_halves(fmt, "=")
+    if kind == "run" { return if v is .Null { "" } else { calc_run_name(runs, v) } }
+    if kind == "is" {
+        // Words in place of what the engine calls something: `is=recovery/Recoveries,found/Amounts`.
+        for one in calc_cut(more, ",") {
+            let (a, b) = calc_halves(one, "/")
+            if a == v.said() { return b }
+        }
+        return v.said()
+    }
+    if kind == "join" {
+        let all = calc_all(v)
+        let out = ""
+        for i in 0..all.len() { out.push("${if i == 0 { "" } else if i + 1 == all.len() { " and " } else { ", " }}${all[i].said()}") }
+        return out
+    }
+    if kind == "mark" {
+        let m = calc_mark(v.said())
+        return "${m[0]} ${m[1]}"
+    }
+    // The place in a list, which the engine counts from nothing and a person from one.
+    if kind == "place" { return if v is .Num(x) { calc_digits(x + 1.0, "") } else { "" } }
+    if kind == "of" { return calc_factor(v.said())[0].clone() }
+    if kind == "in" { return if v is .Null || v.said() == "" { "" } else { std.text.replace(more, "_", calc_show(v, "4", runs)) } }
+    if kind == "n" {
+        if v is .Null { return "" }
+        let (one, many) = calc_halves(more, "/")
+        let x = v.number() ?? 0.0
+        return "${calc_digits(x, "")} ${if x == 1.0 { one } else { many }}"
+    }
+    if kind == "steps" {
+        // A gradient, as it is spoken: how much at which minute.
+        let out = ""
+        for p in calc_all(v) {
+            if out != "" { out.push(", ") }
+            out.push("${calc_digits(given(calc_all(p), 1).number() ?? 0.0, "")}% at ${calc_digits(given(calc_all(p), 0).number() ?? 0.0, "")} min")
+        }
+        return out
+    }
+    if kind == "pc" { return if v is .Num(x) { "${std.text.replace("${calc_unsigned(fixed(x * 100.0, 1))}%", ".0%", "%")}" } else { "" } }
+    match v {
+        .Null => "",
+        .Bool(b) => if fmt == "pass" { if b { "✓ Pass" } else { "✗ Fail" } } else if b { "Yes" } else { "No" },
+        .Num(x) => calc_digits(x, fmt),
+        .Str(s) => s.clone(),
+        .List(all) => {
+            if fmt == "broke" && all.len() == 0 { return "None" }
+            let range = all.len() == 2 && all[0] is .Num(_) && fmt != "list"
+            let out = ""
+            for i in 0..all.len() {
+                if i > 0 { out.push(if range { " to " } else { ", " }) }
+                out.push(calc_show(all[i], if fmt == "list" { "" } else { fmt }, runs))
+            }
+            out
+        }
+        .Map(all) => {
+            let out = ""
+            for i in 0..all.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${all[i].key}: ${calc_show(all[i].value, fmt, runs)}")
+            }
+            out
+        }
+    }
+}
+
+/// A shown value as an element: with its place in the reply, and with every digit when pointed at.
+priv fn calc_element(v: J, at: str, fmt: str, runs: J) -> J {
+    let text = calc_show(v, fmt, runs)
+    if fmt == "pass" && v is .Bool(b) { return worded_element("b", if b { "yes" } else { "no" }, text) }
+    if fmt == "broke" {
+        // Rules that a result broke, or that it broke none.
+        let none = calc_all(v).len() == 0
+        return worded_element("span", if none { "soft" } else { "no" }, if none { "✓ None" } else { "✗ ${calc_show(v, "list", runs)}" })
+    }
+    if at == "" || fmt == "place" || v is .Null { return .Str(text) }
+    let props: Vec<Pair> = []
+    say(mut props, "data-at", at)
+    if v is .Num(x) && fmt != "run" { say(mut props, "title", number_text(x)) }
+    let e = element("span", move props)
+    put_text(mut e, text)
+    .List(e)
+}
+
+/// What the engine's own names mean, where no field of the form says it.
+const CALC_SAYS: str = "retention_min=retention time,width_half_min=width at half height,width_tangent_min=width of the tangents,w_half=width at half height,w_tangent=width of the tangents,area_percent=area in percent,error_percent=error in percent,signal_to_noise=signal to noise,measured_in=the unit it is measured in,leave_out=“Leave out stretches”,smallest_area=“Smallest area”,smallest_share=“Smallest share”,dead_min=dead time,dwell_min=gradient delay,start_min=start,end_min=end,at_min=time,flow_ml_min=flow"
+
+/// A name of the engine as the form calls it, and as it is where nothing knows it: it may be a person's own.
+priv fn calc_word_for(e: CalcEntry, word: str) -> str {
+    for f in e.fields {
+        let way = calc_cut(std.text.replace(f.path, "~", ""), ".")
+        if way.len() > 0 && way[way.len() - 1] == word { return "“${f.label}”" }
+        if f.kind == "table" { for c in calc_cols(f.opts) {
+            let to = calc_cut(c.key, ".")
+            if to.len() > 0 && to[to.len() - 1] == word { return "“${c.label}”" }
+        } }
+        if f.kind == "choice" { for c in calc_choices(f.opts) { if c.value == word { return "“${c.text}”" } } }
+    }
+    for c in calc_choices(CALC_SAYS) { if c.value == word { return c.text.clone() } }
+    let known = calc_factor(word)[0].clone()
+    if known == word { word.clone() } else { std.text.lower(known) }
+}
+
+/// What the engine says, with the names of its settings as they stand in the form.
+pub fn calc_in_words(e: CalcEntry, text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let to = at
+        while to < text.len() && ((text.byte(to) >= 'a' && text.byte(to) <= 'z') || text.byte(to) == '_' || (to > at && std.text.is_ascii_digit(text.byte(to)))) { to += 1 }
+        if to == at {
+            // Everything that is no name goes over as it is, a whole stretch at a time.
+            while to < text.len() && !((text.byte(to) >= 'a' && text.byte(to) <= 'z') || text.byte(to) == '_') { to += 1 }
+            out.push(text[at..to])
+        } else {
+            let word = text[at..to].clone()
+            let said = if word.contains("_") { calc_word_for(e, word) } else { word.clone() }
+            // The engine puts some names in quotes itself.
+            if said != word && said.starts_with("“") && out.ends_with("\"") && to < text.len() && text.byte(to) == '"' {
+                out = out[..out.len() - 1].clone()
+                to += 1
+            }
+            out.push(said)
+        }
+        at = to
+    }
+    out
+}
+
+/// The unit a person gave, where an entry writes `~unit`.
+pub fn calc_unit(e: CalcEntry, state: J, text: str) -> str {
+    if !text.contains("~") { return text.clone() }
+    let out = text.clone()
+    for f in e.fields { if f.path.starts_with("~") && f.kind != "trace" { out = std.text.replace(out, f.path, calc_text(e, state, f.path)) } }
+    trim(std.text.replace(out, " ()", ""))
+}
+
+/// A sentence with its holes filled, as what stands inside an element.
+pub fn calc_sentence(t: CalcSaid, row: Option<CalcAt>, template: str) -> Vec<J> {
+    let out: Vec<J> = []
+    let rest = template.clone()
+    while rest != "" {
+        let (before, after) = calc_halves(rest, "{")
+        if before != "" { out.push(.Str(before)) }
+        if after == "" { break }
+        let (hole, more) = calc_halves(after, "}")
+        let (path, fmt) = calc_halves(hole, "|")
+        let (v, at) = calc_pick(t, row, path)
+        let shown = calc_element(v, at, fmt, t.runs)
+        if shown is .Str(s) && s == "" && out.len() > 0 {
+            // A unit that nobody gave takes the room before it along.
+            let last = out.len() - 1
+            if out[last] is .Str(b) && b.ends_with(" ") { out[last] = .Str(b[..b.len() - 1].clone()) }
+        } else { out.push(shown) }
+        rest = more
+    }
+    out
+}
+
+/// The text of an element and all in it.
+pub fn calc_plain(v: J) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        .Num(x) => number_text(x),
+        .List(all) => {
+            let out = ""
+            for i in 2..larger_count(all.len(), 2) { out.push(calc_plain(all[i])) }
+            out
+        }
+        _ => "",
+    }
+}
+
+priv fn larger_count(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+// Tables ---------------------------------------------------------------------------
+
+/// A table of the answer. `cells` are elements to show, and `texts` what a spreadsheet gets.
+pub struct CalcSheet { title: str, heads: Vec<str>, left: Vec<bool>, cells: Vec<Vec<J>>, texts: Vec<Vec<J>> }
+
+priv struct CalcHead { key: str, label: str, fmt: str, unit: str, inner: str }
+
+pub fn calc_sheet(t: CalcSaid, line: CalcLine) -> CalcSheet {
+    let out = CalcSheet { title: calc_unit(t.e, t.state, calc_part(line.parts, 0)), heads: [], left: [], cells: [], texts: [] }
+    let cond = calc_part(line.parts, 3)
+    let rows: Vec<CalcAt> = []
+    for r in calc_rows_at(t.reply, calc_part(line.parts, 1)) { if cond == "" || calc_holds(t, .Some(r.clone()), cond) { rows.push(r.clone()) } }
+    let cols: Vec<CalcHead> = []
+    // Rows by name stand in the order the entry names them, since an object has none of its own.
+    let named = calc_part(line.parts, 2).starts_with("^:")
+    let (_, order) = calc_halves(calc_part(calc_cut(calc_part(line.parts, 2), ";"), 0), ":is=")
+    if named && order != "" {
+        let sorted: Vec<CalcAt> = []
+        for one in calc_cut(order, ",") { for r in rows { if given(r.under, 0).said() == calc_halves(one, "/").0 { sorted.push(r.clone()) } } }
+        for r in rows { if !std.text.contains(",$order", ",${given(r.under, 0).said()}/") { sorted.push(r.clone()) } }
+        rows = sorted
+    }
+    for one in calc_cut(calc_part(line.parts, 2), ";") {
+        let p = calc_cut(one, ":")
+        let key = calc_part(p, 0)
+        if key.starts_with("%") {
+            // One column for each thing that a map changes.
+            let axes = listed(t.reply, "axes")
+            for k in 0..axes.len() { cols.push(CalcHead { key: "%$k", label: calc_axis_name(axes[k]), fmt: "4", unit: "", inner: "" }) }
+            continue
+        }
+        if !key.starts_with("*") {
+            cols.push(CalcHead { key, label: calc_part(p, 1), fmt: calc_part(p, 2), unit: calc_part(p, 3), inner: "" })
+            continue
+        }
+        // One column for every name that stands in any of the rows.
+        let names: Vec<str> = []
+        for r in rows { if calc_at(r.v, key[1..].clone()) is .Map(all) { for q in all { if !names.contains(q.key) { names.push(q.key.clone()) } } } }
+        for n in names { cols.push(CalcHead { key: key[1..].clone(), label: n.clone(), fmt: calc_part(p, 2), unit: calc_part(p, 3), inner: n.clone() }) }
+    }
+    for r in rows { out.cells.push([]); out.texts.push([]) }
+    for c in cols {
+        let some = false
+        let left = true
+        let shown: Vec<J> = []
+        let whole: Vec<J> = []
+        let fmt = c.fmt.clone()
+        if !named && fmt != "" && fmt.byte(0) >= '1' && fmt.byte(0) <= '9' {
+            for r in rows {
+                let v = calc_pick(t, .Some(r.clone()), c.key).0
+                if c.inner != "" { v = under(v, c.inner) }
+                if v is .Num(x) && std.f64.floor(x) != x { fmt = "+${c.fmt}"; break }
+            }
+        }
+        for r in rows {
+            let (v, at) = calc_pick(t, .Some(r.clone()), c.key)
+            if c.inner != "" {
+                v = under(v, c.inner)
+                at = calc_join(at, c.inner)
+            }
+            if !(v is .Null) { some = true }
+            if v is .Num(_) { if c.fmt != "run" { left = false } }
+            if v is .List(all) { if all.len() == 2 && all[0] is .Num(_) && c.fmt != "list" { left = false } }
+            shown.push(calc_element(v, at, fmt, t.runs))
+            whole.push(if v is .Num(_) && fmt != "run" { v } else { .Str(calc_show(v, fmt, t.runs)) })
+        }
+        if !some { continue }
+        let unit = calc_unit(t.e, t.state, c.unit)
+        let label = calc_unit(t.e, t.state, c.label)
+        out.heads.push(if unit == "" { label } else { "$label ($unit)" })
+        out.left.push(left)
+        for i in 0..rows.len() {
+            out.cells[i].push(shown[i].clone())
+            out.texts[i].push(whole[i].clone())
+        }
+    }
+    out
+}
+
+/// A table with its headings as rows for a spreadsheet.
+pub fn calc_sheet_rows(s: CalcSheet) -> J {
+    let rows: Vec<J> = []
+    let first: Vec<J> = []
+    for h in s.heads { first.push(.Str(h.clone())) }
+    rows.push(.List(first))
+    for r in s.texts { rows.push(.List(r.clone())) }
+    .List(rows)
+}
+
+/// Every sheet of an answer: the numbers that matter as one of their own, then the tables.
+pub fn calc_sheets(t: CalcSaid) -> Vec<CalcSheet> {
+    let out: Vec<CalcSheet> = []
+    let figs = CalcSheet { title: t.e.title.clone(), heads: ["", "Value", "Unit"], left: [true, false, true], cells: [], texts: [] }
+    for l in t.e.lines {
+        if l.kind != "fig" { continue }
+        let (v, _) = calc_pick(t, .None, calc_part(l.parts, 1))
+        if v is .Null || !calc_holds(t, .None, calc_part(l.parts, 4)) { continue }
+        figs.texts.push([.Str(calc_part(l.parts, 0)), if v is .Num(_) { v } else { .Str(calc_show(v, calc_part(l.parts, 2), t.runs)) }, .Str(calc_unit(t.e, t.state, calc_part(l.parts, 3)))])
+    }
+    if figs.texts.len() > 0 { out.push(figs) }
+    for l in t.e.lines { if l.kind == "table" {
+        let s = calc_sheet(t, l)
+        if s.texts.len() > 0 { out.push(s) }
+    } }
+    out
+}
+
+/// The parts of a reply that no line of the entry speaks of, for the test that nothing is left out unseen.
+pub fn calc_missed(e: CalcEntry, reply: J) -> Vec<str> {
+    let known: Vec<str> = []
+    for l in e.lines {
+        for i in 0..l.parts.len() {
+            let p = l.parts[i]
+            if l.kind == "hide" { for w in std.text.split_whitespace(p) { known.push(w.clone()) } }
+            for bit in calc_words(p) { known.push(bit.clone()) }
+        }
+    }
+    let out: Vec<str> = []
+    if reply is .Map(all) { for q in all { if !known.contains(q.key) { out.push(q.key.clone()) } } }
+    out
+}
+
+/// The words of a line: letters, digits and lines below.
+priv fn calc_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' { word.push_byte(b) } else if word != "" {
+            out.push(word)
+            word = ""
+        }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+test "calculate: sentences, conditions and tables read an answer" {
+    let e = calc_none_entry()
+    let t = CalcSaid { e, state: calc_map(), params: read("{\"take\":3}") catch { BadWire { .. } => .Null }, reply: read("{\"a\":1.23456,\"none\":null,\"on\":true,\"r\":[1,2.5],\"runs\":[{\"id\":4,\"rows\":[{\"x\":1,\"y\":null},{\"x\":-0.0001,\"y\":null}]}]}") catch { BadWire { .. } => .Null }, runs: read("[{\"id\":4,\"name\":\"Lot 7\"}]") catch { BadWire { .. } => .Null } }
+    assert calc_holds(t, .None, "a&on&!none") && calc_holds(t, .None, "a>1&a<2&=take=3") && !calc_holds(t, .None, "on=false") && calc_holds(t, .None, "#runs.*.rows=2")
+    let text = ""
+    for one in calc_sentence(t, .None, "It is {a|.2}, {r|} of {=take}, {#runs.*.rows?x:1|n=row/rows}") { text.push(calc_plain(one)) }
+    assert text == "It is 1.23, 1 to 2.500 of 3, 1 row"
+    let s = calc_sheet(t, CalcLine { kind: "table", parts: ["T", "runs.*.rows", "^id:Run:run;x:X:.2:mg;y:Y", ""] })
+    assert s.heads.len() == 2 && s.heads[1] == "X (mg)" && s.cells.len() == 2 && s.left[0] && !s.left[1]
+    assert calc_plain(s.cells[1][1]) == "0.00" && calc_plain(s.cells[0][0]) == "Lot 7" && write(calc_sheet_rows(s)) == "[[\"Run\",\"X (mg)\"],[\"Lot 7\",1],[\"Lot 7\",-0.0001]]"
+}
+
+pub fn calc_none_entry() -> CalcEntry { CalcEntry { op: "", group: "", title: "", line: "", needs: "", find: "", example: "", stage: "", before: "", file: "", fields: [], lines: [] } }

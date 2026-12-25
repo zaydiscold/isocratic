@@ -1,0 +1,57 @@
+// One entry point for the app, the command line and agents: an operation by name, its parameters as
+// JSON, and the bytes of a file where there is one.
+//
+// Here are the operations engine.rs answers itself. The package `iso.all` adds those of the other
+// packages and is what a program calls.
+namespace iso.engine
+
+/// What `version` answers.
+pub const VERSION: str = iso.model.VERSION
+
+/// An engine with nothing open and no parts plugged in.
+pub fn Engine.new() -> Engine {
+    Engine { readings: Vec.new(), runs: Vec.new(), next: 0, found: Vec.new(), aside: Vec.new(), parts: Parts {}, lacking: Vec.new(), stage: Stage.none() }
+}
+
+/// Runs one of the engine's own operations. `data` carries file bytes for `open` and `report`.
+/// A part calls this for `process` of its own accord, as 1.0's parts do.
+pub fn Engine.call(mut e: Engine, op: str, params: iso.json.Value, data: [u8]) -> iso.json.Value fails { Refused } {
+    if op == "version" { return one("version", .Str(VERSION)) }
+    if op == "defaults" { return iso.model.Method.default().to_json() }
+    if op == "open" { return open_asked(mut e, params, data)? }
+    if op == "demo" { return demo(mut e)? }
+    if op == "close" {
+        let id: u32 = match params.u64_at("id") {
+            .Some(n) => as_id(n),
+            .None => 0xffffffff,
+        }
+        return one("closed", .Bool(e.close(id)))
+    }
+    if op == "compare" { return compare_asked(mut e, params)? }
+    if op == "process" { return process_asked(mut e, params)? }
+    if op == "report" { return report_asked(mut e, params, data)? }
+    if op == "record" { return record(params)? }
+    if op == "seal" { return one("contents", .Str(contents(params)?)) }
+    if op == "verify" { return verify(params)? }
+    fail Refused { why: "unknown operation $op" }
+}
+
+/// The same for a shell: parameters as JSON text in, the reply as JSON text out, or the words of a
+/// refusal. The text is read the way serde_json reads it, as 1.0's shells do.
+pub fn Engine.ask(mut e: Engine, op: str, params: [u8], data: [u8]) -> std.Result<str, str> {
+    match try iso.json.read(params) {
+        .Ok(v) => match try e.call(op, v, data) {
+            .Ok(reply) => .Ok(iso.json.write(reply)),
+            .Err(r) => .Err(r.why),
+        },
+        .Err(b) => .Err(b.text()),
+    }
+}
+
+/// An object with one key.
+pub fn one(key: str, move value: iso.json.Value) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put(key.clone(), move value)
+    .Object(move o)
+}
+

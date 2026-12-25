@@ -1,0 +1,279 @@
+// The fast finder (iso.fast, docs/inside/fast.md) as a choice the program makes.
+//
+// `engine()` hands the engine 1.0's finder and nothing here is reached. A program that wants the
+// fast one asks for `fast_engine()`, or turns a live engine over with `fast(mut e)` and back with
+// `faithful(mut e)`. Only the three parts that look for peaks change: `widths_for`, `find` and
+// `complete`. Reading, joining traces, spectra and every number after the peaks stay as they are.
+//
+// Every result of the fast finder says so in its notes, so no table of areas can pass for 1.0's.
+namespace iso.all
+
+/// The first note of every result the fast finder gives.
+pub const FAST_NOTE: str = "Peaks found by the fast finder, not by the finder of Isocratic 1.0"
+
+priv fn fast_settings(set: iso.model.Settings) -> iso.fast.find.Settings {
+    iso.fast.find.Settings {
+        width: set.peak_width_min,
+        widening: set.widening,
+        min_height: set.min_height,
+        slope: set.slope,
+        from: set.from_min,
+        to: set.to_min,
+        overlap: match set.overlap {
+            .Auto => iso.fast.find.Overlap.Auto,
+            .Drop => iso.fast.find.Overlap.Drop,
+            .Fit => iso.fast.find.Overlap.Fit,
+        },
+        dips: set.dips,
+    }
+}
+
+priv fn fast_edits(edits: [iso.model.Edit]) -> Vec<iso.fast.find.Edit> {
+    let out: Vec<iso.fast.find.Edit> = Vec.with_capacity<iso.fast.find.Edit>(edits.len())
+    for x in edits {
+        match x {
+            .Set { start_min, end_min } => out.push(iso.fast.find.Edit.Set { start: start_min, end: end_min }),
+            .Remove { start_min, end_min } => out.push(iso.fast.find.Edit.Remove { start: start_min, end: end_min }),
+            .Integrate { .. } => {}
+            .Split { at_min } => out.push(iso.fast.find.Edit.Split { at: at_min }),
+        }
+    }
+    out
+}
+
+priv fn pairs(list: [(f64, f64)]) -> Option<Vec<[f64; 2]>> {
+    if list.len() == 0 { return .None }
+    let out: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(list.len())
+    for x in list { out.push([x.0, x.1]) }
+    .Some(out)
+}
+
+priv fn fast_peak(p: iso.fast.find.Peak) -> iso.model.Peak {
+    iso.model.Peak {
+        start_min: p.start,
+        retention_min: p.top,
+        end_min: p.end,
+        height: p.height,
+        area: p.area,
+        width_half_min: p.width,
+        kind: p.kind.clone(),
+        baseline: [p.base_start, p.base_end],
+        baseline_curve: pairs(p.curve),
+        manual: p.manual,
+        plates: p.plates,
+        tailing: p.tailing,
+        asymmetry: p.asymmetry,
+        resolution: p.resolution,
+        signal_to_noise: p.signal_to_noise,
+        noise_widths: p.noise_widths,
+        noise_span: match p.noise_span {
+            .Some(s) => .Some([s.0, s.1]),
+            .None => .None,
+        },
+        retention_factor: p.retention_factor,
+        peak_to_valley: p.peak_to_valley,
+        shoulders: p.shoulders.clone(),
+        area_percent: p.area_percent,
+        dip: p.dip,
+        warnings: p.warnings.clone(),
+        // The fast finder cuts or fits what sits on a tail and skims nothing off.
+        riders: 0.0,
+        outline: pairs(p.outline),
+    }
+}
+
+/// What the fast finder found, in the engine's types. A gap in the trace is a straight line in its
+/// values, so a peak that stands over one says so, in the words 1.0 uses for it.
+priv fn carry(sig: iso.model.Signal, f: iso.fast.find.Found, mut out: iso.model.Found) {
+    for p in f.peaks {
+        let q = fast_peak(p)
+        for g in sig.gaps {
+            if g[1] > q.start_min && g[0] < q.end_min {
+                q.warnings.push("Points are missing under this peak, so its area is partly a guess")
+                break
+            }
+        }
+        out.peaks.push(move q)
+    }
+    for m in f.notes { out.notes.push(m.clone()) }
+    for d in f.done { out.done.push(iso.model.Done { changed: d.changed, text: d.text.clone(), area_before: d.area_before, area_after: d.area_after }) }
+    out.peak_width_min = f.width
+    out.widening = f.widening
+}
+
+/// One search by the fast finder, in the engine's types. What it cannot look at is said in a note.
+priv fn fast_search(sig: iso.model.Signal, set: iso.model.Settings, edits: [iso.model.Edit], void_min: Option<f64>) -> iso.model.Found {
+    tried(sig, set, edits, void_min).found
+}
+
+/// The peak widths the fast finder sees in this trace, or the ones that were set.
+priv fn fast_widths(sig: iso.model.Signal, set: iso.model.Settings) -> iso.model.Widths {
+    if set.peak_width_min is .Some(narrowest) && set.widening is .Some(widening) { return iso.model.Widths { narrowest, widening } }
+    if iso.fast.find.ready(sig.values, sig.start_min, sig.step_min, set.from_min, set.to_min) is .Ok(r) {
+        if iso.fast.find.laid(r, set.peak_width_min, set.widening) is .Some(l) {
+            return iso.model.Widths { narrowest: l.width_min, widening: l.widening }
+        }
+    }
+    iso.model.Widths { narrowest: set.peak_width_min ?? 0.08, widening: set.widening ?? 0.0 }
+}
+
+priv fn fast_find(sig: iso.model.Signal, set: iso.model.Settings, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    fast_search(sig, set, [], .None)
+}
+
+/// The fast finder works hand edits and the dead time into the search itself, so with either it
+/// searches again. Without them what `find` kept is the answer already, if the fast finder made it.
+priv fn fast_complete(sig: iso.model.Signal, set: iso.model.Settings, found: iso.model.Found, edits: [iso.model.Edit], void_min: Option<f64>, scan: Option<iso.engine.Scan>) -> iso.model.Found {
+    for edit in edits {
+        if edit is .Integrate { .. } {
+            let result = iso.peaks.complete_scanned(sig, set, found, edits, void_min, scan)
+            result.notes.push("Hand integration used the standard measures on the fast finder peaks")
+            return result
+        }
+    }
+    if edits.len() == 0 && void_min is .None && found.notes.len() > 0 && found.notes[0] == FAST_NOTE { return found.clone() }
+    fast_search(sig, set, edits, void_min)
+}
+
+/// Peaks and widths kept from one finder mean nothing to the other.
+priv fn forget(mut e: iso.engine.Engine) {
+    e.found = Vec.new()
+    e.aside = Vec.new()
+    e.readings = Vec.new()
+}
+
+/// Turns an engine over to the fast finder. What was found before is forgotten.
+pub fn fast(mut e: iso.engine.Engine) {
+    e.parts.widths_for = .Some(fast_widths)
+    // It scans the trace in its own way, inside the search.
+    e.parts.scan = .None
+    e.parts.find = .Some(fast_find)
+    e.parts.complete = .Some(fast_complete)
+    // The rules of a method work on 1.0's peaks. Refused in words here, never mixed in silence.
+    e.parts.ruled = .None
+    forget(mut e)
+}
+
+/// Turns an engine back to 1.0's finder. What was found before is forgotten.
+pub fn faithful(mut e: iso.engine.Engine) {
+    e.parts.widths_for = .Some(iso.peaks.widths_for)
+    e.parts.scan = .Some(iso.peaks.scan)
+    e.parts.find = .Some(iso.peaks.find_scanned)
+    e.parts.complete = .Some(iso.peaks.complete_scanned)
+    e.parts.ruled = .Some(iso.peaks.complete_ruled)
+    forget(mut e)
+}
+
+/// An engine like `engine()`, with the fast finder in place of 1.0's.
+///
+/// A program that builds its engine anew for every call and carries `Held` across must build it
+/// the same way each time, or empty `found` and `aside` when it changes its mind.
+pub fn fast_engine() -> iso.engine.Engine {
+    let e = engine()
+    fast(mut e)
+    e
+}
+
+/// Three bells on a level line with a little noise, every 0.005 minutes for ten minutes.
+priv fn noisy(mut e: iso.engine.Engine, name: str, peaks: [[f64; 2]]) {
+    let s = iso.model.Signal.default()
+    s.name = "Signal"
+    s.units = "mAU"
+    s.step_min = 0.005
+    let seed: u64 = 12345
+    for i in 0..2001u64 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let y = 1.0 + 0.002 * (seed.to_f64() / 2147483648.0 - 0.5)
+        for p in peaks {
+            let z = (s.time(i) - p[0]) / 0.05
+            y += p[1] / (0.05 * 6.283185307179586f64.sqrt() * 60.0) * iso.maths.exp(-0.5 * z * z)
+        }
+        s.values.push(y)
+    }
+    let r = iso.model.Run.default()
+    r.file = "$name.csv"
+    r.sample = name.clone()
+    r.sha256 = "${e.runs.len()}"
+    r.signals.push(move s)
+    let _ = e.add(move r)
+}
+
+priv const ONE_RUN: str = "{\"method\":{},\"runs\":[{\"id\":1}]}"
+
+/// The areas in a reply, in the order they stand.
+priv fn areas(reply: str) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    let .Ok(v) = try iso.json.read(reply) else { return out }
+    let .Some(.Array(runs)) = v.get("runs") else { return out }
+    for r in runs {
+        if r.get("peaks") is .Some(.Array(peaks)) {
+            for p in peaks { if p.get("area") is .Some(a) { out.push(a.as_f64() ?? 0.0) } }
+        }
+    }
+    out
+}
+
+test "the fast finder is off unless a program asks for it" {
+    let e = engine()
+    noisy(mut e, "right", SAMPLE)
+    let plain = answer(mut e, "process", ONE_RUN)
+    assert !plain.contains(FAST_NOTE) && areas(plain).len() == 3
+    // There and back again: the same engine gives 1.0's answer to the letter.
+    fast(mut e)
+    assert answer(mut e, "process", ONE_RUN).contains(FAST_NOTE)
+    faithful(mut e)
+    assert answer(mut e, "process", ONE_RUN) == plain
+}
+
+test "the fast finder answers through the engine, with the areas that were put in, and says who it is" {
+    let e = fast_engine()
+    noisy(mut e, "right", SAMPLE)
+    let out = answer(mut e, "process", ONE_RUN)
+    let got = areas(out)
+    assert got.len() == 3
+    for k in 0..3 { assert (got[k] - SAMPLE[k][1]).abs() < 0.002 * SAMPLE[k][1] }
+    assert out.contains("\"notes\":[\"$FAST_NOTE\"]")
+    // Asked again, nothing is searched again and the answer is the same.
+    assert e.found.len() == 1 && answer(mut e, "process", ONE_RUN) == out
+}
+
+test "the numbers after the peaks come out as with 1.0's finder: the carryover case of tests/decisions.rs" {
+    let e = fast_engine()
+    noisy(mut e, "right", SAMPLE)
+    noisy(mut e, "after", [[3.0, 15.0]])
+    let out = answer(mut e, "process", "{\"method\":{$IMPURE},\"runs\":[{\"id\":1},{\"id\":2,\"role\":\"blank\"}]}")
+    assert out.contains("\"failed\":2") && out.contains("\"total_rounded\":17.5")
+    assert out.contains("The only blank, after, ran after") && out.contains("holds 75%") && out.contains("carryover")
+}
+
+test "hand edits, the dead time and the settings reach the fast finder" {
+    let e = fast_engine()
+    noisy(mut e, "right", SAMPLE)
+    let cut = answer(mut e, "process", "{\"method\":{},\"runs\":[{\"id\":1,\"edits\":[{\"kind\":\"remove\",\"start_min\":2.8,\"end_min\":3.2}]}]}")
+    let left = areas(cut)
+    assert left.len() == 2 && (left[1] - 202.0).abs() < 0.5 && cut.contains(FAST_NOTE)
+    let timed = answer(mut e, "process", "{\"method\":{\"void_min\":1},\"runs\":[{\"id\":1}]}")
+    assert timed.contains("\"retention_factor\":1.0") || timed.contains("\"retention_factor\":0.99999")
+    let high = answer(mut e, "process", "{\"method\":{\"integration\":{\"min_height\":10}},\"runs\":[{\"id\":1}]}")
+    assert areas(high).len() == 2
+    // The sides climb at up to 1600, 30 and 330 a minute: a slope that all three reach, and one that
+    // the smallest never does.
+    let sloped = answer(mut e, "process", "{\"method\":{\"integration\":{\"slope\":5}},\"runs\":[{\"id\":1}]}")
+    assert areas(sloped).len() == 3
+    let steep = answer(mut e, "process", "{\"method\":{\"integration\":{\"slope\":100}},\"runs\":[{\"id\":1}]}")
+    let kept = areas(steep)
+    assert kept.len() == 2 && (kept[0] - 1000.0).abs() < 10.0 && (kept[1] - 202.0).abs() < 4.0
+}
+
+test "changing finder forgets the peaks and widths the other one found" {
+    let e = engine()
+    noisy(mut e, "right", SAMPLE)
+    let _ = answer(mut e, "process", ONE_RUN)
+    assert e.found.len() == 1
+    fast(mut e)
+    assert e.found.len() == 0 && e.readings.len() == 0
+    let _ = answer(mut e, "process", ONE_RUN)
+    assert e.found.len() == 1
+    faithful(mut e)
+    assert e.found.len() == 0 && e.readings.len() == 0
+}

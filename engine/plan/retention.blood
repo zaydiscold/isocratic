@@ -1,0 +1,214 @@
+// How a compound is held, when it leaves a gradient, and how wide it is by then. Ported from 1.0's
+// plan.rs: the order of every sum is part of the answer, so nothing here is rearranged.
+namespace iso.plan
+
+/// Fitted here, at 35% of the strong solvent. At 0% it would be a guess far outside the runs.
+priv const HERE: f64 = 0.35
+
+/// How a compound is held: ln k = ln kw + 2 ln(1 + bend f) - steep f / (1 + bend f), where f is the
+/// part of strong solvent (Neue and Kuss). Without a bend that is a straight line.
+@derive(Copy)
+pub struct Hold {
+    pub ln_kw: f64,
+    pub steep: f64,
+    pub bend: f64,
+}
+
+pub fn Hold.from_here(ln_k: f64, steep: f64, bend: f64) -> Hold {
+    Hold { ln_kw: ln_k + steep * HERE / (1.0 + bend * HERE) - 2.0 * iso.maths.log(1.0 + bend * HERE), steep, bend }
+}
+
+priv fn Hold.x(h: Hold, f: f64) -> f64 { h.steep * f / (1.0 + h.bend * f) }
+
+pub fn Hold.k(h: Hold, f: f64) -> f64 {
+    iso.maths.exp(h.ln_kw + 2.0 * iso.maths.log(1.0 + h.bend * f) - h.x(f))
+}
+
+/// How fast ln k falls with the part of strong solvent.
+pub fn Hold.slope(h: Hold, f: f64) -> f64 {
+    h.steep / iso.maths.powi(1.0 + h.bend * f, 2) - 2.0 * h.bend / (1.0 + h.bend * f)
+}
+
+/// The ramp a compound rides on: the rise of the solvent per minute where it leaves, and the solvent
+/// where that ramp began.
+@derive(Copy)
+pub struct Ramp {
+    pub rise: f64,
+    pub from: f64,
+}
+
+/// Where a compound leaves: the time, the solvent then, and the ramp it rides on.
+@derive(Copy)
+pub struct Exit {
+    pub at: f64,
+    pub part: f64,
+    pub ramp: Option<Ramp>,
+}
+
+priv fn exit_at(at: f64, part: f64, ramp: Option<Ramp>) -> Option<Exit> {
+    if at.is_finite() { .Some(Exit { at, part, ramp }) } else { .None }
+}
+
+/// Solves the gradient equation exactly, stretch by stretch: the time spent, divided by k, adds up
+/// to the dead time. `program` holds minutes and parts of one.
+pub fn leaves(program: [[f64; 2]], dead: f64, dwell: f64, h: Hold) -> Option<Exit> {
+    let n = program.len()
+    if n == 0 { return .None }
+    let first = program[0]
+    let last = program[n - 1]
+    let lowest = std.f64.from_bits(0xffefffffffffffff)
+    let highest = std.f64.from_bits(0x7fefffffffffffff)
+    let need = dead
+    // Stretch 0 is the hold before the program, stretch n the hold after it.
+    for s in 0..n + 1 {
+        let w0 = if s == 0 { [lowest, first[1]] } else { program[s - 1] }
+        let w1 = if s == 0 { [first[0], first[1]] } else if s == n { [highest, last[1]] } else { program[s] }
+        let a = if w0[0] == lowest { 0.0 } else { w0[0] + dwell }
+        let b = if w1[0] == highest { std.f64.from_bits(0x7ff0000000000000) } else { w1[0] + dwell }
+        let p = w0[1]
+        let q = w1[1]
+        if b <= a { continue }
+        let got = if (q - p).abs() < 1e-12 {
+            let k = h.k(p)
+            if need * k <= b - a { return exit_at(a + need * k + dead, p, .None) }
+            (b - a) / k
+        } else {
+            let rise = (q - p) / (b - a)
+            let c = iso.maths.exp(-h.ln_kw) / (h.steep * rise)
+            let got = c * (iso.maths.exp(h.x(q)) - iso.maths.exp(h.x(p)))
+            if got >= need {
+                let u = iso.maths.log(iso.maths.exp(h.x(p)) + need / c) / h.steep
+                let part = u / (1.0 - h.bend * u)
+                return exit_at(a + (part - p) / rise + dead, part, .Some(Ramp { rise, from: p }))
+            }
+            got
+        }
+        need -= got
+    }
+    .None
+}
+
+/// Standard deviation of the band in minutes, for a column of so many plates. A rising solvent
+/// pushes the tail of a band forward, which makes it narrower (Poppe's band compression).
+pub fn sigma(e: Exit, dead: f64, plates: f64, h: Hold) -> f64 {
+    let squeeze = 1.0
+    if e.ramp is .Some(r) && r.rise > 0.0 {
+        let k0 = h.k(r.from)
+        let p = iso.maths.max(h.slope(e.part) * r.rise * dead * k0 / (1.0 + k0), 0.0)
+        squeeze = (1.0 + p + p * p / 3.0).sqrt() / (1.0 + p)
+    }
+    squeeze * dead * (1.0 + h.k(e.part)) / plates.sqrt()
+}
+
+// The fit ----------------------------------------------------------------------
+
+/// One time that was seen, and under which program.
+@derive(Copy)
+priv struct Timed {
+    program: u64,
+    at: f64,
+}
+
+@derive(Copy)
+priv struct Fitted {
+    hold: Hold,
+    /// The largest part by which a time is missed.
+    worst: f64,
+}
+
+/// By what part each seen time is missed, if the compound were held like this.
+priv fn miss(ln_k: f64, ln_steep: f64, seen: [Timed], programs: [Vec<[f64; 2]>], dead: f64, dwell: f64, bend: f64) -> Option<Vec<f64>> {
+    let h = Hold.from_here(ln_k, iso.maths.exp(ln_steep), bend)
+    let out: Vec<f64> = Vec.with_capacity(seen.len())
+    for s in seen {
+        let e = leaves(programs[s.program], dead, dwell, h)?
+        out.push((e.at - s.at) / s.at)
+    }
+    .Some(out)
+}
+
+// Rust sums doubles from minus nought, which leaves a sum of noughts its sign.
+priv fn cost(r: [f64]) -> f64 {
+    let sum = -0.0
+    for v in r { sum += v * v }
+    sum
+}
+
+priv fn dot(a: [f64], b: [f64]) -> f64 {
+    let sum = -0.0
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n { sum += a[i] * b[i] }
+    sum
+}
+
+/// The model that comes closest to the times that were seen, by Levenberg and Marquardt.
+priv fn fitted(seen: [Timed], programs: [Vec<[f64; 2]>], dead: f64, dwell: f64, bend: f64) -> Option<Fitted> {
+    let starts_k: [f64; 4] = [-2.0, 0.0, 2.0, 4.0]
+    let starts_steep: [f64; 3] = [6.0, 14.0, 30.0]
+    let found = false
+    let best_0 = 0.0
+    let best_1 = 0.0
+    let best_cost = 0.0
+    for ln_k in starts_k {
+        for steep in starts_steep {
+            let x0 = ln_k
+            let x1 = iso.maths.log(steep * (1.0 + 0.6 * bend))
+            let r = match miss(x0, x1, seen, programs, dead, dwell, bend) {
+                .Some(r) => r,
+                .None => { continue },
+            }
+            let damp = 1e-2
+            for _ in 0..60 {
+                let slope_0: Vec<f64> = []
+                let slope_1: Vec<f64> = []
+                if miss(x0 + 1e-6, x1, seen, programs, dead, dwell, bend) is .Some(s) {
+                    for i in 0..s.len() { slope_0.push((s[i] - r[i]) / 1e-6) }
+                    if miss(x0, x1 + 1e-6, seen, programs, dead, dwell, bend) is .Some(t) {
+                        for i in 0..t.len() { slope_1.push((t[i] - r[i]) / 1e-6) }
+                    }
+                }
+                if slope_1.len() != r.len() || slope_0.len() != r.len() { break }
+                let a = dot(slope_0, slope_0)
+                let b = dot(slope_0, slope_1)
+                let c = dot(slope_1, slope_1)
+                let g = dot(slope_0, r)
+                let h = dot(slope_1, r)
+                let a = a * (1.0 + damp) + 1e-15
+                let c = c * (1.0 + damp) + 1e-15
+                let det = a * c - b * b
+                let step_0 = (b * h - c * g) / det
+                let step_1 = (b * g - a * h) / det
+                let next_0 = iso.maths.clamp(x0 + iso.maths.clamp(step_0, -2.0, 2.0), -15.0, 25.0)
+                let next_1 = iso.maths.clamp(x1 + iso.maths.clamp(step_1, -0.7, 0.7), 0.0, 5.0)
+                let better = false
+                let gain = 0.0
+                if miss(next_0, next_1, seen, programs, dead, dwell, bend) is .Some(n) && cost(n) < cost(r) {
+                    gain = cost(r) - cost(n)
+                    x0 = next_0
+                    x1 = next_1
+                    r = n.clone()
+                    damp = iso.maths.max(damp * 0.2, 1e-12)
+                    better = true
+                }
+                if better {
+                    if gain < 1e-24 { break }
+                } else if damp > 1e8 {
+                    break
+                } else {
+                    damp *= 8.0
+                }
+            }
+            if !found || cost(r) < best_cost {
+                found = true
+                best_0 = x0
+                best_1 = x1
+                best_cost = cost(r)
+            }
+        }
+    }
+    if !found { return .None }
+    let last = miss(best_0, best_1, seen, programs, dead, dwell, bend)?
+    let worst = 0.0
+    for v in last { worst = iso.maths.max(worst, v.abs()) }
+    .Some(Fitted { hold: Hold.from_here(best_0, iso.maths.exp(best_1), bend), worst })
+}

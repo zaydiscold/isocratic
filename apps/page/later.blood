@@ -1,0 +1,164 @@
+// What the page may ask that the first screen does not need. These questions and everything they
+// reach arrive with the tools, in the second file of the engine (bench/later.py names the files).
+// `ask` in ask.blood comes here only when the tools are in place, so nothing in here is ever called
+// before it has arrived.
+// Part: tools
+namespace page
+
+/// Answers a question that arrives with the tools.
+pub fn ask_later(seen: Seen, name: str, args: [J]) -> J fails { Refused } {
+    if name == "sumsTitle" { return .Str(sums_title(given(args, 0))) }
+    if name == "sumsText" { return .Str(sums_text(given(args, 0), named_at(args, 1))) }
+    if name == "sumsBox" { return sums_box(given(args, 0), named_at(args, 1)) }
+    if name == "sumsPrint" { return sums_print(given(args, 0), named_at(args, 1), named_at(args, 2), named_at(args, 3)) }
+    if name == "pointsText" { return .Str(points_text(given(args, 0), given(args, 1))) }
+    if name == "toCsv" { return .Str(to_csv(given(args, 0))) }
+    if name == "toTabs" { return .Str(to_tabs(given(args, 0))) }
+    if name == "readCells" {
+        let rows: Vec<J> = []
+        for r in read_cells(text_at(args, 0)) {
+            let row: Vec<J> = []
+            for c in r { row.push(.Str(c.clone())) }
+            rows.push(.List(row))
+        }
+        return .List(rows)
+    }
+    if name == "equation" { return .Str(equation(given(args, 0))) }
+    if !seen.known { fail Refused { why: "The page has shown nothing yet" } }
+    if name == "testCards" { return test_cards(seen) }
+    if name == "share" { return .Str(share(seen, given(args, 0), given(args, 1))) }
+    if name == "verdictTexts" { return verdict_texts(seen) }
+    if name == "underAll" { return under_all(seen, text_at(args, 0)) }
+    if name == "reasons" { return reasons(seen) }
+    if name == "relatedPart" { return related_part(seen, given(args, 0)) }
+    if name == "uniformityPart" { return uniformity_part(seen) }
+    if name == "faultCards" { return fault_cards(seen, texts_at(args, 0), given(args, 1), given(args, 2), texts_at(args, 3)) }
+    if name == "curveMore" || name == "comesTo" || name == "sumOf" {
+        let .Some(at) = place_at(args, 0) else { fail Refused { why: "That is not a place in the sequence" } }
+        if name == "curveMore" { return curve_more(seen, at) }
+        if at >= seen.runs.len() { fail Refused { why: "No run stands at place $at" } }
+        return .Str(if name == "comesTo" { comes_to(seen, at) } else { sum_of(seen, at) })
+    }
+    // Every further part of the page answers for itself, in a file of its own.
+    let worth_says = worth_ask(seen, name, args)?
+    if worth_says is .Some(v) { return v.clone() }
+    let kits_says = kits_ask(seen, name, args)?
+    if kits_says is .Some(v) { return v.clone() }
+    let tour_says = tour_ask(seen, name, args)?
+    if tour_says is .Some(v) { return v.clone() }
+    let report_says = report_ask(seen, name, args)?
+    if report_says is .Some(v) { return v.clone() }
+    let figure_says = figure_ask(seen, name, args)?
+    if figure_says is .Some(v) { return v.clone() }
+    let plan_says = plan_ask(seen, name, args)?
+    if plan_says is .Some(v) { return v.clone() }
+    let plot_says = plot_ask(seen, name, args)?
+    if plot_says is .Some(v) { return v.clone() }
+    let chart_says = chart_ask(seen, name, args)?
+    if chart_says is .Some(v) { return v.clone() }
+    let spectra_says = spectra_ask(seen, name, args)?
+    if spectra_says is .Some(v) { return v.clone() }
+    let two_says = two_ask(seen, name, args)?
+    if two_says is .Some(v) { return v.clone() }
+    let together_says = together_ask(seen, name, args)?
+    if together_says is .Some(v) { return v.clone() }
+    let assistant_says = assistant_ask(seen, name, args)?
+    if assistant_says is .Some(v) { return v.clone() }
+    let agent_says = agent_ask(seen, name, args)?
+    if agent_says is .Some(v) { return v.clone() }
+    let wire_says = wire_ask(seen, name, args)?
+    if wire_says is .Some(v) { return v.clone() }
+    let app_says = app_ask(seen, name, args)?
+    if app_says is .Some(v) { return v.clone() }
+    let start_says = start_ask(seen, name, args)?
+    if start_says is .Some(v) { return v.clone() }
+    let work_says = work_ask(seen, name, args)?
+    if work_says is .Some(v) { return v.clone() }
+    let calc_says = calc_ask(seen, name, args)?
+    if calc_says is .Some(v) { return v.clone() }
+    fail Refused { why: "Nothing in the page answers to $name" }
+}
+
+/// Makes a drawing that arrives with the tools, and answers what it has to say besides.
+pub fn draw_later(mut pen: Pen, seen: Seen, name: str, args: [J]) -> J fails { Refused } {
+    let worth_drew = worth_draw(mut pen, seen, name, args)?
+    if worth_drew is .Some(v) { return v.clone() }
+    let kits_drew = kits_draw(mut pen, seen, name, args)?
+    if kits_drew is .Some(v) { return v.clone() }
+    let tour_drew = tour_draw(mut pen, seen, name, args)?
+    if tour_drew is .Some(v) { return v.clone() }
+    let report_drew = report_draw(mut pen, seen, name, args)?
+    if report_drew is .Some(v) { return v.clone() }
+    let figure_drew = figure_draw(mut pen, seen, name, args)?
+    if figure_drew is .Some(v) { return v.clone() }
+    let plan_drew = plan_draw(mut pen, seen, name, args)?
+    if plan_drew is .Some(v) { return v.clone() }
+    let plot_drew = plot_draw(mut pen, seen, name, args)?
+    if plot_drew is .Some(v) { return v.clone() }
+    let chart_drew = chart_draw(mut pen, seen, name, args)?
+    if chart_drew is .Some(v) { return v.clone() }
+    let spectra_drew = spectra_draw(mut pen, seen, name, args)?
+    if spectra_drew is .Some(v) { return v.clone() }
+    let two_drew = two_draw(mut pen, seen, name, args)?
+    if two_drew is .Some(v) { return v.clone() }
+    let together_drew = together_draw(mut pen, seen, name, args)?
+    if together_drew is .Some(v) { return v.clone() }
+    let assistant_drew = assistant_draw(mut pen, seen, name, args)?
+    if assistant_drew is .Some(v) { return v.clone() }
+    let agent_drew = agent_draw(mut pen, seen, name, args)?
+    if agent_drew is .Some(v) { return v.clone() }
+    let wire_drew = wire_draw(mut pen, seen, name, args)?
+    if wire_drew is .Some(v) { return v.clone() }
+    let app_drew = app_draw(mut pen, seen, name, args)?
+    if app_drew is .Some(v) { return v.clone() }
+    let start_drew = start_draw(mut pen, seen, name, args)?
+    if start_drew is .Some(v) { return v.clone() }
+    let work_drew = work_draw(mut pen, seen, name, args)?
+    if work_drew is .Some(v) { return v.clone() }
+    let calc_drew = calc_draw(mut pen, seen, name, args)?
+    if calc_drew is .Some(v) { return v.clone() }
+    fail Refused { why: "Nothing in the page draws $name" }
+}
+
+/// Does what using an element asks for, where that element arrives with the tools.
+pub fn do_later(mut seen: Seen, name: str, args: [J], given: J) -> J fails { Refused } {
+    let cards = card_deed(mut seen, name, args, given)?
+    if cards is .Some(acts) { return acts.clone() }
+    let worth_does = worth_do(mut seen, name, args, given)?
+    if worth_does is .Some(v) { return v.clone() }
+    let kits_does = kits_do(mut seen, name, args, given)?
+    if kits_does is .Some(v) { return v.clone() }
+    let tour_does = tour_do(mut seen, name, args, given)?
+    if tour_does is .Some(v) { return v.clone() }
+    let report_does = report_do(mut seen, name, args, given)?
+    if report_does is .Some(v) { return v.clone() }
+    let figure_does = figure_do(mut seen, name, args, given)?
+    if figure_does is .Some(v) { return v.clone() }
+    let plan_does = plan_do(mut seen, name, args, given)?
+    if plan_does is .Some(v) { return v.clone() }
+    let plot_does = plot_do(mut seen, name, args, given)?
+    if plot_does is .Some(v) { return v.clone() }
+    let chart_does = chart_do(mut seen, name, args, given)?
+    if chart_does is .Some(v) { return v.clone() }
+    let spectra_does = spectra_do(mut seen, name, args, given)?
+    if spectra_does is .Some(v) { return v.clone() }
+    let two_does = two_do(mut seen, name, args, given)?
+    if two_does is .Some(v) { return v.clone() }
+    let together_does = together_do(mut seen, name, args, given)?
+    if together_does is .Some(v) { return v.clone() }
+    let assistant_does = assistant_do(mut seen, name, args, given)?
+    if assistant_does is .Some(v) { return v.clone() }
+    let agent_does = agent_do(mut seen, name, args, given)?
+    if agent_does is .Some(v) { return v.clone() }
+    let wire_does = wire_do(mut seen, name, args, given)?
+    if wire_does is .Some(v) { return v.clone() }
+    let app_does = app_do(mut seen, name, args, given)?
+    if app_does is .Some(v) { return v.clone() }
+    let start_does = start_do(mut seen, name, args, given)?
+    if start_does is .Some(v) { return v.clone() }
+    let work_does = work_do(mut seen, name, args, given)?
+    if work_does is .Some(v) { return v.clone() }
+    let calc_does = calc_do(mut seen, name, args, given)?
+    if calc_does is .Some(v) { return v.clone() }
+    fail Refused { why: "Nothing in the page does $name" }
+}

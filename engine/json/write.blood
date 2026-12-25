@@ -1,0 +1,91 @@
+// A value as text, byte for byte what serde_json 1.0.157 writes: no spaces, keys in sorted order.
+namespace iso.json
+
+priv const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// Adds a string in quotes. Only the quote, the backslash and the bytes below a space are escaped;
+/// everything else, other alphabets included, goes out as it is.
+pub fn push_str(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    let from: u64 = 0
+    let n = s.len()
+    for i in 0..n {
+        let c = s[i]
+        if c >= 0x20 && c != '"' && c != '\\' { continue }
+        if from < i { out.push_bytes(s[from..i]) }
+        from = i + 1
+        out.push_byte('\\')
+        if c == '"' { out.push_byte('"') }
+        else if c == '\\' { out.push_byte('\\') }
+        else if c == 0x08 { out.push_byte('b') }
+        else if c == 0x09 { out.push_byte('t') }
+        else if c == 0x0a { out.push_byte('n') }
+        else if c == 0x0c { out.push_byte('f') }
+        else if c == 0x0d { out.push_byte('r') }
+        else {
+            out.push_str("u00")
+            out.push_byte(HEX[(c >> 4).to_u64()])
+            out.push_byte(HEX[(c & 15).to_u64()])
+        }
+    }
+    if from < n { out.push_bytes(s[from..n]) }
+    out.push_byte('"')
+}
+
+/// Adds a double: its text, or null when it is not finite.
+pub fn push_f64(mut out: std.bytes.Bytes, x: f64) {
+    if x.is_finite() { push_float(mut out, x) } else { out.push_str("null") }
+}
+
+/// Adds the text of a value.
+pub fn push(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Uint(n) => out.push_u64(n),
+        .Int(n) => out.push_i64(n),
+        .Float(x) => push_f64(mut out, x),
+        .Str(s) => push_str(mut out, s),
+        .Array(items) => {
+            out.push_byte('[')
+            let first = true
+            for item in items {
+                if !first { out.push_byte(',') }
+                first = false
+                push(mut out, item)
+            }
+            out.push_byte(']')
+        }
+        .Object(o) => {
+            out.push_byte('{')
+            let first = true
+            for m in o.members {
+                if !first { out.push_byte(',') }
+                first = false
+                push_str(mut out, m.key)
+                out.push_byte(':')
+                push(mut out, m.value)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// The text of a value.
+pub fn write(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push(mut out, v)
+    // What push writes is UTF-8 whenever the strings inside are, and a str always is.
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "text as serde_json writes it" {
+    let o = Object.new()
+    o.put("b", .Array([.Uint(1), .Int(-2), .Float(3.0), .Null, .Bool(false)]))
+    o.put("a", .Str("q\"\\\n\t\u{1}é"))
+    assert write(.Object(o)) == "{\"a\":\"q\\\"\\\\\\n\\t\\u0001é\",\"b\":[1,-2,3.0,null,false]}"
+    assert write(.Int(-9223372036854775807 - 1)) == "-9223372036854775808"
+    assert write(.Uint(18446744073709551615)) == "18446744073709551615"
+    assert write(.Array([])) == "[]"
+    assert write(.Object(Object.new())) == "{}"
+}

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+// Estimate local scatter after removing a line from each 48-scan block.
+// A little under a quarter of the run must be quiet for this to be useful.
+priv fn block_rms(y: [f64], start: u64, stride: u64) -> f64 {
+    let mean = 0.0f64
+    let trend = 0.0f64
+    for i in 0..48u64 {
+        let a = y[start + stride * i]
+        mean += a / 48.0
+        trend += a * (i.to_f64() - 23.5) / 9212.0
+    }
+    let ss = 0.0f64
+    for i in 0..48u64 {
+        let v = y[start + stride * i] - mean - trend * (i.to_f64() - 23.5)
+        ss += v * v
+    }
+    (ss / 46.0).sqrt()
+}
+
+priv fn quiet_floor(y: [f64], offset: u64, stride: u64, blocks: u64) -> f64 {
+    let v = Vec.from_fn(blocks) { i => block_rms(y, i * 48 * stride + offset, stride) }
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    v[blocks / 8]
+}
+
+// Compare two scales. Second differences are precise for white noise,
+// but can almost vanish under the detector's time smoothing. Estimate
+// the wavelength mean directly so lamp fluctuations cannot average away.
+priv fn dependent_noise(r: Run, mean: [f64], mut noise: Vec<f64>, white: f64) -> f64 {
+    let blocks = mean.len() / 48
+    if blocks < 8 { return white }
+    let floor = quiet_floor(mean, 0, 1, blocks)
+    if floor < 1.5 * white { return white }
+    for w in 0..noise.len() {
+        let value = quiet_floor(r.data, w, noise.len(), blocks)
+        noise[w] = std.num.max(noise[w], value)
+    }
+    floor
+}
+
+pub struct Measurement {
+    pub window: Window
+    pub names: Vec<str>
+    pub fit: iso.split.Assay
+}
+
+// A neighbour can trim the available baseline on just one side.
+// Test a second, shorter baseline and keep the union of both intervals.
+priv fn local_assay(r: Run, w: Window, refs: [f64], detector: iso.split.Detector) -> iso.split.Assay {
+    let m = r.wavelengths.len()
+    let t = r.times[w.start..w.end]
+    let y = r.data[w.start * m..w.end * m]
+    let wings = std.num.min(w.first - w.start, w.end - w.last)
+    if wings >= detector.wings { return iso.split.assay(t, r.wavelengths, y, refs, detector) }
+    if wings < 6 {
+        return iso.split.Assay { report: iso.split.Report { warning: "Too few quiet scans around a standard. Check the next signal or extend the run." } }
+    }
+    let d = detector
+    d.wings = wings
+    let a = iso.split.assay(t, r.wavelengths, y, refs, d)
+    if !a.report.warning.is_empty() { return move a }
+    d.wings = 2 * wings / 3
+    let b = iso.split.assay(t, r.wavelengths, y, refs, d)
+    if !b.report.warning.is_empty() || a.report.peaks.len() != b.report.peaks.len() {
+        a.report.warning = "The shorter baseline is unstable. Check the next signal or extend the run."
+        return move a
+    }
+    for i in 0..a.report.peaks.len() {
+        let lo = std.num.min(a.report.peaks[i].lower, b.report.peaks[i].lower)
+        let hi = std.num.max(a.report.peaks[i].upper, b.report.peaks[i].upper)
+        a.report.peaks[i].lower = lo
+        a.report.peaks[i].upper = hi
+        if lo < 0.9 * a.report.peaks[i].area || hi > 1.1 * a.report.peaks[i].area {
+            a.report.warning = "The area depends on the baseline. Separate the neighbouring signal or extend the run."
+        }
+    }
+    move a
+}
+
+/// After blank subtraction. Search the full run for signals, then match
+/// standards by their expected time. Keep unidentified windows for review.
+pub fn quantify(r: Run, library: Vec<Compound>, opt: Settings, detector: iso.split.Detector) -> Option<Vec<Measurement>> {
+    let m = r.wavelengths.len()
+    if library.is_empty() || !valid_library(library, m) || opt.offsets.len() > 0 { return .None }
+    let bg = background(r, opt)?
+    let groups = windows(bg, opt)
+    if groups.len() > opt.max_windows || detector.wings < 4 || detector.wings > 8192 / 3 { return .None }
+    let out: Vec<Measurement> = []
+    let d = detector
+    if opt.void_until is .Some(v) { d.void_until = .Some(std.num.max(v, detector.void_until ?? v)) }
+    if opt.detector_limit > 0.0 { d.limit = std.num.min(detector.limit, opt.detector_limit) }
+    let padding = 2 * d.wings
+    for i in 0..groups.len() {
+        let w = groups[i]
+        // Reserve quiet scans independently of the nominal peak width.
+        // Never borrow scans across the midpoint of a neighbouring signal.
+        let start = if i == 0 { 0u64 } else { (groups[i - 1].last + w.first) / 2 }
+        let end = if i + 1 == groups.len() { r.times.len() } else { (w.last + groups[i + 1].first) / 2 }
+        w.start = std.num.max(start, if w.first > padding { w.first - padding } else { 0u64 })
+        w.end = std.num.min(end, w.last + padding)
+        let names: Vec<str> = []
+        let refs: Vec<f64> = []
+        for c in library {
+            if c.learned { return .None }
+            let slack = std.num.min(opt.max_shift, 3.0 * c.width)
+            if c.time + slack < r.times[w.first] || c.time - slack > r.times[w.last - 1] { continue }
+            names.push(c.name.clone())
+            for v in c.spectrum { refs.push(v) }
+        }
+        let fit = if names.is_empty() {
+            iso.split.Assay { report: iso.split.Report { warning: "No standard at this time. Review the unidentified window." } }
+        } else {
+            local_assay(r, w, refs, d)
+        }
+        for j in 0..fit.report.peaks.len() {
+            for c in library {
+                if names[j] == c.name && (fit.report.peaks[j].apex - c.time).abs() > std.num.min(opt.max_shift, 3.0 * c.width) {
+                    fit.report.warning = "The fitted apex falls outside the expected time range. Check the standard and alignment."
+                }
+            }
+        }
+        out.push(Measurement { window: w, names, fit })
+    }
+    for i in 0..out.len() {
+        let ambiguous = false
+        for j in 0..out.len() {
+            if i == j { continue }
+            for a in out[i].names {
+                for b in out[j].names { if a == b { ambiguous = true } }
+            }
+        }
+        if ambiguous { out[i].fit.report.warning = "Multiple windows match this standard. Check retention alignment." }
+    }
+    .Some(move out)
+}

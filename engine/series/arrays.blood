@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+pub fn closest(grid: [f64], x: f64) -> Option<u64> {
+    if grid.len() == 0 || !axis(grid) || !x.is_finite() { return .None }
+    let j = 0u64
+    for i in 1..grid.len() {
+        if (grid[i] - x).abs() < (grid[j] - x).abs() { j = i }
+    }
+    .Some(j)
+}
+
+priv fn rectangular(r: Run) -> bool {
+    let n = r.times.len()
+    let m = r.wavelengths.len()
+    n >= 2 && m > 0 && n <= 1000000 && m <= 1024 && n * m == r.data.len() && n * m <= 16000000 && axis(r.times) && axis(r.wavelengths)
+}
+
+/// Half-open scan and channel ranges. Metadata belongs to the injection.
+pub fn crop(r: Run, first: u64, end: u64, low: u64, high: u64) -> Option<Run> {
+    let m = r.wavelengths.len()
+    if !rectangular(r) || end > r.times.len() || first >= end || high > m || low >= high { return .None }
+    let data = Vec.with_capacity<f64>((end - first) * (high - low))
+    for i in first..end {
+        for j in low..high { data.push(r.data[i * m + j]) }
+    }
+    .Some(Run { name: r.name.clone(), times: r.times.slice(first, end), wavelengths: r.wavelengths.slice(low, high),
+        data, istd: r.istd, standards: r.standards.clone() })
+}
+
+pub fn same_grid(a: Run, b: Run) -> bool {
+    if a.times.len() != b.times.len() || a.wavelengths.len() != b.wavelengths.len() { return false }
+    for i in 0..a.times.len() { if a.times[i] != b.times[i] { return false } }
+    for i in 0..a.wavelengths.len() { if a.wavelengths[i] != b.wavelengths[i] { return false } }
+    true
+}
+
+/// Linear interpolation inside the measured time range only.
+pub fn resample(r: Run, times: [f64]) -> Option<Run> {
+    let n = times.len()
+    let m = r.wavelengths.len()
+    if !rectangular(r) || n < 2 || n > 1000000 || n * m > 16000000 || !axis(times) { return .None }
+    if times[0] < r.times[0] || times[n - 1] > r.times[r.times.len() - 1] { return .None }
+    let out = Run { name: r.name.clone(), times: [], wavelengths: r.wavelengths.clone(), data: [],
+        istd: r.istd, standards: r.standards.clone() }
+    let i = 1u64
+    for t in times {
+        while r.times[i] < t { i += 1 }
+        let u = (t - r.times[i - 1]) / (r.times[i] - r.times[i - 1])
+        out.times.push(t)
+        for j in 0..m { out.data.push((1.0 - u) * r.data[(i - 1) * m + j] + u * r.data[i * m + j]) }
+    }
+    .Some(move out)
+}
+
+pub fn subtract_blank(r: Run, blank: Run) -> Option<Run> {
+    if !rectangular(r) || !rectangular(blank) || !same_grid(r, blank) { return .None }
+    let out = r.clone()
+    for i in 0..r.data.len() { out.data[i] -= blank.data[i] }
+    .Some(move out)
+}
+
+pub fn mean_trace(r: Run) -> Option<Vec<f64>> {
+    if !rectangular(r) { return .None }
+    let m = r.wavelengths.len()
+    let v = iso.matrix.zeros(r.times.len())
+    for i in 0..r.times.len() {
+        for j in 0..m { v[i] += r.data[i * m + j] / m.to_f64() }
+    }
+    .Some(move v)
+}
+
+test "array helpers preserve axes and refuse extrapolation" {
+    let r = Run { name: "sample", times: [0.0, 1.0, 2.0], wavelengths: [220.0, 250.0], data: [0.0, 2.0, 1.0, 3.0, 2.0, 4.0] }
+    let .Some(a) = crop(r, 0, 2, 1, 2) else { assert false
+        return
+    }
+    assert a.data[0] == 2.0 && a.data[1] == 3.0 && !same_grid(r, a)
+    let .Some(b) = resample(r, [0.5, 1.5]) else { assert false
+        return
+    }
+    assert b.data[0] == 0.5 && b.data[3] == 3.5
+    assert resample(r, [-0.1, 0.5]).is_none() && subtract_blank(r, b).is_none()
+    assert (closest(r.times, 0.89) ?? 0) == 1
+    let v = mean_trace(r) ?? []
+    assert v.len() == 3 && v[1] == 2.0
+}

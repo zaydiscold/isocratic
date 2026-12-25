@@ -1,0 +1,7 @@
+namespace iso.all
+
+test "review: a time in seconds is not a tolerance in minutes" {
+    let e = engine()
+    let q = r#"{"source":{"compounds":[{"name":"A","time":90,"time_unit":"s","window":0.5}]}}"#
+    assert asked(mut e,"propose_import",q,"").null_at("confirm_with")
+}

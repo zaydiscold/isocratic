@@ -1,0 +1,284 @@
+// Entries of the Calculate page: planning the next runs, from scouting gradients to solvent and pressure.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_PLAN: str = """
+    @ plan_transfer
+    group next
+    title Move a method to another column or instrument
+    line Flow, gradient and injection for a new column, so that the separation stays as it is.
+    needs The method as it runs now, and the size of both columns with the delay of both instruments.
+    find method transfer translate scale down UHPLC geometric dwell volume column dimensions fast
+    part The method now
+    f method.flow_ml_min*|Flow now|number|mL/min
+    f method.program*|Gradient now|table pairs|:Time*:number:min;:B*:number:%
+    f method.injection_ul|Injected now|number|µL
+    f method.dead_min|Dead time now|number|min|When a compound comes out that the column does not hold
+    part The column and instrument now
+    f from.length_mm*|Length|number|mm
+    f from.id_mm*|Inner diameter|number|mm
+    f from.particle_um|Particles|number|µm
+    f from.porosity|Porosity|number||Between 0 and 1, if known
+    f from.dwell_ml*|Delay volume|number|mL
+    part The new column and instrument
+    f to.length_mm*|Length|number|mm
+    f to.id_mm*|Inner diameter|number|mm
+    f to.particle_um|Particles|number|µm
+    f to.porosity|Porosity|number
+    f to.dwell_ml*|Delay volume|number|mL
+    f flow_ml_min|Flow you want instead|number|mL/min|Empty keeps the speed of the solvent
+    f peaks|Peaks now|table objects|name:Peak*:text;at_min:Time*:number:min
+    say |Run at {method.flow_ml_min|4} mL/min, {time_factor|3} times as long
+    also |Gradient: {method.program|steps}.
+    also method.inject_after_min>0|Start the gradient first and inject {method.inject_after_min|3} min later.
+    warn notes
+    fig Flow|method.flow_ml_min|4|mL/min
+    fig Injection|method.injection_ul|3|µL
+    fig Inject after the gradient starts|method.inject_after_min|3|min|method.inject_after_min>0
+    fig Dead time|method.dead_min|4|min
+    fig Resolution against now|resolution_factor|3|times
+    table New gradient|method.program|.0:Time:4:min;.1:B:4:%
+    table Peaks expected|peaks|name:Peak;=peaks.#.at_min:Now:4:min;at_min:Then:4:min
+    table What changes|.|^:Quantity:is=time_factor/Times,volume_ratio/Column volume,dwell_min_old/Gradient delay now (min),dwell_min_new/Gradient delay then (min),dead_min_old/Dead time now (min);.:Value:4|^!=method&^!=notes&^!=peaks&^!=resolution_factor
+    example {"method":{"flow_ml_min":1,"program":[[0,5],[20,95]],"injection_ul":10,"dead_min":1.55},"from":{"length_mm":150,"id_mm":4.6,"particle_um":5,"dwell_ml":1.1},"to":{"length_mm":100,"id_mm":2.1,"particle_um":5,"dwell_ml":0.35},"peaks":[{"name":"main","at_min":9.3}]}
+    @ plan_at
+    group next
+    title What a gradient would give
+    line Where every compound would come out under conditions you have not run yet, and how well the closest two are apart.
+    needs At least two runs of one mixture with different gradients, and the time of each compound in every one.
+    find predict simulate gradient retention model LSS DryLab resolution %B phi
+    + study
+    part Conditions to look at
+    f at.gradient_min|Gradient time|number|min
+    f at.start|Start|number|% B
+    f at.end|End|number|% B
+    f at.temp_c|Temperature|number|°C
+    f at.blend_pct|Blend|number|%
+    f at.ph|pH|number
+    f at.flow_ml_min|Flow|number|mL/min
+    f at.dwell_min|Gradient delay there|number|min
+    f at.program|Or a gradient of your own|table pairs|:Time*:number:min;:B*:number:%|In the place of time, start and end
+    say resolution<goal|{pair|join} come too close: resolution {resolution|.2}
+    say resolution|Everything is apart: resolution {resolution|.2} or better
+    say |The last compound comes at {last_min|4} min
+    also pair.0|The closest two are {pair|join}. All is out after {last_min|4} min.
+    also inside=false|This lies outside the runs made ({outside|list}), so it is a guess.
+    also |Another model that describes the runs as well gives a resolution of {other_model_resolution|.2}.
+    warn notes
+    fig Resolution|resolution|.2
+    fig Resolution wanted|goal|.2
+    fig Last compound|last_min|4|min
+    chart xy|Time (min)|(Predicted, each peak as high as the next)|peaks:peaks:at_min:width_half_min:name:Predicted
+    table Predicted peaks|peaks|name:Compound;at_min:Time:4:min;width_half_min:Width at half height:3:min;other_model_min:By the other model:4:min
+    table How well the runs made are described|compounds|name:Compound;off_percent:Typical miss:.2:%;notes:Notes:list
+    hide model condition
+    example {"study":{"dead_min":1,"dwell_min":0.8,"runs":[{"name":"10 min at 30 C","program":[[0,5],[10,95]],"temp_c":30},{"name":"30 min at 30 C","program":[[0,5],[30,95]],"temp_c":30},{"name":"10 min at 50 C","program":[[0,5],[10,95]],"temp_c":50},{"name":"30 min at 50 C","program":[[0,5],[30,95]],"temp_c":50}],"compounds":[{"name":"acid","at_min":[6.375,11.635,6.001,10.573]},{"name":"main","at_min":[7.115,14.448,6.683,13.167]},{"name":"imp","at_min":[6.795,13.875,6.578,13.227]}]},"at":{"temp_c":40,"gradient_min":20}}
+    @ plan_map
+    group next
+    title Map of conditions
+    line Which gradient time, temperature or pH keeps everything apart, looked at over a whole range at once.
+    needs The same runs as for one gradient, and one to three things to change with the values to try.
+    find resolution map design space DoE optimise gradient temperature screening DryLab
+    + study
+    f axes*|What to change|table objects|of:Change*:choice::gradient_min=Gradient time,start=Start % B,end=End % B,temp_c=Temperature,blend_pct=Blend,ph=pH,flow_ml_min=Flow,dwell_min=Gradient delay;values:Values:numbers;from:Or from:number;to:to:number;steps:in steps:whole|Values with spaces between, or a range with its number of steps
+    part Held the same everywhere
+    f at.gradient_min|Gradient time|number|min
+    f at.start|Start|number|% B
+    f at.end|End|number|% B
+    f at.temp_c|Temperature|number|°C
+    f at.blend_pct|Blend|number|%
+    f at.ph|pH|number
+    f at.flow_ml_min|Flow|number|mL/min
+    say best.resolution<goal|Nothing here reaches {goal|.2}: the best is {best.resolution|.2}
+    say |The best resolution here is {best.resolution|.2}
+    also |Best: {best.condition.program|steps}{best.condition.temp_c|in=, _ °C}{best.condition.ph|in=, pH _}{best.condition.blend_pct|in=, blend _%}. The closest two there are {best.pair|join}.
+    also fastest.resolution|Fastest that still reaches {goal|.2}: {fastest.condition.program|steps}{fastest.condition.temp_c|in=, _ °C}{fastest.condition.ph|in=, pH _}, all out after {fastest.last_min|4} min.
+    also teaches_most.condition.program|The run that would teach most next: {teaches_most.condition.program|steps}{teaches_most.condition.temp_c|in=, _ °C}{teaches_most.condition.ph|in=, pH _}.
+    warn notes
+    fig Best resolution|best.resolution|.2
+    fig Closest two there|best.pair|join
+    fig Resolution wanted|goal|.2
+    chart map|||resolution
+    chart xy|Time (min)|(At the best of these, each peak as high as the next)|peaks:best.peaks:at_min:width_half_min:name:Predicted
+    table Every setting|resolution|%;.:Resolution:.2;@words.#:Verdict:mark;@last_min.#:Last compound:4:min
+    table How well the runs made are described|compounds|name:Compound;off_percent:Typical miss:.2:%;notes:Notes:list
+    hide model names pair axes
+    example {"study":{"dead_min":1,"dwell_min":0.8,"runs":[{"name":"10 min at 30 C","program":[[0,5],[10,95]],"temp_c":30},{"name":"30 min at 30 C","program":[[0,5],[30,95]],"temp_c":30},{"name":"10 min at 50 C","program":[[0,5],[10,95]],"temp_c":50},{"name":"30 min at 50 C","program":[[0,5],[30,95]],"temp_c":50}],"compounds":[{"name":"acid","at_min":[6.375,11.635,6.001,10.573]},{"name":"main","at_min":[7.115,14.448,6.683,13.167]},{"name":"imp","at_min":[6.795,13.875,6.578,13.227]}]},"axes":[{"of":"gradient_min","values":[10,20,30]},{"of":"temp_c","values":[30,40,50]}]}
+    @ plan_robust
+    group next
+    title What small errors do to a gradient
+    line Whether the separation survives a pump, an oven or a buffer that is slightly off.
+    needs The runs a prediction rests on, the conditions, and how far each setting may drift.
+    find robustness ruggedness tolerance sensitivity Plackett Burman factorial OFAT
+    + study
+    part The method
+    f at.gradient_min|Gradient time|number|min
+    f at.start|Start|number|% B
+    f at.end|End|number|% B
+    f at.temp_c|Temperature|number|°C
+    f at.blend_pct|Blend|number|%
+    f at.ph|pH|number
+    f at.flow_ml_min|Flow|number|mL/min
+    part How far each may drift
+    f tolerances.gradient_min|Gradient time|number|min
+    f tolerances.start|Start|number|% B
+    f tolerances.end|End|number|% B
+    f tolerances.temp_c|Temperature|number|°C
+    f tolerances.blend_pct|Blend|number|%
+    f tolerances.ph|pH|number
+    f tolerances.flow_ml_min|Flow|number|mL/min
+    f tolerances.dwell_min|Gradient delay|number|min
+    say verdict=fails as set|✗ Falls short even without any drift
+    say verdict=not robust|✗ Falls short in {failures} of {points} combinations
+    say verdict=robust|✓ Holds in all {points} combinations
+    say |✓ Holds in all {points} combinations, some of them outside the runs made
+    also |At the settings themselves the resolution is {nominal.resolution|.2}, and {goal|.2} is wanted. The worst combination gives {worst.resolution|.2}, between {worst.pair|join}.
+    also invalid>0|{invalid|n=combination/combinations} could not be worked out.
+    also outside>0|{outside|n=combination lies/combinations lie} outside the runs made.
+    warn notes
+    fig Resolution as set|nominal.resolution|.2
+    fig Worst resolution|worst.resolution|.2
+    fig Combinations tried|points
+    fig Falling short|failures
+    chart bars|Setting that drifts|Share of combinations that fall short|bars:factors:of:swing:Share that hangs on this setting::of
+    table Which setting matters|factors|of:Setting:of;nominal:As set:4;tolerance:Give or take:4;fail_low:Fails when low:pc;fail_as_set:Fails as set:pc;fail_high:Fails when high:pc;swing:Hangs on it:pc;largest_shift_min:Largest shift of a peak:3:min
+    table The worst combination|worst.settings|^:Setting:of;.:Value:4
+    table How well the runs made are described|compounds|name:Compound;off_percent:Typical miss:.2:%;notes:Notes:list
+    hide model valid condition
+    example {"study":{"dead_min":1,"dwell_min":0.8,"runs":[{"name":"10 min at 30 C","program":[[0,5],[10,95]],"temp_c":30},{"name":"30 min at 30 C","program":[[0,5],[30,95]],"temp_c":30},{"name":"10 min at 50 C","program":[[0,5],[10,95]],"temp_c":50},{"name":"30 min at 50 C","program":[[0,5],[30,95]],"temp_c":50}],"compounds":[{"name":"acid","at_min":[6.375,11.635,6.001,10.573]},{"name":"main","at_min":[7.115,14.448,6.683,13.167]},{"name":"imp","at_min":[6.795,13.875,6.578,13.227]}],"goal":2,"flow_ml_min":1},"at":{"gradient_min":20,"temp_c":38},"tolerances":{"gradient_min":2,"temp_c":5,"flow_ml_min":0.1,"start":2,"end":2,"dwell_min":0.2}}
+    @ plan_columns
+    group next
+    title One gradient for several columns
+    line Whether one setting works on every column you have, from another batch, another age or another maker.
+    needs The same runs made on each column.
+    find column comparison batch to batch equivalent selectivity robustness lots
+    f columns*|Runs on each column|table studies|:Column*:text;name:Run:text;program:Gradient*:lists;temp_c:Temperature:number:°C;blend_pct:Blend:number:%;ph:pH:number|Gradient as minutes and % B with / between: 0 5 / 10 95. An empty first cell means the column above. Add a table column for each compound, with its time
+    f ~dead_min*|Dead time|number columns.0.study.dead_min|min
+    f ~dwell_min*|Gradient delay|number columns.0.study.dwell_min|min
+    f axes*|What to change|table objects|of:Change*:choice::gradient_min=Gradient time,start=Start % B,end=End % B,temp_c=Temperature,blend_pct=Blend,ph=pH,flow_ml_min=Flow,dwell_min=Gradient delay;values:Values:numbers;from:Or from:number;to:to:number;steps:in steps:whole|Values with spaces between, or a range with its number of steps
+    f goal|Resolution wanted|number||=1.5
+    say passing>0|{passing|n=setting works/settings work} on every column
+    say |No setting here works on every column
+    also best.resolution|Best on the worst column: resolution {best.resolution|.2}.
+    warn notes
+    fig Settings that work|passing
+    fig Settings looked at|#resolution
+    fig Resolution wanted|goal|.2
+    chart map|||resolution
+    table Best setting for all|best.settings|^:Setting:of;.:Value:4
+    table Each column at the best setting|best.columns|name:Column;prediction.resolution:Resolution:.2;prediction.pair:Closest two:join;prediction.last_min:Last compound:4:min
+    table Every setting, on the worst column|resolution|%;.:Resolution:.2;@words.#:Verdict:mark
+    table How well the runs made are described|columns.*.compounds|^name:Column;name:Compound;off_percent:Typical miss:.2:%;notes:Notes:list
+    hide axes
+    example {"columns":[{"name":"C18","study":{"dead_min":1,"dwell_min":0.8,"runs":[{"name":"10 min at 30 C","program":[[0,5],[10,95]],"temp_c":30},{"name":"30 min at 30 C","program":[[0,5],[30,95]],"temp_c":30},{"name":"10 min at 50 C","program":[[0,5],[10,95]],"temp_c":50},{"name":"30 min at 50 C","program":[[0,5],[30,95]],"temp_c":50}],"compounds":[{"name":"acid","at_min":[6.375,11.635,6.001,10.573]},{"name":"main","at_min":[7.115,14.448,6.683,13.167]},{"name":"imp","at_min":[6.795,13.875,6.578,13.227]}]}},{"name":"copy","study":{"dead_min":1,"dwell_min":0.8,"runs":[{"name":"10 min at 30 C","program":[[0,5],[10,95]],"temp_c":30},{"name":"30 min at 30 C","program":[[0,5],[30,95]],"temp_c":30},{"name":"10 min at 50 C","program":[[0,5],[10,95]],"temp_c":50},{"name":"30 min at 50 C","program":[[0,5],[30,95]],"temp_c":50}],"compounds":[{"name":"acid","at_min":[6.375,11.635,6.001,10.573]},{"name":"main","at_min":[7.115,14.448,6.683,13.167]},{"name":"imp","at_min":[6.795,13.875,6.578,13.227]}]}}],"axes":[{"of":"gradient_min","values":[10,20,30]},{"of":"temp_c","values":[30,40,50]}]}
+    @ plan_next
+    group next
+    title Which runs to make next
+    line The fewest runs that let the rest be predicted, or the one run that would teach most.
+    needs Before the first run only the dead time. Later the runs already made.
+    find scouting design of experiments first runs method development start
+    f ~have|Runs so far|choice|no=None yet,yes=Some, with their times|=no
+    f dead_min*|Dead time|number|min|When a compound comes out that the column does not hold|?~have=no
+    + study maybe
+    part What to scout
+    f gradient_min|Short gradient|number|min|Empty takes ten dead times
+    f start|Start|number|% B
+    f end|End|number|% B
+    f temp_c|Temperature|number|°C
+    f blend_pct|Blend|number|%
+    f ph|pH|number
+    say #runs>0|Make {#runs|n=run/runs}
+    say |No more runs are needed for a prediction
+    also |{why}
+    warn notes
+    table Runs to make|runs|name:Run;program:Gradient:steps;temp_c:Temperature:4:°C;blend_pct:Blend:4:%;ph:pH:4;flow_ml_min:Flow:4:mL/min
+    fig Runs already made|made|||made!=0
+    hide design
+    example {"dead_min":1,"ph":4}
+    @ plan_budget
+    group next
+    title Solvent and time for a sequence
+    line How long a sequence takes, how much of each solvent it uses, and which bottle runs dry first.
+    needs The gradient with its flow, and how many injections there are of each kind.
+    find mobile phase consumption eluent volume run time bottles waste cost greener
+    part The method
+    f flow_ml_min*|Flow|number|mL/min
+    f program*|Gradient|table pairs|:Time*:number:min;:B*:number:%
+    part Between two injections
+    f return_min|Back to the start|number|min
+    f equilibration_min|Equilibration|number|min
+    f equilibration_volumes|Or equilibration in column volumes|number
+    f dead_min|Dead time|number|min|Only for column volumes
+    f dwell_min|Gradient delay|number|min
+    f blend_pct|C in the strong solvent|number|%
+    f sequence*|Injections|table objects|name:Kind*:text;count:How many*:whole;flow_ml_min:Its own flow:number:mL/min;blend_pct:Its own blend:number:%;program:Its own gradient:lists
+    part In the bottles
+    f bottles.A|A|number|mL
+    f bottles.B|B|number|mL
+    f bottles.C|C|number|mL
+    say #bottles?runs_out>0|✗ {#bottles?runs_out|n=bottle runs/bottles run} out before the end
+    say #bottles>0|✓ The bottles last to the end
+    say |{total_ml|4} mL of solvent for {injections|n=injection/injections}
+    also |{injections|n=injection takes/injections take} {minutes|4} min and {total_ml|4} mL in all.
+    warn notes
+    fig Time|minutes|4|min
+    fig Injections|injections
+    fig Solvent|total_ml|4|mL
+    table Bottles|bottles|solvent:Bottle;need_ml:Needed:4:mL;have_ml:There is:4:mL;runs_out.name:Runs out during;runs_out.injection:At injection;runs_out.after_min:After:4:min
+    chart bars|Bottle|Solvent (mL)|bars:solvent_ml:^:.:Needed
+    table By kind of injection|lines|name:Kind;count:Injections;minutes:Time:4:min;*solvent_ml::4:mL
+    example {"flow_ml_min":1,"program":[[0,5],[10,95],[12,95]],"return_min":1,"equilibration_min":5,"sequence":[{"name":"blank","count":2},{"name":"sample","count":10}],"bottles":{"A":100,"B":100}}
+    @ plan_pressure
+    group next
+    title Pressure and plates of a column
+    line What a column, a flow and a solvent would ask of the pump, and how sharp the peaks could be.
+    needs The size of the column, the flow and the solvent.
+    find backpressure bar van Deemter viscosity Darcy Kozeny plate height particle UHPLC
+    part The column
+    f methods.0.column.length_mm*|Length|number|mm
+    f methods.0.column.id_mm*|Inner diameter|number|mm
+    f methods.0.column.particle_um*|Particles|number|µm
+    f methods.0.column.porosity*|Porosity|number||About 0.65 for a packed column
+    part The conditions
+    f methods.0.flow_ml_min*|Flow|number|mL/min
+    f methods.0.solvent*|Organic solvent|choice|methanol=Methanol,acetonitrile=Acetonitrile|=acetonitrile
+    f methods.0.temperature_c*|Temperature|number|°C
+    f methods.0.organic_pct|Organic|number|%|For one mixture all through
+    f methods.0.program|Or a gradient|table pairs|:Time*:number:min;:Organic*:number:%
+    f limit_bar|The pump gives at most|number|bar
+    f resistance|Resistance of the packing|number||=1000
+    part For the plates, from a van Deemter curve
+    f methods.0.spread.a_um|A|number|µm
+    f methods.0.spread.b_um_mm_s|B|number|µm·mm/s
+    f methods.0.spread.c_um_s_mm|C|number|µm·s/mm
+    f methods.0.spread.retention_min|Peak at|number|min
+    f methods.0.spread.extra_sd_ul|Spread outside the column|number|µL
+    part A pressure you measured
+    f measured.bar|Pressure|number|bar|Puts the estimate right. It needs the column and conditions it was measured with
+    f measured.column.length_mm|Length|number|mm|?measured.bar
+    f measured.column.id_mm|Inner diameter|number|mm|?measured.bar
+    f measured.column.particle_um|Particles|number|µm|?measured.bar
+    f measured.column.porosity|Porosity|number||?measured.bar
+    f measured.flow_ml_min|Flow|number|mL/min|?measured.bar
+    f measured.solvent|Solvent|choice|methanol=Methanol,acetonitrile=Acetonitrile|?measured.bar
+    f measured.temperature_c|Temperature|number|°C|?measured.bar
+    f measured.organic_pct|Organic|number|%|?measured.bar
+    say methods.0.excluded=true|✗ About {methods.0.pressure_bar|3} bar, more than the pump gives
+    say |About {methods.0.pressure_bar|3} bar
+    also methods.0.observed_plates|About {methods.0.observed_plates|3} plates with everything counted, {methods.0.column_plates|3} from the column alone.
+    also scale!=1|Set right by a factor of {scale|3} from the pressure you measured.
+    warn note
+    fig Pressure|methods.0.pressure_bar|4|bar
+    fig Before it was set right|methods.0.unscaled_bar|4|bar|scale!=1
+    fig Pump gives|limit_bar|4|bar
+    fig Viscosity|methods.0.viscosity_cp|3|cP
+    fig At organic|methods.0.worst_organic_pct|3|%
+    fig Solvent speed|methods.0.speed_mm_s|3|mm/s
+    fig Plate height|methods.0.height_um|3|µm
+    fig Width from the column|methods.0.column_sd_min|3|min
+    fig Width in all|methods.0.total_sd_min|3|min
+    fig Resistance of the packing|resistance|4
+    how {equations}
+    hide estimate kept measured methods
+    example {"limit_bar":100,"methods":[{"column":{"length_mm":150,"id_mm":4.6,"particle_um":5,"porosity":0.68},"flow_ml_min":1,"solvent":"methanol","temperature_c":25,"organic_pct":40,"spread":{"a_um":5,"b_um_mm_s":2,"c_um_s_mm":2,"retention_min":4,"extra_sd_ul":15}}]}
+    """

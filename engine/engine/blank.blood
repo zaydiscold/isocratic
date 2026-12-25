@@ -1,0 +1,119 @@
+// The blank run taken off a trace before the search. The open runs keep their readings: what is
+// searched and measured is a copy, made here and held beside the row (docs/inside/traces.md).
+namespace iso.engine
+
+/// A trace with a blank taken off.
+pub struct Taken {
+    trace: iso.model.Signal,
+    /// The run it came from.
+    from: u32,
+    /// What was done, in a sentence.
+    said: str,
+}
+
+/// Whether the batch asks for a blank to be taken off anywhere.
+pub fn takes_blanks(batch: iso.model.Batch) -> bool {
+    if batch.method.blank is .Some(_) { return true }
+    for item in batch.runs {
+        if item.blank is .Some(id) && id > 0 { return true }
+    }
+    false
+}
+
+/// The blank of run `k` of a batch: the one it names, else by the method's rule the last blank
+/// listed before it. None for a run that asks for none, a blank itself, and a run before any blank.
+priv fn blank_of(batch: iso.model.Batch, k: u64) -> Option<u32> {
+    let item = batch.runs[k]
+    if item.blank is .Some(id) { return if id > 0 { .Some(id) } else { .None } }
+    if batch.method.blank is .None || item.role == "blank" { return .None }
+    let latest: Option<u32> = .None
+    for j in 0..k {
+        if batch.runs[j].role == "blank" { latest = .Some(batch.runs[j].id) }
+    }
+    latest
+}
+
+/// The trace of one signal of the open run at `at` with its blank taken off, where one applies.
+pub fn Engine.take_blank(mut e: Engine, batch: iso.model.Batch, k: u64, at: u64, signal: u64) -> Option<Taken> fails { Refused } {
+    let .Some(id) = blank_of(batch, k) else { return .None }
+    let file = e.runs[at].file.clone()
+    if id == e.runs[at].id { fail Refused { why: "$file: a run cannot be its own blank" } }
+    let .Some(from) = e.at(id) else { fail Refused { why: "$file: its blank, run $id, is not open" } }
+    let .Some(take) = e.parts.take_blank else { fail e.lacks("take_blank", "iso.traces") }
+    match take(e.runs[at].signals[signal], e.runs[from]) {
+        .Ok(t) => {
+            let out = t.clone()
+            out.from = id
+            .Some(move out)
+        }
+        .Err(why) => fail Refused { why: "$file: ${why.clone()}" },
+    }
+}
+
+/// The open runs as a batch sees them: with each blank taken off the signal it is read from.
+pub fn Engine.worked(mut e: Engine, batch: iso.model.Batch) -> Vec<iso.model.Run> fails { Refused } {
+    let runs = e.runs.clone()
+    // The exported run has just one trace per signal, even for repeated rows.
+    let seen: Vec<(u64, u64, u32)> = Vec.new()
+    for k in 0..batch.runs.len() {
+        let .Some(at) = e.at(batch.runs[k].id) else { fail Refused { why: "run ${batch.runs[k].id} is not open" } }
+        let signal = signal_of(e.runs[at], batch.runs[k].signal)?
+        let blank = blank_of(batch, k) ?? 0
+        for earlier in seen {
+            if earlier.0 == at && earlier.1 == signal && earlier.2 != blank {
+                fail Refused { why: "This signal uses different blanks in the same batch. Export those rows separately" }
+            }
+        }
+        seen.push((at, signal, blank))
+        if e.take_blank(batch, k, at, signal)? is .Some(t) { runs[at].signals[signal] = t.trace.clone() }
+    }
+    runs
+}
+
+/// The trace a row is searched on.
+pub fn Engine.searched(e: Engine, row: Row) -> view iso.model.Signal from { e, row } {
+    if row.taken is .Some(t) { return t.trace }
+    e.runs[row.run].signals[row.signal]
+}
+
+/// A trace's readings as one word, so that a search of another subtraction is not taken for this one.
+pub fn fingerprint(s: iso.model.Signal) -> str {
+    let b = std.bytes.Bytes.with_capacity(8 * s.values.len())
+    for v in s.values { b.push_u64_le(v.to_bits()) }
+    hex(b.view_range(0, b.len()))
+}
+
+/// What was taken off what, for the reply and for the audit trail.
+priv fn blank_record(e: Engine, batch: iso.model.Batch, rows: [Row]) -> iso.json.Value {
+    let list: Vec<iso.json.Value> = Vec.new()
+    let taken: u64 = 0
+    let without: u64 = 0
+    for row in rows {
+        if row.role == "blank" && row.taken is .None { continue }
+        let o = iso.json.Object.new()
+        o.put("run", .Uint(batch.runs[row.item].id.to_u64()))
+        o.put("file", .Str(e.runs[row.run].file.clone()))
+        match row.taken {
+            .Some(t) => {
+                taken += 1
+                o.put("blank", .Uint(t.from.to_u64()))
+                if e.at(t.from) is .Some(at) {
+                    o.put("blank_file", .Str(e.runs[at].file.clone()))
+                    o.put("blank_sha256", .Str(e.runs[at].sha256.clone()))
+                }
+                o.put("said", .Str(t.said.clone()))
+            }
+            .None => {
+                without += 1
+                o.put("blank", .Null)
+            }
+        }
+        list.push(.Object(move o))
+    }
+    let words = "The blank was taken off $taken ${if taken == 1 { "trace" } else { "traces" }} before the search"
+    if without > 0 { words.push(", and $without ${if without == 1 { "run has" } else { "runs have" }} none") }
+    let out = iso.json.Object.new()
+    out.put("in_words", .Str(words))
+    out.put("runs", .Array(move list))
+    .Object(move out)
+}

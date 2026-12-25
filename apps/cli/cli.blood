@@ -1,0 +1,507 @@
+// What the command line takes: every command, its options and its help, from one table
+// (table.blood). The parser, the help and the shell completions all read from it. Ported from
+// cli.rs of 1.0.
+namespace iso.cli
+
+/// What follows an option.
+pub enum Takes {
+    Nothing,
+    Number,
+    /// A whole number from 1.
+    Count,
+    /// The same, or a name.
+    CountOrName,
+    /// A whole number from 0, or a name.
+    PlaceOrName,
+    Text,
+    /// Text when one is given, otherwise a plain flag.
+    MaybeText,
+    /// May be given again for more.
+    Texts,
+    Words(Vec<str>),
+}
+
+pub struct Opt {
+    name: str,
+    takes: Takes,
+    /// What stands for the value in the help.
+    value: str,
+    about: str,
+}
+
+pub struct Command {
+    name: str,
+    /// What it takes, as shown in the help.
+    usage: str,
+    /// One line for the list of commands.
+    about: str,
+    options: Vec<Opt>,
+    /// Fewest and most words after the command.
+    least: u64,
+    most: u64,
+    /// Said when a word is missing.
+    needs: str,
+    more: str,
+    examples: Vec<str>,
+    /// Which part of the list of commands it stands in.
+    part: str,
+}
+
+pub fn opt(name: str, move takes: Takes, value: str, about: str) -> Opt {
+    Opt { name: name.clone(), takes, value: value.clone(), about: about.clone() }
+}
+
+pub fn options(move all: Vec<Opt>) -> Vec<Opt> { all }
+
+pub fn list(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+/// Where a command stands in the table.
+pub fn command(all: [Command], name: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn supports_json(c: Command) -> bool { c.name != "mcp" && c.name != "completions" }
+
+priv fn output_option(c: Command) -> bool { c.usage.contains("[new") || c.usage.contains("<new") }
+
+priv fn takes_nothing(o: Opt) -> bool { o.takes is .Nothing }
+
+/// One command as `schema` shows it.
+priv fn describe(c: Command) -> iso.json.Value {
+    let shown: Vec<iso.json.Value> = Vec.new()
+    for o in c.options {
+        let v = match o.takes {
+            .Nothing => js("{\"type\":\"boolean\"}"),
+            .Number => js("{\"type\":\"number\"}"),
+            .Count => js("{\"type\":\"integer\",\"minimum\":1}"),
+            .CountOrName => js("{\"type\":[\"integer\",\"string\"],\"minimum\":1}"),
+            .PlaceOrName => js("{\"type\":[\"integer\",\"string\"],\"minimum\":0}"),
+            .Text => js("{\"type\":\"string\"}"),
+            .MaybeText => js("{\"type\":[\"boolean\",\"string\"],\"optional_value\":true}"),
+            .Texts => js("{\"type\":\"string\",\"repeatable\":true}"),
+            .Words(words) => {
+                let w = js("{\"type\":\"string\"}")
+                set(mut w, "enum", texts(words))
+                w
+            }
+        }
+        if o.name == "points" {
+            set(mut v, "minimum", count(10))
+            set(mut v, "maximum", count(2000))
+        }
+        set(mut v, "name", st("--${o.name}"))
+        set(mut v, "description", st(o.about))
+        shown.push(v)
+    }
+    if supports_json(c) { shown.push(js("{\"name\":\"--json\",\"type\":\"boolean\",\"description\":\"Print JSON\"}")) }
+    if output_option(c) { shown.push(js("{\"name\":\"--output\",\"aliases\":[\"-o\",\"--out\"],\"type\":\"string\",\"description\":\"Name of the new file\"}")) }
+    let v = object()
+    set(mut v, "name", st(c.name))
+    set(mut v, "usage", st(c.usage))
+    set(mut v, "description", st(c.about))
+    set(mut v, "options", .Array(shown))
+    set(mut v, "min_args", count(c.least))
+    set(mut v, "max_args", if c.most == MANY { .Null } else { count(c.most) })
+    set(mut v, "examples", texts(c.examples))
+    set(mut v, "notes", st(c.more))
+    // The same in the list of all commands and when asked for alone, as 1.0's tests hold every command to.
+    if c.name == "calculate" {
+        set(mut v, "calculations", texts(calculations()))
+        set(mut v, "calculation_schema", st("isocratic schema calculate:<name>"))
+    }
+    v
+}
+
+/// The parser's own table as JSON. The full tool schemas stand behind a name, so a caller need
+/// not read every project field just to discover a command.
+pub fn catalog(topic: str) -> iso.json.Value fails { Stop } {
+    let all = commands()
+    if topic != "" {
+        if topic.starts_with("tool:") {
+            let t = topic[5..].clone()
+            for v in listed() { if word_at(v, "name") == t { return v.clone() } }
+            fail no("no tool named $t. Run isocratic schema for the list")
+        }
+        if topic.starts_with("calculate:") { return calculation_described(calculation(topic[10..].clone())?, false) }
+        let .Some(i) = command(all, topic) else { fail no(unknown(topic)) }
+        return describe(all[i])
+    }
+    let v = object()
+    set(mut v, "schema_version", count(1))
+    set(mut v, "version", st(iso.engine.VERSION))
+    let described: Vec<iso.json.Value> = Vec.new()
+    for c in all { described.push(describe(c)) }
+    set(mut v, "commands", .Array(described))
+    set(mut v, "help", js("{\"usage\":\"help [command | project | files | scripts | skill]\",\"aliases\":[\"--help\",\"-h\",\"-?\",\"/?\"]}"))
+    set(mut v, "version_command", js("{\"name\":\"version\",\"aliases\":[\"--version\",\"-V\",\"-v\"]}"))
+    set(mut v, "exit_codes", js("{\"0\":\"success\",\"1\":\"operation or input failed\",\"2\":\"usage error\",\"3\":\"process completed with failed checks\"}"))
+    set(mut v, "tools", texts(tool_names()))
+    set(mut v, "tool_schema", st("isocratic schema tool:<name>"))
+    set(mut v, "table_kinds", texts(table_kinds()))
+    set(mut v, "stdin", st("Use - for one run, project, plan, change list or tool argument object. Relative paths start in the working directory."))
+    set(mut v, "stdout", st("JSON is one object, or one per run for peaks and watch. --summary implies JSON."))
+    v
+}
+
+/// What to say about a command that does not exist.
+pub fn unknown(name: str) -> str {
+    for a in also() {
+        if std.text.eq_ignore_ascii_case(a.0, name) { return "there is no command \"${tidy(name)}\". Did you mean \"${a.1}\"? isocratic help lists them all" }
+    }
+    let names: Vec<str> = Vec.new()
+    for c in commands() { names.push(c.name.clone()) }
+    "there is no command \"${tidy(name)}\".${meant(name, names)} isocratic help lists them all"
+}
+
+// Taking the words apart -------------------------------------------------
+
+pub struct Asked {
+    words: Vec<str>,
+    /// The options by name, with "_" for "-", as the tools for agents call them.
+    flags: iso.json.Value,
+    json: bool,
+}
+
+/// A number as Rust reads one from text, when it is finite.
+pub fn number_of(text: str) -> Option<f64> {
+    let n = text.len()
+    let i: u64 = 0
+    if i < n && (std.text.byte(text, i) == '+' || std.text.byte(text, i) == '-') { i += 1 }
+    let digits: u64 = 0
+    while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; digits += 1 }
+    if i < n && std.text.byte(text, i) == '.' {
+        i += 1
+        while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return .None }
+    if i < n && (std.text.byte(text, i) == 'e' || std.text.byte(text, i) == 'E') {
+        i += 1
+        if i < n && (std.text.byte(text, i) == '+' || std.text.byte(text, i) == '-') { i += 1 }
+        let places: u64 = 0
+        while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; places += 1 }
+        if places == 0 { return .None }
+    }
+    if i != n { return .None }
+    let x = std.num.parse_f64(text) catch { std.Malformed { .. } => { return .None } }
+    if std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+priv fn spoken(words: [str]) -> str {
+    let n = words.len()
+    if n < 2 { return std.text.join(list(words), "") }
+    "${std.text.join(list(words[..n - 1]), ", ")} or ${words[n - 1]}"
+}
+
+pub fn in_quotes(whole: str) -> str { "this name has spaces in it, so put quotes around it: \"${tidy(whole)}\"" }
+
+priv fn underscored(name: str) -> str { std.text.replace(name, "-", "_") }
+
+/// Whether any command has an option of this name.
+priv fn any_option(all: [Command], name: str) -> bool {
+    for c in all { for o in c.options { if o.name == name { return true } } }
+    false
+}
+
+/// Takes the words after a command apart. A slip is told in words, without the program's name.
+pub fn parse(all: [Command], at: u64, args: [str]) -> Asked needs { std.sys.Host } fails { Stop } {
+    let c = all[at]
+    let words: Vec<str> = Vec.new()
+    let flags = object()
+    let json = false
+    let output: Option<str> = .None
+    let plain = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        // One dash alone is standard input.
+        if plain || !a.starts_with("-") || a == "-" {
+            words.push(a)
+            continue
+        }
+        if a == "--" {
+            plain = true
+            continue
+        }
+        let name = a[std.text.skip_bytes(a, 0, { b => b == '-' })..].clone()
+        let given: Option<str> = .None
+        if a.starts_with("--") {
+            let rest = a[2..].clone()
+            let eq = std.text.find(rest, "=") catch { std.NotFound { .. } => rest.len() }
+            if eq < rest.len() {
+                name = rest[..eq].clone()
+                given = .Some(rest[eq + 1..].clone())
+            }
+        }
+        if a == "--json" {
+            json = true
+            continue
+        }
+        // Many programs name the new file this way.
+        if (a == "-o" || a == "--out" || a == "--output") && output_option(c) {
+            if output is .Some(_) { fail no("give just one output file") }
+            if i < args.len() && !args[i].starts_with("--") && args[i] != "" {
+                output = .Some(args[i].clone())
+                i += 1
+            } else {
+                fail no("$a needs the name of the new file")
+            }
+            continue
+        }
+        let found: Option<u64> = .None
+        if a.starts_with("--") {
+            for k in 0..c.options.len() { if c.options[k].name == name { found = .Some(k); break } }
+        }
+        let .Some(k) = found else {
+            if a.starts_with("--") && any_option(all, name) {
+                let takes = "no options but --json"
+                if c.options.len() > 0 {
+                    let shown: Vec<str> = Vec.new()
+                    for o in c.options { shown.push("--${o.name}") }
+                    takes = std.text.join(shown, ", ")
+                }
+                fail no("--$name does nothing here. ${c.name} takes $takes")
+            }
+            let own: Vec<str> = Vec.new()
+            for o in c.options { own.push(o.name.clone()) }
+            let first = std.text.split(a, "=")[0].clone()
+            let hint = std.text.replace(std.text.replace(meant(name, own), "\"", ""), "mean ", "mean --")
+            fail no("there is no option ${tidy(first)}.$hint")
+        }
+        let o = c.options[k]
+        let key = "--$name"
+        let flag = underscored(name)
+        if takes_nothing(o) {
+            if given is .Some(_) { fail no("$key takes no value") }
+            set(mut flags, flag, .Bool(true))
+            continue
+        }
+        if o.takes is .MaybeText {
+            if given is .None && i < args.len() && args[i] != "" && !args[i].starts_with("--") && args[i] != "-" {
+                given = .Some(args[i].clone())
+                i += 1
+            }
+            if (given ?? "") == "" {
+                set(mut flags, flag, .Bool(true))
+                continue
+            }
+        }
+        if given is .None && i < args.len() {
+            given = .Some(args[i].clone())
+            i += 1
+        }
+        let value = given ?? ""
+        if value == "" || value.starts_with("--") { fail no("$key needs a value: $key ${o.value}") }
+        let number = number_of(value)
+        let whole: Option<f64> = .None
+        if number is .Some(x) { if std.f64.fract(x) == 0.0 && std.f64.abs(x) < 1e9 { whole = .Some(x) } }
+        let made: iso.json.Value = match o.takes {
+            .Number => {
+                let .Some(x) = number else { fail no("$key needs ${if name == "at" { "a time" } else { "a number" }}, not \"${tidy(value)}\"") }
+                iso.json.float(x)
+            }
+            .Count => {
+                let .Some(w) = whole else { fail no("$key needs a whole number from 1, not \"${tidy(value)}\"") }
+                if w < 1.0 { fail no("$key needs a whole number from 1, not \"${tidy(value)}\"") }
+                .Uint(w.to_u64())
+            }
+            .CountOrName => {
+                if number is .Some(_) {
+                    let fits = (whole ?? 0.0) >= 1.0
+                    if !fits { fail no("$key is a number from 1, or a name") }
+                    .Uint((whole ?? 1.0).to_u64())
+                } else {
+                    st(value)
+                }
+            }
+            // Below zero goes on to the engine, which says what signals there are.
+            .PlaceOrName => {
+                if number is .Some(x) {
+                    if whole is .Some(w) { iso.json.int(w.to_i64()) } else { iso.json.float(x) }
+                } else {
+                    st(value)
+                }
+            }
+            .Words(known) => {
+                let fine = false
+                for w in known { if w == value { fine = true } }
+                if !fine { fail no("$key is ${spoken(known)}, not \"${tidy(value)}\"") }
+                st(value)
+            }
+            .Texts => {
+                let before = list_at(flags, flag)
+                before.push(st(value))
+                .Array(before)
+            }
+            _ => st(value),
+        }
+        set(mut flags, flag, made)
+    }
+    if output is .Some(to) { words.push(to) }
+    if c.name == "call" || c.name == "schema" || c.name == "try" { json = true }
+    if json && !supports_json(c) { fail no("${c.name} does not take --json") }
+    if holds(flags, "summary") { json = true }
+    if holds(flags, "demo") && words.len() > 0 { fail no("choose example data with --demo or give real files without --demo") }
+    if c.name == "diff" && words.len() == 0 && (holds(flags, "injections") || holds(flags, "runs")) {
+        fail no("give the archive with --injections or the project with --runs")
+    }
+    if json && (holds(flags, "csv") || holds(flags, "table")) { fail no("choose one output format, CSV or JSON") }
+    if c.name == "trace" {
+        if !json && (holds(flags, "from") || holds(flags, "to") || holds(flags, "points")) {
+            fail no("add --json for a shorter trace, or omit --from, --to and --points for all points as CSV")
+        }
+        if flags.u64_at("points") is .Some(n) { if n < 10 || n > 2000 { fail no("--points takes a whole number from 10 to 2000") } }
+    }
+    if holds(flags, "blank_injection") && !holds(flags, "blank") { fail no("--blank-injection needs --blank <file>") }
+    if words.len() < c.least { fail no("${c.name} needs ${c.needs}: isocratic ${c.name} ${c.usage}") }
+    if words.len() > c.most {
+        // A name with spaces falls apart unless it is quoted.
+        let whole = std.text.join(words, " ")
+        if exists(whole) { fail no(in_quotes(whole)) }
+        if c.most == 0 { fail no("${c.name} takes nothing after it") }
+        let first: Vec<str> = Vec.new()
+        for k in 0..words.len() { if k < 4 { first.push(words[k].clone()) } }
+        fail no("${c.name} takes ${if c.most == 1 { "one name" } else { "at most ${c.most}" }}, and here are ${words.len()}: ${tidy(std.text.join(first, ", "))}. A name with spaces needs quotes around it")
+    }
+    Asked { words, flags, json }
+}
+
+// Help -------------------------------------------------------------------
+
+/// Few enough lines for a small window.
+pub fn short() -> str {
+    let t = "isocratic opens, measures and checks chromatography data\n  isocratic run.cdf        finds and measures its peaks\n  isocratic data/          lists the runs in a folder\n"
+    let all = commands()
+    for part in parts() {
+        t.push("\n$part\n")
+        for c in all { if c.part == part { t.push("  ${padded(c.name, 12)} ${c.about}\n") } }
+    }
+    t.push("\nisocratic help peaks     options and examples of a command\nisocratic help files     which files it opens\nisocratic help project   how to describe a sequence, with one to start from\nisocratic help scripts   JSON, CSV, exit codes. Agents: isocratic help skill\n")
+    t
+}
+
+pub fn about(c: Command) -> str {
+    let t = "isocratic ${c.name} ${c.usage}${if c.options.len() == 0 { "" } else { " [options]" }}\n\n${c.about}.\n"
+    if c.more != "" { t.push("${c.more}${if c.more.ends_with(".") || c.more.ends_with(":") { "" } else { "." }}\n") }
+    t.push("\n")
+    for o in c.options { t.push("  ${padded("--${o.name} ${o.value}", 26)} ${o.about}\n") }
+    if output_option(c) { t.push("  ${padded("-o, --out, --output", 26)} Name of the new file\n") }
+    if supports_json(c) { t.push("  ${padded("--json", 26)} For programs: JSON\n") }
+    if c.examples.len() > 0 {
+        t.push("\nFor example\n")
+        for k in 0..c.examples.len() {
+            if k > 0 { t.push("\n") }
+            t.push("  ${c.examples[k]}")
+        }
+        t.push("\n")
+    }
+    if c.name == "peaks" { t.push("\nA single dash reads the run from standard input.\n") }
+    if c.name == "calculate" { t.push(calculations_said()) }
+    t
+}
+
+/// The help on one thing, and what goes beside it. An example of a file is the output, and the
+/// words about it go to the other channel, so that `isocratic help project > project.json` gives
+/// a file that works.
+pub fn help(topic: str, json: bool) -> (str, str) fails { Stop } {
+    let all = commands()
+    if topic == "skill" || topic == "agents" { return (told(topic, skill(), json), "") }
+    if topic == "project" {
+        return (example(), if json { "" } else { "\nTo start from this example: isocratic help project > project.json\n${about_project_now()}" })
+    }
+    if topic == "plan" {
+        let words = match command(all, "plan") {
+            .Some(i) => about(all[i]),
+            .None => "",
+        }
+        return (plan_example(), if json { "" } else { "\nTo start from this example: isocratic help plan > plan.json\nFile names in it start from its own folder. \"try\" is one gradient to look at closely.\n\n$words" })
+    }
+    if topic == "files" || topic == "formats" { return (told(topic, files(), json), "") }
+    if topic == "scripts" || topic == "json" || topic == "csv" { return (told(topic, scripts(), json), "") }
+    if json { return ("${iso.json.write(catalog(topic)?)}\n", "") }
+    let .Some(i) = command(all, topic) else { fail no(unknown(topic)) }
+    (about(all[i]), "")
+}
+
+/// For a program the help is data: the text under its name.
+priv fn told(topic: str, text: str, json: bool) -> str {
+    if !json { return text.clone() }
+    let v = object()
+    set(mut v, "topic", st(topic))
+    set(mut v, "text", st(text))
+    "${iso.json.write(v)}\n"
+}
+
+// Completions ------------------------------------------------------------
+
+priv fn names_spaced(all: [Command]) -> str {
+    let out = ""
+    for c in all { out.push("${c.name} ") }
+    out.push("help")
+    out
+}
+
+priv fn options_of(c: Command) -> str {
+    let out: Vec<str> = Vec.new()
+    for o in c.options { out.push("--${o.name}") }
+    if supports_json(c) { out.push("--json") }
+    std.text.join(out, " ")
+}
+
+priv fn words_of(c: Command) -> str {
+    if c.name == "table" { return std.text.join(list(table_kinds()), " ") }
+    if c.name == "completions" { return "bash zsh fish powershell" }
+    if c.name == "calculate" { return std.text.join(calculations(), " ") }
+    ""
+}
+
+/// A script that lets the Tab key finish commands, options and file names.
+pub fn completions(shell: str) -> str fails { Stop } {
+    let all = commands()
+    let names = names_spaced(all)
+    if shell == "bash" {
+        let each: Vec<str> = Vec.new()
+        for c in all { each.push("    ${c.name}) more=\"${options_of(c)} ${words_of(c)}\";;") }
+        return "_isocratic() {\n  local cur=$${COMP_WORDS[COMP_CWORD]} more=\n  if [ \"$$COMP_CWORD\" = 1 ]; then more=\"$names\"\n  else case $${COMP_WORDS[1]} in\n${std.text.join(each, "\n")}\n    help) more=\"$names files project scripts skill\";;\n  esac; fi\n  COMPREPLY=($$(compgen -W \"$$more\" -- \"$$cur\") )\n  [ \"$${cur#-}\" = \"$$cur\" ] && while IFS= read -r f; do COMPREPLY+=(\"$$f\"); done < <(compgen -f -- \"$$cur\")\n}\ncomplete -o filenames -F _isocratic isocratic\n"
+    }
+    if shell == "zsh" {
+        let each: Vec<str> = Vec.new()
+        let described: Vec<str> = Vec.new()
+        for c in all {
+            each.push("    ${c.name}) more=(${options_of(c)} ${words_of(c)});;")
+            described.push("'${c.name}:${std.text.replace(std.text.replace(c.about, "'", ""), ":", " ")}'")
+        }
+        return "#compdef isocratic\n_isocratic() {\n  if (( CURRENT == 2 )); then\n    local -a all=(${std.text.join(described, " ")})\n    _describe command all\n    _files\n    return\n  fi\n  local -a more\n  case $$words[2] in\n${std.text.join(each, "\n")}\n    help) compadd $names files project scripts skill; return;;\n  esac\n  if [[ $$PREFIX == -* ]]; then compadd -- $$more; else compadd -- $${more:#-*}; _files; fi\n}\n(( $$+functions[compdef] )) || { autoload -Uz compinit && compinit; }\ncompdef _isocratic isocratic\n"
+    }
+    if shell == "fish" {
+        let each: Vec<str> = Vec.new()
+        for c in all {
+            let seen = "complete -c isocratic -n '__fish_seen_subcommand_from ${c.name}'"
+            let t = "complete -c isocratic -n __fish_use_subcommand -a ${c.name} -d '${std.text.replace(c.about, "'", "")}'"
+            if supports_json(c) { t.push("\n$seen -l json -d 'For programs'") }
+            for o in c.options {
+                let tail = match o.takes {
+                    .Nothing => "",
+                    .Words(l) => " -xa '${std.text.join(l, " ")}'",
+                    .Text => if o.name == "blank" { " -r" } else { " -x" },
+                    _ => " -x",
+                }
+                t.push("\n$seen -l ${o.name} -d '${std.text.replace(o.about, "'", "")}'$tail")
+            }
+            if words_of(c) != "" { t.push("\n$seen -a '${words_of(c)}'") }
+            each.push(t)
+        }
+        return "complete -c isocratic -n __fish_use_subcommand -a help -d 'Help on a command'\n${std.text.join(each, "\n")}\n"
+    }
+    if shell == "powershell" || shell == "pwsh" {
+        let each: Vec<str> = Vec.new()
+        for c in all { each.push("    '${c.name}' = '${options_of(c)} ${words_of(c)}'") }
+        return "Register-ArgumentCompleter -Native -CommandName isocratic -ScriptBlock {\n  param($$word, $$line, $$at)\n  $$more = @{\n${std.text.join(each, "\n")}\n    'help' = '$names files project scripts skill'\n  }\n  $$said = @($$line.CommandElements | ForEach-Object { \"$$_\" })\n  $$list = if ($$said.Count -lt 2 -or ($$said.Count -eq 2 -and $$word)) { '$names' } else { $$more[$$said[1]] }\n  \"$$list\".Split(' ') | Where-Object { $$_ -and $$_ -like \"$$word*\" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($$_, $$_, 'ParameterValue', $$_) }\n}\n"
+    }
+    fail no("completions are there for bash, zsh, fish and powershell, not \"${tidy(shell)}\"")
+}

@@ -1,0 +1,513 @@
+// Words and short answers for spectra, for one result taken apart, for the next gradient, and for
+// runs beside each other. Ported from spectra.rs, explain.rs, plan.rs, two.rs and together.rs of 1.0.
+namespace iso.cli
+
+/// `(x * k).round() / k + 0.0`: adding zero turns a rounded -0 into 0. Null for what is no number.
+priv fn rounded_result(x: iso.json.Value, k: f64) -> iso.json.Value {
+    match x.as_f64() {
+        .Some(f) => iso.json.float(std.f64.round(f * k) / k + 0.0),
+        .None => .Null,
+    }
+}
+
+/// The same with a -0 left as it is.
+priv fn rounded_bare(x: iso.json.Value, k: f64) -> iso.json.Value {
+    match x.as_f64() {
+        .Some(f) => iso.json.float(std.f64.round(f * k) / k),
+        .None => .Null,
+    }
+}
+
+/// A text with spaces in front of it, `width` characters in all.
+priv fn to_right(x: str, width: u64) -> str {
+    let n = std.text.char_count(x)
+    if n < width { "${spaces(width - n)}$x" } else { x.clone() }
+}
+
+// Spectra -----------------------------------------------------------------
+
+/// A number with so many places, or a dash.
+priv fn or_dash(x: iso.json.Value, places: u64) -> str {
+    match x.as_f64() {
+        .Some(f) => fixed(f, places),
+        .None => "-",
+    }
+}
+
+/// A wavelength with two places at most, or a dash.
+priv fn wavelength(x: iso.json.Value) -> str {
+    match x.as_f64() {
+        .Some(f) => rust_display(std.f64.round(f * 100.0) / 100.0),
+        .None => "-",
+    }
+}
+
+/// The spectrum at one time: where it is highest, and at most about thirty of its points.
+priv fn one_spectrum(s: iso.json.Value, u: str, mut out: str) {
+    let tops: Vec<str> = Vec.new()
+    for t in list_at(s, "tops_nm") { tops.push(wavelength(t)) }
+    out.push("\nSpectrum at ${or_dash(at(s, "at_min"), 3)} min, less ${word_at(s, "taken_away")}\nAbsorbs most at ${wavelength(at(s, "highest_nm"))} nm: ${or_dash(at(s, "highest"), 2)} $u. Tops at: ${if tops.len() == 0 { "none, it only falls or rises" } else { std.text.join(tops, ", ") }} nm\n")
+    let first = f_or(s, "start_nm", 0.0)
+    let step = f_or(s, "step_nm", 1.0)
+    let values = list_at(s, "values")
+    let every = higher((values.len() + 29) / 30, 1)
+    let nms = list_at(s, "nms")
+    out.push("${to_right("nm", 8)}  ${to_right(u, 9)}\n")
+    let i: u64 = 0
+    while i < values.len() {
+        let nm = if i < nms.len() { nms[i].clone() } else { iso.json.float(first + step * i.to_f64()) }
+        out.push("${to_right(wavelength(nm), 8)}  ${to_right(or_dash(values[i], 2), 9)}\n")
+        i += every
+    }
+}
+
+/// The answer for a person: a few lines, then one per peak.
+pub fn spectra_words(v: iso.json.Value) -> str {
+    let u = word_at(v, "units")
+    let out = "${word_at(v, "file")}  ${word_at(v, "sample")}\n${shown_json(at(v, "spectra"))} spectra from ${or_dash(at(v, "from_min"), 3)} to ${or_dash(at(v, "to_min"), 3)} min, ${shown_json(at(v, "wavelengths"))} wavelengths from ${wavelength(at(v, "from_nm"))} to ${wavelength(at(v, "to_nm"))} nm\n"
+    out.push("Highest point ${or_dash(at(v, "highest"), 3)} $u at ${or_dash(at(v, "highest_at_min"), 3)} min and ${wavelength(at(v, "highest_nm"))} nm\n")
+    for n in list_at(v, "file_notes") { out.push("Note: ${str_of(n)}\n") }
+    if object_is(v, "spectrum") { one_spectrum(at(v, "spectrum"), u, mut out) }
+    if list_is(v, "peaks") {
+        out.push("\nPeaks at ${word_at(v, "measured_at")}\n${to_right("min", 8)}  ${to_right("area", 10)}  ${to_right("area %", 7)}  ${to_right("height", 10)}\n")
+        for p in list_at(v, "peaks") { out.push("${to_right(or_dash(at(p, "retention_min"), 3), 8)}  ${to_right(or_dash(at(p, "area"), 2), 10)}  ${to_right(or_dash(at(p, "area_percent"), 2), 7)}  ${to_right(or_dash(at(p, "height"), 2), 10)}\n") }
+    }
+    if list_is(v, "evenness") {
+        let judged = at(v, "judged_nm")
+        out.push("\nDoes each peak keep one spectrum from front to tail? Judged from ${wavelength(idx(judged, 0))} to ${wavelength(idx(judged, 1))} nm.\nTaken away first: ${word_at(v, "taken_away")}.\n\n")
+        let peaks = list_at(v, "evenness")
+        for p in peaks { out.push("${to_right(or_dash(at(p, "at_min"), 3), 8)} min  ${word_at(p, "word")}\n              ${word_at(p, "why")}\n") }
+        if peaks.len() == 0 { out.push("No peak found.\n") }
+        out.push("\n")
+        if v.str_at("advice") is .Some(a) { out.push("$a\n") }
+        out.push("${word_at(v, "cannot_see")}\n")
+    }
+    out
+}
+
+// One result, taken apart ---------------------------------------------------
+
+/// The rows of a list as a table of these columns, with six digits.
+priv fn as_table(rows: [iso.json.Value], columns: [str]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for r in rows {
+        let row: Vec<iso.json.Value> = Vec.new()
+        for k in columns { row.push(sig_at(r, k)) }
+        out.push(.Array(row))
+    }
+    j().k("columns", texts(columns)).k("rows", .Array(out)).done()
+}
+
+/// Whatever is left with sixteen digits, the label included.
+priv fn six(v: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = Vec.new()
+            for x in a { out.push(six(x)) }
+            .Array(out)
+        }
+        .Object(o) => {
+            let out = iso.json.Object.new()
+            for m in o.members { out.put(m.key.clone(), six(m.value)) }
+            .Object(out)
+        }
+        _ => sig(v),
+    }
+}
+
+/// One result without what is said twice, and with six digits.
+pub fn explain_short(move v: iso.json.Value) -> iso.json.Value {
+    let moves = at(v, "moves")
+    let ways = list_at(moves, "ways")
+    let cut: Vec<iso.json.Value> = Vec.new()
+    for w in ways { if no_at(w, "counts") { cut.push(at(w, "what")) } }
+    if cut.len() > 0 { set(mut moves, "not_in_the_range", j().k("ways", .Array(cut)).s("because", "they cut real area away").done()) }
+    set(mut moves, "ways", as_table(ways, ["what", "value", "change_percent"]))
+    set(mut v, "moves", moves)
+    let standards = list_at(v, "standards")
+    let left: Vec<str> = Vec.new()
+    for q in standards { if no_at(q, "used") { left.push("run ${shown_json(at(q, "run"))}: ${q.str_at("why_not") ?? "left out"}") } }
+    if left.len() > 0 { set(mut v, "standards_left_out", texts(left)) }
+    set(mut v, "standards", if standards.len() == 0 { .Null } else { as_table(standards, ["run", "sample", "amount", "back", "error_percent", "response"]) })
+    let steps: Vec<str> = Vec.new()
+    for s in list_at(v, "steps") {
+        let line = "${word_at(s, "title")}. ${word_at(s, "text")}"
+        if s.str_at("sum") is .Some(t) { line.push(" $t") }
+        steps.push(line)
+    }
+    set(mut v, "steps", texts(steps))
+    // Said only when the steps do not lead to the number, which must never happen in silence.
+    if yes_at(v, "agrees") { let _agrees = take(mut v, "agrees") }
+    for k in ["sha256", "checks", "role"] { let _gone = take(mut v, k) }
+    // The range may be one of areas where the result is an amount. Then it has to say so.
+    if object_is(v, "steadiness") {
+        let s = at(v, "steadiness")
+        let alike = same(at(s, "of"), at(v, "of"))
+        let _value = take(mut s, "value")
+        if alike { let _of = take(mut s, "of") }
+        set(mut v, "steadiness", s)
+    }
+    let out = six(v)
+    lean(mut out)
+    out
+}
+
+/// One word for every result. The steady ones are counted, the others listed with the reason.
+pub fn explain_doubtful(v: iso.json.Value) -> iso.json.Value {
+    let most: u64 = 150
+    let runs = list_at(v, "runs")
+    // Runs in several units cannot share a column that is named after one.
+    let one = true
+    for r in runs { if along(r) != along(runs[0]) { one = false } }
+    let all: u64 = 0
+    let rows: Vec<iso.json.Value> = Vec.new()
+    for r in runs {
+        for p in list_at(r, "peaks") {
+            all += 1
+            if is_at(p, "steady", "steady") { continue }
+            let bare = p.null_at("amount")
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(at(r, "run"))
+            row.push(at(r, "sample"))
+            row.push(at(p, "compound"))
+            row.push(if one { sig_at(p, "retention_min") } else { .Str("${shown_json(sig_at(p, "retention_min"))} ${along(r)}") })
+            row.push(sig_at(p, if bare { "area" } else { "amount" }))
+            row.push(.Str(if bare { "area" } else { "amount" }))
+            row.push(at(p, "steady"))
+            row.push(sig_at(p, "spread_percent"))
+            row.push(at(p, "why"))
+            rows.push(.Array(row))
+        }
+    }
+    let listed = rows.len()
+    while rows.len() > most { let _gone = try rows.pop() }
+    let o = j().s("steady", "${all - listed} of $all results").k("measured_in", if one && runs.len() > 0 { .Str(along(runs[0])) } else { .Null })
+        .k("columns", if listed == 0 { .Null } else { texts(["run", "sample", "compound", if one { "retention_min" } else { "at" }, "value", "of", "steady", "spread_percent", "why"]) }).k("rows", .Array(rows))
+        .k("not_listed", if listed > most { .Str("${listed - most} more that are not steady. isocratic explain lists them all") } else { .Null })
+        .s("next", "Name a run with a compound, or with at, for every step of one result").done()
+    let failed = v.u64_at("failed") ?? 0
+    if failed > 0 { set(mut o, "failed_checks", .Str("$failed check${if failed == 1 { "" } else { "s" }} of this sequence failed. Steady does not speak about those. process_sequence lists them")) }
+    lean(mut o)
+    o
+}
+
+/// The place of a peak, whatever the run is measured in.
+priv fn retention_of(p: iso.json.Value) -> f64 {
+    for k in ["retention_min", "retention_ml", "retention_cv", "retention_ul"] { if f64_at(p, k) is .Some(f) { return f } }
+    0.0
+}
+
+/// Every result with its word. The reason stands below, once for all it holds for.
+pub fn explain_everything(v: iso.json.Value) -> str {
+    let t = ""
+    let all: u64 = 0
+    let fine: u64 = 0
+    for r in list_at(v, "runs") {
+        let lines = ""
+        for p in list_at(r, "peaks") {
+            all += 1
+            if is_at(p, "steady", "steady") {
+                fine += 1
+                continue
+            }
+            let what = if p.null_at("amount") { "area" } else { "amount" }
+            lines.push("    ${p.str_at("compound") ?? "Peak"} at ${fixed(retention_of(p), 3)} ${along(r)}, $what ${words_of_four(at(p, what))}: ${std.text.ascii_lower_str(words_of_class(at(p, "steady")))}\n")
+            if p.str_at("why") is .Some(why) { lines.push("      $why\n") }
+        }
+        if lines != "" { t.push("  ${shown_json(at(r, "run"))}. ${word_at(r, "sample")}\n$lines\n") }
+    }
+    let out = "$fine of $all results are steady: reasonable ways of measuring give the same number.\n"
+    let failed = v.u64_at("failed") ?? 0
+    if failed > 0 { out.push("But $failed of the checks of this sequence failed. Steady does not speak about those: see isocratic process.\n") }
+    if fine < all { out.push("\nThe others\n") }
+    out.push("${t}Add --run and --compound, or --run and --at, to see every step of one result.\n")
+    out
+}
+
+pub fn words_of_class(class: iso.json.Value) -> str {
+    let w = str_of(class)
+    if w == "steady" { "Steady" } else if w == "moves" { "Moves a little" } else { "Hangs on choices" }
+}
+
+/// A number with four digits.
+pub fn words_of_four(v: iso.json.Value) -> str {
+    let .Some(f) = v.as_f64() else { return "none" }
+    if f == 0.0 { return "0" }
+    if std.f64.abs(f) < 1e-4 { return sci(f, 3) }
+    let places = 3 - std.f64.floor(log10(std.f64.abs(f))).to_i64()
+    fixed(f, (if places > 0 { places } else { 0 }).to_u64())
+}
+
+priv fn limit_words(c: iso.json.Value) -> str {
+    "${least_or_most(c)} ${match f64_at(c, "limit") {
+        .Some(l) => rust_display(l),
+        .None => "",
+    }}"
+}
+
+priv fn measured_words(c: iso.json.Value) -> str { if c.null_at("value") { "could not be measured" } else { words_of_four(at(c, "value")) } }
+
+/// The sum behind an impurity, when there is one.
+priv fn sum_words(h: iso.json.Value) -> str {
+    let .Some(rounded) = f64_at(h, "rounded") else { return "" }
+    let .Some(most) = f64_at(h, "limit") else { return "" }
+    let whole = if is_at(h, "against", "main") { "the main peak" } else if is_at(h, "against", "reference") { "the reference solution, which stands for ${shown_json(at(h, "stands_for_percent"))}%" } else { "the sum of all peaks that count" }
+    let r = rust_display(rounded)
+    "    The ${h.str_at("response_kind") ?? "area"} ${words_of_four(at(h, "response"))} divided by its relative response ${rust_display(f_or(h, "relative_response", 1.0))} is ${words_of_four(at(h, "corrected"))}. Against ${words_of_four(at(h, "compared_with"))}, which is $whole, that is ${words_of_four(at(h, "percent"))}%, rounded $r%. $r is ${if yes_at(h, "pass") { "within" } else { "more than" }} the limit of ${rust_display(most)}.\n"
+}
+
+/// Whether the result may be used, before a word about how steady it is. What holds it comes first.
+pub fn words_decided(d: iso.json.Value) -> str {
+    let state = word_at(d, "state")
+    let t = if state == "not usable" { "Not usable." } else if state == "failed a check" { "Failed a check." } else if state == "look" { "Usable, but look at this first." } else if state == "usable" { "Usable. No standard and no check speaks against it." } else if state == "passed" { "Passed its checks." } else { "Not judged. No standard, check or limit of this sequence speaks about this result." }
+    t.push("\n")
+    for r in list_at(d, "reasons") { t.push("  - ${str_of(r)}\n") }
+    for c in list_at(d, "shown_by") {
+        let of = match c.str_at("compound") {
+            .Some(n) => ", $n",
+            .None => "",
+        }
+        t.push("  - Run ${shown_json(at(c, "place"))} ${word_at(c, "sample")}$of. ${word_at(c, "check")}: ${measured_words(c)}, ${limit_words(c)}\n")
+    }
+    for c in list_at(d, "checks") {
+        t.push("  - ${word_at(c, "check")}: ${measured_words(c)}, ${limit_words(c)}. ${if yes_at(c, "pass") { "Passed" } else { "Failed" }}\n")
+        t.push(sum_words(at(c, "how")))
+    }
+    for u in list_at(d, "not_tested") { t.push("  - Not tested, ${word_at(u, "check")}: ${word_at(u, "why")}\n") }
+    let kept: Vec<str> = Vec.new()
+    for n in list_at(d, "holds") { kept.push("run ${shown_json(n)}") }
+    if kept.len() > 0 { t.push("  - It speaks against ${std.text.join(kept, ", ")}\n") }
+    if state == "not usable" || state == "failed a check" || state == "look" { t.push("The word below is about the measuring alone. It lifts nothing of this.\n") }
+    t
+}
+
+/// A change in percent with its sign, or nothing.
+priv fn change_words(v: iso.json.Value, key: str) -> str {
+    match f64_at(v, key) {
+        .Some(e) => "${with_sign(e, 2)}%",
+        .None => "",
+    }
+}
+
+/// A number with so many places and always a sign, as Rust writes it with {:+.N}.
+priv fn with_sign(f: f64, places: u64) -> str {
+    let s = fixed(f, places)
+    if s.starts_with("-") { s } else { "+$s" }
+}
+
+/// One result with every step that led to it.
+pub fn explain_written(v: iso.json.Value) -> str {
+    let unit = word_at(v, "unit")
+    // The place and the file stand beside the name, so nobody takes one run for another of that name.
+    let name = v.str_at("compound") ?? "Peak at ${fixed(f_or(v, "retention_min", 0.0), 3)} ${along(v)}"
+    let t = "$name in ${word_at(v, "sample")} (run ${shown_json(at(v, "run"))}, ${word_at(v, "file")}): ${words_of_four(at(v, "value"))} $unit\n"
+    if v.str_at("note") is .Some(n) { t.push("Note: $n.\n") }
+    t.push("\n${words_decided(at(v, "decision"))}")
+    let s = at(v, "steadiness")
+    t.push("\n${words_of_class(at(s, "steady"))}. ${word_at(s, "why")}\n${word_at(v, "limits_of_this")}\n")
+    if v.str_at("curve_moves") is .Some(c) { t.push("$c\n") }
+    if at(v, "label").str_at("text") is .Some(l) { t.push("\nLook at this first\n  $l\n") }
+    for w in list_at(v, "warnings") { t.push("Warning: ${str_of(w)}\n") }
+    t.push("\nHow it came about\n")
+    let steps = list_at(v, "steps")
+    for i in 0..steps.len() {
+        t.push("  ${i + 1}. ${word_at(steps[i], "title")}. ${word_at(steps[i], "text")}\n")
+        if steps[i].str_at("sum") is .Some(sum) { t.push("     $sum\n") }
+    }
+    let standards = list_at(v, "standards")
+    if standards.len() > 0 { t.push("\nThe standards behind it\n") }
+    for q in standards {
+        let sample = word_at(q, "sample")
+        let w = cells(sample)
+        t.push("  $sample${spaces(if w < 28 { 28 - w } else { 0 })} stated ${to_right(words_of_four(at(q, "amount")), 8)}   found ${to_right(words_of_four(at(q, "back")), 8)}   ${to_right(change_words(q, "error_percent"), 8)}")
+        if q.str_at("why_not") is .Some(why) { t.push("   $why") }
+        t.push("\n")
+    }
+    let moves = at(v, "moves")
+    t.push("\nWhat other choices give, from ${words_of_four(at(moves, "low"))} to ${words_of_four(at(moves, "high"))} $unit\n")
+    for w in list_at(moves, "ways") {
+        let value = if w.null_at("value") { "not found" } else { words_of_four(at(w, "value")) }
+        t.push("  ${padded(word_at(w, "what"), 44)} ${to_right(value, 10)}  ${to_right(change_words(w, "change_percent"), 9)}${if no_at(w, "counts") { "   not in the range: it cuts real area away" } else { "" }}\n")
+    }
+    t
+}
+
+// The next gradient ---------------------------------------------------------
+
+/// `x.as_f64().unwrap_or(0.0)`.
+priv fn or_nothing(x: iso.json.Value) -> f64 { x.as_f64() ?? 0.0 }
+
+/// "5% at 0 min, 95% at 15 min".
+pub fn words_for_program(program: iso.json.Value) -> str {
+    let out: Vec<str> = Vec.new()
+    for p in arr(program) { out.push("${rust_display(std.f64.round(or_nothing(idx(p, 1)) * 10.0) / 10.0)}% at ${rust_display(std.f64.round(or_nothing(idx(p, 0)) * 100.0) / 100.0)} min") }
+    std.text.join(out, ", ")
+}
+
+/// One gradient of the map in a few words.
+priv fn gradient_brief(c: iso.json.Value) -> iso.json.Value {
+    if c is .Null { return .Null }
+    let program: Vec<iso.json.Value> = Vec.new()
+    for p in list_at(c, "program") {
+        let pair: Vec<iso.json.Value> = Vec.new()
+        pair.push(rounded_bare(idx(p, 0), 100.0))
+        pair.push(rounded_bare(idx(p, 1), 10.0))
+        program.push(.Array(pair))
+    }
+    let pair = at(c, "pair")
+    j().k("program", .Array(program)).s("gradient", words_for_program(at(c, "program"))).k("resolution", rounded_bare(at(c, "resolution"), 100.0)).s("hardest_pair", "${str_of(idx(pair, 0))} and ${str_of(idx(pair, 1))}").k("last_peak_min", rounded_bare(at(c, "last_min"), 100.0)).done()
+}
+
+/// A compound with the times it was given and what the model makes of it.
+priv fn compound_brief(c: iso.json.Value, planned: iso.json.Value) -> iso.json.Value {
+    let o = c.clone()
+    let times: Vec<iso.json.Value> = Vec.new()
+    for t in list_at(planned, "at_min") { times.push(rounded_bare(t, 1e4)) }
+    set(mut o, "at_min", .Array(times))
+    for k in ["off_percent", "ln_k_at_35", "steepness"] { set(mut o, k, rounded_bare(at(c, k), 100.0)) }
+    for k in keys(o) { if o.null_at(k) || k == "runs" || (k == "notes" && len_at(o, k) == .Some(0)) { let _gone = take(mut o, k) } }
+    o
+}
+
+/// The map in a few words. In full it is hundreds of cells.
+pub fn plan_brief(v: iso.json.Value) -> iso.json.Value {
+    let map = at(v, "map")
+    let safe_ones: u64 = 0
+    let all: u64 = 0
+    for w in list_at(map, "words") {
+        all += 1
+        if w is .Str(s) { if s == "safe" { safe_ones += 1 } }
+    }
+    let told = if safe_ones > 0 { "$safe_ones of $all gradients tried keep every pair apart in both models, with room for small slips. A prediction, not a result: run it to confirm" } else if yes_at(v, "doubtful") { "Nothing is called safe, because the times of some compounds do not fit. Check the matches first" } else { "None of the $all gradients tried keeps every pair apart in both models. Another solvent, pH, temperature or column may" }
+    let found = list_at(v, "compounds")
+    let planned = list_at(at(v, "plan"), "compounds")
+    let compounds: Vec<iso.json.Value> = Vec.new()
+    for i in 0..lower(found.len(), planned.len()) { compounds.push(compound_brief(found[i], planned[i])) }
+    let out = j().s("verdict", told).k("fastest", gradient_brief(at(map, "fastest"))).k("roomiest", gradient_brief(at(map, "roomiest"))).k("run_that_teaches_most", gradient_brief(at(map, "teaches_most")))
+        .k("compounds", .Array(compounds)).k("notes", at(v, "notes")).done()
+    if has(v, "try") {
+        let tried = at(v, "try")
+        let one = gradient_brief(tried)
+        set(mut one, "inside_what_was_run", at(tried, "inside"))
+        let peaks: Vec<iso.json.Value> = Vec.new()
+        for p in list_at(tried, "peaks") { peaks.push(j().k("name", at(p, "name")).k("at_min", rounded_bare(at(p, "at_min"), 1e3)).k("other_model_min", rounded_bare(at(p, "other_model_min"), 1e3)).done()) }
+        set(mut one, "peaks", .Array(peaks))
+        set(mut out, "try", one)
+    }
+    for k in ["matches", "unsure_matches"] { if has(v, k) { set(mut out, k, at(v, k)) } }
+    out
+}
+
+// Two runs ------------------------------------------------------------------
+
+pub fn two_word(kind: iso.json.Value) -> str {
+    let k = str_of(kind)
+    if k == "new" { "new" } else if k == "gone" { "gone" } else if k == "more" { "larger" } else if k == "less" { "smaller" } else if k == "uncertain" { "not sure" } else { "same" }
+}
+
+pub fn heads_of_two() -> [str; 12] { ["Peak", "At", "What", "Time in reference", "Time in run", "Area in reference", "Area in run", "Change in area (%)", "Change without the size of the run (%)", "Share in reference (%)", "Share in run (%)", "Why"] }
+
+/// The heading and one row for each peak of the two.
+pub fn two_rows(v: iso.json.Value) -> Vec<Vec<iso.json.Value>> {
+    let heads: Vec<str> = Vec.new()
+    for h in heads_of_two() { heads.push(if h.contains("Time") || h == "At" { "$h (${along(v)})" } else { h.clone() }) }
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    out.push(head_row(heads))
+    for p in list_at(v, "peaks") {
+        let a = at(p, "reference")
+        let b = at(p, "run")
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(at(p, "name"))
+        row.push(rounded_result(at(p, "at_min"), 1e4))
+        row.push(.Str(two_word(at(p, "kind"))))
+        row.push(rounded_result(at(a, "at_min"), 1e4))
+        row.push(rounded_result(at(b, "at_min"), 1e4))
+        row.push(rounded_result(at(a, "area"), 1e4))
+        row.push(rounded_result(at(b, "area"), 1e4))
+        row.push(rounded_result(at(p, "change_percent"), 1e2))
+        row.push(rounded_result(at(p, "sized_percent"), 1e2))
+        row.push(rounded_result(at(a, "share_percent"), 1e3))
+        row.push(rounded_result(at(b, "share_percent"), 1e3))
+        row.push(at(p, "why"))
+        out.push(row)
+    }
+    out
+}
+
+// Many runs -----------------------------------------------------------------
+
+/// What a run is said to differ in, with a word about the blank where that has a peak too.
+priv fn differs_in(n: iso.json.Value) -> iso.json.Value {
+    if n.str_at("blank") is .Some(blank) {
+        if f64_at(n, "blank_percent") is .Some(part) { return .Str("${word_at(n, "text")}. The blank $blank has a peak there too, ${fixed(part, 0)}% as high") }
+    }
+    at(n, "text")
+}
+
+/// What matters in a few lines: the verdict, the runs to look at, drift, and how far to trust it.
+pub fn together_brief(v: iso.json.Value) -> iso.json.Value {
+    let runs = list_at(v, "runs")
+    let differ: Vec<iso.json.Value> = Vec.new()
+    for r in runs {
+        let said = list_at(r, "notes")
+        if said.len() == 0 { continue }
+        let what: Vec<iso.json.Value> = Vec.new()
+        for n in said { what.push(differs_in(n)) }
+        differ.push(j().k("run", at(r, "name")).k("file", at(r, "file")).k("what", .Array(what)).k("late_min", rounded_result(at(r, "late_min"), 1e3)).k("size_percent", rounded_result(at(r, "size_percent"), 10.0)).k("cosine", rounded_result(at(r, "cosine"), 1e4)).done())
+    }
+    let drift: Vec<iso.json.Value> = Vec.new()
+    for d in list_at(v, "drift") { drift.push(at(d, "text")) }
+    let sure = at(v, "check")
+    let out = j().k("verdict", at(v, "verdict")).k("judged", at(v, "judged")).n("runs", runs.len()).n("reference_runs", len_at(v, "reference") ?? 0)
+        .s("reference", if yes_at(v, "reference_chosen") { "chosen by you" } else { "all samples and checks, because none was chosen" }).k("differ", .Array(differ)).k("drift", .Array(drift))
+        .s("line_up_check", "The weakest match among runs that were lined up is ${fixed(f_or(sure, "weakest_match", 0.0), 2)}. Mirror images, which cannot really match, reach ${fixed(f_or(sure, "mirror_highest", 0.0), 2)} at most.").k("not_read", at(v, "not_read")).done()
+    let left: Vec<str> = Vec.new()
+    for x in [("blanks", "blank"), ("standards", "standard")] {
+        let n = v.u64_at(x.0) ?? 0
+        if n > 0 { left.push(plural(n, x.1)) }
+    }
+    if left.len() > 0 { set(mut out, "not_judged", .Str("${std.text.join(left, " and ")}, as their names or files say")) }
+    if v.str_at("measured_in") is .Some(m) { set(mut out, "measured_in", .Str(m)) }
+    out
+}
+
+/// Peaks by runs: the area of each, empty where it was not found.
+pub fn together_grid(v: iso.json.Value) -> Vec<Vec<iso.json.Value>> {
+    let peaks = list_at(v, "peaks")
+    let heads = list(["Run", "File"])
+    // Taken apart by peak once, since a study can be large.
+    let cells: Vec<Vec<iso.json.Value>> = Vec.new()
+    for p in peaks {
+        heads.push("${fixed(f_or(p, "at_min", 0.0), 2)} ${along(v)}")
+        cells.push(list_at(p, "cells"))
+    }
+    let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    out.push(head_row(heads))
+    let runs = list_at(v, "runs")
+    for i in 0..runs.len() {
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(at(runs[i], "name"))
+        row.push(at(runs[i], "file"))
+        for c in cells { row.push(if i < c.len() { rounded_bare(at(c[i], "area"), 1e4) } else { .Null }) }
+        out.push(row)
+    }
+    out
+}
+
+/// Rows as CSV. Numbers stand as JSON has them.
+pub fn together_csv(rows: [Vec<iso.json.Value>]) -> str {
+    let out = ""
+    for r in rows {
+        let line: Vec<str> = Vec.new()
+        for v in r {
+            line.push(match v {
+                .Null => "",
+                // A name that starts like a formula would run in a spreadsheet.
+                .Str(s) => in_csv(if runs_as_formula(s) { "'$s" } else { s.clone() }),
+                other => shown_json(other),
+            })
+        }
+        out.push("${std.text.join(line, ",")}\n")
+    }
+    out
+}

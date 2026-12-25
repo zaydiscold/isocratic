@@ -1,0 +1,207 @@
+// A drawing as numbers. Blood decides every stroke and every letter; the browser only plays them back
+// on a canvas or on the pen that writes SVG. A drawing is a row of numbers, each stroke its code and
+// what it needs, and the texts it names by their place in a list. `PEN` in apps/web/page/blood.js
+// holds the same codes in the same order.
+//
+// The width of a text is the browser's own. A table of widths letter by letter is off by 0.05 to
+// 5.6 px on 21 of 23 labels, because the browser moves letters closer by pairs. So Blood keeps the
+// width of each text it has asked about, and a drawing that needs one it has not seen says so: the
+// page measures those and asks for the drawing once more.
+namespace page
+
+/// How wide one text stands.
+pub struct Wide { text: str, wide: f64 }
+
+/// The widths measured in one font on one kind of pen.
+pub struct Font { name: str, list: Vec<Wide> }
+
+/// A drawing being made. `kind` names the pen it is for, since a canvas and the SVG pen measure
+/// differently. `wants` are the texts whose width is not known yet, each with its font.
+pub struct Pen { numbers: Vec<f64>, texts: Vec<str>, wants: Vec<J>, kind: str, font: str }
+
+pub fn Pen.on(kind: str) -> Pen { Pen { numbers: [], texts: [], wants: [], kind: kind.clone(), font: "10px sans-serif" } }
+
+@inline(never)
+priv fn pen_do(mut pen: Pen, code: f64) { pen.numbers.push(code) }
+
+@inline(never)
+priv fn pen_one(mut pen: Pen, code: f64, v: f64) {
+    pen.numbers.push(code)
+    pen.numbers.push(v)
+}
+
+@inline(never)
+priv fn pen_two(mut pen: Pen, code: f64, x: f64, y: f64) {
+    pen.numbers.push(code)
+    pen.numbers.push(x)
+    pen.numbers.push(y)
+}
+
+@inline(never)
+priv fn pen_four(mut pen: Pen, code: f64, x: f64, y: f64, w: f64, h: f64) {
+    pen_two(mut pen, code, x, y)
+    pen.numbers.push(w)
+    pen.numbers.push(h)
+}
+
+/// The place of a text in the list of the drawing. A colour or a font is named many times and kept once.
+@inline(never)
+priv fn pen_place(mut pen: Pen, text: str) -> f64 {
+    for i in 0..pen.texts.len() { if pen.texts[i] == text { return i.to_f64() } }
+    pen.texts.push(text.clone())
+    (pen.texts.len() - 1).to_f64()
+}
+
+@inline(never)
+priv fn pen_word(mut pen: Pen, code: f64, text: str) {
+    let at = pen_place(mut pen, text)
+    pen_one(mut pen, code, at)
+}
+
+pub fn pen_begin(mut pen: Pen) { pen_do(mut pen, 1.0) }
+pub fn pen_close(mut pen: Pen) { pen_do(mut pen, 2.0) }
+pub fn pen_stroke(mut pen: Pen) { pen_do(mut pen, 3.0) }
+pub fn pen_fill(mut pen: Pen) { pen_do(mut pen, 4.0) }
+pub fn pen_save(mut pen: Pen) { pen_do(mut pen, 5.0) }
+pub fn pen_restore(mut pen: Pen) { pen_do(mut pen, 6.0) }
+pub fn pen_clip(mut pen: Pen) { pen_do(mut pen, 7.0) }
+pub fn pen_move(mut pen: Pen, x: f64, y: f64) { pen_two(mut pen, 8.0, x, y) }
+pub fn pen_line(mut pen: Pen, x: f64, y: f64) { pen_two(mut pen, 9.0, x, y) }
+pub fn pen_rect(mut pen: Pen, x: f64, y: f64, w: f64, h: f64) { pen_four(mut pen, 10.0, x, y, w, h) }
+pub fn pen_fill_rect(mut pen: Pen, x: f64, y: f64, w: f64, h: f64) { pen_four(mut pen, 11.0, x, y, w, h) }
+pub fn pen_stroke_rect(mut pen: Pen, x: f64, y: f64, w: f64, h: f64) { pen_four(mut pen, 12.0, x, y, w, h) }
+pub fn pen_clear_rect(mut pen: Pen, x: f64, y: f64, w: f64, h: f64) { pen_four(mut pen, 13.0, x, y, w, h) }
+/// A whole circle or a part of one, the angles as the canvas counts them.
+pub fn pen_arc(mut pen: Pen, x: f64, y: f64, r: f64, from: f64, to: f64) {
+    pen_four(mut pen, 14.0, x, y, r, from)
+    pen.numbers.push(to)
+}
+pub fn pen_bend(mut pen: Pen, cx: f64, cy: f64, x: f64, y: f64) { pen_four(mut pen, 15.0, cx, cy, x, y) }
+pub fn pen_shift(mut pen: Pen, x: f64, y: f64) { pen_two(mut pen, 17.0, x, y) }
+pub fn pen_turn(mut pen: Pen, by: f64) { pen_one(mut pen, 18.0, by) }
+/// Letters at a place. How they stand to it is set by `pen_align` and `pen_baseline`.
+pub fn pen_text(mut pen: Pen, text: str, x: f64, y: f64) {
+    let at = pen_place(mut pen, text)
+    pen_two(mut pen, 20.0, at, x)
+    pen.numbers.push(y)
+}
+/// The outline of letters, for a rim in the colour of the background.
+pub fn pen_text_rim(mut pen: Pen, text: str, x: f64, y: f64) {
+    let at = pen_place(mut pen, text)
+    pen_two(mut pen, 21.0, at, x)
+    pen.numbers.push(y)
+}
+/// The colour that fills.
+pub fn pen_ink(mut pen: Pen, colour: str) { pen_word(mut pen, 22.0, colour) }
+/// The colour of lines.
+pub fn pen_line_ink(mut pen: Pen, colour: str) { pen_word(mut pen, 23.0, colour) }
+/// The font of the letters that follow, and of the widths asked for after it.
+pub fn pen_font(mut pen: Pen, font: str) {
+    pen.font = font.clone()
+    pen_word(mut pen, 24.0, font)
+}
+pub fn pen_align(mut pen: Pen, how: str) { pen_word(mut pen, 25.0, how) }
+pub fn pen_baseline(mut pen: Pen, how: str) { pen_word(mut pen, 26.0, how) }
+pub fn pen_cap(mut pen: Pen, how: str) { pen_word(mut pen, 27.0, how) }
+pub fn pen_join(mut pen: Pen, how: str) { pen_word(mut pen, 28.0, how) }
+pub fn pen_width(mut pen: Pen, v: f64) { pen_one(mut pen, 29.0, v) }
+pub fn pen_alpha(mut pen: Pen, v: f64) { pen_one(mut pen, 30.0, v) }
+/// Dashes and gaps in turn. An empty list is a whole line again.
+pub fn pen_dash(mut pen: Pen, list: [f64]) {
+    pen_one(mut pen, 32.0, list.len().to_f64())
+    for i in 0..list.len() { pen.numbers.push(list[i]) }
+}
+/// A line through many points, x and y in turn, as one stroke of the pen: a trace of thousands of
+/// points costs one code and its numbers.
+pub fn pen_path(mut pen: Pen, points: [f64]) {
+    pen_one(mut pen, 33.0, (points.len() / 2).to_f64())
+    for i in 0..points.len() { pen.numbers.push(points[i]) }
+}
+
+/// Begins a picture of `cols` by `rows` points in one colour, written as `#rrggbb`. How much of it covers each point
+/// follows as bytes, eight to a number (`pen_eight`), row after row.
+pub fn pen_image(mut pen: Pen, cols: f64, rows: f64, colour: str) {
+    let at = pen_place(mut pen, colour)
+    pen_two(mut pen, 34.0, cols, rows)
+    pen.numbers.push(at)
+}
+/// Eight bytes of a picture, the first in the lowest. The page reads them as bytes and never as a number.
+pub fn pen_eight(mut pen: Pen, bytes: u64) { pen.numbers.push(std.f64.from_bits(bytes)) }
+/// Lays one row of the picture begun last over a place, its points with hard edges.
+pub fn pen_image_row(mut pen: Pen, row: f64, x: f64, y: f64, w: f64, h: f64) {
+    pen_four(mut pen, 35.0, row, x, y, w)
+    pen.numbers.push(h)
+}
+
+/// How wide a text stands in the font of the pen, as the browser measured it. A text not measured
+/// yet counts as nothing wide and is put on the list of what the drawing wants.
+pub fn pen_wide(mut pen: Pen, seen: Seen, text: str) -> f64 {
+    for f in 0..seen.fonts.len() {
+        if seen.fonts[f].name.len() != pen.kind.len() + 1 + pen.font.len() || !seen.fonts[f].name.starts_with(pen.kind) || !seen.fonts[f].name.ends_with(pen.font) { continue }
+        for i in 0..seen.fonts[f].list.len() { if seen.fonts[f].list[i].text == text { return seen.fonts[f].list[i].wide } }
+    }
+    let want: Vec<J> = []
+    want.push(.Str(pen.font.clone()))
+    want.push(.Str(text.clone()))
+    pen.wants.push(.List(want))
+    0.0
+}
+
+// A long look at a chart asks for the numbers beside its axes anew at every zoom. Past this many
+// texts a font starts again, so the list cannot grow without end.
+priv const WIDTHS_KEPT: u64 = 3000
+
+/// Takes in what the page measured: the kind of pen, then each font with a text and its width.
+pub fn take_widths(mut seen: Seen, kind: str, list: J) {
+    let .List(all) = list else { return }
+    for i in 0..all.len() {
+        let .List(one) = all[i] else { continue }
+        if one.len() < 3 { continue }
+        let name = "${kind}\n${one[0].text()}"
+        let at = seen.fonts.len()
+        for f in 0..seen.fonts.len() { if seen.fonts[f].name == name { at = f } }
+        if at == seen.fonts.len() { seen.fonts.push(Font { name: name.clone(), list: [] }) }
+        if seen.fonts[at].list.len() >= WIDTHS_KEPT { seen.fonts[at].list = [] }
+        seen.fonts[at].list.push(Wide { text: one[1].text(), wide: to_number(one[2]) })
+    }
+}
+
+/// The drawing as it travels: `#`, three bytes of nothing, how many numbers as four bytes, the
+/// numbers as doubles with the low byte first, and then JSON with the texts, what is still to be
+/// measured, and whatever the drawing answers besides (where its points ended up, for the pointer).
+pub fn pen_bytes(pen: Pen, answer: J) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(64 + pen.numbers.len() * 8)
+    out.push_byte('#')
+    for k in 0..3 { out.push_byte(0) }
+    let n = pen.numbers.len()
+    for k in 0..4 { out.push_byte(((n >> (8 * k)) & 255).to_u8()) }
+    for i in 0..n { out.push_u64_le(pen.numbers[i].to_bits()) }
+    let texts: Vec<J> = []
+    for i in 0..pen.texts.len() { texts.push(.Str(pen.texts[i].clone())) }
+    let tail: Vec<Pair> = []
+    tail.push(Pair { key: "texts", value: .List(texts) })
+    tail.push(Pair { key: "wants", value: .List(pen.wants.clone()) })
+    tail.push(Pair { key: "answer", value: answer.clone() })
+    push(mut out, .Map(tail))
+    out
+}
+
+test "a drawing travels as numbers, and a width that is not known is asked for once" {
+    let seen = Seen.none()
+    let pen = Pen.on("")
+    pen_font(mut pen, "10px x")
+    pen_ink(mut pen, "#fff")
+    pen_ink(mut pen, "#fff")
+    assert pen_wide(mut pen, seen, "12.5") == 0.0 && pen.wants.len() == 1
+    take_widths(mut seen, "", read("[[\"10px x\",\"12.5\",21.5]]") catch { BadWire { .. } => .Null })
+    assert pen_wide(mut pen, seen, "12.5") == 21.5 && pen.wants.len() == 1
+    let other = Pen.on("svg")
+    pen_font(mut other, "10px x")
+    assert pen_wide(mut other, seen, "12.5") == 0.0
+    pen_move(mut pen, 1.0, 2.0)
+    pen_text(mut pen, "a", 3.0, 4.0)
+    assert pen.numbers.len() == 13 && pen.texts.len() == 3 && pen.numbers[2] == 22.0 && pen.numbers[3] == 1.0 && pen.numbers[5] == 1.0
+    let b = pen_bytes(pen, .Null)
+    let v = b.view_of()
+    assert v[0] == '#' && v[4] == 13 && v[8] == 0 && v[14] == 0x38 && v[15] == 0x40 && b.len() > 8 + 13 * 8
+}

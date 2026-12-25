@@ -1,0 +1,181 @@
+namespace iso.io
+
+priv const FREE: u64 = 0xffffffff
+priv const CIRCLE: str = "the list of its pieces runs in a circle or past its end"
+priv const SHORT: str = "the end of the file is missing"
+priv const PARTIAL: str = "part of the file is missing"
+
+priv struct Entry {
+    name: str, kind: u8, left: u64, right: u64, child: u64, start: u64, size: u64
+}
+
+pub struct Ole {
+    priv sector: u64
+    priv cutoff: u64
+    priv links: Vec<u32>
+    priv small_links: Vec<u8>
+    priv small: Vec<u8>
+    priv entries: Vec<Entry>
+}
+
+pub fn is_ole(b: [u8]) -> bool {
+    b.len() >= 8 && std.bytes.load_u64_le(b,0) == 0xe11ab1a1e011cfd0
+}
+
+priv fn word(b: [u8], i: u64) -> u64 { std.bytes.load_u32_le(b,i).to_u64() }
+
+priv fn chain(b: [u8], o: Ole, start: u64, size: u64) -> Vec<u8> fails { ReadError } {
+    let out = std.bytes.Bytes.new()
+    let at = start
+    while out.len() < size && at < FREE-5 {
+        if out.len() >= b.len() { fail damaged(CIRCLE) }
+        let i = (at+1)*o.sector
+        if !fits(b,i,o.sector) { fail damaged(SHORT) }
+        out.push_bytes(b[i..i+o.sector])
+        at = if at < o.links.len() { o.links[at].to_u64() } else { FREE }
+    }
+    let v = std.bytes.Bytes.into_vec(move out)
+    if size != std.u64.MAX {
+        if v.len() < size { fail damaged(PARTIAL) }
+        v.truncate(size)
+    }
+    v
+}
+
+pub fn ole(b: [u8]) -> Ole fails { ReadError } {
+    if b.len() < 34 { fail damaged("the file ends in its header") }
+    let shift = std.bytes.load_u16_le(b,30)
+    if !is_ole(b) || (shift != 9 && shift != 12) || std.bytes.load_u16_le(b,32) != 6 {
+        fail damaged("the header of this file is not valid")
+    }
+    if b.len() < 512 { fail damaged("the file ends in its header") }
+    let sector = if shift == 9 { 512u64 } else { 4096u64 }
+    let count = std.num.min(word(b,44),b.len()/sector)
+    let o = Ole { sector, cutoff: word(b,56), links: [], small_links: [], small: [], entries: [] }
+    let more = word(b,68)
+    let src: u64 = 76
+    let end: u64 = 512
+    for _ in 0..count {
+        if src == end {
+            src = (more+1)*sector
+            if !fits(b,src,sector) { break }
+            end = src+sector-4
+            more = word(b,end)
+        }
+        let i = (word(b,src)+1)*sector
+        if !fits(b,i,sector) { fail damaged(SHORT) }
+        for k in 0..sector/4 { o.links.push(std.bytes.load_u32_le(b,i+4*k)) }
+        src += 4
+    }
+    let list = chain(b,o,word(b,48),std.u64.MAX)?
+    for k in 0..list.len()/128 {
+        let e = list[k*128..k*128+128]
+        let n = std.num.clamp(std.bytes.load_u16_le(e,64).to_u64(),2,64)-2
+        o.entries.push(Entry {
+            name: utf16(e[0..n],false), kind: e[66], left: word(e,68), right: word(e,72),
+            child: word(e,76), start: word(e,116),
+            size: if shift == 9 { word(e,120) } else { std.bytes.load_u64_le(e,120) }
+        })
+    }
+    if o.entries.is_empty() || o.entries[0].kind != 5 { fail damaged("it has no list of contents") }
+    if o.entries[0].size > 0 {
+        let small = chain(b,o,o.entries[0].start,o.entries[0].size)?
+        o.small = move small
+        let links = chain(b,o,word(b,60),std.u64.MAX)?
+        o.small_links = move links
+    }
+    o
+}
+
+pub fn Ole.find(o: Ole, path: [str]) -> Option<u64> {
+    let at: u64 = 0
+    for name in path {
+        let stack: Vec<u64> = [o.entries[at].child]
+        let left = o.entries.len()
+        loop {
+            let .Ok(i) = try stack.pop() else { return .None }
+            if i >= o.entries.len() { continue }
+            if left == 0 { return .None }
+            left -= 1
+            if o.entries[i].name == name {
+                at = i
+                break
+            }
+            stack.push(o.entries[i].left)
+            stack.push(o.entries[i].right)
+        }
+    }
+    .Some(at)
+}
+
+pub fn Ole.size(o: Ole, path: [str]) -> u64 {
+    let .Some(i) = o.find(path) else { return 0 }
+    if o.entries[i].kind == 2 { o.entries[i].size } else { 0 }
+}
+
+priv fn missing(path: [str]) -> ReadError {
+    let s: str = ""
+    for i in 0..path.len() {
+        if i != 0 { s.push("/") }
+        s.push(path[i])
+    }
+    damaged("\"$s\" is missing")
+}
+
+pub fn Ole.stream(o: Ole, b: [u8], path: [str]) -> Vec<u8> fails { ReadError } {
+    let .Some(i) = o.find(path) else { fail missing(path) }
+    if o.entries[i].kind != 2 { fail missing(path) }
+    let size = o.entries[i].size
+    let at = o.entries[i].start
+    if size > b.len() { fail damaged(PARTIAL) }
+    if size >= o.cutoff { return chain(b,o,at,size)? }
+    let out = std.bytes.Bytes.new()
+    while out.len() < size {
+        if out.len() >= o.small.len() { fail damaged(CIRCLE) }
+        let pos = at*64
+        if !fits(o.small,pos,64) { fail missing(path) }
+        out.push_bytes(o.small[pos..pos+64])
+        at = if at < o.small_links.len()/4 { word(o.small_links,at*4) } else { FREE }
+    }
+    let v = std.bytes.Bytes.into_vec(move out)
+    v.truncate(size)
+    v
+}
+
+priv fn compound(size: u32, turn: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(0xe11ab1a1e011cfd0)
+    for _ in 0u64..638 { b.push_u32_le(0) }
+    b.put_u32_le(30,0x60009)
+    b.put_u32_le(44,1)
+    b.put_u32_le(48,1)
+    b.put_u32_le(56,0xffffffff)
+    b.put_u32_le(60,2)
+    b.put_u32_le(68,0xfffffffe)
+    for i in 0u64..4 { b.put_u32_le(512+i*4,0xfffffffe) }
+    b.put_u32_le(1024,82)
+    b.put_u32_le(1088,0x50004)
+    b.put_u32_le(1100,1)
+    b.put_u32_le(1140,3)
+    b.put_u32_le(1144,512)
+    b.put_u32_le(1152,83)
+    b.put_u32_le(1216,0x20004)
+    b.put_u32_le(1272,size)
+    b.put_u32_le(1536,1)
+    b.put_u32_le(1540,turn)
+    for i in 0u64..128 { b.put_u32_le(2048+4*i,0x03020100+((4*i)%256).to_u32()*0x01010101) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a list of pieces that runs in a circle is refused" {
+    let whole = compound(150,2)
+    let v = ole(whole)?.stream(whole,["S"])?
+    assert v.len() == 150
+    for i in 0..v.len() { assert v[i].to_u64() == i }
+    for n in [2000u32,0xfffffff7] {
+        let b = compound(n,0)
+        let o = ole(b)?
+        let .Err(e) = try o.stream(b,["S"]) else { assert false; return }
+        assert e.message == damaged(if n == 2000 { CIRCLE } else { PARTIAL }).message
+    }
+}

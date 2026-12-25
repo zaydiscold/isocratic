@@ -1,0 +1,41 @@
+namespace iso.windows
+
+priv fn corrected(v: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(v, ["references","times"], "time correction")?
+    let anchors = list(v,"references",50000)?
+    if anchors.len() < 2 { fail no("Give at least two reference peaks") }
+    let old: Vec<f64> = []
+    let new: Vec<f64> = []
+    for a in anchors[0..anchors.len()] {
+        let p = try { iso.json.to_pair(a)? } catch { b => fail no("Give each reference as [old time, new time]") }
+        old.push(p[0])
+        new.push(p[1])
+    }
+    ordered(old,"Measured reference times")?
+    ordered(new,"Corrected reference times")?
+    let times = vector(v,"times")?
+    ordered(times,"Peak times")?
+    let rows: Vec<[f64; 2]> = []
+    let k: u64 = 1
+    for t in times {
+        if t < old[0] || t > old[old.len()-1] { fail no("A peak is beyond the reference peaks. Add another reference") }
+        while t > old[k] { k += 1 }
+        let u = if t == old[k] { new[k] } else {
+            new[k-1] + ((t-old[k-1]) / (old[k]-old[k-1])) * (new[k]-new[k-1])
+        }
+        if (rows.len() > 0 && u <= rows[rows.len()-1][1]) ||
+           (t > old[k-1] && t < old[k] && !(u > new[k-1] && u < new[k])) {
+            fail no("The correction would lose the order of the peaks")
+        }
+        rows.push([t,u])
+    }
+    let out = iso.json.Object.new()
+    out.put("references",.Array(anchors.to_owned()))
+    out.put("old_new_min",iso.json.pairs(rows))
+    .Object(out)
+}
+
+test "time bends only at a reference" {
+    let v = iso.json.read(r#"{"references":[[1,2],[3,5],[7,7]],"times":[1,2,3,5,7]}"#)?
+    assert iso.json.write(corrected(v)?).contains("[2.0,3.5],[3.0,5.0],[5.0,6.0]")
+}

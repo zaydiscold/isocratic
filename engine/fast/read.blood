@@ -1,0 +1,206 @@
+namespace iso.fast.read
+
+/// Ten to the power of its place. All of them are exact as doubles, which makes the quick way below exact.
+const TENS: [f64; 23] = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+
+/// A number and the place after it. `next` is 0 where no number stands.
+@derive(Copy)
+pub struct Num { v: f64, next: u64 }
+
+/// Reads the number that starts at `at`. A whole number below 2^53 over a power of ten up to 22 is one
+/// exact division, so it comes out as the nearest double (Clinger, 1990). Anything longer, or with an
+/// exponent, goes to the library.
+@inline
+pub fn number(b: [u8], at: u64) -> Num {
+    let n = b.len()
+    let i = at
+    let minus = i < n && b[i] == 45
+    if minus || i < n && b[i] == 43 { i += 1 }
+    let m: u64 = 0
+    let from = i
+    while i < n {
+        let c = b[i].wrapping_sub(48)
+        if c > 9 { break }
+        m = m.wrapping_mul(10).wrapping_add(c.to_u64())
+        i += 1
+    }
+    let digits = i - from
+    let behind: u64 = 0
+    if i < n && b[i] == 46 {
+        i += 1
+        let dot = i
+        while i < n {
+            let c = b[i].wrapping_sub(48)
+            if c > 9 { break }
+            m = m.wrapping_mul(10).wrapping_add(c.to_u64())
+            i += 1
+        }
+        behind = i - dot
+        digits += behind
+    }
+    if digits == 0 { return Num { v: 0.0, next: 0 } }
+    if digits > 18 || m > 9007199254740992 || behind > 22 || i < n && (b[i] == 101 || b[i] == 69) { return slowly(b, at) }
+    let v = m.to_f64() / TENS[behind]
+    Num { v: if minus { -v } else { v }, next: i }
+}
+
+@cold
+fn slowly(b: [u8], at: u64) -> Num {
+    let i = at
+    if i < b.len() && b[i] == 43 { i += 1 }
+    let from = i
+    while i < b.len() && (b[i] >= 48 && b[i] <= 57 || b[i] == 43 || b[i] == 45 || b[i] == 46 || b[i] == 101 || b[i] == 69) { i += 1 }
+    match try std.num.parse_f64_bytes(b[from..i]) {
+        .Ok(v) => if v.is_finite() { Num { v, next: i } } else { Num { v: 0.0, next: 0 } },
+        .Err(_) => Num { v: 0.0, next: 0 },
+    }
+}
+
+/// Rows of numbers, one after the other.
+pub struct Rows { cells: Vec<f64>, bad: u64, empty: u64 }
+
+fn blank(c: u8) -> bool { c == 32 || c == 13 }
+
+/// Reads the lines from `from` to `to`, `wide` numbers each. A line that does not have them is left
+/// out and counted.
+pub fn rows(b: [u8], from: u64, to: u64, wide: u64, sep: u8) -> Rows {
+    let part = b[from..to]
+    let n = part.len()
+    let cells = Vec.with_capacity<f64>(n / 8 + wide)
+    let bad: u64 = 0
+    let empty: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let start = cells.len()
+        let i = at
+        let got: u64 = 0
+        while got < wide {
+            while i < n && blank(part[i]) { i += 1 }
+            let x = number(part, i)
+            if x.next == 0 { break }
+            i = x.next
+            while i < n && blank(part[i]) { i += 1 }
+            cells.push(x.v)
+            got += 1
+            if i >= n || part[i] != sep { break }
+            i += 1
+        }
+        if got == wide && (i >= n || part[i] == 10) {
+            at = i + 1
+            continue
+        }
+        cells.truncate(start)
+        let end = std.bytes.find_byte(part, i, n, 10)
+        let text = false
+        for k in at..end { if !blank(part[k]) && part[k] != sep { text = true } }
+        if text { bad += 1 } else { empty += 1 }
+        at = end + 1
+    }
+    Rows { cells: move cells, bad, empty }
+}
+
+/// What a file of numbers holds.
+pub struct Table { cells: Vec<f64>, wide: u64, names: Vec<str>, bad: u64 }
+
+/// How many numbers a line has when it has nothing else, and 0 otherwise.
+fn width_of(line: [u8], sep: u8) -> u64 {
+    let i: u64 = 0
+    let got: u64 = 0
+    loop {
+        while i < line.len() && blank(line[i]) { i += 1 }
+        let x = number(line, i)
+        if x.next == 0 { return 0 }
+        got += 1
+        i = x.next
+        while i < line.len() && blank(line[i]) { i += 1 }
+        if i >= line.len() { return got }
+        if line[i] != sep { return 0 }
+        i += 1
+    }
+}
+
+/// Finds where the numbers begin, then reads them on all cores. Comma, tab or semicolon between the
+/// cells, a point in the numbers.
+pub fn table(b: [u8]) -> Option<Table> needs { std.tasks.Tasks } {
+    let at: u64 = 0
+    if b.len() >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { at = 3 }
+    let before = at
+    let sep: u8 = 44
+    let wide: u64 = 0
+    let tried: u64 = 0
+    while at < b.len() && tried < 1000 {
+        let end = std.bytes.find_byte(b, at, b.len(), 10)
+        for s in [44u8, 9u8, 59u8] {
+            let w = width_of(b[at..end], s)
+            if w >= 2 && wide == 0 {
+                wide = w
+                sep = s
+            }
+        }
+        if wide > 0 { break }
+        before = at
+        at = end + 1
+        tried += 1
+    }
+    if wide == 0 { return .None }
+    let names: Vec<str> = []
+    if before < at {
+        let from = before
+        let end = at - 1
+        while from <= end {
+            let to = std.bytes.find_byte(b, from, end, sep)
+            names.push((std.text.from_utf8_slice(b[from..to]) ?? "").trim())
+            from = to + 1
+        }
+    }
+    // One piece for every core and a few more, each from the start of a line.
+    let size = std.num.max((b.len() - at) / (std.tasks.Tasks.width() * 4) + 1, 65536)
+    let cuts: Vec<(u64, u64)> = []
+    while at < b.len() {
+        let to = if at + size >= b.len() { b.len() } else { std.num.min(std.bytes.find_byte(b, at + size, b.len(), 10) + 1, b.len()) }
+        cuts.push((at, to))
+        at = to
+    }
+    let parts = std.tasks.par_map_dynamic(cuts, 1, { c => rows(b, c.0, c.1, wide, sep) })
+    let total: u64 = 0
+    let bad: u64 = 0
+    for p in parts {
+        total += p.cells.len()
+        bad += p.bad
+    }
+    let cells = Vec.with_capacity<f64>(total)
+    for p in parts { cells.append_copy(p.cells) }
+    .Some(Table { cells: move cells, wide, names: move names, bad })
+}
+
+fn seen(s: str) -> Num { number(std.bytes.of_str(s), 0) }
+
+test "numbers come out as the nearest double" {
+    for s in ["0", "-0.000001", "12.345678", "0.1", "123456789.123456789", "9007199254740993", "1e-300", "4.9e-324", "1.7976931348623157e308", "+3.5", "00012.50", ".5", "5.", "0.30000000000000004", "123456789012345678901234567890"] {
+        let x = seen(s)
+        let plain = if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }
+        assert x.next == s.len()
+        assert x.v.to_bits() == (std.num.parse_f64(plain)?).to_bits()
+    }
+}
+
+test "what is no number is none" {
+    for s in ["", "-", ".", "nan", "inf", "-inf", "abc", "e5", "1e999"] { assert seen(s).next == 0 }
+}
+
+test "a table with a title, blanks, a bad line and Windows line ends" {
+    provide { std.tasks.PoolTasks } {
+        let text = "Report\r\nTime (min), Signal\r\n0, 1.5\r\n0.1 ,2.5\r\n\r\n0.2,oops\r\n0.3,-4e0"
+        let .Some(t) = table(std.bytes.of_str(text)) else { assert false; return }
+        assert t.wide == 2 && t.bad == 1 && t.cells.len() == 6
+        assert t.cells[1] == 1.5 && t.cells[3] == 2.5 && t.cells[4] == 0.3 && t.cells[5] == -4.0
+        assert t.names.len() == 2 && t.names[1] == "Signal"
+    }
+}
+
+test "nothing to read" {
+    provide { std.tasks.PoolTasks } {
+        assert table(std.bytes.of_str("")).is_none()
+        assert table(std.bytes.of_str("only words\nand more")).is_none()
+    }
+}

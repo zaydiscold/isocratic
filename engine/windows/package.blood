@@ -1,0 +1,6 @@
+Package {
+    name: "iso.windows"
+    version: "2.0.0"
+    entry: "windows_replay.main"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.maths" }, Dep { name: "iso.model" }]
+}

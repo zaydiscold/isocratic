@@ -1,0 +1,128 @@
+// Solvent blends (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+/// How a made compound is held in a blend: ln k at 35% and the steepness move with the blend, on a
+/// line, or with `curve` on a parabola.
+priv fn blend_hold(t: Truth, blend: f64, curve: f64) -> Hold {
+    let x = blend / 100.0
+    Hold.from_here(t.ln_k + t.heat * 0.4 * x + curve * x * (1.0 - x), t.steep + t.heat_steep * x, t.bend)
+}
+
+priv fn blend_study(compounds: Vec<Truth>, blends: Vec<f64>, curve: f64, extra: f64) -> iso.json.Object {
+    let lengths: [f64; 2] = [10.0, 30.0]
+    let runs: Vec<iso.json.Value> = []
+    for b in blends {
+        for m in lengths {
+            let r = iso.json.Object.new()
+            r.put("blend_pct", .Float(b))
+            r.put("name", .Str("$m min at $b"))
+            r.put("program", iso.json.pairs([[0.0, 5.0], [m, 95.0]]))
+            runs.push(.Object(r))
+        }
+    }
+    let seen: Vec<iso.json.Value> = []
+    for c in 0..compounds.len() {
+        let at: Vec<iso.json.Value> = []
+        let wide: Vec<iso.json.Value> = []
+        for b in blends {
+            for m in lengths {
+                let program: [[f64; 2]; 2] = [[0.0, 0.05], [m, 0.95]]
+                let h = blend_hold(compounds[c], b, curve)
+                if leaves(program, 1.0, 0.8, h) is .Some(e) {
+                    let column = sigma(e, 1.0, 12000.0, h)
+                    at.push(.Float(e.at))
+                    wide.push(.Float((column * column + extra * extra).sqrt() * HALF))
+                }
+            }
+        }
+        let o = iso.json.Object.new()
+        o.put("at_min", .Array(at))
+        o.put("name", .Str("c$c"))
+        o.put("width_half_min", .Array(wide))
+        seen.push(.Object(o))
+    }
+    let s = iso.json.Object.new()
+    s.put("compounds", .Array(seen))
+    s.put("dead_min", .Float(1.0))
+    s.put("dwell_min", .Float(0.8))
+    s.put("flow_ml_min", .Float(1.0))
+    s.put("runs", .Array(runs))
+    s
+}
+
+/// The worst miss of a time, and the worst part by which a width is missed.
+priv fn blend_miss(out: iso.json.Value, compounds: Vec<Truth>, blend: f64, curve: f64, minutes: f64, extra: f64) -> [f64; 2] {
+    let program: [[f64; 2]; 2] = [[0.0, 0.05], [minutes, 0.95]]
+    let time = 0.0
+    let width = 0.0
+    let found: u64 = 0
+    for p in list(out, "peaks") {
+        for c in 0..compounds.len() {
+            if said(p, "name") != "c$c" { continue }
+            let h = blend_hold(compounds[c], blend, curve)
+            if leaves(program, 1.0, 0.8, h) is .Some(e) {
+                let column = sigma(e, 1.0, 12000.0, h)
+                let truth = (column * column + extra * extra).sqrt() * HALF
+                time = iso.maths.max(time, (number(p, "at_min") - e.at).abs())
+                width = iso.maths.max(width, (number(p, "width_half_min") / truth - 1.0).abs())
+                found += 1
+            }
+        }
+    }
+    if found == compounds.len() { [time, width] } else { [1000.0, 1000.0] }
+}
+
+test "the runs at each blend are given back" {
+    let made = truths(1.3)
+    let study = blend_study(made, [0.0, 50.0, 100.0], 0.3, 0.0)
+    let blends: [f64; 3] = [0.0, 50.0, 100.0]
+    let lengths: [f64; 2] = [10.0, 30.0]
+    for b in blends {
+        for m in lengths {
+            let out = asked("plan_at", with_study(study, "{\"at\":{\"blend_pct\":$b,\"gradient_min\":$m}}")?)?
+            assert blend_miss(out, made, b, 0.3, m, 0.0)[0] < 1e-8
+        }
+    }
+}
+
+test "65% of which half is the second solvent is 35, 32.5 and 32.5" {
+    let study = blend_study(truths(1.3), [0.0, 100.0], 0.0, 0.0)
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"blend_pct\":50,\"end\":65,\"gradient_min\":20}}")?)?
+    assert (number(out, "condition.mix.at_end.A") - 0.35).abs() < 1e-12
+    assert (number(out, "condition.mix.at_end.B") - 0.325).abs() < 1e-12
+    assert (number(out, "condition.mix.at_end.C") - 0.325).abs() < 1e-12
+}
+
+test "between blends straight lines follow a line and the curve follows a parabola" {
+    let made = truths(1.3)
+    let line = blend_study(made, [0.0, 50.0, 100.0], 0.0, 0.0)
+    let at = "{\"at\":{\"blend_pct\":25,\"gradient_min\":18}}"
+    let straight = asked("plan_at", with_study(line, at)?)?
+    assert blend_miss(straight, made, 25.0, 0.0, 18.0, 0.0)[0] < 1e-3
+    let bowed = blend_study(made, [0.0, 50.0, 100.0], 0.6, 0.0)
+    let flat = asked("plan_at", with_study(bowed, at)?)?
+    let study = bowed.clone()
+    study.put("between_blends", .Str("curve"))
+    let curve = asked("plan_at", with_study(study, at)?)?
+    assert blend_miss(curve, made, 25.0, 0.6, 18.0, 0.0)[0] < 1e-3
+    assert blend_miss(flat, made, 25.0, 0.6, 18.0, 0.0)[0] > blend_miss(curve, made, 25.0, 0.6, 18.0, 0.0)[0]
+    study.put("between_blends", .Str("smooth"))
+    assert why("plan_at", with_study(study, at)?).contains("\"straight\" or \"curve\"")
+}
+
+test "what the tubing adds to a band is found from the widths and kept at other gradients" {
+    let made = truths(1.3)
+    let study = blend_study(made, [0.0, 100.0], 0.0, 0.03)
+    let out = asked("plan_at", with_study(study, "{\"at\":{\"blend_pct\":0,\"gradient_min\":18}}")?)?
+    assert blend_miss(out, made, 0.0, 0.0, 18.0, 0.03)[1] < 0.01
+}
+
+test "a map over the blend has one cell for each blend and outside is a guess" {
+    let study = blend_study(truths(1.3), [25.0, 75.0], 0.0, 0.0)
+    let out = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"blend_pct\",\"values\":[0,25,50,75,100]}]}")?)?
+    let words = list(out, "words")
+    assert words.len() == 5
+    assert iso.json.write(words[0]) == "\"beyond\""
+    assert iso.json.write(words[4]) == "\"beyond\""
+    assert iso.json.write(words[2]) != "\"beyond\""
+}

@@ -1,0 +1,59 @@
+// A single stable merge sort of indices. Only the comparison and final swaps depend
+// on the element type. Equal keys retain the order of the original rows.
+namespace iso.maths
+
+priv fn permutation(n: u64, compare: (u64, u64) -> std.Ordering) -> Vec<u64> {
+    let at = Vec.with_capacity<u64>(n)
+    let next = Vec.with_capacity<u64>(n)
+    for i in 0..n { at.push(i) }
+    let width: u64 = 1
+    while width < n {
+        next.clear()
+        let lo: u64 = 0
+        while lo < n {
+            let mid = if lo + width < n { lo + width } else { n }
+            let end = if mid + width < n { mid + width } else { n }
+            let a = lo
+            let b = mid
+            while a < mid || b < end {
+                if b == end || (a < mid && !(compare(at[a], at[b]) is .Greater)) {
+                    next.push(at[a])
+                    a += 1
+                } else {
+                    next.push(at[b])
+                    b += 1
+                }
+            }
+            lo = end
+        }
+        std.mem.swap(mut at, mut next)
+        width *= 2
+    }
+    at
+}
+
+pub fn stable<T>(mut xs: [T], compare: (T, T) -> std.Ordering) {
+    if xs.len() < 2 { return }
+    let at = permutation(xs.len()) { i, j => compare(xs[i], xs[j]) }
+    for i in 0..xs.len() {
+        let j = i
+        while at[j] != i {
+            let k = at[j]
+            xs.swap(j, k)
+            at[j] = j
+            j = k
+        }
+        at[j] = j
+    }
+}
+
+test "equal keys keep their places across merges" {
+    for n in 0..70 {
+        let xs: Vec<(u64,u64)> = Vec.new()
+        for i in 0..n { xs.push(((i * 7 + n) % 11, i)) }
+        let want = xs.clone()
+        want.sort_by { a,b => a.0.cmp(b.0) }
+        stable(mut xs) { a,b => a.0.cmp(b.0) }
+        for i in 0..n { assert xs[i].0 == want[i].0 && xs[i].1 == want[i].1 }
+    }
+}

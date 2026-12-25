@@ -1,0 +1,419 @@
+// Answers at the open window.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn agent_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "agentVerdict" { return .Some(.Str(agent_verdict(number_at(args, 0), number_at(args, 1)))) }
+    if name == "agentSix" { return .Some(agent_six(given(args, 0))) }
+    if name == "amountWord" { return .Some(agent_word(given(args, 0), given(args, 1))) }
+    if name == "agentFound" { return .Some(agent_found(args)) }
+    if name == "agentStatus" { return .Some(agent_status(seen, args)) }
+    if name == "agentPlace" { return .Some(agent_place(seen, args)?) }
+    if name == "needRuns" { agent_need(seen)?; return .Some(.Null) }
+    if name == "agentCount" {
+        if given(args, 0) is .List(all) { if all.len() > 0 && all.len() <= 50 { return .Some(.Null) } }
+        fail Refused { why: "changes must be a list of 1 to 50" }
+    }
+    if name == "agentApply" { return .Some(agent_apply(seen, args)?) }
+    if name == "agentDiff" { return .Some(agent_diff(seen, args)?) }
+    if name == "agentCard" { return .Some(agent_card(args)) }
+    if name == "agentPropose" { return .Some(agent_propose(seen, args)?) }
+    if name == "agentPeaks" { return .Some(agent_peaks(seen, given(args, 0))) }
+    if name == "agentBusy" {
+        if given(args, 0).truthy() || number_at(args, 1) < 3000.0 {
+            return .Some(.Map([agent_pair("shown", .Bool(false)), agent_pair("why", .Str("The person is working. A button to look was left at the top of the window"))]))
+        }
+        return .Some(.Null)
+    }
+    if name == "agentShown" {
+        let tab = told(seen.view, "tab")
+        let i = agent_index(seen, under(seen.view, "at"))
+        let fields: Vec<Pair> = [agent_pair("shown", .Bool(true)), agent_pair("page", .Str(lower(tab))), agent_pair("run", .Num((i + 1).to_f64()))]
+        if given(args, 0).truthy() { fields.push(agent_pair("not_found", given(args, 0))) }
+        if tab == "Review" && given(args, 1).truthy() { fields.push(agent_pair("view", agent_view(args[1], false))) }
+        return .Some(.Map(fields))
+    }
+    if name == "agentDoor" { return .Some(.List([.Str("Let agents see this window?"), .Str("Agents on this Mac can then see what is open here, turn to a run or a peak, and suggest changes. Nothing changes until you accept it. This ends when you stop it or close Isocratic."), .List([.Str("Let agents in"), .Str("Cancel")])])) }
+    if name == "agentBar" {
+        let offer: J = if given(args, 1).truthy() { fill("button.btn type=button ($)", [.Str("Show me ${said_at(args, 1)}")]) } else { .Null }
+        let back: J = if given(args, 2).truthy() { fixed_pattern("button.btn type=button ('Back to my view')") } else { .Null }
+        let who: J = if given(args, 0) is .Null { .Str("Agents") } else { given(args, 0) }
+        return .Some(fill("div id=agents role=region aria-label=Agents (span.eye span(b($) ' can see this window') $ $ span.grow button.btn type=button ('Stop'))", [who, offer, back]))
+    }
+    if name == "agentMoves" {
+        let n = number_at(args, 1)
+        return .Some(.List([.Str("Agent turned the view"), .Str("${said_at(args, 0)}, ${number_text(n)} ${if n > 1.0 { "times" } else { "time" }}")]))
+    }
+    if name == "insideSuggestions" {
+        let answers: Vec<J> = []
+        if given(args, 0) is .List(ps) {
+            for p in ps {
+                if !under(p, "inside").truthy() { continue }
+                let fields: Vec<Pair> = []
+                for k in ["id", "status", "note", "reason", "said"] { fields.push(agent_pair(k, under(p, k))) }
+                answers.push(.Map(fields))
+            }
+        }
+        return .Some(.List(answers))
+    }
+    if name == "agentFind" {
+        if given(args, 0) is .List(ps) {
+            for i in 0..ps.len() {
+                if alike(under(ps[i], "id"), given(args, 1)) && !under(ps[i], "inside").truthy() { return .Some(.Num(i.to_f64())) }
+            }
+        }
+        fail Refused { why: "there is no suggestion ${text_at(args, 1)} in this window" }
+    }
+    if name == "agentWithdraw" { return .Some(.Bool(alike(given(args, 0), .Bool(true)) && said_at(args, 1) == "waiting")) }
+    if name == "agentStale" {
+        let ids: Vec<J> = []
+        if given(args, 0) is .List(ps) {
+            for p in ps { if told(p, "status") == "waiting" && !alike(under(p, "state"), given(args, 1)) { ids.push(under(p, "id")) } }
+        }
+        return .Some(.List(ids))
+    }
+    if name == "agentAudit" { return .Some(agent_audit(args)) }
+    if name == "agentStopped" { return .Some(.Str("The person shut agents out")) }
+    if name == "agentChanged" { return .Some(.Str("The sequence has changed since this was suggested, so it no longer fits")) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn agent_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn agent_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+priv fn agent_verdict(passed: f64, failed: f64) -> str {
+    let total = passed + failed
+    if total == 0.0 || std.f64.is_nan(total) { return "nothing was tested" }
+    if failed != 0.0 { return "${number_text(failed)} of ${number_text(total)} checks failed" }
+    "all ${number_text(passed)} checks passed"
+}
+
+test "a window with no checks has no verdict" {
+    assert agent_verdict(0.0, 0.0) == "nothing was tested"
+    assert agent_verdict(2.0, 1.0) == "1 of 3 checks failed"
+}
+
+priv fn agent_six(v: J) -> J {
+    if v is .Num(x) {
+        if x == 0.0 { return .Num(0.0) }
+        if std.f64.is_finite(x) {
+            let digits = std.text.fmt_f64_sci(x, 5)
+            return .Num(read_number(digits) ?? if x < 0.0 { std.f64.NEG_INFINITY } else { std.f64.INFINITY })
+        }
+    }
+    v.clone()
+}
+
+test "six significant digits keep a tiny amount" {
+    assert agent_six(.Num(0.000012345678)).text() == "0.0000123457"
+    assert agent_six(.Num(-0.0)).text() == "0"
+}
+
+priv fn agent_word(amount: J, note: J) -> J {
+    if !(amount is .Null) { return agent_six(amount) }
+    if note.truthy() { return note.clone() }
+    .Str("no amount")
+}
+
+test "zero is an amount" {
+    assert agent_word(.Num(0.0), .Str("missing")).text() == "0"
+    assert agent_word(.Null, .Str("")).text() == "no amount"
+}
+
+@inline(never)
+priv fn agent_pair(key: str, move value: J) -> Pair { Pair { key: key.clone(), value } }
+
+priv fn agent_table(columns: str, move rows: Vec<J>, total: u64) -> J {
+    let table: Vec<Pair> = []
+    let names: Vec<J> = []
+    for name in std.text.split(columns, "|") { names.push(.Str(name.clone())) }
+    table.push(agent_pair("columns", .List(names)))
+    let n = rows.len()
+    table.push(agent_pair("rows", .List(rows)))
+    if total > n { table.push(agent_pair("more", .Num((total - n).to_f64()))) }
+    .Map(table)
+}
+
+priv fn agent_percent(v: J) -> J {
+    let .Num(x) = v else { return .Null }
+    if x == 0.0 { return .Num(0.0) }
+    if std.f64.abs(x) >= 1e21 || !std.f64.is_finite(x) { return v.clone() }
+    maybe(read_number(std.text.fmt_f64_fixed(x, 2)))
+}
+
+priv fn agent_found(args: [J]) -> J {
+    let answer: Vec<Pair> = []
+    let rows: Vec<J> = []
+    if given(args, 0) is .List(all) {
+        for x in all {
+            let row: Vec<J> = []
+            for k in ["run", "sample", "compound", "before", "after"] { row.push(under(x, k)) }
+            row.push(agent_percent(under(x, "percent")))
+            for area in listed(x, "area") { row.push(area.clone()) }
+            rows.push(.List(row))
+        }
+    }
+    if rows.len() > 0 { answer.push(agent_pair("amounts", agent_table("run|sample|compound|before|after|change_percent|area_before|area_after", move rows, number_at(args, 1).to_u64()))) }
+    if given(args, 2) is .List(other) { if other.len() > 0 { answer.push(agent_pair("unnamed_peaks_differ_in_runs", given(args, 2))) } }
+    say(mut answer, "verdict_before", said_at(args, 3))
+    say(mut answer, "verdict_after", said_at(args, 4))
+    let n = number_at(args, 6)
+    if n > 0.0 { answer.push(agent_pair("new_warnings", given(args, 5))) }
+    if n > 20.0 { answer.push(agent_pair("new_warnings_not_listed", .Num(n - 20.0))) }
+    .Map(answer)
+}
+
+test "percent uses the exact number before rounding" {
+    assert agent_percent(.Num(1.005)).text() == "1"
+    assert agent_percent(.Num(-1.125)).text() == "-1.13"
+}
+
+priv fn agent_index(seen: Seen, id: J) -> u64 {
+    for i in 0..seen.runs.len() { if alike(seen.runs[i].id, id) { return i } }
+    seen.runs.len()
+}
+
+priv fn agent_names(seen: Seen) -> Vec<J> {
+    let names: Vec<J> = []
+    for c in listed(seen.method, "compounds") { names.push(under(c, "name")) }
+    names
+}
+
+priv fn agent_view(view: J, height: bool) -> J {
+    let fields: Vec<Pair> = []
+    let keys = ["x0", "x1", "y0", "y1"]
+    let labels = ["from", "to", "low", "high"]
+    for i in 0..keys.len() {
+        if i < 2 || height { fields.push(agent_pair(labels[i], agent_six(under(view, keys[i])))) }
+    }
+    .Map(fields)
+}
+
+priv fn agent_status(seen: Seen, args: [J]) -> J {
+    let out: Vec<Pair> = []
+    let n = seen.runs.len()
+    if n == 0 {
+        out.push(agent_pair("project", .Null))
+        say(mut out, "note", "Nothing is open in this window")
+        return .Map(out)
+    }
+    let at = agent_index(seen, under(seen.view, "at"))
+    let ri = if at < n { at } else { 0 }
+    let tab = told(seen.view, "tab")
+    out.push(agent_pair("project", given(args, 0)))
+    out.push(agent_pair("saved", .Bool(!given(args, 1).truthy())))
+    out.push(agent_pair("state", given(args, 2)))
+    say(mut out, "page", lower(tab))
+    if tab == "Review" { say(mut out, "shown_as", lower(told(seen.view, "mode"))) }
+    out.push(agent_pair("run", .Num((ri + 1).to_f64())))
+    say(mut out, "sample", seen.runs[ri].name)
+    out.push(agent_pair("signal", given(args, 3)))
+    if tab == "Review" && given(args, 4).truthy() { out.push(agent_pair("view", agent_view(args[4], true))) }
+    let peak = under(seen.view, "peak")
+    let k = peak.number() ?? -1.0
+    if k >= 0.0 && k < seen.runs[ri].peaks.len().to_f64() {
+        let selected: Vec<Pair> = []
+        selected.push(agent_pair("peak", .Num(k + 1.0)))
+        if run_part(seen, ri, "amounts") is .List(amounts) {
+            for a in amounts { if alike(under(a, "peak"), peak) { selected.push(agent_pair("compound", under(a, "compound"))); break } }
+        }
+        if run_part(seen, ri, "peaks") is .List(peaks) {
+            selected.push(agent_pair("retention_min", agent_six(under(peaks[k.to_u64()], "retention_min"))))
+        }
+        out.push(agent_pair("selected", .Map(selected)))
+    }
+    say(mut out, "verdict", agent_verdict(to_number(out_of(seen, "passed")), to_number(out_of(seen, "failed"))))
+    let checks: Vec<J> = []
+    let rows: Vec<J> = []
+    let failed: u64 = 0
+    for i in 0..n {
+        let run = seen.runs[i]
+        let place = (i + 1).to_f64()
+        if rows.len() < 200 { rows.push(.List([.Num(place), .Str(run.name.clone()), .Str(run.role.clone()), given(args, i + 6)])) }
+        for c in run.checks {
+            if c.pass { continue }
+            failed += 1
+            if checks.len() >= 30 { continue }
+            let v: J = if c.check == "Found" { .Str("not found") } else if c.value is .Some(x) { agent_six(.Num(x)) } else { .Str("could not be measured") }
+            let compound: J = if c.compound.kind == 2 { .Str(c.compound.text.clone()) } else { .Null }
+            checks.push(.List([.Num(place), .Str(run.name.clone()), compound, .Str(c.check.clone()), v]))
+        }
+    }
+    if failed > 0 { out.push(agent_pair("failed_checks", agent_table("run|sample|compound|check|value", move checks, failed))) }
+    if out_of(seen, "problems") is .List(all) {
+        let problems: Vec<J> = []
+        for p in all {
+            let i = agent_index(seen, under(p, "run"))
+            problems.push(.Map([agent_pair("run", .Num(if i < n { (i + 1).to_f64() } else { 0.0 })), agent_pair("problem", under(p, "problem"))]))
+        }
+        if problems.len() > 0 { out.push(agent_pair("problems", .List(problems))) }
+    }
+    out.push(agent_pair("compounds", .List(agent_names(seen))))
+    out.push(agent_pair("runs", agent_table("run|sample|role|hand edits", move rows, n)))
+    let waiting: Vec<J> = []
+    if given(args, 5) is .List(all) {
+        for p in all { if told(p, "status") == "waiting" && !under(p, "inside").truthy() { waiting.push(under(p, "id")) } }
+    }
+    out.push(agent_pair("suggestions_waiting", .List(waiting)))
+    .Map(out)
+}
+
+priv fn agent_need(seen: Seen) fails { Refused } {
+    if seen.runs.len() == 0 { fail Refused { why: "nothing is open in this window. Ask the person to open files first" } }
+}
+
+priv fn agent_place(seen: Seen, args: [J]) -> J fails { Refused } {
+    agent_need(seen)?
+    let q = given(args, 0)
+    let run = under(q, "run")
+    let compound = under(q, "compound")
+    let peak = under(q, "peak")
+    let from = under(q, "from")
+    let to = under(q, "to")
+    let page = under(q, "page")
+    let n = seen.runs.len()
+    let named = !(compound is .Null)
+    let numbered = !(peak is .Null)
+    let span = !(from is .Null) || !(to is .Null)
+    let zoom = named || numbered || span
+    let ri = if run is .Null { agent_index(seen, under(seen.view, "at")) } else { place_at([.Num(to_number(run) - 1.0)], 0) ?? n }
+    if ri >= n { fail Refused { why: "there is no run ${run.text()}. This window has $n" } }
+    if (named && numbered) || (span && (named || numbered)) { fail Refused { why: "choose one: compound, peak, or a stretch with from and to" } }
+    let tab = ""
+    if !(page is .Null) {
+        let names: Vec<str> = []
+        for label in texts_at(args, 1) {
+            let small = lower(label)
+            if alike(.Str(small.clone()), page) { tab = label.clone() }
+            names.push(small)
+        }
+        if tab == "" { fail Refused { why: "the page ${page.text()} has nothing to show here. Open now: ${joined_texts(names, ", ")}" } }
+        if tab != "Review" && zoom { fail Refused { why: "compound, peak, from and to are places on the review page" } }
+    }
+    let names = agent_names(seen)
+    let ci = names.len()
+    if named {
+        for i in 0..names.len() { if alike(names[i], compound) { ci = i; break } }
+        if ci == names.len() {
+            let all = joined(names, ", ")
+            fail Refused { why: "there is no compound ${compound.text()}. The method has: ${if all == "" { "none" } else { all }}" }
+        }
+    }
+    let k: J = .Null
+    if numbered {
+        k = .Num(to_number(peak) - 1.0)
+        let count = seen.runs[ri].peaks.len()
+        if (place_at([k.clone()], 0) ?? count) >= count { fail Refused { why: "there is no peak ${peak.text()}. Run ${ri + 1} has $count" } }
+    } else if named && ci < seen.runs[ri].amounts.len() { k = seen.runs[ri].amounts[ci].peak.clone() }
+    let s = given(args, 3)
+    let start = agent_signal_number(s, 0)
+    let step = agent_signal_number(s, 1)
+    let end = start + step * (agent_signal_number(s, 2) - 1.0)
+    let x0 = if from is .Null { start } else { larger(start, to_number(from)) }
+    let x1 = if to is .Null { end } else { smaller(end, to_number(to)) }
+    if !(x1 - x0 > step * 12.0) {
+        let unit = if s is .List(a) { said_at(a, 3) } else { "" }
+        fail Refused { why: "that stretch is too short to show. The run goes from ${fixed(start, 2)} to ${fixed(end, 2)} $unit" }
+    }
+    let text: Vec<str> = []
+    let acts: Vec<J> = []
+    if zoom { acts.push(.List([.Str("one")])) }
+    if !(run is .Null) { text.push("run ${run.text()}"); acts.push(.List([.Str("pick")])) }
+    if zoom || tab == "Review" { acts.push(.List([.Str("review")])) }
+    if named {
+        if compound.truthy() { text.push(compound.text()) }
+        acts.push(.List([.Str("last"), .Num(ci.to_f64())]))
+    } else if numbered { text.push("peak ${peak.text()}") }
+    if zoom { acts.push(.List([.Str("peak"), k.clone()])) }
+    let missing: J = .Null
+    if !(k is .Null) { acts.push(.List([.Str("zoom"), k.clone()])) }
+    else if named {
+        missing = .Str("${compound.text()} was not found in this run. The view shows where it was looked for")
+        let c = listed(seen.method, "compounds")
+        let t = counted(c[ci], "retention_min")
+        let w = counted(c[ci], "window_min") * 4.0
+        let a = larger(start, t - w)
+        let b = smaller(end, t + w)
+        if b > a { acts.push(.List([.Str("span"), .Num(a), .Num(b)])) }
+    } else if span { acts.push(.List([.Str("span"), .Num(x0), .Num(x1)])) }
+    if span { text.push("${fixed(x0, 2)} to ${fixed(x1, 2)} ${said_at(args, 2)}") }
+    if tab != "" && !zoom { text.push("the page $tab") }
+    acts.push(if tab == "" { .List([.Str("render")]) } else { .List([.Str("go"), .Str(tab)]) })
+    .List([.Str(if text.len() == 0 { "this run" } else { joined_texts(text, ", ") }), missing, .List(acts)])
+}
+
+priv fn agent_signal_number(s: J, i: u64) -> f64 {
+    if s is .List(a) { return number_at(a, i) }
+    std.f64.NAN
+}
+
+priv fn agent_propose(seen: Seen, args: [J]) -> J fails { Refused } {
+    agent_need(seen)?
+    let reason = given(args, 0)
+    if !(reason is .Str(_)) || trim(reason.text()) == "" { fail Refused { why: "reason is empty. The person needs to know why" } }
+    if given(args, 1).truthy() { fail Refused { why: "the person is in the middle of a change. Try again in a moment" } }
+    if !alike(given(args, 2), given(args, 3)) { fail Refused { why: "the sequence has changed since that state. Ask app_status again and look at what is there now" } }
+    let count: u64 = 0
+    let refused = false
+    if given(args, 4) is .List(list) {
+        for p in list {
+            if told(p, "status") == "waiting" { count += 1 }
+            if told(p, "status") == "refused" && alike(under(p, "text"), given(args, 5)) && alike(under(p, "state"), given(args, 2)) { refused = true }
+        }
+    }
+    if count >= 3 { fail Refused { why: "3 suggestions are waiting already. Let the person answer them first" } }
+    if refused { fail Refused { why: "the person has refused exactly this. Ask them before you suggest it again" } }
+    .List([.Str("s${number_text(number_at(args, 6) + 1.0)}"), .Str("waiting"), .Str(trim(reason.text())), .Str("${said_at(args, 7)} suggests a change"), .Str("It is on the screen. Only the person can accept it. Ask app_proposal what became of it"), .Num(60.0)])
+}
+
+priv fn agent_peaks(seen: Seen, view: J) -> J {
+    let rows: Vec<J> = []
+    let i = agent_index(seen, under(seen.view, "at"))
+    let amounts = run_part(seen, i, "amounts")
+    if run_part(seen, i, "peaks") is .List(peaks) {
+        for k in 0..peaks.len() {
+            if rows.len() == 60 { break }
+            let p = peaks[k]
+            let t = agent_six(under(p, "retention_min"))
+            if view.truthy() && !(to_number(t) >= counted(view, "x0") && to_number(t) <= counted(view, "x1")) { continue }
+            let compound: J = .Null
+            let amount: J = .Null
+            let warnings = listed(p, "warnings")
+            if amounts is .List(all) {
+                for a in all {
+                    if number_under(a, "peak") != k.to_f64() { continue }
+                    compound = under(a, "compound")
+                    amount = agent_word(under(a, "amount"), under(a, "note"))
+                    if under(a, "flags") is .List(_) { warnings = listed(a, "flags") }
+                    break
+                }
+            }
+            rows.push(.List([.Num((k + 1).to_f64()), compound, t, agent_six(under(p, "area")), agent_six(under(p, "height")), amount, .Bool(under(p, "manual").truthy()), .Str(joined(warnings, ". "))]))
+        }
+    }
+    agent_table("peak|compound|retention_min|area|height|amount|by hand|warnings", move rows, 0)
+}
+
+priv fn agent_audit(args: [J]) -> J {
+    let status = said_at(args, 0)
+    let who = said_at(args, 1)
+    let said = joined_texts(texts_at(args, 2), ". ")
+    if status != "accepted" {
+        let label = if status == "withdrawn" { "Agent took a suggestion back" } else { "Refuse agent suggestion" }
+        return .List([.Str(label), .Str("$who: $said")])
+    }
+    let before: Vec<Pair> = []
+    let after: Vec<Pair> = []
+    if given(args, 4) is .List(rows) {
+        for x in rows {
+            let key = "Run ${told(x, "run")} ${told(x, "compound")}"
+            before.push(agent_pair(key, under(x, "before")))
+            after.push(agent_pair(key, under(x, "after")))
+        }
+    }
+    .List([.Str("Accept agent suggestion"), .Str("$said. Suggested by $who: “${said_at(args, 3)}”"), .Map(before), .Map(after), .Str("Accepted. Undo takes it back")])
+}

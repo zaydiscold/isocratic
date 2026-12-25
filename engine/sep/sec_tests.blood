@@ -1,0 +1,190 @@
+// The size exclusion pass marks of docs/inside/separations.md.
+namespace iso.sep
+
+priv const LN10: f64 = 2.302585092994046
+
+/// Standards at 10^(c0 - c1 t).
+priv fn straight(c0: f64, c1: f64) -> str {
+    let out: Vec<str> = []
+    let times: [f64; 4] = [8.0, 11.0, 14.0, 17.0]
+    for t in times {
+        let m = iso.maths.exp10(c0 - c1 * t)
+        out.push("{\"m\":$m,\"at_min\":$t}")
+    }
+    let body = std.text.join(out, ",")
+    "[$body]"
+}
+
+/// Two masses as two slices, on a calibration that puts them at minutes 10 and 12.
+priv fn blend(big: f64, small: f64, of_big: f64, of_small: f64) -> iso.json.Value fails { Refused, iso.json.Bad } {
+    answer("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":$big,\"at_min\":10},{\"m\":$small,\"at_min\":12}],\"slices\":[[10,$of_big],[12,$of_small]]}")?
+}
+
+test "S1 two lengths of chain mixed by mass, then by number" {
+    let by_mass = blend(5000.0, 3000.0, 5.0, 9.0)?
+    assert close(number(by_mass, "mn"), 3500.0, 0.05)
+    assert close(number(by_mass, "mw"), 3714.3, 0.05)
+    // 9 mol of 3000 is 27000 parts by mass, 5 mol of 5000 is 25000.
+    let by_number = blend(5000.0, 3000.0, 25000.0, 27000.0)?
+    assert close(number(by_number, "mn"), 3714.3, 0.05)
+    assert close(number(by_number, "mw"), 3961.5, 0.05)
+}
+
+test "S2 nearly all heavy with a little very light" {
+    let out = blend(10000.0, 100.0, 95.0, 5.0)?
+    assert close(number(out, "mw"), 9505.0, 0.001)
+    assert close(number(out, "mn"), 1680.67, 0.01)
+    assert near(number(out, "mn"), 1684.0, 0.25)
+}
+
+test "S3 and S4 one polymer read on another's calibration" {
+    let pmma = answer("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":100000,\"at_min\":10},{\"m\":1000,\"at_min\":14}],\"slices\":[[10,1]],\"mark_houwink\":{\"standard_k\":0.00682,\"standard_a\":0.77,\"sample_k\":0.0128,\"sample_a\":0.69}}")?
+    assert close(number(pmma, "mw"), 119000.0, 500.0)
+    let pvc = answer("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":100000,\"at_min\":10},{\"m\":1000,\"at_min\":14}],\"slices\":[[10,1]],\"mark_houwink\":{\"standard_k\":0.00016,\"standard_a\":0.706,\"sample_k\":0.00015,\"sample_a\":0.770}}")?
+    assert near(number(pvc, "mw"), 68400.0, 0.1)
+}
+
+/// A Gaussian chromatogram at 12 minutes on log10 M = 9 - 0.35 t, which is a log-normal
+/// distribution; `per_sd` samples to a standard deviation, `wide` of them each side.
+priv fn lognormal(per_sd: f64, wide: f64, noise: f64, drift: f64, seed: u64) -> (Vec<f64>, Vec<f64>) {
+    let t: Vec<f64> = []
+    let y: Vec<f64> = []
+    let sd = 0.5
+    let h = sd / per_sd
+    let state = seed
+    let n = (2.0 * wide * per_sd).round().to_u64()
+    for i in 0..(n + 1) {
+        let at = 12.0 - wide * sd + i.to_f64() * h
+        t.push(at)
+        let base = drift * (at - (12.0 - wide * sd)) / (2.0 * wide * sd)
+        let jitter = if noise > 0.0 { noise * normal(mut state) } else { 0.0 }
+        y.push(bell(at, 12.0, sd) + base + jitter)
+    }
+    (t, y)
+}
+
+priv fn lognormal_answer(t: [f64], y: [f64], extra: str) -> iso.json.Value fails { Refused, iso.json.Bad } {
+    let standards = straight(9.0, 0.35)
+    let trace = rows(t, y)
+    let first = t[0]
+    let last = t[t.len() - 1]
+    answer("sep_sec", "{\"curve\":\"line\",\"standards\":$standards,\"trace\":$trace,\"window\":[$first,$last]$extra}")?
+}
+
+/// How far each of Mn, Mw, Mz and the peak mass is from the exact value, in percent.
+priv fn lognormal_errors(out: iso.json.Value) -> [f64; 4] {
+    let centre = iso.maths.exp10(9.0 - 0.35 * 12.0)
+    let s = LN10 * 0.35 * 0.5
+    let truths: [f64; 4] = [centre * iso.maths.exp(-s * s / 2.0), centre * iso.maths.exp(s * s / 2.0), centre * iso.maths.exp(1.5 * s * s), centre]
+    let keys: [str; 4] = ["mn", "mw", "mz", "mp"]
+    let off: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for k in 0..4 { off[k] = (number(out, keys[k]) / truths[k] - 1.0).abs() * 100.0 }
+    off
+}
+
+test "S5 a log-normal distribution comes out exactly, fine or coarse" {
+    let per: [f64; 2] = [20.0, 1.0]
+    for p in per {
+        let (t, y) = lognormal(p, 7.0, 0.0, 0.0, 1)
+        let out = lognormal_answer(t, y, "")?
+        let off = lognormal_errors(out)
+        for k in 0..4 { assert off[k] < 0.01 }
+        let s = LN10 * 0.35 * 0.5
+        assert close(number(out, "dispersity"), iso.maths.exp(s * s), 0.0002)
+    }
+}
+
+test "S6 standards on a cubic leave no residual" {
+    let out: Vec<str> = []
+    for i in 0..8 {
+        let t = 8.0 + i.to_f64() * 1.3
+        let u = t - 12.0
+        let m = iso.maths.exp10(4.5 - 0.3 * u + 0.02 * u * u - 0.004 * u * u * u)
+        out.push("{\"m\":$m,\"at_min\":$t}")
+    }
+    let body = std.text.join(out, ",")
+    let got = answer("sep_calibration", "{\"standards\":[$body]}")?
+    assert number(got, "cubic.worst_error_percent") < 0.000001
+    assert number(got, "line.worst_error_percent") > 5.0
+}
+
+test "S7 noise of half a percent of the height" {
+    let worst: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for seed in 1..6 {
+        let (t, y) = lognormal(20.0, 4.0, 0.005, 0.0, seed * 7919)
+        let off = lognormal_errors(lognormal_answer(t, y, "")?)
+        for k in 0..4 { worst[k] = iso.maths.max(worst[k], off[k]) }
+    }
+    assert worst[0] < 2.5
+    assert worst[1] < 2.5
+    assert worst[2] < 6.0
+}
+
+test "S8 a drifting baseline taken off from two empty stretches" {
+    let (t, y) = lognormal(20.0, 7.0, 0.0, 0.05, 1)
+    let off = lognormal_errors(lognormal_answer(t, y, ",\"baseline\":[[8.5,9],[15,15.5]]")?)
+    for k in 0..3 { assert off[k] < 0.5 }
+}
+
+test "S9 what cannot be worked is refused in words" {
+    let trace = "\"trace\":[[10,0],[11,1],[12,0]],\"window\":[10,12]"
+    assert refused("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":1000,\"at_min\":10}],$trace}")?.contains("at least 2")
+    assert refused("sep_calibration", "{\"standards\":[{\"m\":1000,\"at_min\":10},{\"m\":2000,\"at_min\":10}]}")?.contains("same minute")
+    assert refused("sep_calibration", "{\"standards\":[{\"m\":1000,\"at_min\":10},{\"m\":1000,\"at_min\":10}]}")?.contains("at least 2")
+    assert refused("sep_calibration", "{\"standards\":[{\"m\":100,\"at_min\":10},{\"m\":1000,\"at_min\":12}]}")?.contains("does not fall")
+    // A cubic that goes down, up and down again.
+    let turning = "[{\"m\":1000000,\"at_min\":8},{\"m\":10000,\"at_min\":10},{\"m\":100000,\"at_min\":12},{\"m\":1000,\"at_min\":14}]"
+    assert refused("sep_sec", "{\"curve\":\"cubic\",\"standards\":$turning,$trace}")?.contains("turns round")
+    let both = answer("sep_calibration", "{\"standards\":$turning}")?
+    assert said(both, "cubic.refused").contains("turns round")
+    let line = "\"curve\":\"line\",\"standards\":[{\"m\":100000,\"at_min\":10},{\"m\":1000,\"at_min\":14}]"
+    assert refused("sep_sec", "{$line,\"trace\":[[10,0],[12,1],[11,0]],\"window\":[10,12]}")?.contains("times must rise")
+    assert refused("sep_sec", "{$line,\"slices\":[[10,1],[9,1]]}")?.contains("times must rise")
+    assert refused("sep_sec", "{$line,\"slices\":[[11,-5],[12,1]]}")?.contains("not above zero")
+    assert refused("sep_sec", "{$line,$trace,\"mark_houwink\":{\"standard_k\":0.0001,\"standard_a\":0.7}}")?.contains("all four")
+    assert refused("sep_sec", "{$line,$trace,\"slices\":[[11,1]]}")?.contains("one of the two")
+    assert refused("sep_sec", "{$line}")?.contains("one of the two")
+    assert refused("sep_sec", "{$line,$trace,\"windw\":[1,2]}")?.contains("no setting called \"windw\"")
+    assert refused("sep_sec", "{\"standards\":[],$trace}")?.contains("at least 2") || refused("sep_sec", "{\"standards\":[],$trace}")?.contains("needs curve")
+}
+
+test "a peak that runs past the standards is measured and flagged" {
+    let (t, y) = lognormal(20.0, 6.0, 0.0, 0.0, 1)
+    let trace = rows(t, y)
+    let out = answer("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":1000000,\"at_min\":8.5714286},{\"m\":63095.7344,\"at_min\":12}],\"trace\":$trace,\"window\":[9,15]}")?
+    assert close(number(out, "outside_standards.percent"), 50.0, 2.0)
+    assert shown(out, "outside_standards.flag") == "true"
+    assert number(out, "outside_standards.inside_only.mw") > number(out, "mw")
+    assert shown(out, "warnings").contains("outside the standards")
+}
+
+test "negative slices are kept and said" {
+    let out = answer("sep_sec", "{\"curve\":\"line\",\"standards\":[{\"m\":100000,\"at_min\":10},{\"m\":1000,\"at_min\":14}],\"slices\":[[10,1],[11,4],[12,1],[13,-0.3]]}")?
+    assert close(number(out, "negative_percent"), 5.0, 0.0001)
+    assert shown(out, "warnings").contains("Negative slices")
+}
+
+test "without limits a trace is not averaged, and tails that decide the answer are said" {
+    let line = "\"curve\":\"line\",\"standards\":[{\"m\":100000,\"at_min\":10},{\"m\":1000,\"at_min\":14}]"
+    assert refused("sep_sec", "{$line,\"trace\":[[10,0],[11,1],[12,0]]}")?.contains("needs window")
+    // Noise of half a percent over 8 minutes each side of a peak half a minute wide.
+    let (t, y) = lognormal(20.0, 16.0, 0.005, 0.0, 3)
+    let trace = rows(t, y)
+    let standards = straight(9.0, 0.35)
+    let wide = "{\"curve\":\"line\",\"standards\":$standards,\"trace\":$trace,\"window\":[4,20]}"
+    // Such a run is either refused outright or answered with the warning.
+    if refused("sep_sec", wide)? == "answered" { assert shown(answer("sep_sec", wide)?, "warnings").contains("drawn in") }
+    let near_ = answer("sep_sec", "{\"curve\":\"line\",\"standards\":$standards,\"trace\":$trace,\"window\":[10,14]}")?
+    assert !shown(near_, "warnings").contains("drawn in")
+    let off = lognormal_errors(near_)
+    assert off[3] < 1.5
+}
+
+test "peak mass stays put under noise" {
+    let worst = 0.0
+    for seed in 1..41 {
+        let (t, y) = lognormal(20.0, 4.0, 0.005, 0.0, seed * 31)
+        worst = iso.maths.max(worst, lognormal_errors(lognormal_answer(t, y, "")?)[3])
+    }
+    assert worst < 1.5
+}

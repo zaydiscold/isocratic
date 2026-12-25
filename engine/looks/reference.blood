@@ -1,0 +1,202 @@
+namespace iso.looks
+
+struct Spectrum {
+    nm: Vec<f64>
+    values: Vec<f64>
+    noise: f64
+    time: f64
+    name: str = ""
+}
+
+fn name_of(p: iso.json.Value) -> str fails { iso.engine.Refused } {
+    let name = p.str_at("name") ?? ""
+    if iso.engine.trim(name).len() == 0 || name.len() > 256 { fail iso.engine.Refused { why: "Give each compound a short name" } }
+    name
+}
+
+fn norm(v: [f64]) -> f64 {
+    let ss = 0.0f64
+    for x in v { ss += x * x }
+    ss.sqrt()
+}
+
+fn normalize(mut v: Vec<f64>) fails { iso.engine.Refused } {
+    let n = norm(v)
+    if !(n > 1e-25 && n < 1e35) { fail iso.engine.Refused { why: "Cannot tell. No usable spectrum" } }
+    for x in mut v {
+        if !(x >= 0.0) { fail iso.engine.Refused { why: "A reference must be nonnegative" } }
+        x /= n
+    }
+}
+
+fn cosine(a: Spectrum, b: Spectrum) -> f64 {
+    let sum = 0.0f64
+    for i in 0..a.values.len() { sum += a.values[i] * b.values[i] }
+    iso.maths.clamp(sum, 0.0, 1.0)
+}
+
+// Subtract before squaring. Two minus twice the cosine loses small distances.
+fn separation(a: Spectrum, b: Spectrum) -> f64 {
+    let sum = 0.0f64
+    for i in 0..a.values.len() {
+        let d = a.values[i] - b.values[i]
+        sum += d * d
+    }
+    sum.sqrt()
+}
+
+fn indistinct(a: Spectrum, b: Spectrum) -> bool {
+    let error = 3.0 * (a.noise + b.noise)
+    separation(a, b) <= iso.maths.max(0.002f64.sqrt(), error)
+}
+
+struct Profile {
+    heights: Vec<f64> = []
+    at: u64 = 0
+    rms: f64 = 0.0
+}
+
+/// Remove an independent line per band through the mean time and reading of each wing.
+fn background(mut w: Window, p: iso.json.Value) -> Profile fails { iso.engine.Refused } {
+    let (n, m, pad) = (w.times.len(), w.nm.len(), w.wings)
+    let profile = Profile { heights: Vec.filled(n, 0.0f64), at: pad }
+    let (a, b) = (0.0f64, 0.0f64)
+    for i in 0..pad {
+        a += w.times[i] / pad.to_f64()
+        b += w.times[n - 1 - i] / pad.to_f64()
+    }
+    if !(b > a) { fail iso.engine.Refused { why: "Check the time grid" } }
+    let ss = 0.0f64
+    for j in 0..m {
+        let (l, r) = (0.0f64, 0.0f64)
+        for i in 0..pad {
+            l += w.data[i * m + j] / pad.to_f64()
+            r += w.data[(n - 1 - i) * m + j] / pad.to_f64()
+        }
+        for i in 0..n {
+            let k = i * m + j
+            w.data[k] -= l + (r - l) * ((w.times[i] - a) / (b - a))
+            let v = w.data[k]
+            profile.heights[i] += v
+            if i < pad || i >= n - pad { ss += v * v }
+        }
+    }
+    profile.rms = (ss / (2 * pad - 2).to_f64()).sqrt()
+    if !p.null_at("apex_min") {
+        let t = number(p, "apex_min")?
+        if !(t >= w.times[pad] && t <= w.times[n - 1 - pad]) { fail iso.engine.Refused { why: "The apex falls outside the centre of this window" } }
+        for i in pad..n - pad {
+            if (w.times[i] - t).abs() < (w.times[profile.at] - t).abs() { profile.at = i }
+        }
+    } else {
+        for i in pad..n - pad { if profile.heights[i] > profile.heights[profile.at] { profile.at = i } }
+    }
+    let k = profile.at
+    if !(profile.heights[k] > 0.0 && profile.heights[k] > profile.heights[k - 1] && profile.heights[k] > profile.heights[k + 1]) {
+        fail iso.engine.Refused { why: "Cannot tell. Choose a positive, distinct apex away from the baseline scans" }
+    }
+    profile
+}
+
+fn scan(w: Window, shape: Profile, at: u64) -> Spectrum fails { iso.engine.Refused } {
+    let m = w.nm.len()
+    let v: Vec<f64> = Vec.new()
+    let negative = 0.0f64
+    for x in w.data[at * m..(at + 1) * m] {
+        if x < 0.0 { negative += x * x }
+        v.push(iso.maths.max(0.0, x))
+    }
+    let scale = norm(v)
+    if !(scale > 20.0 * shape.rms && negative.sqrt() <= 3.0 * shape.rms + 0.005 * scale) {
+        fail iso.engine.Refused { why: "Cannot tell. Too much noise or negative absorbance for this spectrum" }
+    }
+    normalize(mut v)?
+    Spectrum { nm: w.nm.clone(), values: v, noise: shape.rms / scale, time: w.times[at] }
+}
+
+fn apex(e: iso.engine.Engine, p: iso.json.Value) -> Spectrum fails { iso.engine.Refused } {
+    let w = window(e, p)?
+    let shape = background(mut w, p)?
+    scan(w, shape, shape.at)?
+}
+
+fn describe(s: Spectrum) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("name", .Str(s.name.clone()))
+    o.put("nm", iso.json.floats(s.nm))
+    o.put("from_nm", iso.json.float(s.nm[0]))
+    o.put("to_nm", iso.json.float(s.nm[s.nm.len() - 1]))
+    o.put("values", iso.json.floats(s.values))
+    o.put("noise", iso.json.float(s.noise))
+    o.put("apex_min", iso.json.float(s.time))
+    .Object(move o)
+}
+
+pub fn reference(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let s = apex(e, p)?
+    s.name = name_of(p)?
+    describe(s)
+}
+
+fn read_spectrum(p: iso.json.Value, nm: [f64]) -> Spectrum fails { iso.engine.Refused } {
+    let grid = vector(p, "nm", 1024)?
+    let values = vector(p, "values", 1024)?
+    if grid.len() < 3 || !increasing(grid) || !aligned(grid, nm) || values.len() != grid.len() {
+        fail iso.engine.Refused { why: "Use the same wavelengths for every spectrum" }
+    }
+    normalize(mut values)?
+    let noise = number(p, "noise")?
+    if !(noise >= 0.0 && noise < 0.05) { fail iso.engine.Refused { why: "Cannot tell. Check the relative spectral noise" } }
+    let time = if p.null_at("apex_min") { 0.0f64 } else { number(p, "apex_min")? }
+    Spectrum { nm: grid, values, noise, time }
+}
+
+fn library(e: iso.engine.Engine, p: iso.json.Value, nm: [f64], cap: u64) -> Vec<Spectrum> fails { iso.engine.Refused } {
+    let rows = list(p, "references")?
+    if rows.len() == 0 || rows.len() > cap { fail iso.engine.Refused { why: "Supply one to $cap references" } }
+    let refs: Vec<Spectrum> = Vec.new()
+    for row in rows {
+        let r = if row.null_at("values") { apex(e, row)? } else { read_spectrum(row, nm)? }
+        if !aligned(r.nm, nm) { fail iso.engine.Refused { why: "Use the same wavelengths for every spectrum" } }
+        r.name = name_of(row)?
+        for old in refs { if old.name == r.name { fail iso.engine.Refused { why: "Two references have the same name" } } }
+        refs.push(move r)
+    }
+    refs
+}
+
+pub fn match_peak(e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let observed = apex(e, p)?
+    let refs = library(e, p, observed.nm, 128)?
+    let best = 0u64
+    for i in 1..refs.len() { if separation(observed, refs[i]) < separation(observed, refs[best]) { best = i } }
+    let score = cosine(observed, refs[best])
+    let error = 3.0 * (observed.noise + refs[best].noise)
+    let distance = separation(observed, refs[best])
+    let reason = ""
+    if distance + error > 0.1 { reason = "Cannot tell. The match is weak or too noisy" }
+    for i in 0..refs.len() {
+        if i == best { continue }
+        let other = separation(observed, refs[i])
+        if indistinct(refs[i], refs[best]) || other <= distance + error + 3.0 * (observed.noise + refs[i].noise) + 0.01 {
+            reason = "Cannot tell. Two standards are too alike for this peak"
+        }
+    }
+    let out = iso.json.Object.new()
+    out.put("cosine", iso.json.float(score))
+    out.put("distance", iso.json.float(distance))
+    out.put("noise_allowance", iso.json.float(error))
+    out.put("name", if reason == "" { .Str(refs[best].name.clone()) } else { .Null })
+    out.put("reason", .Str(reason))
+    .Object(move out)
+}
+
+test "look: noisy and nearly identical spectra" {
+    let s = Spectrum { nm: [210.0, 220.0, 230.0], values: [1.0, 0.0, 0.0], noise: 0.01, time: 2.0 }
+    let other = s.clone()
+    assert indistinct(s, other)
+    other.values = [0.0, 1.0, 0.0]
+    assert !indistinct(s, other) && cosine(s, other) == 0.0
+    let bad: Vec<f64> = [std.f64.from_bits(0x7ff8000000000000), 1.0, 2.0]
+    assert (try normalize(mut bad)) is .Err(_)
+}

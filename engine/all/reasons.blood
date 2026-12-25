@@ -1,0 +1,475 @@
+// Why a change was made by hand, and who looked at it afterwards.
+//
+// 1.0 takes no word it does not know in a run or in an edit (docs/inside/rules-record.md), so a reason goes
+// where the rules went: into an entry of the audit trail, chained to all the others. A reason names
+// the trace and the change itself, never a row, so sorting the runs loses nothing, and a change that
+// is altered afterwards has no reason until somebody gives one.
+//
+// Nothing here is an electronic signature: a name is what somebody typed. docs/inside/reasons.md.
+namespace iso.all
+
+const LONGEST: u64 = 2000
+
+priv fn cannot(why: str) -> iso.engine.Refused { iso.engine.Refused { why: why.clone() } }
+
+/// One change made by hand, or by a rule.
+struct HandChange {
+    run: u64,
+    trace: iso.json.Value,
+    change: iso.json.Value,
+    rule: Option<u64>,
+    reason: Option<str>,
+    who: iso.json.Value,
+    when: iso.json.Value,
+    entry: u64,
+    /// Whether the entry that holds the reason was recorded by an agent.
+    agent: bool,
+}
+
+/// Whether an entry of the trail was recorded by an agent. The shell that records for an agent
+/// marks the entry, whatever the agent says about the person it works for, so a page can show a
+/// reason or a review an agent gave as what it is.
+priv fn by_agent(entry: iso.json.Value) -> bool {
+    (entry.get("agent") is .Some(.Object(_))) || (entry.str_at("who") ?? "").starts_with("agent: ")
+}
+
+/// What tells one trace from another whatever its place in the list: the file, its print, the
+/// injection inside it and the signal. A run that names no signal shows its first, so 0 is not
+/// written: the page writes it and a list made by hand does not, and both mean one trace.
+priv fn trace_named(run: iso.json.Value) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    for key in ["demo", "file", "injection", "sha256", "signal"] {
+        if run.get(key) is .Some(v) { if !(v is .Null) && !(key == "signal" && v.as_u64() == .Some(0)) { o.put(key.clone(), v.to_owned()) } }
+    }
+    .Object(move o)
+}
+
+/// What is said and not how: without files, without what is empty, and without what says the same as
+/// `same`, which is what holds where nothing is said.
+priv fn said_plainly(v: iso.json.Value, same: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Object(o) => {
+            let out = iso.json.Object.new()
+            for m in o.members {
+                if m.key == "data" || m.key == "data_from" { continue }
+                let usual = copy_of(same, m.key)
+                let one = said_plainly(m.value, usual)
+                let empty = match one { .Null => true, .Array(a) => a.len() == 0, .Object(x) => x.members.len() == 0, _ => false }
+                if empty && (usual is .Null || !(m.value is .Null)) { continue }
+                if iso.json.write(one) == iso.json.write(said_plainly(usual, .Null)) { continue }
+                out.put(m.key.clone(), move one)
+            }
+            .Object(move out)
+        }
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = Vec.with_capacity(a.len())
+            for x in a { out.push(said_plainly(x, .Null)) }
+            .Array(move out)
+        }
+        _ => if v.as_f64() is .Some(n) { .Float(n) } else { v.clone() },
+    }
+}
+
+/// A seal of what the method and the runs say. The seal of a save covers every letter, and a page that
+/// opens a project writes what holds where nothing is said (a role, an empty list, the usual limits).
+/// Nobody changed anything then, and a review still stands.
+priv fn meaning_of(p: iso.json.Value) -> str {
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let usual = iso.json.Object.new()
+    usual.put("role", .Str("unknown"))
+    usual.put("signal", .Uint(0))
+    let same = iso.json.Value.Object(move usual)
+    for r in list_of(p, "runs") { runs.push(said_plainly(r, same)) }
+    let o = iso.json.Object.new()
+    o.put("method", said_plainly(copy_of(p, "method"), iso.model.Method.default().to_json()))
+    o.put("runs", .Array(move runs))
+    iso.engine.hex(iso.json.write(.Object(move o)))
+}
+
+/// An edit as the engine writes it, so that 1 and 1.0 are one edit.
+priv fn plain_edit(v: iso.json.Value, run: u64, k: u64) -> iso.json.Value fails { iso.engine.Refused } {
+    let e = iso.model.Edit.from_json(v) catch { b => fail cannot("Run $run, hand edit $k: ${b.text()}.") }
+    e.to_json()
+}
+
+/// The entries of the trail with one action, each with its number, counted from one.
+priv fn entries_of(trail: [iso.json.Value], action: str) -> Vec<(u64, iso.json.Value)> {
+    let out: Vec<(u64, iso.json.Value)> = Vec.new()
+    for i in 0..trail.len() {
+        if trail[i].get("entry") is .Some(e) {
+            if (e.str_at("action") ?? "") == action { out.push((i + 1, e.to_owned())) }
+        }
+    }
+    out
+}
+
+/// The trail, once its chain has been followed from end to end.
+priv fn sound_trail(p: iso.json.Value) -> Vec<iso.json.Value> fails { iso.engine.Refused } {
+    if p.get("trail") is .Some(t) { if !(t is .Array(_)) && !(t is .Null) { fail cannot("The trail is a list of entries.") } }
+    let trail = list_of(p, "trail")
+    let o = iso.json.Object.new()
+    o.put("trail", .Array(trail.clone()))
+    let said = iso.engine.verify(.Object(move o))?
+    if said.str_at("problem") is .Some(problem) { fail cannot("No reason in it can be trusted: $problem.") }
+    trail
+}
+
+/// Every change made by hand in the runs, with the newest reason the trail holds for it.
+priv fn changes_of(p: iso.json.Value, trail: [iso.json.Value]) -> Vec<HandChange> fails { iso.engine.Refused } {
+    if !(p.get("runs") is .Some(.Array(_))) { fail cannot("Give the runs of the project.") }
+    let runs = list_of(p, "runs")
+    let given = entries_of(trail, "Give reason")
+    let ruled = entries_of(trail, "Apply rules")
+    // Each reason once: its trace, its change, its words and the place of its entry in `given`.
+    let known: Vec<(str, str, str, u64)> = Vec.new()
+    for i in 0..given.len() {
+        for r in list_of(given[i].1, "reasons") {
+            if r.str_at("reason") is .Some(text) { known.push((iso.json.write(trace_named(copy_of(r, "trace"))), iso.json.write(said_plainly(copy_of(r, "change"), .Null)), text.clone(), i)) }
+        }
+    }
+    let out: Vec<HandChange> = Vec.new()
+    for i in 0..runs.len() {
+        if !(runs[i] is .Object(_)) { fail cannot("Run ${i + 1} is no run.") }
+        let trace = trace_named(runs[i])
+        let mark = iso.json.write(trace)
+        let found: Vec<(iso.json.Value, Option<u64>)> = Vec.new()
+        for key in ["edits", "skip"] {
+            if runs[i].get(key) is .Some(v) { if !(v is .Null) && !(v is .Array(_)) { fail cannot("Run ${i + 1}: `$key` is a list.") } }
+        }
+        let edits = list_of(runs[i], "edits")
+        for k in 0..edits.len() {
+            let edit = plain_edit(edits[k], i + 1, k + 1)?
+            found.push((edit.clone(), by_rule(ruled, runs[i].str_at("file") ?? "", edit)))
+        }
+        for name in list_of(runs[i], "skip") {
+            let o = iso.json.Object.new()
+            o.put("kind", .Str("skip"))
+            o.put("compound", name.clone())
+            found.push((.Object(move o), .None))
+        }
+        for f in found {
+            let one = HandChange { run: i + 1, trace: trace.clone(), change: f.0.clone(), rule: f.1, reason: .None, who: .Null, when: .Null, entry: 0, agent: false }
+            // Compared by what they say: a file writes 3 for 3.0.
+            let words = iso.json.write(said_plainly(f.0, .Null))
+            for r in known {
+                if r.0 == mark && r.1 == words {
+                    let g = given[r.3]
+                    one.reason = .Some(r.2.clone())
+                    one.who = copy_of(g.1, "who")
+                    one.when = copy_of(g.1, "when")
+                    one.entry = g.0
+                    one.agent = by_agent(g.1)
+                }
+            }
+            out.push(one)
+        }
+    }
+    out
+}
+
+/// The rule that made this edit in the newest record of rules that names the file, if one did.
+priv fn by_rule(ruled: [(u64, iso.json.Value)], file: str, edit: iso.json.Value) -> Option<u64> {
+    let i = ruled.len()
+    let words = iso.json.write(edit)
+    while i > 0 {
+        i -= 1
+        let named = false
+        for run in list_of(copy_of(ruled[i].1, "rules"), "runs") {
+            if (run.str_at("name") ?? "") != file { continue }
+            named = true
+            let edits = list_of(run, "edits")
+            let by = list_of(run, "by")
+            for k in 0..edits.len() {
+                if k >= by.len() { break }
+                let one = plain_edit(edits[k], 0, 0) catch { iso.engine.Refused { .. } => continue }
+                if iso.json.write(one) == words { if by[k].as_u64() is .Some(n) { return .Some(n) } }
+            }
+        }
+        if named { return .None }
+    }
+    .None
+}
+
+priv fn minutes_of(v: iso.json.Value, key: str) -> str { iso.json.write(copy_of(v, key)) }
+
+priv fn change_in_words(c: iso.json.Value) -> str {
+    let span = "${minutes_of(c, "start_min")} to ${minutes_of(c, "end_min")} min"
+    match c.str_at("kind") ?? "" {
+        "set" => "one peak from $span",
+        "remove" => "no peak from $span",
+        "split" => "a peak cut at ${minutes_of(c, "at_min")} min",
+        "integrate" => "integrated from $span (${c.str_at("method") ?? ""})",
+        _ => "${c.str_at("compound") ?? ""} left out",
+    }
+}
+
+/// The newest review, and whether what it saw is what is there now.
+priv fn review_of(p: iso.json.Value, trail: [iso.json.Value]) -> iso.json.Value fails { iso.engine.Refused } {
+    let all = entries_of(trail, "Review")
+    if all.len() == 0 { return .Null }
+    let last = all[all.len() - 1]
+    let o = iso.json.Object.new()
+    o.put("entry", .Uint(last.0))
+    for key in ["who", "when", "detail"] { o.put(key.clone(), copy_of(last.1, key)) }
+    o.put("by_agent", .Bool(by_agent(last.1)))
+    // Without a method there is nothing to hold it against.
+    o.put("current", if p.get("method") is .Some(_) { .Bool(last.1.str_at("reviewed") == .Some(iso.engine.contents(p)?) || last.1.str_at("means") == .Some(meaning_of(p))) } else { .Null })
+    .Object(move o)
+}
+
+/// The operation `hand_changes`: {runs, trail, method?} of a project.
+pub fn hand_changes(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let trail = sound_trail(p)?
+    let all = changes_of(p, trail)?
+    let rows: Vec<iso.json.Value> = Vec.with_capacity(all.len())
+    let (missing, hand) = (0u64, 0u64)
+    for c in all {
+        let o = iso.json.Object.new()
+        o.put("run", .Uint(c.run))
+        o.put("file", copy_of(c.trace, "file"))
+        o.put("change", c.change.clone())
+        o.put("in_words", .Str(change_in_words(c.change)))
+        o.put("rule", match c.rule { .Some(n) => .Uint(n), .None => .Null })
+        o.put("reason", match c.reason { .Some(t) => .Str(t.clone()), .None => .Null })
+        o.put("who", c.who.clone())
+        o.put("when", c.when.clone())
+        o.put("entry", if c.entry == 0 { .Null } else { .Uint(c.entry) })
+        o.put("by_agent", if c.reason.is_none() { .Null } else { .Bool(c.agent) })
+        if c.rule.is_none() {
+            hand += 1
+            if c.reason.is_none() { missing += 1 }
+        }
+        rows.push(.Object(move o))
+    }
+    let out = iso.json.Object.new()
+    out.put("changes", .Array(move rows))
+    out.put("by_hand", .Uint(hand))
+    out.put("missing", .Uint(missing))
+    out.put("review", review_of(p, trail)?)
+    out.put("in_words", .Str(if hand == 0 { "Nothing was changed by hand" } else if missing == 0 { "${counted(hand, "change")} by hand, each with a reason" } else { "${counted(hand, "change")} by hand, $missing without a reason" }))
+    .Object(move out)
+}
+
+/// The changes made by hand of the `project` ({method, runs, trail}) that a report is printed for. A trail
+/// that was altered gives no reasons, and the report says that instead.
+priv fn hand_of(p: iso.json.Value) -> iso.json.Value {
+    let project = copy_of(p, "project")
+    let trail = list_of(project, "trail")
+    if entries_of(trail, "Give reason").len() + entries_of(trail, "Review").len() == 0 { return .Null }
+    hand_changes(project) catch { iso.engine.Refused { why } => {
+        let o = iso.json.Object.new()
+        o.put("problem", .Str(why))
+        .Object(move o)
+    } }
+}
+
+/// The operation `give_reasons`: {runs, trail, reasons: [{run, change, reason}]}. `run` and `change`
+/// count from one, `change` through the edits of the run and then its left out compounds, as
+/// `hand_changes` lists them. Answers with the entry for `record`; the caller adds who and when.
+pub fn give_reasons(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let trail = sound_trail(p)?
+    let all = changes_of(p, trail)?
+    let asked = list_of(p, "reasons")
+    if asked.len() == 0 { fail cannot("Give at least one reason.") }
+    let kept: Vec<iso.json.Value> = Vec.with_capacity(asked.len())
+    let seen: Vec<u64> = Vec.new()
+    for r in asked {
+        let (run, k) = (r.u64_at("run") ?? 0, r.u64_at("change") ?? 0)
+        let text = (r.str_at("reason") ?? "").trim()
+        if text.is_empty() { fail cannot("Run $run, change $k: write the reason in words.") }
+        if text.len() > LONGEST { fail cannot("Run $run, change $k: a reason has at most $LONGEST bytes.") }
+        let place = all.len()
+        let here: u64 = 0
+        for i in 0..all.len() {
+            if all[i].run == run { here += 1; if here == k { place = i } }
+        }
+        if place == all.len() { fail cannot("Run $run has no change $k made by hand.") }
+        if all[place].rule is .Some(n) { fail cannot("Run $run, change $k was made by rule $n, which is its reason.") }
+        for s in seen { if s == place { fail cannot("Run $run, change $k has two reasons here. Give one.") } }
+        seen.push(place)
+        let o = iso.json.Object.new()
+        o.put("trace", all[place].trace.clone())
+        o.put("change", all[place].change.clone())
+        o.put("reason", .Str(text.clone()))
+        kept.push(.Object(move o))
+    }
+    let detail = if kept.len() == 1 {
+        let c = all[seen[0]]
+        "${c.trace.str_at("file") ?? "run ${c.run}"}: ${change_in_words(c.change)}. ${kept[0].str_at("reason") ?? ""}"
+    } else { "${counted(kept.len(), "reason")} for changes made by hand" }
+    let entry = iso.json.Object.new()
+    entry.put("action", .Str("Give reason"))
+    entry.put("detail", .Str(detail))
+    entry.put("reasons", .Array(move kept))
+    iso.engine.one("entry", .Object(move entry))
+}
+
+/// The operation `review_project`: {method, runs, trail, note?}. Refuses while a change made by hand has no
+/// reason. The entry holds the seal of what was reviewed, so a later change shows.
+pub fn review_project(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    if !(p.get("method") is .Some(.Object(_))) { fail cannot("Give the method of the project. A review covers the method and the runs.") }
+    let trail = sound_trail(p)?
+    let missing: u64 = 0
+    let first = ""
+    for c in changes_of(p, trail)? {
+        if c.rule.is_none() && c.reason.is_none() {
+            missing += 1
+            if missing == 1 { first = "run ${c.run}, ${change_in_words(c.change)}" }
+        }
+    }
+    if missing > 0 { fail cannot("${counted(missing, "change")} made by hand without a reason. First: $first.") }
+    let note = (p.str_at("note") ?? "").trim()
+    if note.len() > LONGEST { fail cannot("A note has at most $LONGEST bytes.") }
+    let entry = iso.json.Object.new()
+    entry.put("action", .Str("Review"))
+    entry.put("detail", .Str(if note.is_empty() { "Method, runs and every change made by hand were looked at" } else { note.clone() }))
+    entry.put("reviewed", .Str(iso.engine.contents(p)?))
+    entry.put("means", .Str(meaning_of(p)))
+    let out = iso.json.Object.new()
+    out.put("entry", .Object(move entry))
+    out.put("meaning", .Str("This records a name that somebody typed. It is not an electronic signature."))
+    .Object(move out)
+}
+
+priv fn refused_as(v: iso.json.Value, why: str) -> bool { (v.as_str() ?? "") == why }
+
+priv fn give(r: str) -> iso.json.Value { asked_json("give_reasons", "{\"runs\":$TWO_RUNS,\"reasons\":[$r]}") }
+
+priv fn asked_json(op: str, text: str) -> iso.json.Value {
+    let e = engine()
+    let p = iso.json.read(text) catch { iso.json.Bad { .. } => return .Str("not JSON") }
+    match try call(mut e, op, p, "") { .Ok(v) => v, .Err(r) => .Str(r.why) }
+}
+
+/// The trail with one more entry.
+priv fn chained(trail: str, entry: iso.json.Value, who: str) -> str { chained_as(trail, entry, who, false) }
+
+/// The same, recorded by a person or, as the shell marks it, by an agent.
+priv fn chained_as(trail: str, entry: iso.json.Value, who: str, agent: bool) -> str {
+    let list = match try iso.json.read(trail) { .Ok(.Array(a)) => a, _ => Vec.new() }
+    let o = match entry { .Object(x) => x.clone(), _ => iso.json.Object.new() }
+    o.put("who", .Str(who.clone()))
+    if agent { o.put("agent", iso.json.read(r#"{"name":"helper","version":"1","name_is":"claimed"}"#) catch { iso.json.Bad { .. } => iso.json.Value.Null }) }
+    let q = iso.json.Object.new()
+    q.put("previous", if list.len() == 0 { .Str("") } else { copy_of(list[list.len() - 1], "hash") })
+    q.put("entry", .Object(move o))
+    list.push(asked_json("record", iso.json.write(.Object(move q))))
+    iso.json.write(.Array(move list))
+}
+
+const TWO_RUNS: str = r#"[{"file":"a.csv","edits":[{"kind":"set","start_min":1,"end_min":2},{"kind":"split","at_min":3}]},{"file":"b.csv","edits":[{"kind":"set","start_min":1,"end_min":2}],"skip":["Caffeine"]}]"#
+
+test "a change by hand has the reason given for it, and no other has" {
+    let method = r#""method":{"compounds":[]}"#
+    let none = asked_json("hand_changes", "{\"runs\":$TWO_RUNS}")
+    assert none.u64_at("missing") == .Some(4) && none.str_at("in_words") == .Some("4 changes by hand, 4 without a reason")
+
+    let said = asked_json("give_reasons", "{\"runs\":$TWO_RUNS,\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\" the baseline drifts \"}]}")
+    let entry = copy_of(said, "entry")
+    assert entry.str_at("detail") == .Some("a.csv: one peak from 1.0 to 2.0 min. the baseline drifts")
+    let trail = chained("[]", entry, "Ada")
+    let one = asked_json("hand_changes", "{\"runs\":$TWO_RUNS,\"trail\":$trail}")
+    let rows = list_of(one, "changes")
+    assert rows.len() == 4 && one.u64_at("missing") == .Some(3)
+    assert rows[0].str_at("reason") == .Some("the baseline drifts") && rows[0].str_at("who") == .Some("Ada") && rows[0].u64_at("entry") == .Some(1)
+    // The same edit in the other file has no reason, nor has the other edit of this one.
+    for i in 1..4 { assert rows[i].null_at("reason") }
+    assert rows[3].str_at("in_words") == .Some("Caffeine left out")
+
+    // Sorting the runs and writing 1 as 1.0 keeps the reason. Moving the edit takes it away.
+    let turned = r#"[{"file":"b.csv"},{"file":"a.csv","edits":[{"kind":"set","end_min":2.0,"start_min":1.0}]}]"#
+    assert asked_json("hand_changes", "{\"runs\":$turned,\"trail\":$trail}").u64_at("missing") == .Some(0)
+    let moved = r#"[{"file":"a.csv","edits":[{"kind":"set","end_min":2.01,"start_min":1.0}]}]"#
+    assert asked_json("hand_changes", "{\"runs\":$moved,\"trail\":$trail}").u64_at("missing") == .Some(1)
+    // Another file under the same name, or another signal of it, is another trace.
+    let other = r#"[{"file":"a.csv","sha256":"00","edits":[{"kind":"set","end_min":2.0,"start_min":1.0}]}]"#
+    assert asked_json("hand_changes", "{\"runs\":$other,\"trail\":$trail}").u64_at("missing") == .Some(1)
+
+    // A whole number written without its point is the same number.
+    let short = chained("[]", iso.json.read(iso.json.write(entry).replace("1.0", "1").replace("2.0", "2")) catch { iso.json.Bad { .. } => .Null }, "Ada")
+    assert asked_json("hand_changes", "{\"runs\":$TWO_RUNS,\"trail\":$short}").u64_at("missing") == .Some(3)
+
+    // A later reason takes the place of the first, which stays in the trail.
+    let again = asked_json("give_reasons", "{\"runs\":$turned,\"trail\":$trail,\"reasons\":[{\"run\":2,\"change\":1,\"reason\":\"an air bubble\"}]}")
+    let longer = chained(trail, copy_of(again, "entry"), "Bo")
+    let two = list_of(asked_json("hand_changes", "{\"runs\":$turned,\"trail\":$longer}"), "changes")
+    assert two[0].str_at("reason") == .Some("an air bubble") && two[0].str_at("who") == .Some("Bo") && two[0].u64_at("entry") == .Some(2)
+
+    // A review waits for every reason, and stops being current with the next change.
+    assert refused_as(asked_json("review_project", "{$method,\"runs\":$TWO_RUNS,\"trail\":$trail}"), "3 changes made by hand without a reason. First: run 1, a peak cut at 3.0 min.")
+    let seen = asked_json("review_project", "{$method,\"runs\":$turned,\"trail\":$longer}")
+    let last = chained(longer, copy_of(seen, "entry"), "Cy")
+    let now = copy_of(asked_json("hand_changes", "{$method,\"runs\":$turned,\"trail\":$last}"), "review")
+    assert now.str_at("who") == .Some("Cy") && iso.json.write(copy_of(now, "current")) == "true" && now.u64_at("entry") == .Some(3)
+    let later = copy_of(asked_json("hand_changes", "{$method,\"runs\":$moved,\"trail\":$last}"), "review")
+    assert iso.json.write(copy_of(later, "current")) == "false"
+    let method_only = copy_of(asked_json("hand_changes", "{\"method\":{\"compounds\":[1]},\"runs\":$turned,\"trail\":$last}"), "review")
+    assert iso.json.write(copy_of(method_only, "current")) == "false"
+
+    // A trail somebody wrote in gives no reasons at all.
+    let forged = trail.replace("the baseline drifts", "looked fine to me")
+    assert (asked_json("hand_changes", "{\"runs\":$TWO_RUNS,\"trail\":$forged}").as_str() ?? "").contains("altered at entry 1")
+}
+
+test "an edit made by a rule has the rule as its reason" {
+    let rules = r#"{"action":"Apply rules","rules":{"rules":[],"runs":[{"name":"a.csv","edits":[{"kind":"set","start_min":1.0,"end_min":2.0},{"kind":"split","at_min":3.0}],"by":[2,null]}]}}"#
+    let entry = iso.json.read(rules)?
+    let trail = chained("[]", entry, "Ada")
+    let v = asked_json("hand_changes", "{\"runs\":$TWO_RUNS,\"trail\":$trail}")
+    let rows = list_of(v, "changes")
+    assert rows[0].u64_at("rule") == .Some(2) && rows[1].null_at("rule") && rows[2].null_at("rule")
+    assert v.u64_at("by_hand") == .Some(3) && v.u64_at("missing") == .Some(3)
+    assert refused_as(asked_json("give_reasons", "{\"runs\":$TWO_RUNS,\"trail\":$trail,\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\"x\"}]}"), "Run 1, change 1 was made by rule 2, which is its reason.")
+}
+
+test "a project that a page wrote out in full keeps its reasons and its review" {
+    let bare = r#""method":{"compounds":[{"name":"A","retention_min":2}]},"runs":[{"file":"a.csv","edits":[{"kind":"set","start_min":1,"end_min":2}]}]"#
+    let reason = copy_of(asked_json("give_reasons", "{$bare,\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\"drift\"}]}"), "entry")
+    let trail = chained("[]", reason, "Ada")
+    let both = chained(trail, copy_of(asked_json("review_project", "{$bare,\"trail\":$trail}"), "entry"), "Ada")
+    let full = "{\"trail\":$both,\"method\":{\"compounds\":[{\"name\":\"A\",\"retention_min\":2.0,\"group\":null}],\"calibration\":{\"bracketing\":\"none\",\"height\":false,\"internal\":null,\"curve\":\"linear\"},\"limits\":{\"min_r2\":0.995,\"max_rsd_percent\":null},\"void_min\":null},\"runs\":[{\"file\":\"a.csv\",\"signal\":0,\"role\":\"unknown\",\"amounts\":{},\"skip\":[],\"amount\":null,\"edits\":[{\"kind\":\"set\",\"start_min\":1,\"end_min\":2}]}]}"
+    let said = asked_json("hand_changes", full)
+    assert said.u64_at("missing") == .Some(0) && copy_of(said, "review").get("current") is .Some(.Bool(true))
+    // What says something else is something else.
+    assert copy_of(asked_json("hand_changes", full.replace("linear", "quadratic")), "review").get("current") is .Some(.Bool(false))
+    assert copy_of(asked_json("hand_changes", full.replace("unknown", "blank")), "review").get("current") is .Some(.Bool(false))
+    let no_limit = full.replace("0.995", "null")
+    assert copy_of(asked_json("hand_changes", no_limit), "review").get("current") is .Some(.Bool(false))
+}
+
+test "what cannot be a reason is refused" {
+    assert refused_as(give(""), "Give at least one reason.")
+    assert refused_as(give(r#"{"run":1,"change":1,"reason":"  "}"#), "Run 1, change 1: write the reason in words.")
+    assert refused_as(give(r#"{"run":1,"change":3,"reason":"x"}"#), "Run 1 has no change 3 made by hand.")
+    assert refused_as(give(r#"{"run":0,"change":1,"reason":"x"}"#), "Run 0 has no change 1 made by hand.")
+    assert refused_as(give(r#"{"run":2,"change":2,"reason":"x"},{"run":2,"change":2,"reason":"y"}"#), "Run 2, change 2 has two reasons here. Give one.")
+    assert refused_as(asked_json("hand_changes", "{}"), "Give the runs of the project.")
+    assert refused_as(asked_json("hand_changes", r#"{"runs":[{"edits":{"kind":"set"}}]}"#), "Run 1: `edits` is a list.")
+    assert asked_json("hand_changes", r#"{"runs":[{"edits":[{"kind":"set"}]}]}"#) is .Str(_)
+    assert asked_json("review_project", r#"{"runs":[]}"#) is .Str(_)
+}
+
+test "a reason or a review that an agent recorded says so" {
+    let runs = r#"[{"file":"a.csv","edits":[{"kind":"set","start_min":1,"end_min":2}]}]"#
+    let method = r#"{"compounds":[]}"#
+    let reason = copy_of(asked_json("give_reasons", "{\"runs\":$runs,\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\"drift\"}]}"), "entry")
+    // The agent names a person as the one who did it. The mark of the shell decides.
+    let trail = chained_as("[]", reason, "Ada", true)
+    let review = copy_of(asked_json("review_project", "{\"method\":$method,\"runs\":$runs,\"trail\":$trail,\"note\":\"seen\"}"), "entry")
+    let both = chained_as(trail, review, "agent: helper", false)
+    let said = asked_json("hand_changes", "{\"method\":$method,\"runs\":$runs,\"trail\":$both}")
+    assert list_of(said, "changes")[0].get("by_agent") is .Some(.Bool(true))
+    assert copy_of(said, "review").get("by_agent") is .Some(.Bool(true)) && copy_of(said, "review").get("current") is .Some(.Bool(true))
+
+    // A person gives a newer reason and reviews again: neither is an agent's now.
+    let newer = copy_of(asked_json("give_reasons", "{\"runs\":$runs,\"trail\":$both,\"reasons\":[{\"run\":1,\"change\":1,\"reason\":\"drift, seen in the blank\"}]}"), "entry")
+    let three = chained(both, newer, "Ada")
+    let again = copy_of(asked_json("review_project", "{\"method\":$method,\"runs\":$runs,\"trail\":$three}"), "entry")
+    let four = chained(three, again, "Ada")
+    let last = asked_json("hand_changes", "{\"method\":$method,\"runs\":$runs,\"trail\":$four}")
+    assert list_of(last, "changes")[0].get("by_agent") is .Some(.Bool(false)) && list_of(last, "changes")[0].str_at("reason") == .Some("drift, seen in the blank")
+    assert copy_of(last, "review").get("by_agent") is .Some(.Bool(false))
+    // A change without a reason has nobody behind it.
+    let bare = asked_json("hand_changes", "{\"runs\":$runs}")
+    assert list_of(bare, "changes")[0].get("by_agent") is .Some(.Null)
+}

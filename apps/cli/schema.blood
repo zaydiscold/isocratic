@@ -1,0 +1,362 @@
+// The one checker that holds every call to the schema an agent reads, so the two cannot drift
+// apart. Ported from schema.rs of 1.0. The schemas themselves are in tools_table.blood.
+namespace iso.cli
+
+pub fn settings_words() -> [str; 12] { ["peak_width_min", "widening", "slope", "min_height", "from_min", "to_min", "overlap", "dips", "fixed_windows", "curve", "weight", "height"] }
+
+/// An object that takes these fields and no others.
+priv fn object_of(move fields: iso.json.Value, need: [str]) -> iso.json.Value {
+    let v = object()
+    set(mut v, "type", st("object"))
+    set(mut v, "properties", fields)
+    set(mut v, "required", texts(need))
+    set(mut v, "additionalProperties", .Bool(false))
+    v
+}
+
+/// How many letters to change to get from one word to the other.
+pub fn apart(a: str, b: str) -> u64 {
+    let x = points(std.text.lower(a))
+    let y = points(std.text.lower(b))
+    let n = if x.len() < 80 { x.len() } else { 80 }
+    let m = if y.len() < 80 { y.len() } else { 80 }
+    let row: Vec<u64> = Vec.new()
+    for j in 0..m + 1 { row.push(j) }
+    for i in 1..n + 1 {
+        let corner = row[0]
+        row[0] = i
+        for j in 1..m + 1 {
+            let next = corner + (if x[i - 1] != y[j - 1] { 1 } else { 0 })
+            if row[j] + 1 < next { next = row[j] + 1 }
+            if row[j - 1] + 1 < next { next = row[j - 1] + 1 }
+            corner = row[j]
+            row[j] = next
+        }
+    }
+    row[m]
+}
+
+/// " Did you mean ...?" when one of the known words is close.
+pub fn meant(word: str, known: [str]) -> str {
+    let best: Option<u64> = .None
+    let d: u64 = 0
+    for i in 0..known.len() {
+        let here = apart(word, known[i])
+        let better = match best {
+            .None => true,
+            .Some(b) => here < d || (here == d && (std.bytes.cmp(known[i], known[b]) is .Less)),
+        }
+        if better {
+            best = .Some(i)
+            d = here
+        }
+    }
+    let .Some(b) = best else { return "" }
+    let k = std.text.char_count(known[b])
+    let w = std.text.char_count(word)
+    if d <= 1 + k / 5 && d < (if w < k { w } else { k }) { " Did you mean \"${known[b]}\"?" } else { "" }
+}
+
+priv fn shown(v: iso.json.Value) -> str {
+    match v {
+        .Str(s) => {
+            let t = tidy(s)
+            let cs = points(t)
+            if cs.len() > 60 { "the text \"${spelled(cs[..60])}…\"" } else { "the text \"$t\"" }
+        }
+        .Array(_) => "a list",
+        .Object(_) => "an object",
+        other => iso.json.write(other),
+    }
+}
+
+priv fn is_kind(v: iso.json.Value, kind: str) -> bool {
+    if kind == "string" { return v is .Str(_) }
+    if kind == "number" { return v.as_f64() is .Some(_) }
+    if kind == "integer" { return (v.as_f64() is .Some(f)) && std.f64.fract(f) == 0.0 && std.f64.abs(f) < 1e15 }
+    if kind == "boolean" { return v is .Bool(_) }
+    if kind == "array" { return v is .Array(_) }
+    if kind == "object" { return v is .Object(_) }
+    if kind == "null" { return v is .Null }
+    false
+}
+
+priv fn spoken_kind(kind: str) -> str {
+    if kind == "string" { return "text" }
+    if kind == "number" { return "a number" }
+    if kind == "integer" { return "a whole number" }
+    if kind == "boolean" { return "true or false" }
+    if kind == "array" { return "a list" }
+    if kind == "object" { return "an object" }
+    kind.clone()
+}
+
+/// Holds a value to a schema. The answer to a slip names the place and says what is allowed
+/// there. A field that is null counts as left out.
+pub fn check(v: iso.json.Value, schema: iso.json.Value, at: str) fails { Stop } { walk(v, schema, at, false)? }
+
+/// The same for a whole call. Its own fields are then named without the tool in front.
+pub fn check_call(v: iso.json.Value, schema: iso.json.Value, tool: str) fails { Stop } {
+    let p = at(v, "project")
+    if !object_is(at2(schema, "properties", "project"), "properties") { return walk(v, schema, tool, true)? }
+    let with = schema.clone()
+    let fields = at(with, "properties")
+    set(mut fields, "project", asked_of_each(at(fields, "project"), has_group(p)))
+    set(mut with, "properties", fields)
+    walk(v, with, tool, true)?
+    if has_group(p) { times_given(p, "project")? }
+}
+
+/// Whether a compound of the project is a group of peaks. A group has no time of its own
+/// (docs/inside/method-fields.md), so the schema that is shown asks a compound for its name alone. In a
+/// project without a group each is asked for its time where 1.0 does, and beside a group each other one.
+priv fn has_group(p: iso.json.Value) -> bool {
+    for c in list_at(at(p, "method"), "compounds") { if has(c, "group") { return true } }
+    false
+}
+
+/// The schema of a project that asks a compound for its name, and for its time unless some are groups.
+priv fn asked_of_each(schema: iso.json.Value, groups: bool) -> iso.json.Value {
+    let out = schema.clone()
+    let compounds = at2(at2(out, "properties", "method"), "properties", "compounds")
+    let items = at(compounds, "items")
+    set(mut items, "required", if groups { texts(["name"]) } else { texts(["name", "retention_min"]) })
+    set(mut compounds, "items", items)
+    let method = at2(out, "properties", "method")
+    let fields = at(method, "properties")
+    set(mut fields, "compounds", compounds)
+    set(mut method, "properties", fields)
+    let top = at(out, "properties")
+    set(mut top, "method", method)
+    set(mut out, "properties", top)
+    out
+}
+
+priv fn times_given(p: iso.json.Value, place: str) fails { Stop } {
+    let listed = list_at(at(p, "method"), "compounds")
+    for i in 0..listed.len() {
+        if !has(listed[i], "group") && !has(listed[i], "retention_min") { fail no("$place.method.compounds[$i] needs \"retention_min\"") }
+    }
+}
+
+priv fn bound(n: f64, schema: iso.json.Value, key: str, how: str, at: str) fails { Stop } {
+    let .Some(l) = f64_at(schema, key) else { return }
+    let fine = if key == "minimum" { n >= l } else if key == "exclusiveMinimum" { n > l } else if key == "maximum" { n <= l } else { n < l }
+    if !fine { fail no("$at must be $how ${plain_f64(l)}, not ${plain_f64(n)}") }
+}
+
+priv fn walk(v: iso.json.Value, schema: iso.json.Value, place: str, top: bool) fails { Stop } {
+    let kinds = match schema.str_at("type") {
+        .Some(t) => list([t]),
+        .None => words_at(schema, "type"),
+    }
+    if kinds.len() > 0 {
+        let fits = false
+        for k in kinds { if is_kind(v, k) { fits = true } }
+        if !fits {
+            let want: Vec<str> = Vec.new()
+            for k in kinds { want.push(spoken_kind(k)) }
+            fail no("$place must be ${std.text.join(want, " or ")}, not ${shown(v)}")
+        }
+    }
+    if schema.get("enum") is .Some(e) {
+        if e is .Array(allowed) {
+            let found = false
+            for x in allowed { if same(x, v) { found = true } }
+            if !found { fail no("$place can be ${std.text.join(words_at(schema, "enum"), ", ")}, not ${shown(v)}") }
+        }
+    }
+    if v.as_f64() is .Some(n) {
+        bound(n, schema, "minimum", "at least", place)?
+        bound(n, schema, "exclusiveMinimum", "above", place)?
+        bound(n, schema, "maximum", "at most", place)?
+        bound(n, schema, "exclusiveMaximum", "below", place)?
+    }
+    if v is .Str(s) {
+        let long = std.text.char_count(s)
+        if long < (schema.u64_at("minLength") ?? 0) { fail no("$place is empty") }
+        if schema.u64_at("maxLength") is .Some(l) { if long > l { fail no("$place is longer than $l characters") } }
+    }
+    if v is .Array(items) {
+        if items.len() < (schema.u64_at("minItems") ?? 0) { fail no("$place is an empty list") }
+        if schema.u64_at("maxItems") is .Some(l) { if items.len() > l { fail no("$place holds ${items.len()} entries. The most is $l") } }
+        if schema.get("items") is .Some(each) {
+            if each is .Object(_) {
+                for i in 0..items.len() { check(items[i], each, "$place[$i]")? }
+            }
+        }
+    }
+    let .Object(o) = v else { return }
+    if schema.get("oneOf") is .Some(one_of) {
+        if one_of is .Array(forms) {
+            // Every choice here is told apart by its kind.
+            let kinds: Vec<str> = Vec.new()
+            for f in forms { if at2(at(f, "properties"), "kind", "const") is .Str(k) { kinds.push(k) } }
+            let kind = at(v, "kind")
+            for f in forms {
+                if same(at2(at(f, "properties"), "kind", "const"), kind) {
+                    check(v, f, place)?
+                    return
+                }
+            }
+            if kind is .Null { fail no("$place needs \"kind\". It can be ${std.text.join(kinds, ", ")}") }
+            fail no("$place.kind can be ${std.text.join(kinds, ", ")}, not ${shown(kind)}")
+        }
+    }
+    let fields = at(schema, "properties")
+    let more = at(schema, "additionalProperties")
+    for m in o.members {
+        let inside = if top { m.key.clone() } else { "$place.${m.key}" }
+        match fields.get(m.key) {
+            .Some(s) => { if !(m.value is .Null) { check(m.value, s, inside)? } }
+            .None => {
+                if more is .Object(_) {
+                    check(m.value, more, inside)?
+                } else if (more is .Bool(b)) && !b {
+                    let names = keys(fields)
+                    fail no("$place has no option \"${tidy(m.key)}\".${meant(m.key, names)} It takes: ${std.text.join(names, ", ")}")
+                }
+            }
+        }
+    }
+    for k in words_at(schema, "required") {
+        if v.null_at(k) { fail no("$place needs \"$k\"") }
+    }
+}
+
+/// What the app and `save` add to each run of a project. An agent never writes these.
+priv fn kept() -> [str; 8] { ["data_from", "path", "sha256", "data", "also", "kept", "vendor", "demo"] }
+
+priv fn one_of_words(word: str, words: [str]) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+/// Holds a project to its schema and its names to each other. A sealed project was checked when
+/// it was made, and may remember compounds that were taken out since.
+pub fn check_project(p: iso.json.Value, place: str, tools: [iso.json.Value]) fails { Stop } {
+    let .Object(o) = p else { fail no("$place must be an object with method and runs, not ${shown(p)}") }
+    if p.null_at("runs") { fail no("$place needs \"runs\", the list of its files") }
+    if (len_at(p, "trail") ?? 0) > 0 { return }
+    // Stored files are long, so they are looked past rather than copied.
+    let slim = object()
+    for m in o.members {
+        if !one_of_words(m.key, ["runs", "format", "version", "name", "trail"]) { set(mut slim, m.key, m.value.clone()) }
+    }
+    match p.get("runs") {
+        .Some(runs) => match runs {
+            .Array(all) => {
+                let light: Vec<iso.json.Value> = Vec.new()
+                for r in all {
+                    match r {
+                        .Object(ro) => {
+                            let l = object()
+                            for m in ro.members { if !one_of_words(m.key, kept()) { set(mut l, m.key, m.value.clone()) } }
+                            light.push(l)
+                        }
+                        other => light.push(other.clone()),
+                    }
+                }
+                set(mut slim, "runs", .Array(light))
+            }
+            other => set(mut slim, "runs", other.to_owned()),
+        },
+        .None => {}
+    }
+    let schema = asked_of_each(project_schema(tools), has_group(slim))
+    check(slim, schema, place)?
+    times_given(slim, place)?
+    let names: Vec<str> = Vec.new()
+    for c in list_at(at(p, "method"), "compounds") { if c.str_at("name") is .Some(n) { names.push(n) } }
+    let runs = list_at(p, "runs")
+    for i in 0..runs.len() {
+        for k in keys(at(runs[i], "amounts")) { named(k, "$place.runs[$i].amounts", names)? }
+        for k in words_at(runs[i], "skip") { named(k, "$place.runs[$i].skip", names)? }
+    }
+    if at2(at(p, "method"), "calibration", "internal") is .Str(k) { named(k, "$place.method.calibration.internal", names)? }
+}
+
+priv fn named(name: str, place: str, names: [str]) fails { Stop } {
+    if one_of_words(name, names) { return }
+    fail no("$place names \"${tidy(name)}\", which is not in method.compounds.${meant(name, names)} It has: ${if names.len() == 0 { "nothing yet" } else { std.text.join(list(names), ", ") }}")
+}
+
+/// A number as Rust prints one with {}: no exponent, and no point for a whole number.
+pub fn plain_f64(x: f64) -> str { rust_display(x) }
+
+/// The shortest digits of a number as JSON finds them, laid out in full. Not yet Rust's {} where
+/// two ways to write it are equally short: see `rust_display`.
+priv fn laid_out(x: f64) -> str {
+    if x != x { return "NaN" }
+    if !std.f64.is_finite(x) { return if x > 0.0 { "inf" } else { "-inf" } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    iso.json.push_float(mut out, x)
+    let text = out.to_str() ?? ""
+    // serde_json writes the shortest digits, as Rust does, but with an exponent for the very
+    // large and the very small. Take the digits and the exponent and lay them out in full.
+    let negative = text.starts_with("-")
+    let body = if negative { text[1..].clone() } else { text.clone() }
+    let e = std.text.find(body, "e") catch { std.NotFound { .. } => body.len() }
+    let mantissa = body[..e].clone()
+    let exponent: i64 = if e < body.len() { std.text.parse_i64(body[e + 1..]) ?? 0 } else { 0 }
+    let dot = std.text.find(mantissa, ".") catch { std.NotFound { .. } => mantissa.len() }
+    let digits = "${mantissa[..dot]}${if dot < mantissa.len() { mantissa[dot + 1..] } else { "" }}"
+    // Where the point stands, counted from the left of the digits.
+    let point = dot.to_i64() + exponent
+    let whole = ""
+    let part = ""
+    if point <= 0 {
+        whole = "0"
+        for _ in 0..(0 - point).to_u64() { part.push("0") }
+        part.push(digits)
+    } else if point.to_u64() >= digits.len() {
+        whole = digits.clone()
+        for _ in digits.len()..point.to_u64() { whole.push("0") }
+    } else {
+        whole = digits[..point.to_u64()].clone()
+        part = digits[point.to_u64()..].clone()
+    }
+    // Zeros in front of the whole part and behind the rest say nothing.
+    let first = std.text.skip_bytes(whole, 0, { b => b == '0' })
+    whole = if first >= whole.len() { "0" } else { whole[first..].clone() }
+    let last = std.text.rskip_bytes(part, part.len(), { b => b == '0' })
+    part = part[..last].clone()
+    let sign = if negative { "-" } else { "" }
+    if part == "" { "$sign$whole" } else { "$sign$whole.$part" }
+}
+
+test "words that are close are told apart from words that are not" {
+    assert apart("kitten", "sitting") == 3 && apart("Width", "width") == 0 && apart("", "abc") == 3
+    assert meant("widht", ["from", "width", "to"]) == " Did you mean \"width\"?" && meant("x", ["from", "to"]) == ""
+    assert meant("peeks", ["peaks", "seeks"]) == " Did you mean \"peaks\"?"
+}
+
+test "numbers are printed as Rust prints them" {
+    assert plain_f64(1125899906842624.25) == "1125899906842624.3" && plain_f64(-1125899906842624.75) == "-1125899906842624.8"
+    assert plain_f64(1.0) == "1" && plain_f64(0.5) == "0.5" && plain_f64(-2.25) == "-2.25" && plain_f64(1e21) == "1000000000000000000000"
+    assert plain_f64(1e-7) == "0.0000001" && plain_f64(123456789.125) == "123456789.125" && plain_f64(0.0) == "0" && plain_f64(1.5e300).len() == 301
+}
+
+priv fn said(text: str, s: iso.json.Value) -> str {
+    let r = try check_call(js(text), s, "tool")
+    match r {
+        .Ok(_) => "",
+        .Err(e) => e.why,
+    }
+}
+
+test "a call is held to its schema in the words of 1.0" {
+    let s = object_of(js("{\"file\":{\"type\":\"string\",\"minLength\":1},\"most\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":500},\"how\":{\"type\":\"string\",\"enum\":[\"a\",\"b\"]},\"list\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"number\"}}}"), ["file"])
+    assert said("{\"file\":\"a\",\"most\":3}", s) == ""
+    assert said("{\"file\":\"a\",\"most\":null}", s) == ""
+    assert said("{}", s) == "tool needs \"file\""
+    assert said("{\"file\":3}", s) == "file must be text, not 3"
+    assert said("{\"file\":\"\"}", s) == "file is empty"
+    assert said("{\"file\":\"a\",\"most\":0}", s) == "most must be at least 1, not 0"
+    assert said("{\"file\":\"a\",\"most\":1.5}", s) == "most must be a whole number, not 1.5"
+    assert said("{\"file\":\"a\",\"how\":\"c\"}", s) == "how can be a, b, not the text \"c\""
+    assert said("{\"file\":\"a\",\"fil\":1}", s) == "tool has no option \"fil\". Did you mean \"file\"? It takes: file, how, list, most"
+    assert said("{\"file\":\"a\",\"list\":[]}", s) == "list is an empty list"
+    assert said("{\"file\":\"a\",\"list\":[1,\"x\"]}", s) == "list[1] must be a number, not the text \"x\""
+    assert said("[]", s) == "tool must be an object, not a list"
+}

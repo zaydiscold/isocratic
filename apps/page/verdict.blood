@@ -1,0 +1,100 @@
+// The verdict on a sample in words, as Review and the list of runs show it. From sums.js of 1.0.
+namespace page
+
+// Verdicts ----------------------------------------------------------------
+
+priv fn verdict_word(state: str) -> str {
+    if state == "usable" { "No failed checks" } else if state == "look" { "Look" } else if state == "partly usable" { "Partly usable" } else if state == "not usable" { "Not usable" } else { "undefined" }
+}
+
+priv fn verdict_class(state: str) -> str {
+    if state == "usable" { "yes" } else if state == "not usable" { "no" } else { "care" }
+}
+
+priv fn joined(all: [J], with: str) -> str {
+    let out = ""
+    for i in 0..all.len() {
+        if i > 0 { out.push(with) }
+        out.push(all[i].said())
+    }
+    out
+}
+
+priv fn joined_texts(all: [str], with: str) -> str {
+    let out = ""
+    for i in 0..all.len() {
+        if i > 0 { out.push(with) }
+        out.push(all[i])
+    }
+    out
+}
+
+/// A verdict in words. When only some compounds failed, they are named, or counted when that would be long.
+pub fn verdict_words(v: J) -> str {
+    let state = told_k(v, .state)
+    if state != "partly usable" { return verdict_word(state) }
+    let who = listed_k(v, .not_usable)
+    if who.len() < 3 { "${joined(who, " and ")} not usable" } else { "${who.len()} compounds not usable" }
+}
+
+/// Which solution an amount without a weight or a flask is that of. The sum shows what was done to it: dilutions as
+/// factors, a recovery as a division by a percentage just before the result (`8 × 50/1 / 90% = 444.4`).
+priv fn verdict_solution(sum: str) -> str {
+    if !sum.contains("% = ") { return "before dilution" }
+    if sum.contains(" × ") { "before dilution, corrected for recovery" } else { "corrected for recovery" }
+}
+
+/// What the amount in the solution comes to in the sample itself.
+pub fn content_text(p: J) -> str {
+    if !p.truthy() { return "" }
+    let out = ""
+    if !(under_k(p, .percent_of_label) is .Null) { out.push("${fixed(number_under_k(p, .percent_of_label), 2)}% of label, ") }
+    let of = told_k(p, .of)
+    let where = if of == "unit" { "in one unit" } else if of == "weight" { "per unit of weight" } else if of == "flask" { "in the flask" } else if of == "solution" { verdict_solution(told_k(p, .sum)) } else { "undefined" }
+    out.push("${short(number_under_k(p, .content), 4)} $where")
+    out
+}
+
+/// The verdict on one amount, for the panel in Review: the word the results use, and every cause in full.
+pub fn verdict_on(seen: Seen, ri: u64, name: J) -> J {
+    let who = if name.truthy() { name.text() } else { "" }
+    let props: Vec<Pair> = []
+    say(mut props, "id", "verdict")
+    if said_against(seen, ri, who) is .Some(causes) {
+        let hard = false
+        for c in causes { if c.hard { hard = true } }
+        let state = if hard { "not usable" } else if causes.len() > 0 { "look" } else { "usable" }
+        say(mut props, "className", "judge ${verdict_class(state)}")
+        let e = element("div", move props)
+        put(mut e, worded_element("b", "", verdict_word(state)))
+        for c in causes { put(mut e, cause_line(c.text, c.detail, c.fault)) }
+        if causes.len() == 0 { put(mut e, worded_element("p", "soft", "in the standards, checks and blanks of this sequence.")) }
+        return .List(e)
+    }
+    // A standard or a check has no verdict, but it can miss a limit.
+    let lines: Vec<J> = []
+    let hard = false
+    for f in 0..seen.faults.len() {
+        // The compound of the limit is this one as `===` has it: a name, or none on both sides.
+        let mine = if name is .Str(n) { seen.faults[f].compound.kind == 2 && seen.faults[f].compound.text == n } else { name is .Null && seen.faults[f].compound.kind == 1 }
+        if !mine { continue }
+        let places: Vec<u64> = []
+        for k in 0..seen.faults[f].list.len() { if seen.faults[f].list[k].run == ri { places.push(k) } }
+        if places.len() == 0 { continue }
+        if seen.faults[f].hard { hard = true }
+        let said = fault_said(seen, f, places)
+        lines.push(cause_line(said.text, said.detail, .Some(f)))
+    }
+    if lines.len() == 0 { return .Bool(false) }
+    say(mut props, "className", if hard { "judge no" } else { "judge care" })
+    let e = element("div", move props)
+    put(mut e, worded_element("b", "", "Outside the limit"))
+    for l in lines { e.push(l.clone()) }
+    .List(e)
+}
+
+test "an amount corrected for recovery alone is not called one before dilution" {
+    assert verdict_solution("8 / 90% = 8.889") == "corrected for recovery"
+    assert verdict_solution("8 × 50/1 / 90% = 444.4, of 500 = 88.89%") == "before dilution, corrected for recovery"
+    assert verdict_solution("8 × 50/1 = 400, of 500 = 80%") == "before dilution"
+}

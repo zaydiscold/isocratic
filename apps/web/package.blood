@@ -1,0 +1,6 @@
+Package {
+    name: "web"
+    version: "2.0.0"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.engine" }, Dep { name: "iso.all" }, Dep { name: "page" }]
+    ffi: Ffi { symbols: ["iso_*", "blood_alloc", "blood_free"], common: Link { c_sources: ["held.c"] } }
+}

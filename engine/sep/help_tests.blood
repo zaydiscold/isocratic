@@ -1,0 +1,83 @@
+// What the tests share: asking an operation and reading the answer.
+namespace iso.sep
+
+priv fn asked(op: str, params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    match call(op, params)? {
+        .Some(v) => v.clone(),
+        .None => iso.json.Value.Null,
+    }
+}
+
+priv fn answer(op: str, params: str) -> iso.json.Value fails { Refused, iso.json.Bad } {
+    asked(op, iso.json.read(params)?)?
+}
+
+priv fn refused(op: str, params: str) -> str fails { iso.json.Bad } {
+    let v = iso.json.read(params)?
+    try {
+        asked(op, v)?
+        "answered"
+    } catch { r => r.why.clone() }
+}
+
+priv fn pick(v: iso.json.Value, path: str) -> iso.json.Value {
+    let now = v.clone()
+    for part in std.text.split(path, ".") {
+        let next = iso.json.Value.Null
+        match now {
+            .Object(o) => { if o.get(part) is .Some(x) { next = x.to_owned() } },
+            .Array(a) => {
+                let i = std.num.parse_u64(part) ?? a.len()
+                if i < a.len() { next = a[i].clone() }
+            },
+            _ => {},
+        }
+        now = next
+    }
+    now
+}
+
+priv fn number(v: iso.json.Value, path: str) -> f64 { pick(v, path).as_f64() ?? -12345.0 }
+
+priv fn said(v: iso.json.Value, path: str) -> str {
+    match pick(v, path) {
+        .Str(s) => s.clone(),
+        _ => "",
+    }
+}
+
+priv fn shown(v: iso.json.Value, path: str) -> str { iso.json.write(pick(v, path)) }
+
+priv fn close(a: f64, b: f64, within: f64) -> bool { (a - b).abs() <= within }
+
+/// Off by less than `percent` of `b`.
+priv fn near(a: f64, b: f64, percent: f64) -> bool { (a - b).abs() <= percent / 100.0 * b.abs() }
+
+/// A fixed stream of numbers between 0 and 1.
+priv fn draw(mut state: u64) -> f64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (state >> 11).to_f64() / 9007199254740992.0
+}
+
+/// A fixed stream of normal numbers with standard deviation 1.
+priv fn normal(mut state: u64) -> f64 {
+    let a = iso.maths.max(draw(mut state), 1.0e-12)
+    let b = draw(mut state)
+    (-2.0 * iso.maths.log(a)).sqrt() * iso.maths.cos(2.0 * 3.141592653589793 * b)
+}
+
+priv fn rows(t: [f64], y: [f64]) -> str {
+    let out: Vec<str> = []
+    for i in 0..t.len() {
+        let a = t[i]
+        let b = y[i]
+        out.push("[$a,$b]")
+    }
+    let body = std.text.join(out, ",")
+    "[$body]"
+}
+
+priv fn bell(t: f64, centre: f64, sd: f64) -> f64 {
+    let z = (t - centre) / sd
+    iso.maths.exp(-z * z / 2.0)
+}

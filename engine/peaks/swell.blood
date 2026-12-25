@@ -1,0 +1,121 @@
+// A baseline that swings in a slow wave. Ported from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// The part of a trace that is wider than a few peaks.
+fn slow(sig: iso.model.Signal, w: iso.model.Widths) -> Vec<f64> {
+    let n = sig.values.len()
+    let wide = w.at(time_from_end(sig, 1)) / sig.step_min
+    let calm: Vec<bool> = Vec.filled(n, true)
+    let knots = knots(sig.values, calm, most_of_two((wide / 2.0).to_u64(), 1), 1)
+    let held = opened(knots, 2.5 * wide, 0.0)
+    for i in 0..least_of_two(knots.len(), held.len()) { knots[i] = (knots[i].0, held[i]) }
+    curve(knots, n)
+}
+
+/// A room that warms and cools, or a pump that cannot settle, makes the baseline swing slowly: its
+/// highs and lows take turns in even steps and by the same height through the whole run. Gives the
+/// time from crest to crest and the height.
+fn swell(sig: iso.model.Signal, slow: [f64]) -> Option<(f64, f64)> {
+    let n = slow.len()
+    let every = most_of_two(n / 2000, 1)
+    let thin: Vec<(f64, f64)> = Vec.with_capacity(n / every + 1)
+    let i: u64 = 0
+    while i < n {
+        thin.push((i.to_f64(), slow[i]))
+        i += every
+    }
+    // The climb of the whole run is not part of the wave.
+    let by = most_of_two(thin.len() / 200, 1)
+    let few: Vec<(f64, f64)> = Vec.with_capacity(thin.len() / by + 1)
+    i = 0
+    while i < thin.len() {
+        few.push(thin[i])
+        i += by
+    }
+    let climb = usual_slope(few)
+    let level: Vec<f64> = Vec.with_capacity<f64>(thin.len())
+    let (lo, hi) = (MOST, LEAST)
+    for one in thin {
+        let v = one.1 - climb * one.0
+        level.push(v)
+        lo = iso.maths.min(lo, v)
+        hi = iso.maths.max(hi, v)
+    }
+    let least = 0.5 * (hi - lo)
+    if hi - lo < 10.0 * noise(sig.values) || hi - lo <= 0.0 { return .None }
+    // Every turn that is followed by at least half of the whole swing. `way` is 0 before the first
+    // of them, 1 while the trace rises and 2 while it falls.
+    let turns: Vec<u64> = Vec.new()
+    let (far, low, way) = (0u64, 0u64, 0u64)
+    for i in 1..level.len() {
+        if way == 0 {
+            if level[i] > level[far] { far = i }
+            if level[i] < level[low] { low = i }
+            if level[i] - level[low] > least {
+                way = 1
+                far = i
+                turns.push(low)
+            } else if level[far] - level[i] > least {
+                way = 2
+                turns.push(far)
+                far = i
+            }
+        } else if way == 1 && level[i] >= level[far] {
+            far = i
+        } else if way == 2 && level[i] <= level[far] {
+            far = i
+        } else if (level[i] - level[far]).abs() > least {
+            turns.push(far)
+            way = if way == 1 { 2 } else { 1 }
+            far = i
+        }
+    }
+    // From crest to crest and from low to low. The first turn can be where the run starts.
+    let steps: Vec<f64> = Vec.new()
+    for k in 3..turns.len() { steps.push((turns[k] - turns[k - 2]).to_f64()) }
+    if steps.len() < 4 { return .None }
+    let usual = middle(steps.clone())
+    let covered = (turns[turns.len() - 1] - turns[1]).to_f64() + usual
+    // A peak on a crest moves its top to one side, so a few may be off.
+    let (far_off, off) = (0u64, 0u64)
+    for s in steps {
+        if (s / usual - 1.0).abs() > 0.45 { far_off += 1 }
+        if (s / usual - 1.0).abs() > 0.15 { off += 1 }
+    }
+    if far_off == 0 && 4 * off <= steps.len() && covered > 0.75 * level.len().to_f64() { .Some((usual * every.to_f64() * sig.step_min, hi - lo)) } else { .None }
+}
+
+/// Searches again with a slow wave taken out: whatever is wider than a few peaks is the wave.
+fn still(sig: iso.model.Signal, set: iso.model.Settings, w: iso.model.Widths, wave: [f64], mut found: iso.model.Found) {
+    let values: Vec<f64> = Vec.with_capacity<f64>(sig.values.len())
+    for i in 0..least_of_two(sig.values.len(), wave.len()) { values.push(sig.values[i] - wave[i]) }
+    let flat = sig.clone()
+    flat.values = values
+    found.peaks.clear()
+    found.bare.clear()
+    found.dips.clear()
+    found.notes.retain { n => !n.starts_with("The trace is still") && !n.starts_with("Peaks fill") }
+    let layered = match thinned(flat, w.narrowest) {
+        .Some(thin) => layers(thin, set, w, if thin.values.len() < flat.values.len() { 10.0 * noise(flat.values) } else { 0.0 }),
+        .None => layers(flat, set, w, 0.0),
+    }
+    for k in 0..layered.len() {
+        if set.overlap != iso.model.Overlap.Drop { unmerge(flat, set, mut layered[k]) }
+        for p in layered[k].peaks { found.peaks.push(p.clone()) }
+    }
+    // What the wave leaves behind is still far wider than a peak.
+    found.peaks.retain { p => if p.width_half_min is .Some(v) { v < 2.5 * w.at(p.retention_min) } else { false } }
+    for k in 0..found.peaks.len() {
+        let p = found.peaks[k].clone()
+        let (a, b) = (index(sig, p.start_min), index(sig, p.end_min))
+        let line: Vec<f64> = Vec.with_capacity<f64>(b + 1 - a)
+        for i in a..b + 1 { line.push(drawn(p, sig.time(i)) + wave[i]) }
+        found.peaks[k].baseline = [line[0], line[b - a]]
+        found.peaks[k].baseline_curve = .Some(traced(sig, a, b, line))
+        if p.outline is .Some(points) {
+            let moved: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(points.len())
+            for q in points { moved.push([q[0], q[1] + wave[index(sig, q[0])]]) }
+            found.peaks[k].outline = .Some(moved)
+        }
+    }
+}

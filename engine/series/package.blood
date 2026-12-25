@@ -1,0 +1,7 @@
+Package {
+    name: "iso.series"
+    deps: [
+        Dep { name: "iso.matrix", source: .Path { path: "../matrix" } }
+        Dep { name: "iso.split", source: .Path { path: "../split" } }
+    ]
+}

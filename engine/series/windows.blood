@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+@derive(Copy)
+pub struct Window {
+    pub start: u64
+    pub end: u64
+    pub first: u64
+    pub last: u64
+}
+
+// Pad with flanks for baseline and tails. Padded windows never share scans.
+pub fn windows(bg: Background, opt: Settings) -> Vec<Window> {
+    let n = bg.signal.len()
+    let out: Vec<Window> = []
+    if n < 25 || !(opt.width_scans >= 1.0 && opt.width_scans <= 100.0) { return move out }
+    let radius = std.num.max(1u64, (opt.width_scans * 0.35).to_u64())
+    let gap = (opt.width_scans * 3.0).to_u64()
+    let pad = std.num.max(15u64, (opt.width_scans * 5.0).to_u64())
+    let cut = std.num.max(opt.min_height, 5.0 * bg.mean_noise)
+    let score = iso.matrix.zeros(n)
+    for i in 0..n {
+        let lo = if i > radius { i - radius } else { 0u64 }
+        let hi = std.num.min(n, i + radius + 1)
+        for j in lo..hi { score[i] += bg.signal[j] }
+        score[i] /= (hi - lo).to_f64()
+    }
+    let i = 0u64
+    while i < n {
+        if score[i] <= cut {
+            i += 1
+            continue
+        }
+        let first = i
+        while i < n && score[i] > cut { i += 1 }
+        if i - first < 3 { continue }
+        let start = if first > pad { first - pad } else { 0u64 }
+        let end = std.num.min(n, i + pad)
+        let k = out.len()
+        if k > 0 && first <= out[k - 1].last + gap {
+            out[k - 1].last = i
+            out[k - 1].end = end
+        } else {
+            if k > 0 && start < out[k - 1].end {
+                let mid = (first + out[k - 1].last) / 2
+                if mid - out[k - 1].start < 25 || end - mid < 25 {
+                    out[k - 1].last = i
+                    out[k - 1].end = end
+                    continue
+                }
+                start = mid
+                out[k - 1].end = mid
+            }
+            out.push(Window { start, end, first, last: i })
+        }
+    }
+    if out.len() == 1 && n <= 60 * opt.width_scans.to_u64() {
+        out[0].start = 0
+        out[0].end = n
+    }
+    move out
+}
+
+// Check the raw detector before subtracting a time-varying baseline.
+// Otherwise equal readings at a ceiling can appear to be distinct.
+priv fn clipped_scans(values: [f64], channels: u64, ceiling: f64) -> u64 {
+    let limit = iso.split.clipping_level(values, channels, ceiling)
+    let scans = 0u64
+    for i in 0..values.len() / channels {
+        for j in 0..channels {
+            if values[i * channels + j] >= limit {
+                scans += 1
+                break
+            }
+        }
+    }
+    scans
+}
+
+priv fn process(r: Run, bg: Background, w: Window, opt: Settings, refs: [f64]) -> iso.split.Report {
+    let m = r.wavelengths.len()
+    let fraction = (r.times[w.end - 1] - r.times[w.start]) / (r.times[r.times.len() - 1] - r.times[0])
+    let cycles = bg.cycles * fraction
+    let use_trend = bg.cycles > 0.0 && fraction < 0.9 && opt.detector_limit == 0.0
+    let cfg = iso.split.Settings {
+        void_until: opt.void_until, noise: bg.noise.clone(), ceiling: opt.detector_limit, offsets: opt.offsets.clone(),
+        baseline_degree: if use_trend { 1 } else if fraction < 0.4 && bg.degree == 2 { 4 } else { bg.degree },
+        drift_cycles: if !use_trend && cycles >= 0.5 { cycles } else { 0.0 }, check_tails: true, blind_ranges: false
+    }
+    if use_trend {
+        let masked = clipped_scans(r.data[w.start * m..w.end * m], m, opt.detector_limit)
+        if masked > 0 {
+            return iso.split.Report { masked, warning: "The detector clipped. Dilute and repeat the injection." }
+        }
+        let data = Vec.from_fn((w.end - w.start) * m) { j => r.data[w.start * m + j] - bg.values[w.start * m + j] }
+        return iso.split.split(r.times[w.start..w.end], r.wavelengths, data, refs, cfg)
+    }
+    iso.split.split(r.times[w.start..w.end], r.wavelengths, r.data[w.start * m..w.end * m], refs, cfg)
+}
+
+priv fn append_window(mut a: Analysis, r: Run, w: Window, f: iso.split.Report) {
+    let m = a.components.len()
+    let n = r.times.len()
+    let dt = (r.times[n - 1] - r.times[0]) / (n - 1).to_f64()
+    for peak in f.peaks {
+        // Ignore fitted lobes in padding without a detected core. A peak
+        // truncated at the physical end of the run is instead kept and flagged.
+        let slack = std.num.max(2.0 * dt, peak.sigma)
+        if peak.apex + slack < r.times[w.first] || peak.apex > r.times[w.last - 1] + slack { continue }
+        let warning = f.warning.clone()
+        if peak.apex < r.times[w.start] + 2.0 * peak.sigma || peak.apex + 2.0 * peak.sigma > r.times[w.end - 1] {
+            warning = "A peak reaches the edge. Extend the acquisition or check the adjacent window."
+        }
+        a.components.push(Component { peak: peak.clone(), start: w.start, end: w.end, warning })
+    }
+    if a.components.len() - m < f.peaks.len() {
+        for j in m..a.components.len() { a.components[j].warning = "A fitted shoulder fell outside the detected signal. Review the window." }
+    }
+    if a.components.len() == m {
+        a.rejected += 1
+        a.warning = if f.warning.is_empty() { "No component was supported inside a detected window." } else { f.warning.clone() }
+    }
+}
+
+pub fn analyze(r: Run, opt: Settings) -> Analysis {
+    let a = Analysis { name: r.name.clone(), istd: r.istd, standards: r.standards.clone() }
+    let .Some(bg) = background(r, opt) else {
+        a.warning = "Check the detector grid, sample values, standards and settings."
+        return move a
+    }
+    let groups = windows(bg, opt)
+    a.windows = groups.len()
+    if groups.len() > opt.max_windows {
+        a.warning = "Too many candidate windows. Check detector noise and the minimum height."
+        a.rejected = groups.len()
+        return move a
+    }
+    for w in groups { append_window(mut a, r, w, process(r, bg, w, opt, [])) }
+    move a
+}

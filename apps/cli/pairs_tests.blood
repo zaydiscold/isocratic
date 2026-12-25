@@ -1,0 +1,115 @@
+// What 1.0 answered to a varied sample of real and made up questions, put to the functions here.
+// The questions and answers stand in words_pairs.jsonl; make_words.py turns them into lists.
+namespace iso.cli
+
+priv fn pair_rows(v: iso.json.Value) -> Vec<Vec<iso.json.Value>> { let out: Vec<Vec<iso.json.Value>> = Vec.new()
+    for r in arr(v) { out.push(arr(r)) }
+    out }
+priv fn pair_texts(v: iso.json.Value) -> Vec<str> { let out: Vec<str> = Vec.new()
+    for r in arr(v) { out.push(str_of(r)) }
+    out }
+priv fn pair_table(rows: [Vec<iso.json.Value>]) -> iso.json.Value { let out: Vec<iso.json.Value> = Vec.new()
+    for r in rows { out.push(.Array(r.clone())) }
+    .Array(out) }
+
+priv fn pair_answer(f: str, a: iso.json.Value) -> iso.json.Value {
+    let x = idx(a, 0)
+    let y = idx(a, 1)
+    let z = idx(a, 2)
+    let out = ""
+    if f == "peaks_words" { return .Str(peaks_words(x, str_of(y))) }
+    if f == "peak_table" { peak_table(x, mut out)
+        return .Str(out) }
+    if f == "units" { return .Str(units_words(x)) }
+    if f == "failure_words" { return .Str(failure_words(x)) }
+    if f == "sequence_words" { return .Str(sequence_words(x, str_of(y), str_of(z))) }
+    if f == "one_run_words" { let t = one_run_words(x, str_of(y), z.as_u64() ?? 0) catch { Stop { why, .. } => { return j().s("error", why).done() } }
+        return .Str(t) }
+    if f == "instrument_words" { return .Str(instrument_words(x)) }
+    if f == "picture_words" { return .Str(picture_words(x)) }
+    if f == "read_words" { return .Str(read_words(x)) }
+    if f == "folder_words" { return .Str(folder_words(x)) }
+    if f == "folded" { return .Str(folded(str_of(x))) }
+    if f == "digits" { return .Str(digits(x, y.as_i64() ?? 0)) }
+    if f == "places" { return .Str(places(x, y.as_u64() ?? 0)) }
+    if f == "wrap" { wrap(str_of(x), str_of(y), mut out)
+        return .Str(out) }
+    if f == "fit" { return .Str(fit(str_of(x), y.as_u64() ?? 0)) }
+    if f == "plain" { return .Str(plain(x)) }
+    if f == "words_table" { let rows: Vec<Vec<str>> = Vec.new()
+        for r in arr(z) { rows.push(pair_texts(r)) }
+        table(pair_texts(x), y.as_u64() ?? 0, rows, mut out)
+        return .Str(out) }
+    if f == "brief_sequence" { return brief_sequence(x, str_of(y)) }
+    if f == "table_cell" { return texts([table_cell(x, false), table_cell(x, true)]) }
+    if f == "table" {
+        let w = str_of(z)
+        let o: Vec<iso.json.Value> = Vec.new()
+        o.push(.Str(table_text(x, y, w)))
+        o.push(.Str(table_response(x, y)))
+        let c = table_bytes(x, y, w, "a.csv")
+        o.push(.Str(c.0.clone()))
+        o.push(.Str(table_bytes(x, y, w, "a.b.TSV").0.clone()))
+        o.push(.Uint(c.1))
+        o.push(pair_table(table_rows(x, y, w)))
+        return .Array(o)
+    }
+    if f == "spectra_words" { return .Str(spectra_words(x)) }
+    if f == "explain_everything" { return .Str(explain_everything(x)) }
+    if f == "explain_decided" { return .Str(words_decided(x)) }
+    if f == "explain_written" { return .Str(explain_written(x)) }
+    if f == "explain_four" { return .Str(words_of_four(x)) }
+    if f == "explain_word" { return .Str(words_of_class(x)) }
+    if f == "explain_short" { return explain_short(x) }
+    if f == "explain_doubtful" { return explain_doubtful(x) }
+    if f == "plan_words_for" { return .Str(words_for_program(x)) }
+    if f == "plan_brief" { return plan_brief(x) }
+    if f == "two_word" { return .Str(two_word(x)) }
+    if f == "two_rows" { return pair_table(two_rows(x)) }
+    if f == "together_brief" { return together_brief(x) }
+    if f == "together_grid" { return pair_table(together_grid(x)) }
+    if f == "together_csv" { return .Str(together_csv(pair_rows(x))) }
+    if f == "report_text" { return .Str(report_text(x)) }
+    if f == "report_grid" { report_grid(mut out, str_of(y), pair_rows(z), pair_texts(idx(a, 3)))
+        return .Str(out) }
+    if f == "report_details" { report_details(mut out, str_of(x), y)
+        return .Str(out) }
+    if f == "report_head" { return .Str(report_head()) }
+    .Str("no such function")
+}
+
+/// The pairs that come out differently, each with the start of both answers.
+priv fn pairs_wrong(pairs: [(str, str, str)]) -> str {
+    let out = ""
+    for p in pairs {
+        let got = shown_json(pair_answer(p.0, js(p.1)))
+        if got != p.2 { out.push("${p.0} ${short_of(p.1)}\n  1.0:  ${short_of(p.2)}\n  here: ${short_of(got)}\n") }
+    }
+    out
+}
+
+priv fn short_of(s: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == 300 { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+test "the words for peaks, runs and pictures are those of 1.0" { assert pairs_wrong(pairs_words()) == "" }
+
+test "the words for a sequence are those of 1.0" { assert pairs_wrong(pairs_sequence()) == "" }
+
+test "tables are those of 1.0" { assert pairs_wrong(pairs_tables()) == "" }
+
+test "the explanations are those of 1.0" { assert pairs_wrong(pairs_explain()) == "" }
+
+test "the words for spectra, plans and comparisons are those of 1.0" { assert pairs_wrong(pairs_other()) == "" }
+
+test "the parts of a report are those of 1.0" { assert pairs_wrong(pairs_report()) == "" }
+
+// 300 of 5,883 made-up answers that were held against 1.0, the 11 with a null among the runs first.
+test "made-up answers have the details of a report as 1.0 writes them" { assert pairs_wrong(pairs_made_up()) == "" }

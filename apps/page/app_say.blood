@@ -1,0 +1,311 @@
+// How Review and the frame word things. What always reads the same stands in a list of lines, each with its name in
+// front: a pattern as in tree.blood, with an expression in square brackets where something is put in. The code works
+// out what is the case and puts it into a bag, a list of names and values, and the lines say how that reads. Words
+// that are written out where they are used cost the first download ten times as much.
+//
+//   [Peak {nr}]                 a text. In braces a name of the bag, or the way to something inside a thing of the bag
+//   [{p.area~s}]                with how a number is written: 0 to 9 places, s size, h and t four and three digits,
+//                               g with its sign, + an s where there are several
+//   [on?page:none]              one or the other. With a star, on*?, it is enough that the thing is there at all.
+//                               What follows the colon may ask again. Works in braces as well
+//   [tool=Draw?a:b]             whether it reads like that. ^ asks whether it has these words in it, and for a list
+//                               whether one of its texts has, < whether it is below the number of another name, and ~
+//                               whether it is the same as what another name holds
+//   [*names,signal]             the line `signal` for each thing of the list `names`, which is `it` there
+//   [=file]                     the thing itself: an element, a deed, a list
+//   [!on]                       true where it is not so. Alone it is nothing
+//   [>go,Checks]                a deed with what it needs, each one an expression
+//   [#chip]                     what the line of that name makes
+//   [/kind]                     the text of the line of that name, which goes in braces as well
+//   [&file]                     facts one below the other, from a line of name|value|hint with semicolons between
+namespace page
+
+// `tell` puts a value into a bag and `say` a text. The first of a name counts.
+
+/// Puts a yes or no into a bag.
+@inline(never)
+priv fn app_on(mut bag: Vec<Pair>, key: str, on: bool) { tell(mut bag, key, .Bool(on)) }
+
+/// Puts a number into a bag.
+@inline(never)
+priv fn app_num(mut bag: Vec<Pair>, key: str, x: f64) { tell(mut bag, key, .Num(x)) }
+
+/// A bag with everything an object holds.
+@inline(never)
+priv fn app_bag(facts: J) -> Vec<Pair> { if facts is .Map(all) { all.clone() } else { [] } }
+
+/// What a way leads to: names with a point between two, or a place in a list.
+priv fn app_find(bag: [Pair], way: str) -> Option<view J> {
+    let to: u64 = 0
+    while to < way.len() && way.byte(to) != '.' { to += 1 }
+    for i in 0..bag.len() { if bag[i].key == way[0..to] { return if to == way.len() { .Some(bag[i].value) } else { app_within(bag[i].value, way[to + 1..]) } } }
+    .None
+}
+
+priv fn app_within(v: J, way: str) -> Option<view J> {
+    if v is .Map(all) { return app_find(all, way) }
+    if v is .List(all) { if way.len() > 0 {
+        let i = (way.byte(0) - '0').to_u64()
+        if i < all.len() { return .Some(all[i]) }
+    } }
+    .None
+}
+
+/// What a way leads to, or nothing.
+@inline(never)
+priv fn app_taken(bag: [Pair], way: str) -> J {
+    if app_find(bag, way) is .Some(v) { return v.to_owned() }
+    .Null
+}
+
+/// The list of a name, empty where there is none.
+priv fn app_list(bag: [Pair], way: str) -> Vec<J> { if app_taken(bag, way) is .List(all) { all.clone() } else { [] } }
+
+/// A stretch of a text. Kept out of line, as the checks of both ends would be written out with every use.
+@inline(never)
+priv fn app_cut(e: str, from: u64, to: u64) -> view str { e[from..to] }
+
+/// Adds a text to another. Kept out of line, as every use of it would be written out.
+@inline(never)
+priv fn app_add(mut out: str, more: str) { out.push(more) }
+
+/// Where the next `mark` stands that is not inside braces, or the end.
+@inline(never)
+priv fn app_end(e: str, from: u64, mark: u8) -> u64 {
+    let deep: u64 = 0
+    for i in from..e.len() {
+        let b = e.byte(i)
+        if deep == 0 && b == mark { return i }
+        if b == '{' { deep += 1 }
+        if b == '}' && deep > 0 { deep -= 1 }
+    }
+    e.len()
+}
+
+/// Whether what a question asks about something is so.
+@inline(never)
+priv fn app_holds_true(v: J, how: u8, with: str, bag: [Pair]) -> bool {
+    if how == '*' { return !(v is .Null) }
+    if how == '=' { return v.said() == with }
+    if how == '~' { return alike(v, app_taken(bag, with)) }
+    if how == '<' { return (v.number() ?? std.f64.NAN) < (app_taken(bag, with).number() ?? std.f64.NAN) }
+    if how == '^' {
+        if v is .List(all) {
+            for x in all { if x.said().contains(with) { return true } }
+            return false
+        }
+        return v.said().contains(with)
+    }
+    v.truthy()
+}
+
+/// What an expression comes to.
+@inline(never)
+priv fn app_eval(e: str, bag: [Pair]) -> J {
+    let to: u64 = 0
+    while to < e.len() && (in_word(e.byte(to)) || e.byte(to) == '.') { to += 1 }
+    if to > 0 && to < e.len() {
+        let how = e.byte(to)
+        let ask = app_end(e, to, '?')
+        if ask < e.len() && (how == '?' || how == '*' || how == '=' || how == '<' || how == '^' || how == '~') {
+            let or = app_end(e, ask + 1, ':')
+            if app_holds_true(app_taken(bag, app_cut(e, 0, to)), how, app_cut(e, if ask > to { to + 1 } else { to }, ask), bag) { return app_eval(app_cut(e, ask + 1, or), bag) }
+            return if or < e.len() { app_eval(app_cut(e, or + 1, e.len()), bag) } else { .Null }
+        }
+    }
+    if e.len() > 0 {
+        let first = e.byte(0)
+        let rest = app_cut(e, 1, e.len())
+        if first == '=' { return app_taken(bag, rest) }
+        if first == '!' {
+            if rest == "" { return .Null }
+            return .Bool(!app_taken(bag, rest).truthy())
+        }
+        if first == '#' { return app_from(rest, bag) }
+        if first == '/' { return app_eval(app_line(rest), bag) }
+        if first == '&' { return app_facts(rest, bag) }
+        if first == '*' {
+            let mark = app_end(rest, 0, ',')
+            let all = bare("")
+            for x in app_list(bag, app_cut(rest, 0, mark)) {
+                let one: Vec<Pair> = []
+                tell(mut one, "it", x.clone())
+                for b in bag { one.push(b.clone()) }
+                put(mut all, app_from(app_cut(rest, mark + 1, rest.len()), one))
+            }
+            return .List(all)
+        }
+        if first == '>' {
+            let out: Vec<J> = []
+            let at: u64 = 1
+            while at <= e.len() {
+                let end = app_end(e, at, ',')
+                put(mut out, app_eval(app_cut(e, at, end), bag))
+                at = end + 1
+            }
+            return .List(out)
+        }
+    }
+    let out = ""
+    let at: u64 = 0
+    while at < e.len() {
+        let open = at
+        while open < e.len() && e.byte(open) != '{' { open += 1 }
+        app_add(mut out, app_cut(e, at, open))
+        if open == e.len() { break }
+        let end = app_end(e, open + 1, '}')
+        app_braced(mut out, app_cut(e, open + 1, end), bag)
+        at = end + 1
+    }
+    .Str(out)
+}
+
+/// A number as a sign says it.
+@inline(never)
+priv fn app_written(x: f64, how: u8) -> str {
+    if how == '+' { return if x > 1.0 { "s" } else { "" } }
+    if how == 's' { return size(x) }
+    if how == 'g' { return signed(.Some(x), 1) }
+    if how == 'h' { return short(x, 4) }
+    if how == 't' { return short(x, 3) }
+    fixed(x, (how - '0').to_u64())
+}
+
+/// Adds what stands in braces.
+@inline(never)
+priv fn app_braced(mut out: str, e: str, bag: [Pair]) {
+    if app_end(e, 0, '?') < e.len() || e.byte(0) == '/' {
+        app_add(mut out, app_eval(e, bag).text())
+        return
+    }
+    let to = app_end(e, 0, '~')
+    let v = app_taken(bag, app_cut(e, 0, to))
+    app_add(mut out, if to == e.len() { plain(v) } else { app_written(v.number() ?? std.f64.NAN, e.byte(to + 1)) })
+}
+
+/// The line of a name, without the name.
+@inline(never)
+priv fn app_line(name: str) -> str {
+    let all: str = APP_LINES
+    let at: u64 = 0
+    while at < all.len() {
+        let end = at
+        while end < all.len() && all.byte(end) != '\n' { end += 1 }
+        let said = at + name.len()
+        if said < end { if all.byte(said) == ':' { if app_cut(all, at, said) == name { return app_cut(all, said + 2, end).to_owned() } } }
+        at = end + 1
+    }
+    ""
+}
+
+/// A line taken apart: the pattern with a hole for each expression, and the expressions.
+priv fn app_parts(line: str, mut holes: Vec<str>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < line.len() {
+        let open = app_end(line, at, '[')
+        app_add(mut out, app_cut(line, at, open))
+        if open == line.len() { break }
+        let end = app_end(line, open, ']')
+        holes.push(app_cut(line, open + 1, end).to_owned())
+        app_add(mut out, "$")
+        at = end + 1
+    }
+    out
+}
+
+/// What a line makes with what is in the bag.
+@inline(never)
+priv fn app_from(name: str, bag: [Pair]) -> J {
+    let parts: Vec<str> = []
+    let pattern = app_parts(app_line(name), mut parts)
+    fill(pattern, app_filled(parts, bag))
+}
+
+/// The text of a line that is no pattern.
+@inline(never)
+priv fn app_tells(name: str, bag: [Pair]) -> str { app_eval(app_line(name), bag).text() }
+
+/// What goes into the holes of a line.
+@inline(never)
+priv fn app_filled(parts: [str], bag: [Pair]) -> Vec<J> {
+    let out: Vec<J> = []
+    for e in parts { put(mut out, app_eval(e, bag)) }
+    out
+}
+
+/// The shape of a row in a list whose rows are alike (`fillRows` in view.js), and in `parts` what goes into each. `@` is
+/// the number of the row.
+priv fn app_shape(name: str, mut parts: Vec<str>) -> J {
+    let pattern = app_parts(app_line(name), mut parts)
+    let holes: Vec<J> = []
+    for i in 0..parts.len() { put(mut holes, if parts[i] == "@" { app_counted(1.0, "", "") } else { app_hole(i) }) }
+    fill(pattern, holes)
+}
+
+/// Facts one below the other. One that has no value is left out.
+priv fn app_facts(name: str, bag: [Pair]) -> J {
+    let line = app_line(name)
+    let dl = classed("dl", "facts")
+    let at: u64 = 0
+    while at < line.len() {
+        let end = app_end(line, at, ';')
+        let one = app_cut(line, at, end)
+        let a = app_end(one, 0, '|')
+        let b = app_end(one, a + 1, '|')
+        let v = app_eval(app_cut(one, a + 1, b), bag)
+        if v.truthy() {
+            let h: Vec<J> = []
+            put(mut h, app_eval(app_cut(one, 0, a), bag))
+            put(mut h, if b < one.len() { app_eval(app_cut(one, b + 1, one.len()), bag) } else { .Null })
+            put(mut h, v)
+            put(mut dl, fill("dt($) dd title=$ ($)", h))
+        }
+        at = end + 1
+    }
+    .List(dl)
+}
+
+test "expressions" {
+    let bag: Vec<Pair> = []
+    say(mut bag, "name", "Tea")
+    app_num(mut bag, "n", 2.0)
+    app_num(mut bag, "two", 2.0)
+    app_num(mut bag, "one", 1.0)
+    app_num(mut bag, "none", 0.0)
+    tell(mut bag, "gone", .Null)
+    tell(mut bag, "texts", read("[\"one\",\"two\"]")?)
+    tell(mut bag, "p", read("{\"area\":12.345,\"span\":[1.234,5.678],\"no\":null}")?)
+    for (e, says) in [
+        ("name=Tea?a:b", "\"a\""), ("name=Te?a:b", "\"b\""), ("n=2?a:b", "\"a\""), ("name^ea?a:b", "\"a\""), ("texts^wo?a:b", "\"a\""), ("texts^x?a:b", "\"b\""), ("one<n?a:b", "\"a\""), ("n<one?a:b", "\"b\""), ("gone<n?a:n<gone?b:c", "\"c\""), ("p.area<n?a:n<p.area?b:c", "\"b\""),
+        ("n~two?a:b", "\"a\""), ("n~one?a:b", "\"b\""), ("*texts,dim", "[\"\",{},[\"span\",{\"className\":\"dim\"},\"Peak \"],[\"span\",{\"className\":\"dim\"},\"Peak \"]]"),
+        ("{name} has {n} run{n~+} and {one} peak{one~+}", "\"Tea has 2 runs and 1 peak\""), ("{p.area~1} {p.span.1~2} {p.no~2}{p.never.there~2}", "\"12.3 5.68 \""),
+        ("n?yes:no", "\"yes\""), ("none?yes:no", "\"no\""), ("none*?yes:no", "\"yes\""), ("gone*?yes:n?two:one", "\"two\""), ("gone?yes", "null"),
+        ("is {n?{name}: it}, {gone?a:b}{one?:c}", "\"is Tea, b\""), ("=n", "2"), ("=gone", "null"), ("=nothing", "null"), ("!", "null"), ("!n", "false"), ("!gone", "true"), ("", "\"\""),
+        (">go,Checks,=n,{name}", "[\"go\",\"Checks\",2,\"Tea\"]"), (">undo", "[\"undo\"]"),
+    ] { assert write(app_eval(e, bag)) == says }
+}
+
+test "a line that is not there is empty, and every line that another names is there" {
+    assert app_line("nothing of that name") == ""
+    let all: str = APP_LINES
+    for i in 0..all.len() - 1 {
+        let b = all.byte(i)
+        let before = if i == 0 { ' ' } else { all.byte(i - 1) }
+        if (b == '#' || b == '&' || b == '/') && (before == '[' || before == ':' || before == '?' || before == '|' || before == '{') {
+            let to = word_end(all, i + 1)
+            assert app_line(all[i + 1..to]) != ""
+        }
+    }
+}
+
+/// The place of a word in a text that has a line between two, or how many there are.
+@inline(never)
+priv fn app_which(all: str, word: str) -> u64 {
+    let n: u64 = 0
+    for w in std.text.split(all, "|") {
+        if w == word { return n }
+        n += 1
+    }
+    n
+}

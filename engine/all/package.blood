@@ -1,0 +1,22 @@
+Package {
+    name: "iso.all"
+    version: "2.0.0"
+    deps: [
+        Dep { name: "iso.calibration" },
+        Dep { name: "iso.engine" },
+        Dep { name: "iso.fast" },
+        Dep { name: "iso.io" },
+        Dep { name: "iso.json" },
+        Dep { name: "iso.looks" },
+        Dep { name: "iso.model" },
+        Dep { name: "iso.moving" },
+        Dep { name: "iso.numbers" },
+        Dep { name: "iso.output" },
+        Dep { name: "iso.peaks" },
+        Dep { name: "iso.plan" },
+        Dep { name: "iso.sep" },
+        Dep { name: "iso.studies" },
+        Dep { name: "iso.traces" },
+        Dep { name: "iso.windows" },
+    ]
+}

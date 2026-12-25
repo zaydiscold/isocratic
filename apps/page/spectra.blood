@@ -1,0 +1,493 @@
+// Spectra (spectra.js): the whole run as a map of time and wavelength, the trace at one wavelength
+// above it, the spectrum at one moment beside it, and whether each peak keeps one spectrum.
+//
+// What is being looked at (`SpectraLook`) changes no result, so nothing of it is saved. The page
+// holds it and sends it along with every question, and an answer that changes it sends it back. So
+// a new start of the engine loses nothing of it. What the page keeps of its runs for these screens
+// is shown once for each state (`spectraSee`), under a mark that comes along with every question.
+//
+// Here is what is looked at and how a question finds its run; spectra_use.blood says what the
+// pointer and the keys do, spectra_ink.blood the colours, spectra_draw.blood the drawings and
+// spectra_page.blood the elements.
+// Part: tools
+namespace page
+
+pub fn spectra_within(v: f64, a: f64, b: f64) -> f64 { smaller(b, larger(a, v)) }
+
+/// `Math.round`.
+pub fn spectra_round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// A wavelength with two places at most.
+pub fn spectra_nm_text(v: f64) -> str { number_text(to_number(.Str(std.text.fmt_f64_fixed(v, 2)))) }
+
+pub fn spectra_places(v: f64, places: u64) -> str { std.text.fmt_f64_fixed(v, places) }
+
+/// "254 nm, 4 nm wide"
+pub fn spectra_band_text(nm: f64, width: f64) -> str { "${spectra_nm_text(nm)} nm, ${spectra_nm_text(width)} nm wide" }
+
+pub fn spectra_numbers(v: J) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v is .List(all) { for i in 0..all.len() { out.push(to_number(all[i])) } }
+    out
+}
+
+pub fn spectra_pair(a: f64, b: f64) -> J {
+    let out: Vec<J> = []
+    out.push(.Num(a))
+    out.push(.Num(b))
+    .List(out)
+}
+
+@inline(never)
+pub fn spectra_put(mut out: Vec<Pair>, key: str, move value: J) { out.push(Pair { key: key.clone(), value }) }
+
+// The wavelengths of a run -------------------------------------------------
+
+/// The columns of spectra: where they start, how far they stand apart and how many there are. Some
+/// detectors have their diodes at uneven steps and list each one.
+pub struct SpectraHead { start: f64, step: f64, n: f64, nms: Vec<f64> }
+
+pub fn spectra_head(v: J) -> SpectraHead {
+    let n = counted(v, "wavelengths")
+    if std.f64.is_nan(n) { n = listed(v, "values").len().to_f64() }
+    SpectraHead { start: counted(v, "start_nm"), step: counted(v, "step_nm"), n, nms: spectra_numbers(under(v, "nms")) }
+}
+
+/// The wavelength of a column.
+pub fn spectra_nm(h: SpectraHead, j: f64) -> f64 {
+    if j >= 0.0 && j < h.nms.len().to_f64() { return h.nms[j.to_u64()] }
+    spectra_round((h.start + h.step * j) * 1e6) / 1e6
+}
+
+/// The column nearest to a wavelength.
+pub fn spectra_column(h: SpectraHead, nm: f64) -> f64 {
+    let j = spectra_within(spectra_round((nm - h.start) / h.step), 0.0, h.n - 1.0)
+    if h.nms.len() == 0 || !(j >= 0.0) { return j }
+    let off = spectra_off(h, nm, j)
+    while j > 0.0 && spectra_off(h, nm, j - 1.0) < off {
+        j -= 1.0
+        off = spectra_off(h, nm, j)
+    }
+    while j < h.n - 1.0 && spectra_off(h, nm, j + 1.0) < off {
+        j += 1.0
+        off = spectra_off(h, nm, j)
+    }
+    j
+}
+
+priv fn spectra_off(h: SpectraHead, nm: f64, j: f64) -> f64 { std.f64.abs(spectra_nm(h, j) - nm) }
+
+/// The wavelength of the column nearest to the one asked for.
+pub fn spectra_snap(h: SpectraHead, nm: f64) -> f64 { to_number(.Str(std.text.fmt_f64_fixed(spectra_nm(h, spectra_column(h, nm)), 4))) }
+
+// What is looked at --------------------------------------------------------
+
+/// Something being dragged: where it began, whether it is the line of the wavelength, whether by a finger.
+pub struct SpectraDrag { x: f64, y: f64, line: bool, touch: bool, moved: bool, box: J }
+
+pub struct SpectraLook {
+    run: J, nm: Option<f64>, width: f64, view: Option<(f64, f64)>, t: Option<f64>, wave: Option<f64>, blank: J, alone: Option<f64>,
+    drag: Option<SpectraDrag>, seen: J, full: Option<(f64, f64)>, moving: bool,
+}
+
+priv fn stretch(v: J) -> Option<(f64, f64)> {
+    let two = spectra_numbers(v)
+    if two.len() == 2 { .Some((two[0], two[1])) } else { .None }
+}
+
+priv fn stretch_value(v: Option<(f64, f64)>) -> J { if v is .Some(two) { spectra_pair(two.0, two.1) } else { .Null } }
+
+priv fn spectra_look(v: J) -> SpectraLook {
+    let d = under(v, "drag")
+    let drag: Option<SpectraDrag> = .None
+    if d.truthy() { drag = .Some(SpectraDrag { x: counted(d, "x"), y: counted(d, "y"), line: under(d, "line").truthy(), touch: under(d, "touch").truthy(), moved: under(d, "moved").truthy(), box: under(d, "box") }) }
+    SpectraLook {
+        run: under(v, "run"), nm: under(v, "nm").number(), width: counted(v, "width"), view: stretch(under(v, "view")), t: under(v, "t").number(), wave: under(v, "wave").number(),
+        blank: under(v, "blank"), alone: under(v, "alone").number(), drag, seen: under(v, "seen"), full: stretch(under(v, "full")), moving: under(v, "moving").truthy(),
+    }
+}
+
+pub fn spectra_look_value(l: SpectraLook) -> J {
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "run", l.run.clone())
+    spectra_put(mut out, "nm", maybe(l.nm))
+    spectra_put(mut out, "width", .Num(l.width))
+    spectra_put(mut out, "view", stretch_value(l.view))
+    spectra_put(mut out, "t", maybe(l.t))
+    spectra_put(mut out, "wave", maybe(l.wave))
+    spectra_put(mut out, "blank", l.blank.clone())
+    spectra_put(mut out, "alone", maybe(l.alone))
+    let drag: J = .Null
+    if l.drag is .Some(d) {
+        let o: Vec<Pair> = []
+        spectra_put(mut o, "x", .Num(d.x))
+        spectra_put(mut o, "y", .Num(d.y))
+        spectra_put(mut o, "line", .Bool(d.line))
+        spectra_put(mut o, "touch", .Bool(d.touch))
+        spectra_put(mut o, "moved", .Bool(d.moved))
+        spectra_put(mut o, "box", d.box.clone())
+        drag = .Map(o)
+    }
+    spectra_put(mut out, "drag", drag)
+    spectra_put(mut out, "seen", l.seen.clone())
+    spectra_put(mut out, "full", stretch_value(l.full))
+    spectra_put(mut out, "moving", .Bool(l.moving))
+    .Map(out)
+}
+
+// The run a question is about ----------------------------------------------
+
+/// A peak as the engine judged it from its spectra, with the name of its compound.
+pub struct SpectraPeak {
+    peak: Option<f64>, at: f64, start: f64, end: f64, from: f64, to: f64, highest: f64, front: f64, tail: f64, word: str, name: str, centres: Vec<(f64, f64)>,
+}
+
+/// Everything a question starts from: the place of the run, what the page keeps of it, and what is looked at.
+/// `highest` and `even` are places among the engine's answers held (kept.blood).
+pub struct Spectra { at: u64, run: J, shown: J, head: SpectraHead, lo: f64, hi: f64, look: SpectraLook, blank: J, chosen: J, even: u64, highest: u64 }
+
+/// A question that cannot be answered yet: what the engine has to be asked before.
+pub struct SpectraWants { list: Vec<J> }
+
+pub fn spectra_wait(op: str, asked: J) -> SpectraWants {
+    let list: Vec<J> = []
+    let one: Vec<J> = []
+    one.push(.Str(op.clone()))
+    one.push(asked.clone())
+    list.push(.List(one))
+    SpectraWants { list }
+}
+
+/// The place of the note that holds the page's runs.
+priv fn runs_note(seen: Seen) -> Option<u64> {
+    for i in 0..seen.notes.len() { if seen.notes[i].key == "spectraRuns" { return .Some(i) } }
+    .None
+}
+
+/// What the page keeps of its runs, for these screens.
+pub fn spectra_runs(seen: Seen) -> Vec<J> { if runs_note(seen) is .Some(i) { listed(seen.notes[i].value, "runs") } else { [] } }
+
+pub fn spectra_same(a: J, b: J) -> bool {
+    match a {
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str(x) => if b is .Str(y) { x == y } else { false },
+        .Null => b is .Null,
+        _ => false,
+    }
+}
+
+/// The runs whose spectra can be taken away from those of this one: every other with the same columns.
+pub fn spectra_blanks(runs: [J], at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..runs.len() { if spectra_fits(runs, at, i) { out.push(i) } }
+    out
+}
+
+priv fn spectra_fits(runs: [J], at: u64, i: u64) -> bool { i != at && under(runs[i], "spectra").truthy() && spectra_columns(runs[i]) == spectra_columns(runs[at]) }
+
+priv fn spectra_columns(run: J) -> str {
+    let s = under(run, "spectra")
+    "${told(s, "start_nm")} ${told(s, "step_nm")} ${told(s, "wavelengths")} ${write(under(s, "nms"))}"
+}
+
+/// The run taken away from this one: the chosen one, or else the first marked as a blank.
+priv fn spectra_blank(shown: [J], runs: [J], at: u64, chosen: J) -> J {
+    let auto = if chosen is .Str(s) { s == "auto" } else { false }
+    if auto && told(shown[at], "role") == "blank" { return .Null }
+    for i in 0..runs.len() {
+        let id = under(shown[i], "id")
+        let meant = if auto { told(shown[i], "role") == "blank" } else { spectra_same(id, chosen) }
+        if meant && spectra_fits(runs, at, i) { return id }
+    }
+    .Null
+}
+
+/// The place of the run on screen: the first where none is.
+priv fn spectra_place_now(seen: Seen, shown: [J]) -> u64 {
+    let id = under(seen.view, "at")
+    for i in 0..shown.len() { if spectra_same(under(shown[i], "id"), id) { return i } }
+    0
+}
+
+/// Finds the run on screen and the answers that everything here rests on: its highest point, and its peaks judged.
+priv fn spectra_scene(seen: Seen, mark: J, look: J) -> Spectra fails { SpectraWants } {
+    let marked = if runs_note(seen) is .Some(i) { spectra_same(under(seen.notes[i].value, "mark"), mark) } else { false }
+    if !marked || !seen.known { fail spectra_wait("", .Null) }
+    let shown = listed(seen.shown, "runs")
+    let runs = spectra_runs(seen)
+    let at = spectra_place_now(seen, shown)
+    let l = spectra_look(look)
+    let head = spectra_head(under(runs[at], "spectra"))
+    let blank = spectra_blank(shown, runs, at, l.blank)
+    let asked: Vec<Pair> = []
+    spectra_put(mut asked, "run", under(shown[at], "id"))
+    spectra_put(mut asked, "blank", blank.clone())
+    let wants: Vec<J> = []
+    need(mut wants, seen, "highest", .Map(asked.clone()))
+    let highest = kept_at(seen, "highest", .Map(asked.clone())) ?? 0
+    let peaks: Vec<J> = []
+    if spectra_part_of(seen, at, "peaks") is .Some(x) { if x is .Array(all) {
+        for p in all {
+            let one: Vec<Pair> = []
+            for key in ["start_min", "retention_min", "end_min"] { spectra_put(mut one, key, kept(p, key)) }
+            peaks.push(.Map(one))
+        }
+    } }
+    spectra_put(mut asked, "peaks", .List(peaks))
+    need(mut wants, seen, "evenness", .Map(asked.clone()))
+    if wants.len() > 0 { fail SpectraWants { list: wants } }
+    let even = kept_at(seen, "evenness", .Map(asked)) ?? 0
+    let hi = spectra_nm(head, head.n - 1.0)
+    Spectra { at, run: runs[at].clone(), shown: shown[at].clone(), lo: head.start, hi, head, look: l, blank, chosen: under(seen.view, "peak"), even, highest }
+}
+
+/// A number of the engine's answer about the highest point.
+pub fn spectra_top(seen: Seen, o: Spectra, key: str) -> f64 { number_of_key(seen.kept[o.highest].answer, key) }
+
+/// A part of the engine's answer about the peaks, whole.
+pub fn spectra_even(seen: Seen, o: Spectra, key: str) -> J { if seen.kept[o.even].answer.get(key) is .Some(x) { whole_of(x) } else { .Null } }
+
+/// A part of the engine's answer about a run, where it stands: a peak holds hundreds of numbers, and few are wanted.
+pub fn spectra_part_of(seen: Seen, at: u64, key: str) -> Option<view iso.json.Value> {
+    if at >= seen.runs.len() { return .None }
+    let k = seen.runs[at].from
+    let .Some(runs) = seen.out.get("runs") else { return .None }
+    let .Array(all) = runs else { return .None }
+    if k >= all.len() { return .None }
+    all[k].get(key)
+}
+
+/// One of the peaks as they were judged, where it stands.
+pub fn spectra_judgement(seen: Seen, o: Spectra, i: u64) -> Option<view iso.json.Value> {
+    let .Some(x) = seen.kept[o.even].answer.get("peaks") else { return .None }
+    let .Array(all) = x else { return .None }
+    if i < all.len() { .Some(all[i]) } else { .None }
+}
+
+priv fn spectra_number_in(v: iso.json.Value, part: str, key: str) -> f64 { if v.get(part) is .Some(x) { number_of_key(x, key) } else { std.f64.NAN } }
+
+/// Two numbers of a list.
+priv fn spectra_two(v: iso.json.Value) -> (f64, f64) {
+    if v is .Array(two) { if two.len() == 2 { return (to_number(plain_of(two[0])), to_number(plain_of(two[1]))) } }
+    (std.f64.NAN, std.f64.NAN)
+}
+
+/// The peaks of the run on screen, each with the name of its compound.
+pub fn spectra_peaks(seen: Seen, o: Spectra) -> Vec<SpectraPeak> {
+    let out: Vec<SpectraPeak> = []
+    loop {
+        let .Some(p) = spectra_judgement(seen, o, out.len()) else { break }
+        let centres: Vec<(f64, f64)> = []
+        if p.get("centres") is .Some(c) { if c is .Array(points) { for q in points { centres.push(spectra_two(q)) } } }
+        let peak = kept(p, "peak").number()
+        let name = ""
+        if peak is .Some(k) { if spectra_part_of(seen, o.at, "amounts") is .Some(x) { if x is .Array(amounts) { for a in amounts { if kept(a, "peak") is .Num(n) { if n == k {
+            name = kept(a, "compound").said()
+            break
+        } } } } } }
+        let (from, to) = if p.get("background_min") is .Some(line) { spectra_two(line) } else { (std.f64.NAN, std.f64.NAN) }
+        out.push(SpectraPeak {
+            peak, at: number_of_key(p, "at_min"), start: number_of_key(p, "start_min"), end: number_of_key(p, "end_min"), from, to, highest: number_of_key(p, "highest"),
+            front: spectra_number_in(p, "front", "at_min"), tail: spectra_number_in(p, "tail", "at_min"), word: word_of(p, "word"), name, centres,
+        })
+    }
+    out
+}
+
+/// The place of the chosen peak: the one the page has chosen, or one that only the spectra show.
+pub fn spectra_chosen(o: Spectra, peaks: [SpectraPeak]) -> Option<u64> {
+    for i in 0..peaks.len() {
+        if o.chosen is .Null { if peaks[i].peak is .None { if o.look.alone is .Some(a) { if peaks[i].at == a { return .Some(i) } } } }
+        else if o.chosen is .Num(k) { if peaks[i].peak is .Some(p) { if p == k { return .Some(i) } } }
+    }
+    .None
+}
+
+/// The peak whose stretch holds a moment.
+pub fn spectra_under(peaks: [SpectraPeak], t: f64) -> Option<u64> {
+    for i in 0..peaks.len() { if t >= peaks[i].start && t <= peaks[i].end { return .Some(i) } }
+    .None
+}
+
+/// The band the page measures in this run, if its signal comes out of the spectra.
+pub fn spectra_measured(run: J) -> Option<(f64, f64)> {
+    let b = under(run, "band")
+    if b.truthy() { .Some((counted(b, "nm"), counted(b, "width"))) } else { .None }
+}
+
+/// A trace out of the spectra.
+pub struct SpectraTrace { start: f64, step: f64, units: str, values: Vec<f64> }
+
+pub fn spectra_trace(seen: Seen, o: Spectra, nm: f64) -> SpectraTrace fails { SpectraWants } {
+    let asked: Vec<Pair> = []
+    spectra_put(mut asked, "run", under(o.shown, "id"))
+    spectra_put(mut asked, "nm", .Num(nm))
+    spectra_put(mut asked, "width", .Num(o.look.width))
+    let which: J = .Map(asked)
+    let .Some(i) = kept_at(seen, "band", which) else { fail spectra_wait("band", which) }
+    let values: Vec<f64> = []
+    if seen.kept[i].answer.get("values") is .Some(x) { if x is .Array(all) { for k in 0..all.len() { values.push(all[k].as_f64() ?? std.f64.NAN) } } }
+    SpectraTrace { start: number_of_key(seen.kept[i].answer, "start_min"), step: number_of_key(seen.kept[i].answer, "step_min"), units: word_of(seen.kept[i].answer, "units"), values }
+}
+
+/// The height of a trace at a moment, between two points on the line that joins them.
+pub fn spectra_value(s: SpectraTrace, t: f64) -> f64 {
+    let n = s.values.len().to_f64()
+    let x = larger(0.0, smaller(n - 1.0, (t - s.start) / s.step))
+    let i = smaller(std.f64.floor(x), n - 2.0)
+    if !(i >= 0.0) { return std.f64.NAN }
+    let k = i.to_u64()
+    s.values[k] + (s.values[k + 1] - s.values[k]) * (x - i)
+}
+
+/// The spectrum at a moment, less the background of the peak it falls into.
+pub fn spectra_one(seen: Seen, o: Spectra, peaks: [SpectraPeak], t: f64) -> J fails { SpectraWants } {
+    let asked: Vec<Pair> = []
+    spectra_put(mut asked, "run", under(o.shown, "id"))
+    spectra_put(mut asked, "blank", o.blank.clone())
+    spectra_put(mut asked, "at_min", .Num(t))
+    spectra_put(mut asked, "between", if spectra_under(peaks, t) is .Some(k) { spectra_pair(peaks[k].from, peaks[k].to) } else { .Null })
+    let which: J = .Map(asked)
+    let .Some(i) = kept_at(seen, "spectrum", which) else { fail spectra_wait("spectrum", which) }
+    whole_of(seen.kept[i].answer)
+}
+
+/// The trace at a wavelength and the spectrum at a moment. Where neither is held, both are asked for at once.
+pub fn spectra_both(seen: Seen, o: Spectra, peaks: [SpectraPeak], nm: f64, t: f64) -> (SpectraTrace, J) fails { SpectraWants } {
+    match try spectra_trace(seen, o, nm) {
+        .Ok(s) => (s, spectra_one(seen, o, peaks, t)?),
+        .Err(first) => {
+            let list = first.list.clone()
+            match try spectra_one(seen, o, peaks, t) {
+                .Ok(_) => {}
+                .Err(second) => { for w in second.list { list.push(w.clone()) } }
+            }
+            fail SpectraWants { list }
+        }
+    }
+}
+
+// Where one is while looking -----------------------------------------------
+
+/// The wavelength a signal names, as in "DAD1 A, Sig=254,4" or "254 nm".
+priv fn spectra_said(name: str) -> Option<f64> {
+    let cs = points(name)
+    for i in 0..cs.len() {
+        if !digit(cs[i]) || !digit(at(cs, i + 1)) || !digit(at(cs, i + 2)) { continue }
+        let to = i + 3
+        if at(cs, to) == '.' && digit(at(cs, to + 1)) {
+            to += 1
+            while digit(at(cs, to)) { to += 1 }
+        }
+        let k = to
+        while space(at(cs, k)) { k += 1 }
+        if at(cs, k) == ',' || ((at(cs, k) == 'n' || at(cs, k) == 'N') && (at(cs, k + 1) == 'm' || at(cs, k + 1) == 'M')) { return .Some(to_number(.Str(spelled(cs[i..to])))) }
+    }
+    .None
+}
+
+/// The wavelength to start from: the one being measured, one named in the signal, or the strongest.
+priv fn spectra_first(seen: Seen, o: Spectra) -> f64 {
+    let nm = if spectra_measured(o.run) is .Some(b) { b.0 } else { spectra_said(told(o.run, "said")) ?? 0.0 }
+    spectra_snap(o.head, if nm >= o.lo && nm <= o.hi { nm } else { spectra_top(seen, o, "highest_nm") })
+}
+
+/// Settles what to look at after a change of run.
+priv fn spectra_settle(seen: Seen, mut o: Spectra) {
+    let full = (spectra_top(seen, o, "from_min"), spectra_top(seen, o, "to_min"))
+    let id = under(o.shown, "id")
+    if !spectra_same(o.look.run, id) {
+        let same = if o.look.full is .Some(was) { std.f64.abs(was.0 - full.0) < 0.05 && std.f64.abs(was.1 - full.1) < 0.05 } else { false }
+        o.look.run = id
+        o.look.t = .None
+        o.look.wave = .None
+        if !same { o.look.view = .None }
+        let nm = o.look.nm ?? std.f64.NAN
+        o.look.nm = .Some(if nm >= o.lo && nm <= o.hi { spectra_snap(o.head, nm) } else { spectra_first(seen, o) })
+    }
+    o.look.full = .Some(full)
+    if o.look.view is .None { o.look.view = .Some(full) }
+    // Measuring at another wavelength, or undoing that, moves the line along.
+    let band = under(o.run, "band")
+    let key: J = if band is .Null { .Null } else { .Str(write(band)) }
+    if !spectra_same(key, o.look.seen) {
+        o.look.seen = key
+        if spectra_measured(o.run) is .Some(b) {
+            o.look.nm = .Some(spectra_snap(o.head, b.0))
+            o.look.width = b.1
+        }
+    }
+}
+
+// Questions ----------------------------------------------------------------
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn spectra_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("spectra") { return .None }
+    if name == "spectraNone" {
+        let h: Vec<J> = []
+        let shown = listed(seen.shown, "runs")
+        put(mut h, .Str(told(shown[spectra_place_now(seen, shown)], "name")))
+        return .Some(fill("div.bar (h1($)) div.page (p.lead('This run holds no spectra. Choose another on the left.'))", h))
+    }
+    if name == "spectraShades" { return .Some(spectra_shades(given(args, 0).truthy())) }
+    match try spectra_answer(seen, name, args) {
+        .Ok(v) => .Some(v),
+        .Err(w) => .Some(needs(w.list.clone())),
+    }
+}
+
+priv fn spectra_answer(seen: Seen, name: str, args: [J]) -> J fails { SpectraWants } {
+    let o = spectra_scene(seen, given(args, 0), given(args, 1))?
+    let more = args[2..]
+    if name == "spectraPage" || name == "spectraSide" {
+        spectra_settle(seen, mut o)
+        let tree = if name == "spectraPage" { spectra_page(seen, o) } else { spectra_side(seen, o) }
+        let out: Vec<Pair> = []
+        spectra_put(mut out, "look", spectra_look_value(o.look))
+        spectra_put(mut out, "tree", tree)
+        return .Map(out)
+    }
+    if name == "spectraBoard" { return spectra_board(seen, o, more) }
+    if name == "spectraTints" { return spectra_tints(seen, o, more) }
+    if name == "spectraPaper" { return .Str("${told(o.shown, "name")}, spectra") }
+    spectra_use(seen, mut o, name, more)?
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn spectra_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name == "spectraSee" {
+        if args.len() > 0 { remember(mut seen, "spectraRuns", args[0].clone()) }
+        return .Some(.Null)
+    }
+    if name != "spectra" { return .None }
+    // The page comes back with what is looked at, which an element does not know.
+    let act: Vec<J> = []
+    put_text(mut act, "spectra")
+    for a in args { put(mut act, a.clone()) }
+    put(mut act, given.clone())
+    let acts: Vec<J> = []
+    put_list(mut acts, move act)
+    .Some(.List(acts))
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn spectra_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("spectra") { return .None }
+    match try spectra_drawn(mut pen, seen, name, args) {
+        .Ok(v) => .Some(v),
+        .Err(w) => .Some(needs(w.list.clone())),
+    }
+}
+
+priv fn spectra_drawn(mut pen: Pen, seen: Seen, name: str, args: [J]) -> J fails { SpectraWants } {
+    let o = spectra_scene(seen, given(args, 0), given(args, 1))?
+    let w = number_at(args, 2)
+    let h = number_at(args, 3)
+    let inks = spectra_inks(given(args, 4))
+    if name == "spectraMap" { return spectra_map(mut pen, seen, o, w, h, inks, given(args, 5))? }
+    if name == "spectraOver" { return spectra_over(mut pen, seen, o, inks, given(args, 5))? }
+    if name == "spectraWordsOver" { return spectra_words_over(mut pen, seen, o, inks, given(args, 5))? }
+    if name == "spectraScale" { return spectra_scale(mut pen, seen, o, w, inks) }
+    spectra_proof(mut pen, seen, o, w, h, inks)
+}

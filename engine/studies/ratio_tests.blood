@@ -1,0 +1,12 @@
+namespace iso.studies
+
+test "qualifier at a closed bound survives a different order of standards" {
+    let q = Channel { name: "B", expected: 0.0, relative: false, tolerance: 0.125 }
+    let main = Reading { time: 1.5, area: 1.0 }
+    let other = Reading { time: 1.5, area: 0.6250000000000001 }
+    let a = 0.2500000000000001f64
+    let (_,small_first) = compare_ratio(q,main,other,[a,a,1.0])
+    let (_,large_first) = compare_ratio(q,main,other,[1.0,a,a])
+    assert small_first
+    assert large_first
+}

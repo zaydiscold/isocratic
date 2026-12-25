@@ -1,0 +1,145 @@
+// The curves 2.0 adds, fitted and read back the way a method uses them (docs/inside/curves.md).
+namespace iso.numbers.calibrate
+
+priv fn near(a: f64, b: f64, within: f64) needs { std.test.Asserts } {
+    if !((a - b).abs() <= within) { std.test.fail_msg("$a is not $b") }
+}
+
+priv fn said(points: [[f64; 2]], curve: iso.model.Curve, weight: iso.model.Weight) -> str {
+    match try { fit(points, curve, weight)? } {
+        .Ok(_) => "",
+        .Err(f) => f.text,
+    }
+}
+
+priv fn back(f: iso.model.Fit, y: f64) -> f64 { amount(f, y) ?? std.f64.from_bits(0x7ff8000000000000) }
+
+test "a power law, a root of the amount" {
+    // Responses 3, 6, 9, 12 at amounts 1, 4, 9, 16 are 3 times the square root.
+    let f = fit([[1.0, 3.0], [4.0, 6.0], [9.0, 9.0], [16.0, 12.0]], iso.model.Curve.Power, iso.model.Weight.X)?
+    near(f.coefficients[0], 3.0, 1e-12)
+    near(f.coefficients[1], 0.5, 1e-12)
+    near(back(f, 7.5), 6.25, 1e-10)
+    near(response(f, 25.0), 15.0, 1e-10)
+    near(f.r2 ?? 0.0, 1.0, 1e-12)
+    assert f.lod is .None && f.loq is .None && f.low == 1.0 && f.high == 16.0
+    // No response is no amount of it, and less than none is no amount at all.
+    assert back(f, 0.0) == 0.0 && amount(f, -1.0) is .None && response(f, 0.0) == 0.0
+    assert said([[1.0, 3.0], [2.0, 6.0]], iso.model.Curve.Power, iso.model.Weight.None) == "This curve needs at least 3 different amounts"
+    assert said([[1.0, 3.0], [2.0, 6.0], [3.0, 0.0]], iso.model.Curve.Power, iso.model.Weight.None) == "A power law needs every amount and response above zero"
+    assert said([[0.0, 1.0], [2.0, 6.0], [3.0, 7.0]], iso.model.Curve.Power, iso.model.Weight.None) == "A power law needs every amount and response above zero"
+    assert said([[1.0, 9.0], [2.0, 6.0], [3.0, 1.0]], iso.model.Curve.Power, iso.model.Weight.None) == "The response does not rise with the amount"
+    assert said([], iso.model.Curve.Power, iso.model.Weight.None) == "This curve needs at least 3 different amounts"
+    // Huge and tiny numbers go through their logarithms.
+    let wide = fit([[1e-150, 2e-150], [1.0, 2.0], [1e150, 2e150]], iso.model.Curve.Power, iso.model.Weight.None)?
+    near(wide.coefficients[1], 1.0, 1e-12)
+    near(back(wide, 2e100) / 1e100, 1.0, 1e-10)
+}
+
+test "point to point" {
+    let p: [[f64; 2]; 5] = [[10.0, 30.0], [0.0, 0.0], [5.0, 19.0], [5.0, 21.0], [20.0, 40.0]]
+    let f = fit(p, iso.model.Curve.PointToPoint, iso.model.Weight.X)?
+    assert f.levels.len() == 4 && f.levels[1][0] == 5.0 && f.levels[1][1] == 20.0 && f.r2 is .None
+    // On each stretch the line between its ends, and beyond the ends the first and last line carried on.
+    near(back(f, 10.0), 2.5, 1e-12)
+    near(back(f, 25.0), 7.5, 1e-12)
+    near(back(f, 30.0), 10.0, 1e-12)
+    near(back(f, 50.0), 30.0, 1e-12)
+    near(back(f, -4.0), -1.0, 1e-12)
+    near(response(f, 7.5), 25.0, 1e-12)
+    near(response(f, 25.0), 45.0, 1e-12)
+    assert said([[1.0, 3.0]], iso.model.Curve.PointToPoint, iso.model.Weight.None) == "This curve needs at least 2 different amounts"
+    assert said([[1.0, 3.0], [1.0, 4.0]], iso.model.Curve.PointToPoint, iso.model.Weight.None) == "This curve needs at least 2 different amounts"
+    let flat = "The mean response does not rise from one level to the next, so one response could mean two amounts"
+    assert said([[1.0, 3.0], [2.0, 3.0]], iso.model.Curve.PointToPoint, iso.model.Weight.None) == flat
+    assert said([[1.0, 3.0], [2.0, 5.0], [3.0, 4.0]], iso.model.Curve.PointToPoint, iso.model.Weight.None) == flat
+    // A number that is not one is left out before the fit, as for every curve.
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let some = fit([[1.0, 2.0], [nan, 5.0], [2.0, 4.0], [3.0, nan]], iso.model.Curve.PointToPoint, iso.model.Weight.None)?
+    assert some.levels.len() == 2
+}
+
+test "the average response factor" {
+    // The data of Harvey, Analytical Chemistry 2.1, table 5.4.1. The table prints a mean factor of
+    // 122.5, from a fifth factor of 122.8 where 60.42 / 0.5 is 120.84. The five quotients of the
+    // data average 122.053.
+    let p: [[f64; 2]; 6] = [[0.0, 0.0], [0.1, 12.36], [0.2, 24.83], [0.3, 35.91], [0.4, 48.79], [0.5, 60.42]]
+    let f = fit(p, iso.model.Curve.Average, iso.model.Weight.X)?
+    near(f.coefficients[1], 122.053, 1e-9)
+    near(f.factor_rsd_percent ?? 0.0, 1.522070, 1e-6)
+    assert f.r2 is .None && f.low == 0.1 && f.high == 0.5
+    near(back(f, 29.20), 29.20 / f.coefficients[1], 1e-12)
+    // EPA 8000D, section 11.5.1.1: the same as a line through zero weighted by 1/x2.
+    let line = fit(p[1..], iso.model.Curve.LinearZero, iso.model.Weight.X2)?
+    near(f.coefficients[1], line.coefficients[1], 1e-9)
+    let one = "An average response factor needs at least 2 standards with an amount above zero. For one, choose one point"
+    assert said([[1.0, 3.0]], iso.model.Curve.Average, iso.model.Weight.None) == one
+    assert said([], iso.model.Curve.Average, iso.model.Weight.None) == one
+    assert said([[0.0, 1.0], [1.0, 3.0]], iso.model.Curve.Average, iso.model.Weight.None) == one
+    assert said([[1.0, 3.0], [2.0, -1.0]], iso.model.Curve.Average, iso.model.Weight.None) == "A standard with an amount above zero gave no response above zero, so it has no response factor"
+    // Two injections of one level are enough to have a factor and its spread.
+    let twice = fit([[2.0, 4.0], [2.0, 4.4]], iso.model.Curve.Average, iso.model.Weight.None)?
+    near(twice.coefficients[1], 2.1, 1e-12)
+}
+
+test "a cubic" {
+    let p: Vec<[f64; 2]> = Vec.new()
+    for x in [1.0f64, 2.0, 4.0, 6.0, 8.0, 10.0] { p.push([x, 1.0 + 5.0 * x - 0.3 * x * x + 0.02 * x * x * x]) }
+    for w in [iso.model.Weight.None, iso.model.Weight.X, iso.model.Weight.X2] {
+        let f = fit(p, iso.model.Curve.Cubic, w)?
+        near(f.coefficients[0], 1.0, 1e-7)
+        near(f.coefficients[1], 5.0, 1e-7)
+        near(f.coefficients[2], -0.3, 1e-7)
+        near(f.cubic ?? 0.0, 0.02, 1e-8)
+        for x in [0.0f64, 0.5, 1.0, 3.3, 10.0, 14.0, -2.0] { near(back(f, response(f, x)), x, 1e-6) }
+        assert f.lod is .None && f.loq is .None && !turns(f) && bend(f) is .None
+    }
+    assert said(p[0..4], iso.model.Curve.Cubic, iso.model.Weight.None) == "This curve needs at least 5 different amounts"
+    // Rising, falling and rising again within the standards: one response, three amounts.
+    let wavy: Vec<[f64; 2]> = Vec.new()
+    for x in [0.5f64, 1.0, 2.0, 3.0, 4.0, 5.0] { wavy.push([x, 100.0 + (x - 1.0) * (x - 3.0) * (x - 5.0) + 2.0 * x]) }
+    assert said(wavy, iso.model.Curve.Cubic, iso.model.Weight.None) == "This curve turns within the range of the standards, so one response could mean two amounts. Use a curve of lower order, or point to point"
+    // A curve that tops out above its highest standard has no amount beyond the top.
+    let top: Vec<[f64; 2]> = Vec.new()
+    for x in [1.0f64, 2.0, 3.0, 4.0, 5.0] { top.push([x, 12.0 * x - x * x * x / 12.0]) }
+    let f = fit(top, iso.model.Curve.Cubic, iso.model.Weight.None)?
+    let peak = response(f, (48.0f64).sqrt())
+    near(response(f, back(f, peak - 0.5)), peak - 0.5, 1e-9)
+    assert back(f, peak - 0.5) < (48.0f64).sqrt() && amount(f, peak + 0.01) is .None
+}
+
+test "the newer curves written out, and their names" {
+    let f = fit([[1.0, 3.0], [4.0, 6.0], [9.0, 9.0]], iso.model.Curve.Power, iso.model.Weight.None)?
+    if !(in_words(f) == .Some("response = 3 × amount^0.5")) { std.test.fail_msg(in_words(f) ?? "nothing") }
+    let p = fit([[1.0, 2.0], [2.0, 5.0]], iso.model.Curve.PointToPoint, iso.model.Weight.None)?
+    assert in_words(p) == .Some("straight lines between (amount, response) (1, 2), (2, 5)")
+    let straight = fit([[1.0, 3.0], [2.0, 5.0], [3.0, 7.0]], iso.model.Curve.Linear, iso.model.Weight.None)?
+    assert in_words(straight) is .None
+    // An older curve is written as 1.0 wrote it, without a word of the newer fields.
+    assert !iso.json.write(iso.model.Fit.to_json(straight)).contains("curve")
+    for name in ["cubic", "power", "point_to_point", "average_factor"] {
+        let c = iso.model.Curve.from_json(.Str(name.clone()))?
+        assert c.name() == name
+    }
+    let refusal = match try { iso.model.Curve.from_json(.Str("spline"))? } { .Ok(_) => "", .Err(b) => b.text() }
+    assert refusal == "unknown variant `spline`, expected one of `linear`, `linear_zero`, `quadratic`, `one_point`"
+}
+
+test "closely spaced cubic standards keep their amounts" {
+    let points: Vec<[f64; 2]> = Vec.new()
+    for i in 0..7 {
+        let t = i.to_f64()
+        points.push([100.0 + 0.1 * t, 2.0 + t + 0.01 * t * t * t])
+    }
+    for weight in [iso.model.Weight.None, iso.model.Weight.X, iso.model.Weight.X2] {
+        let f = fit(points, iso.model.Curve.Cubic, weight)?
+        for p in points { near(back(f, p[1]), p[0], 1e-7) }
+        near(f.r2 ?? 0.0, 1.0, 1e-10)
+    }
+    let tight: Vec<[f64; 2]> = Vec.new()
+    for i in 0..7 {
+        let t = i.to_f64()
+        tight.push([100.0 + 0.001 * t, 2.0 + t + 0.01 * t * t * t])
+    }
+    assert said(tight, iso.model.Curve.Cubic, iso.model.Weight.None).contains("too close together")
+}

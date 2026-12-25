@@ -1,0 +1,243 @@
+// The elements of the spectra: the bar with its boxes, the canvas with the line of the wavelength,
+// the row of peaks, and beside the map what the chosen peak is said to be and why.
+// Part: tools
+namespace page
+
+/// What using an element does. The page comes back with it together with what is looked at.
+priv fn spectra_deed(what: str) -> J {
+    let d = deed("spectra")
+    put_text(mut d, what)
+    .List(d)
+}
+
+/// A list to choose from as the bar has them.
+priv fn spectra_select(name: str, class: str, id: J, title: str, what: str, values: [str], texts: [str], on: str) -> J {
+    let options = bare("")
+    for i in 0..values.len() {
+        let h: Vec<J> = []
+        put_text(mut h, values[i])
+        put(mut h, .Bool(values[i] == on))
+        put_text(mut h, texts[i])
+        put(mut options, fill("option value=$ selected=$ ($)", h))
+    }
+    let h: Vec<J> = []
+    put_text(mut h, name)
+    put(mut h, spectra_deed(what))
+    put_text(mut h, class)
+    put(mut h, id.clone())
+    put_text(mut h, title)
+    put_list(mut h, move options)
+    fill("select aria-label=$ onchange=$ class=$ id=$ title=$ ($)", h)
+}
+
+/// The class and the sign of a judgement.
+priv fn spectra_mark(word: str) -> (str, str) {
+    if word == "Even" { ("good", "✓") } else if word == "Uneven" { ("care", "!") } else if word == "Mixed" { ("bad", "✕") } else { ("dim", "–") }
+}
+
+pub fn spectra_page(seen: Seen, o: Spectra) -> J {
+    let peaks = spectra_peaks(seen, o)
+    let chosen = spectra_chosen(o, peaks)
+    let near = spectra_near(o)
+    let nm = spectra_nm_now(o)
+    let step = o.head.step
+    let name = told(o.shown, "name")
+    let nothing: J = .Null
+
+    let widths: Vec<f64> = []
+    for v in [step, 4.0, 8.0, 16.0, o.look.width] {
+        if !(v >= step) { continue }
+        if widths.contains(v) { continue }
+        widths.push(v)
+        let place = widths.len() - 1
+        while place > 0 && widths[place - 1] > v {
+            widths.swap(place, place - 1)
+            place -= 1
+        }
+    }
+    let values: Vec<str> = []
+    let texts: Vec<str> = []
+    for v in widths {
+        values.push(number_text(v))
+        texts.push("${spectra_nm_text(v)} nm wide")
+    }
+    let (measure, done) = spectra_measure_words(o)
+    let h: Vec<J> = []
+    put_text(mut h, told(o.run, "file"))
+    put_text(mut h, name)
+    put_text(mut h, spectra_nm_text(nm))
+    put_text(mut h, "${spectra_nm_text(o.lo)} to ${spectra_nm_text(o.hi)} nm")
+    put(mut h, spectra_deed("Type"))
+    put(mut h, spectra_select("How wide", "auto", .Null, "How many nm around the wavelength are averaged", "Width", values, texts, number_text(o.look.width)))
+    put(mut h, spectra_deed("Measure"))
+    put(mut h, .Bool(done))
+    put_text(mut h, measure)
+    if spectra_own(o) {
+        let own: Vec<J> = []
+        // The band the button was made for: the line may have moved on since.
+        let drop = deed("spectra")
+        put_text(mut drop, "Drop")
+        put(mut drop, .Num(nm))
+        put(mut drop, .Num(o.look.width))
+        put(mut own, .List(drop))
+        put_text(mut own, "Remove the signal at ${spectra_band_text(nm, o.look.width)}")
+        put(mut h, fill("button.btn.quiet type=button onclick=$ title=$ ('Remove it')", own))
+    } else { put(mut h, .Null) }
+    let shown = listed(seen.shown, "runs")
+    let blanks = spectra_blanks(spectra_runs(seen), o.at)
+    if blanks.len() > 0 {
+        let ids: Vec<str> = []
+        let names: Vec<str> = []
+        ids.push("")
+        names.push("no blank run")
+        for i in blanks {
+            ids.push(told(shown[i], "id"))
+            names.push(told(shown[i], "name"))
+        }
+        let one: Vec<J> = []
+        put(mut one, spectra_select("Subtract", "auto trace", .Str("blank-run"), "The spectra of a run without sample are taken away from the map and before judging. The trace on top stays as recorded", "Blank", ids, names, o.blank.said()))
+        put(mut h, fill("span.pair (label.soft htmlFor=blank-run ('Subtract') $)", one))
+    } else { put(mut h, .Null) }
+
+    // The canvas, the line of the wavelength on it, and what stands in its corner.
+    put_text(mut h, "Map of $name: ${told(under(o.run, "spectra"), "times")} spectra from ${spectra_nm_text(o.lo)} to ${spectra_nm_text(o.hi)} nm. Arrow keys move the crosshair, Enter selects the peak under it")
+    put_text(mut h, number_text(o.lo))
+    put_text(mut h, number_text(o.hi))
+    put_text(mut h, number_text(nm))
+    put_text(mut h, "${spectra_nm_text(nm)} nm")
+    put_text(mut h, spectra_nm_text(nm))
+    let (a, b) = spectra_view(o)
+    put(mut h, if near { worded_element("span", "zoom", "${fixed(a, 2)} to ${fixed(b, 2)} min") } else { nothing })
+    put_text(mut h, if near { "btn on" } else { "btn quiet" })
+    put(mut h, spectra_deed("Whole"))
+    put(mut h, .Bool(!near))
+    put(mut h, spectra_deed("Figure"))
+
+    let props: Vec<Pair> = []
+    say(mut props, "className", "peaks")
+    say(mut props, "role", "group")
+    say(mut props, "aria-label", "Peaks")
+    let row = element("div", move props)
+    for i in 0..peaks.len() {
+        let p = peaks[i]
+        let one: Vec<J> = []
+        put_text(mut one, if chosen == .Some(i) { "true" } else { "false" })
+        put_text(mut one, spectra_why(seen, o, i))
+        for what in ["Peak", "Close"] {
+            let d = deed("spectra")
+            put_text(mut d, what)
+            put(mut d, .Num(i.to_f64()))
+            put_list(mut one, move d)
+        }
+        put_text(mut one, "background:linear-gradient(90deg,${std.text.join(spectra_colours(p), ",")})")
+        put_text(mut one, if p.name == "" { "${spectra_places(p.at, 3)} min" } else { p.name })
+        put_text(mut one, spectra_mark(p.word).0)
+        put_text(mut one, if p.word == "Too small to say" { "Too small" } else { p.word })
+        put(mut row, fill("button type=button aria-pressed=$ title=$ onclick=$ ondblclick=$ (i style=$ b($) span class=$ ($))", one))
+    }
+    if peaks.len() > 0 { put_list(mut h, move row) } else { put(mut h, .Null) }
+    fill("div.bar (h1 title=$ ($) label.soft htmlFor=wave-box ('Wavelength') input.nm id=wave-box value=$ inputMode=decimal autocomplete=off title=$ onchange=$ $ button.btn.solid id=wave-use type=button onclick=$ disabled=$ title='Every page then measures the trace at this wavelength, in every run with spectra' ($) $ span.grow $) div.stage (canvas id=spectra tabIndex=0 role=img aria-label=$ div.grip id=wave role=slider tabIndex=0 aria-label='Wavelength of the trace' aria-orientation=vertical aria-valuemin=$ aria-valuemax=$ aria-valuenow=$ aria-valuetext=$ title='Drag to see the trace at another wavelength' ($) div.corner ($ button type=button class=$ onclick=$ disabled=$ title='Show the whole run (F)' ('Show all') button.btn.quiet type=button onclick=$ aria-haspopup=menu ('Figure'))) $", h)
+}
+
+priv fn spectra_why(seen: Seen, o: Spectra, i: u64) -> str {
+    if spectra_judgement(seen, o, i) is .Some(p) { word_of(p, "why") } else { "" }
+}
+
+/// Rows of a name and what is to say about it.
+priv fn spectra_facts(rows: [(str, str, str)]) -> J {
+    let e = classed("dl", "facts")
+    for r in rows {
+        put(mut e, worded_element("dt", "", r.0))
+        let h: Vec<J> = []
+        put(mut h, if r.2 == "" { .Null } else { .Str(r.2.clone()) })
+        put_text(mut h, r.1)
+        put(mut e, fill("dd title=$ ($)", h))
+    }
+    .List(e)
+}
+
+/// How many peaks were judged which way, in words.
+priv fn spectra_tally(peaks: [SpectraPeak]) -> str {
+    let out = ""
+    for word in ["Even", "Uneven", "Mixed", "Too small to say"] {
+        let n: u64 = 0
+        for p in peaks { if p.word == word { n += 1 } }
+        if n == 0 { continue }
+        if out != "" { out.push(", ") }
+        out.push("$n ${lower(word)}")
+    }
+    out
+}
+
+/// Beside the map: what the chosen peak is said to be, why, and what that does not cover.
+pub fn spectra_side(seen: Seen, o: Spectra) -> J {
+    let peaks = spectra_peaks(seen, o)
+    let h: Vec<J> = []
+    let units = word_of(seen.kept[o.highest].answer, "units")
+    let judged = spectra_judged(seen, o)
+    if judged is .Some(p) {
+        let k = spectra_chosen(o, peaks) ?? 0
+        let q = peaks[k]
+        let when = spectra_places(q.at, 3)
+        let (tone, sign) = spectra_mark(q.word)
+        let one: Vec<J> = []
+        put_text(mut one, "${if q.name == "" { "" } else { "${q.name}, " }}$when min")
+        put_text(mut one, if q.word == "Even" { "One spectrum from front to tail" } else if q.word == "Uneven" { "The spectrum shifts more than noise explains" } else if q.word == "Mixed" { "More than one substance in this peak" } else { "Too small to judge" })
+        put_text(mut one, "mark $tone")
+        put_text(mut one, "$sign ")
+        put_text(mut one, q.word)
+        put(mut one, if q.peak is .None { worded_element("p", "note", "The trace being measured shows no peak here. Only the spectra do.") } else { .Null })
+        let noise = under(p, "noise_percent").number() ?? 100.0
+        if noise < 50.0 {
+            let label: Vec<J> = []
+            put_text(mut label, "${fixed(counted(p, "mismatch_percent"), 2)}% of the signal does not match the top of the peak. Noise alone would give ${fixed(noise, 2)}%")
+            put(mut one, fill("canvas.scale id=proof-scale role=img aria-label=$", label))
+        } else { put(mut one, .Null) }
+        put_text(mut one, told(p, "why"))
+        put_text(mut one, "Spectra at ${spectra_places(q.front, 3)}, $when and ${spectra_places(q.tail, 3)} minutes, each drawn to the same height")
+        put(mut h, fill("section (p.soft($) h3.verdict($) span class=$ (span aria-hidden=true ($) $) $ $ p.soft($)) section (h2('Front, top and tail, drawn to one height') canvas.proof id=proof role=img aria-label=$)", one))
+    } else {
+        let one: Vec<J> = []
+        put(mut one, if peaks.len() > 0 { worded_element("h3", "verdict", spectra_tally(peaks)) } else { .Null })
+        put_text(mut one, if peaks.len() > 0 { "Select a peak to see its spectra at the front, the top and the tail over each other, and whether they agree." } else { "No peak stands clear of the noise in this run." })
+        put(mut h, fill("section ($ p.soft($))", one))
+    }
+    let advice = spectra_even(seen, o, "advice")
+    if advice.truthy() {
+        let one: Vec<J> = []
+        put(mut one, advice)
+        put(mut h, fill("section (p.note($))", one))
+    } else { put(mut h, .Null) }
+    let blind = spectra_even(seen, o, "cannot_see").text()
+    let start = "This cannot see a"
+    if blind.starts_with(start) { blind = "A${blind[start.len()..]}" }
+    if blind.ends_with(".") { blind = blind[..blind.len() - 1].clone() }
+    put_text(mut h, blind)
+    if judged is .Some(p) {
+        let tops: Vec<str> = []
+        for v in spectra_numbers(under(p, "tops_nm")) { tops.push(spectra_nm_text(v)) }
+        let line = spectra_numbers(under(p, "background_min"))
+        let between = spectra_numbers(spectra_even(seen, o, "judged_nm"))
+        let rows: Vec<(str, str, str)> = []
+        rows.push(("Its spectrum tops at", if tops.len() > 0 { "${std.text.join(tops, ", ")} nm" } else { "no wavelength" }, ""))
+        rows.push(("Spectra across it", told(p, "spectra"), ""))
+        rows.push(("Judged from", "${spectra_nm_text(between[0])} to ${spectra_nm_text(between[1])} nm", ""))
+        rows.push(("Background line", "${spectra_places(line[0], 3)} to ${spectra_places(line[1], 3)} min", ""))
+        for run in listed(seen.shown, "runs") { if !(o.blank is .Null) && spectra_same(under(run, "id"), o.blank) { rows.push(("Taken away first", told(run, "name"), "")) } }
+        let one: Vec<J> = []
+        put(mut one, spectra_facts(rows))
+        put(mut h, fill("section (h2('How it was judged') $)", one))
+    } else { put(mut h, .Null) }
+    let notes = bare("")
+    for n in listed(o.run, "notes") { put(mut notes, worded_element("p", "note", n.text())) }
+    if !(under(o.run, "demo") is .Null) { put(mut notes, worded_element("p", "note", "These are example spectra, like everything in the demo. Nobody measured them.")) }
+    put_list(mut h, move notes)
+    let noise = spectra_even(seen, o, "noise")
+    let rows: Vec<(str, str, str)> = []
+    rows.push(("Taken", "${fixed(spectra_top(seen, o, "spectra"), 0)} in ${fixed(spectra_top(seen, o, "to_min") - spectra_top(seen, o, "from_min"), 2)} min", ""))
+    rows.push(("Wavelengths", "${number_text(spectra_top(seen, o, "wavelengths"))}, ${spectra_nm_text(spectra_top(seen, o, "from_nm"))} to ${spectra_nm_text(spectra_top(seen, o, "to_nm"))} nm", ""))
+    rows.push(("Highest", "${short(spectra_top(seen, o, "highest"), 4)} $units", "${number_text(spectra_top(seen, o, "highest_at_min"))} min, ${spectra_nm_text(spectra_top(seen, o, "highest_nm"))} nm"))
+    rows.push(("Noise", if noise is .Num(v) { "${short(v, 3)} $units" } else { "no quiet stretch" }, ""))
+    put(mut h, spectra_facts(rows))
+    fill("aside.info aria-label='Spectra of the selected peak' ($ $ section (h2('What this cannot see') p.soft($ '. Even is good evidence, not proof.')) $ section (h2('Spectra') $ $))", h)
+}

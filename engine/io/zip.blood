@@ -1,0 +1,188 @@
+namespace iso.io
+
+pub struct Part {
+    pub name: str
+    pub size: u64
+    pub start: u64
+    pub packed: u64
+    pub method: u64
+    pub check: u32
+    pub locked: bool
+}
+
+priv fn base_name(s: str) -> str {
+    let i = s.len()
+    while i > 0 && s.byte(i-1) != 47 && s.byte(i-1) != 92 { i -= 1 }
+    s[i..s.len()].clone()
+}
+
+priv fn ends(s: str, suffix: str) -> bool {
+    if suffix.len() > s.len() { return false }
+    let at = s.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if std.text.ascii_lower(s.byte(at+i)) != std.text.ascii_lower(suffix.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn count_runs(parts: [Part]) -> u64 {
+    let folders: Vec<str> = []
+    let n: u64 = 0
+    for p in parts {
+        if ends(p.name,".dx") { n += 1 }
+        for i in 0..p.name.len() {
+            let c = p.name.byte(i)
+            if c == 47 || c == 92 {
+                let dir = p.name[0..i]
+                if ends(dir,".d") || ends(dir,".raw") {
+                    folders.push(dir.clone())
+                    break
+                }
+            }
+        }
+    }
+    folders.sort()
+    for i in 0..folders.len() {
+        if i == 0 || folders[i] != folders[i-1] { n += 1 }
+    }
+    n
+}
+
+priv fn end_record(b: [u8], padded: bool) -> Option<u64> {
+    let min = if padded || b.len() <= 65557 { 0u64 } else { b.len()-65557 }
+    let need = if padded { 4u64 } else { 22u64 }
+    if b.len() < need { return .None }
+    let at = b.len()-need
+    loop {
+        if std.bytes.load_u32_le(b,at) == 0x06054b50 { return .Some(at) }
+        if at == min { return .None }
+        at -= 1
+    }
+}
+
+priv fn directory(b: [u8]) -> Option<Vec<Part>> {
+    let end = end_record(b,false)?
+    let count = le(b,end+10,2)?
+    let at = le(b,end+16,4)?
+    if count == 65535 || at == 0xffffffff {
+        if end < 20 || le(b,end-20,4)? != 0x07064b50 { return .None }
+        let pos = le(b,end-12,8)?
+        if le(b,pos,4)? != 0x06064b50 { return .None }
+        count = le(b,pos+32,8)?
+        at = le(b,pos+48,8)?
+    }
+    let parts: Vec<Part> = []
+    for _ in 0..count {
+        if le(b,at,4)? != 0x02014b50 { return .None }
+        let flags = le(b,at+8,2)?
+        let method = le(b,at+10,2)?
+        let packed = le(b,at+20,4)?
+        let size = le(b,at+24,4)?
+        let n = le(b,at+28,2)?
+        let extra = le(b,at+30,2)?
+        let note = le(b,at+32,2)?
+        let local = le(b,at+42,4)?
+        let i = at+46+n
+        if !fits(b,i,extra) { return .None }
+        let stop = i+extra
+        while i+4 <= stop {
+            let tag = le(b,i,2)?
+            let len = le(b,i+2,2)?
+            i += 4
+            if i+len > stop { break }
+            if tag == 1 {
+                let cur = std.bytes.Reader.new(b[i..i+len])
+                if size == 0xffffffff { size = cur.u64_le()? }
+                if packed == 0xffffffff { packed = cur.u64_le()? }
+                if local == 0xffffffff { local = cur.u64_le()? }
+            }
+            i += len
+        }
+        if !fits(b,local,30) { return .None }
+        let start = local+30+le(b,local+26,2)?+le(b,local+28,2)?
+        let name = std.text.from_utf8_lossy(b[at+46..at+46+n])
+        let last = if (try name.rfind("/")) is .Ok(k) { k+1 } else { 0u64 }
+        if !name.starts_with("__MACOSX/") && !name[last..name.len()].starts_with("._") {
+            if !fits(b,start,packed) { return .None }
+            parts.push(Part { name: move name, size, start, packed, method, check: std.bytes.load_u32_le(b,at+16), locked: (flags & 1) != 0 })
+        }
+        at = stop+note
+    }
+    .Some(move parts)
+}
+
+pub fn archive(b: [u8], padded: bool) -> Vec<Part> fails { ReadError } {
+    let n = b.len()
+    if padded && end_record(b,true) is .Some(i) { n = std.num.min(n,i+22) }
+    let .Some(parts) = directory(b[0..n]) else { fail damaged("the archive is incomplete") }
+    if parts.len() > 5000 {
+        let runs = count_runs(parts)
+        if runs > 5000 { fail unsupported("this archive holds $runs runs, and 5000 is the most that can be read from one. Unpack it and open the folder") }
+    }
+    move parts
+}
+
+pub fn unpack(b: [u8], p: Part, mut room: u64) -> Vec<u8> fails { ReadError } {
+    let name = base_name(p.name)
+    if p.locked { fail unsupported("$name is locked with a password") }
+    if !fits(b,p.start,p.packed) { fail damaged("the archive is incomplete") }
+    let raw = b[p.start..p.start+p.packed]
+    let most = std.num.min(room,268435456)
+    let out = if p.method == 0 {
+        if raw.len() > most { fail unsupported("$name is larger than any trace") }
+        Vec.from_fn(raw.len(), { i => raw[i] })
+    } else if p.method == 8 {
+        std.compress.deflate.inflate_raw(raw,most) catch {
+            std.compress.deflate.Error.OutputTooLarge => { fail unsupported("$name is larger than any trace") },
+            _ => { fail damaged("$name does not unpack") },
+        }
+    } else { fail unsupported("$name is packed in a way this version cannot unpack (method ${p.method})") }
+    if std.hash.crc32(out) != p.check { fail damaged("$name does not match its checksum") }
+    room -= out.len()
+    move out
+}
+
+pub fn gunzip(b: [u8], most: u64) -> Vec<u8> fails { ReadError } {
+    if b.len() < 18 || std.bytes.load_u32_le(b,0) != 0x00088b1f { fail damaged("packed data does not start as it should") }
+    let .Ok(out) = try std.compress.deflate.inflate_raw(b[10..b.len()],most) else { fail damaged("packed data does not unpack") }
+    if std.hash.crc32(out) != std.bytes.load_u32_le(b,b.len()-8) { fail damaged("packed data does not match its checksum") }
+    move out
+}
+
+test "zip and gzip check actual output length and CRC" {
+    let b = std.bytes.of_str("123456789")
+    assert std.hash.crc32(b) == 0xcbf43926
+    let packed = std.compress.deflate.deflate(b)
+    let p = Part { name: "a/b", packed: packed.len(), start: 0, method: 8, size: 1, locked: false, check: 0xcbf43926 }
+    let room: u64 = 8
+    let .Err(e) = try unpack(packed,p,mut room) else { assert false; return }
+    assert e.message == "b is larger than any trace" && room == 8
+    room = 9
+    assert unpack(packed,p,mut room)? == b && room == 0
+    let gzip = std.bytes.Bytes.new()
+    gzip.push_bytes([31u8,139,8,0,0,0,0,0,0,0])
+    gzip.push_bytes(packed)
+    gzip.push_u32_le(p.check)
+    gzip.push_u32_le(9)
+    assert gunzip(gzip,9)? == b
+    assert (try gunzip(gzip,8)).is_err()
+    gzip.push_byte(0)
+    assert (try gunzip(gzip,9)).is_err()
+}
+
+test "zip and gzip refuse highly compressed data before its full expansion" {
+    let bytes = Vec.from_fn(8388608,{ _ => 0u8 })
+    let packed = std.compress.deflate.deflate(bytes)
+    assert packed.len() < 100000
+    let check = std.hash.crc32(bytes)
+    let p = Part { name: "zeros", packed: packed.len(), start: 0, method: 8, size: 1, locked: false, check }
+    let room: u64 = 65536
+    let .Err(why) = try unpack(packed,p,mut room) else { assert false; return }
+    assert room == 65536 && why.message == "zeros is larger than any trace"
+    let gzip = std.bytes.Bytes.new()
+    gzip.push_bytes([31u8,139,8,0,0,0,0,0,0,0])
+    gzip.push_bytes(packed)
+    gzip.push_u32_le(check)
+    gzip.push_u32_le(8388608)
+    assert (try gunzip(gzip,65536)).is_err()
+}

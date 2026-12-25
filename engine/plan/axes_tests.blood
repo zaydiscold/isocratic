@@ -1,0 +1,99 @@
+// Three axes (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+/// Compounds in two blends at two temperatures, two gradients each.
+priv fn three_factor_study(compounds: Vec<Truth>) -> iso.json.Object {
+    let temps: [f64; 2] = [30.0, 50.0]
+    let blends: [f64; 2] = [0.0, 100.0]
+    let lengths: [f64; 2] = [10.0, 30.0]
+    let runs: Vec<iso.json.Value> = []
+    for t in temps {
+        for b in blends {
+            for m in lengths {
+                let r = iso.json.Object.new()
+                r.put("blend_pct", .Float(b))
+                r.put("name", .Str("$m min, $t C, $b%"))
+                r.put("program", iso.json.pairs([[0.0, 5.0], [m, 95.0]]))
+                r.put("temp_c", .Float(t))
+                runs.push(.Object(r))
+            }
+        }
+    }
+    let seen: Vec<iso.json.Value> = []
+    for c in 0..compounds.len() {
+        let at: Vec<iso.json.Value> = []
+        for t in temps {
+            for b in blends {
+                for m in lengths {
+                    let program: [[f64; 2]; 2] = [[0.0, 0.05], [m, 0.95]]
+                    let x = 1000.0 / (t + 273.15) - 1000.0 / 313.15
+                    let v = compounds[c]
+                    // The blend moves each compound its own way.
+                    let lean = (c.to_f64() - 2.0) * 0.15 * b / 100.0
+                    let h = Hold.from_here(v.ln_k + v.heat * x + lean, v.steep + v.heat_steep * x, v.bend)
+                    if leaves(program, 1.0, 0.8, h) is .Some(e) { at.push(.Float(e.at)) }
+                }
+            }
+        }
+        let o = iso.json.Object.new()
+        o.put("at_min", .Array(at))
+        o.put("name", .Str("c$c"))
+        seen.push(.Object(o))
+    }
+    let s = iso.json.Object.new()
+    s.put("compounds", .Array(seen))
+    s.put("dead_min", .Float(1.0))
+    s.put("dwell_min", .Float(0.8))
+    s.put("runs", .Array(runs))
+    s
+}
+
+test "every cell of three axes is the single prediction, and a slice is the two axis map" {
+    let study = three_factor_study(truths(1.3))
+    let cube = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"gradient_min\",\"values\":[12,20,28]},{\"of\":\"temp_c\",\"values\":[32,40,48]},{\"of\":\"blend_pct\",\"values\":[20,50,80]}]}")?)?
+    let resolution = list(cube, "resolution")
+    assert resolution.len() == 27
+    let minutes: [f64; 3] = [12.0, 20.0, 28.0]
+    let temps: [f64; 3] = [32.0, 40.0, 48.0]
+    let blends: [f64; 3] = [20.0, 50.0, 80.0]
+    for i in 0..27 {
+        let m = minutes[i % 3]
+        let t = temps[(i / 3) % 3]
+        let b = blends[i / 9]
+        let one = asked("plan_at", with_study(study, "{\"at\":{\"gradient_min\":$m,\"temp_c\":$t,\"blend_pct\":$b}}")?)?
+        assert (number(one, "resolution") - (resolution[i].as_f64() ?? -1.0)).abs() < 1e-12
+    }
+    let slice = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"gradient_min\",\"values\":[12,20,28]},{\"of\":\"temp_c\",\"values\":[32,40,48]}],\"at\":{\"blend_pct\":80}}")?)?
+    let flat = list(slice, "resolution")
+    for i in 0..9 { assert iso.json.write(flat[i]) == iso.json.write(resolution[18 + i]) }
+}
+
+test "a missing corner of three axes is refused by name" {
+    let study = three_factor_study(truths(1.3))
+    let words = why("plan_map", with_study(without_last_run(study), "{\"axes\":[{\"of\":\"temp_c\",\"values\":[40]}]}")?)
+    assert words.contains("at 50 C and 100% blend one more gradient")
+}
+
+test "times 0.6 apart with both sigma 0.1 give a resolution of 1.5" {
+    let two: [Out; 2] = [Out { at: 5.0, sigma: 0.1, who: 0 }, Out { at: 5.6, sigma: 0.1, who: 1 }]
+    assert worst(two) is .Some(p) && (p.resolution - 1.5).abs() < 1e-12
+}
+
+test "where two compounds change places the map goes to nought and is not smoothed" {
+    // The first gains more from cold than the second: they cross between 30 and 50 C.
+    let made: Vec<Truth> = [
+        Truth { ln_k: 1.20, steep: 22.0, bend: 1.3, heat: 3.0, heat_steep: 0.0 },
+        Truth { ln_k: 1.22, steep: 22.0, bend: 1.3, heat: 0.5, heat_steep: 0.0 },
+    ]
+    let study = made_study(made, [30.0, 50.0], [10.0, 30.0])
+    let out = asked("plan_map", with_study(study, "{\"axes\":[{\"of\":\"temp_c\",\"from\":30,\"to\":50,\"steps\":81}]}")?)?
+    let resolution = list(out, "resolution")
+    let pair = list(out, "pair")
+    let lowest: f64 = 100.0
+    for r in resolution { lowest = iso.maths.min(lowest, r.as_f64() ?? 100.0) }
+    assert lowest < 0.1
+    assert iso.json.write(pair[0]) != iso.json.write(pair[80])
+    // Both ends stand well apart, so a smoothed map would not reach nought.
+    assert (resolution[0].as_f64() ?? 0.0) > 1.0
+    assert (resolution[80].as_f64() ?? 0.0) > 1.0
+}

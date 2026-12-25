@@ -1,0 +1,150 @@
+// The engine for browsers: the three calls of 1.0's wasm crate. Text goes in and out as JSON in
+// plain memory, and the page that talks to the Rust engine talks to this one unchanged. A fourth
+// call, `iso_page`, answers the page's own rules, which are written in Blood as well (apps/page).
+//
+//   blood build web --target wasm32 --emit cdylib -o bin/isocratic.wasm
+namespace web
+
+extern service Heap {
+    fn alloc(n: u32, align: u32) -> u32 = "blood_alloc"
+    fn zero(at: u32, n: u32) = "iso_zero"
+    fn copy(at: u32, bytes: [u8]) = "iso_copy"
+    fn free(at: u32, n: u32) = "blood_free"
+}
+
+/// The one engine of this instance, as a handle of std.hot. 0 before the first call.
+extern service Held {
+    fn tools() -> u32 = "iso_tools"
+    fn get() -> u64 = "iso_held"
+    fn set(engine: u64) = "iso_hold"
+}
+
+/// What the page showed last, kept the same way. 0 before the first question.
+extern service Shown {
+    fn get() -> u64 = "iso_shown"
+    fn set(page: u64) = "iso_show"
+}
+
+/// Room for `n` bytes, all zero. Rust gives address 1 for no bytes, and so does this.
+@export("iso_alloc")
+pub fn iso_alloc(n: u32) -> u32 {
+    if n == 0 { return 1 }
+    provide { Heap } {
+        let at = Heap.alloc(n, 1)
+        if at == 0 { return stop() }
+        Heap.zero(at, n)
+        at
+    }
+}
+
+/// Gives back what `iso_alloc` or `iso_call` handed out.
+@export("iso_free")
+pub fn iso_free(at: u32, n: u32) {
+    if n == 0 { return }
+    provide { Heap } { Heap.free(at, n) }
+}
+
+/// Stops this instance, as a panic stops the Rust engine. The page then starts a new one.
+priv fn stop() -> u32 {
+    let nothing: Vec<u32> = Vec.new()
+    nothing[1]
+}
+
+/// The reply to one request, as 1.0 words it.
+priv fn reply(mut e: iso.engine.Engine, mut shown: page.Seen, request: [u8], data: [u8], whole: bool) -> str {
+    let r = match try iso.json.read(request) {
+        .Ok(v) => v,
+        .Err(b) => return iso.json.write(iso.engine.one("error", .Str(b.text()))),
+    }
+    // 1.0 takes `params` out of the request by index, which panics on anything but an object or null.
+    if !(r is .Object(_)) && !(r is .Null) { return "${stop()}" }
+    let params: iso.json.Value = .Null
+    if r.get("params") is .Some(p) { params = p.to_owned() }
+    let op = r.str_at("op") ?? ""
+    let answer = if whole { try iso.all.call(mut e, op, params, data) } else { try iso.all.first_call(mut e, op, params, data) }
+    match answer {
+        .Ok(v) => {
+            // The page's rules keep what they need of the answer, so that it need not come back as text.
+            let text = iso.json.write(v)
+            page.hear(mut shown, move op, move params, move v)
+            "{\"ok\":$text}"
+        }
+        .Err(refused) => iso.json.write(iso.engine.one("error", .Str(refused.why))),
+    }
+}
+
+/// Takes `{"op", "params"}` and optional file bytes. Returns the length of the reply in the high
+/// half and its address in the low half. The caller frees the reply with `iso_free`.
+@export("iso_call")
+pub fn iso_call(request: [u8], data: [u8]) -> u64 {
+    provide { Held, Shown, Heap } {
+        let page_handle = Shown.get()
+        if page_handle == 0 {
+            page_handle = std.hot.box_new<page.Seen>(page.Seen.none())
+            Shown.set(page_handle)
+        }
+        let .Some(shown) = std.hot.try_box_take<page.Seen>(page_handle) else { return stop().to_u64() }
+        let handle = Held.get()
+        if handle == 0 {
+            handle = std.hot.box_new<iso.engine.Held>(iso.engine.Held.none())
+            Held.set(handle)
+        }
+        // The parts are function pointers, which cannot be kept in the box, so they are plugged
+        // in afresh and only what the engine holds goes from call to call.
+        let .Some(held) = std.hot.try_box_take<iso.engine.Held>(handle) else { return stop().to_u64() }
+        let e = iso.all.engine()
+        e.take(move held)
+        let text = reply(mut e, mut shown, request, data, Held.tools() != 0)
+        std.hot.box_put<iso.engine.Held>(handle, e.give())
+        std.hot.box_put<page.Seen>(page_handle, move shown)
+        let n = text.len()
+        if n == 0 { return 1 }
+        let at = Heap.alloc(n.to_u32(), 1).to_u64()
+        if at == 0 { return stop().to_u64() }
+        Heap.copy(at.to_u32(), text)
+        (n << 32) | at
+    }
+}
+
+/// Answers a question of the page: a list as JSON, the name of what is asked first. A drawing comes
+/// back as numbers (apps/page/pen.blood), everything else as JSON. The reply comes
+/// back the way `iso_call` gives its own, and is freed the same way. What the page has shown of its
+/// state stays from one question to the next.
+@export("iso_page")
+pub fn iso_page(request: [u8]) -> u64 {
+    provide { Held, Shown, Heap } {
+        let handle = Shown.get()
+        if handle == 0 {
+            handle = std.hot.box_new<page.Seen>(page.Seen.none())
+            Shown.set(handle)
+        }
+        let .Some(seen) = std.hot.try_box_take<page.Seen>(handle) else { return stop().to_u64() }
+        // The engine's runs are lent to the page for this one question. While an engine call is under way
+        // its box is empty, and the question stops here like any other that comes at the wrong time.
+        let engine = Held.get()
+        let said = std.bytes.Bytes.new()
+        if engine == 0 { said = page.reply(mut seen, request) } else {
+            let .Some(held) = std.hot.try_box_take<iso.engine.Held>(engine) else { return stop().to_u64() }
+            said = page.reply_over(mut seen, mut held.runs, request)
+            std.hot.box_put<iso.engine.Held>(engine, move held)
+        }
+        std.hot.box_put<page.Seen>(handle, move seen)
+        let n = said.len()
+        if n == 0 { return 1 }
+        let at = Heap.alloc(n.to_u32(), 1).to_u64()
+        if at == 0 { return stop().to_u64() }
+        Heap.copy(at.to_u32(), said.view_of())
+        (n << 32) | at
+    }
+}
+
+/// Check a proposed batch or a file header before opening anything.
+@export("iso_first")
+pub fn iso_first(request: [u8], header: [u8]) -> u32 {
+    if !header.is_empty() && !iso.all.first_file(header) { return 0 }
+    if !request.is_empty() {
+        let .Ok(p) = try iso.json.read(request) else { return 0 }
+        if !iso.all.first_batch(p) { return 0 }
+    }
+    1
+}

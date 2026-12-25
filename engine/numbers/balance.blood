@@ -1,0 +1,159 @@
+// Ion balance over a cation and an anion run (D5): the charge the cations carry against the
+// charge the anions carry, which a sound analysis of one water has nearly equal.
+namespace iso.numbers.balance
+
+priv fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+/// One ion as it was given.
+pub struct Ion {
+    pub name: str
+    pub amount: iso.numbers.added.Quantity
+    /// Whole and not nought: above for a cation, below for an anion.
+    pub charge: i64
+    /// How many milliequivalents one unit of the amount is.
+    pub each: f64
+}
+
+/// What the ions come to.
+pub struct Sums {
+    /// Milliequivalents of each ion, in the order given. None where it is missing or under its limit.
+    pub parts: Vec<Option<f64>>
+    pub cations: f64
+    pub anions: f64
+    pub percent: Option<f64>
+    /// Lowest and highest balance, where an ion lies under its limit.
+    pub between: Option<(f64, f64)>
+    pub why: Option<str>
+}
+
+priv fn share(cations: f64, anions: f64) -> Option<f64> {
+    if !(cations + anions > 0.0) { return .None }
+    .Some(100.0 * (cations - anions) / (cations + anions))
+}
+
+/// 100 (cations - anions) / (cations + anions), in milliequivalents.
+pub fn sums(ions: [Ion]) -> Sums {
+    let parts: Vec<Option<f64>> = Vec.new()
+    let cations = 0.0f64
+    let anions = 0.0f64
+    // The same sums with every ion under its limit at that limit.
+    let cations_most = 0.0f64
+    let anions_most = 0.0f64
+    let up: u64 = 0
+    let down: u64 = 0
+    let missing: Vec<str> = Vec.new()
+    let under: Vec<str> = Vec.new()
+    for ion in ions {
+        if ion.charge > 0 { up += 1 } else { down += 1 }
+        match ion.amount {
+            .Known(x) => {
+                let meq = x * ion.each
+                parts.push(.Some(meq))
+                if ion.charge > 0 {
+                    cations += meq
+                    cations_most += meq
+                } else {
+                    anions += meq
+                    anions_most += meq
+                }
+            }
+            .Below(limit) => {
+                parts.push(.None)
+                under.push(ion.name.clone())
+                if ion.charge > 0 { cations_most += limit * ion.each } else { anions_most += limit * ion.each }
+            }
+            .Missing => {
+                parts.push(.None)
+                missing.push(ion.name.clone())
+            }
+        }
+    }
+    if up == 0 || down == 0 {
+        let lacking = if up == 0 { "cations" } else { "anions" }
+        return Sums { parts, cations, anions, percent: .None, between: .None, why: .Some("There are no ${lacking} here, and a balance needs both") }
+    }
+    if missing.len() > 0 {
+        let verb = if missing.len() == 1 { "is" } else { "are" }
+        return Sums { parts, cations, anions, percent: .None, between: .None, why: .Some("${iso.numbers.support.listed_str(missing)} ${verb} missing, so the sums are not whole and there is no balance") }
+    }
+    if under.len() > 0 {
+        // The balance rises with the cations and falls with the anions.
+        let between: Option<(f64, f64)> = match share(cations, anions_most) {
+            .Some(low) => match share(cations_most, anions) {
+                .Some(high) => .Some((low, high)),
+                .None => .None,
+            },
+            .None => .None,
+        }
+        let verb = if under.len() == 1 { "lies" } else { "lie" }
+        return Sums { parts, cations, anions, percent: .None, between, why: .Some("${iso.numbers.support.listed_str(under)} ${verb} under the limit, so the balance is only known to lie in a range") }
+    }
+    match share(cations, anions) {
+        .Some(v) => Sums { parts, cations, anions, percent: .Some(v), between: .None, why: .None },
+        .None => Sums { parts, cations, anions, percent: .None, between: .None, why: .Some("Every ion is nought, so there is no balance") },
+    }
+}
+
+/// Reads one ion. An ion with no amount of its own is looked up in the cation or the anion run.
+priv fn ion(v: iso.json.Value, p: iso.json.Value, b: iso.numbers.added.Batch) -> Ion fails { iso.numbers.support.Fault } {
+    let .Some(name) = iso.numbers.support.jstr(get(v, "name")) else { fail refuse("Each ion has a name, an amount and a charge") }
+    let charge: i64 = match get(v, "charge") {
+        .Uint(n) => n.to_i64(),
+        .Int(n) => n,
+        _ => 0,
+    }
+    if charge == 0 { fail refuse("${name} needs its charge, a whole number: 2 for calcium, -1 for chloride") }
+    let size = (if charge < 0 { -charge } else { charge }).to_f64()
+    let unit = iso.numbers.support.jstr(get(v, "unit")) ?? "mg/L"
+    let each: f64 = if unit == "meq/L" { 1.0 } else if unit == "mmol/L" { size } else if unit == "mg/L" {
+        let .Some(mass) = iso.numbers.support.jnum(get(v, "mass")) else { fail refuse("${name} needs the molar mass of the form its amount is stated in: 62.004 for nitrate as nitrate, 14.007 as nitrogen") }
+        if !(mass > 0.0) || !mass.is_finite() { fail refuse("The molar mass of ${name} must be above zero") }
+        size / mass
+    } else { fail refuse("The unit of ${name} is mg/L, mmol/L or meq/L") }
+    let own = get(v, "amount")
+    let side = if charge > 0 { "cations" } else { "anions" }
+    let asked = if !iso.numbers.support.jhas(v, "amount") && iso.numbers.support.jhas(p, side) {
+        let o = iso.json.Object.new()
+        o.put("run", get(p, side))
+        o.put("compound", .Str(name.clone()))
+        iso.json.Value.Object(o)
+    } else { own }
+    Ion { name, amount: iso.numbers.added.quantity(asked, b, "amount")?, charge, each }
+}
+
+/// `ions`, each with `name`, `amount`, `charge`, and `mass` or a `unit` that needs none. With
+/// `cations` and `anions` naming two runs, an ion without an amount is taken from its run.
+pub fn balance(p: iso.json.Value, b: iso.numbers.added.Batch) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let ions: Vec<Ion> = Vec.new()
+    for v in iso.numbers.support.jvals(get(p, "ions")) {
+        let one = ion(v, p, b)?
+        for seen in ions {
+            if seen.name == one.name { fail refuse("${one.name} is given twice") }
+        }
+        ions.push(one)
+    }
+    if ions.len() == 0 { fail refuse("Which ions? Each has a name, an amount and a charge") }
+    let got = sums(ions)
+    let list: Vec<iso.json.Value> = Vec.new()
+    for i in 0..ions.len() {
+        let o = iso.json.Object.new()
+        o.put("name", .Str(ions[i].name.clone()))
+        o.put("charge", iso.json.int(ions[i].charge))
+        o.put("meq", iso.numbers.added.shown(got.parts[i]))
+        list.push(.Object(o))
+    }
+    let out = iso.json.Object.new()
+    out.put("ions", .Array(list))
+    out.put("cations_meq", iso.json.float(got.cations))
+    out.put("anions_meq", iso.json.float(got.anions))
+    out.put("balance_percent", iso.numbers.added.shown(got.percent))
+    out.put("between", match got.between {
+        .Some((a, c)) => iso.json.floats([a, c]),
+        .None => .Null,
+    })
+    out.put("why", iso.numbers.support.jopt_str(got.why))
+    out.put("within", iso.numbers.added.within(got.percent, iso.numbers.support.jnum(get(p, "limit"))))
+    .Object(out)
+}

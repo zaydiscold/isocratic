@@ -1,0 +1,393 @@
+// Files that are opened (work.js): which of a drop to read and what each one is, how the runs in them are named,
+// ordered, told apart from those already open and given a sort and an amount, and what is said about it all.
+// The page reads the files and asks the engine; here is what comes of it.
+namespace page
+
+/// The part of a file's name behind its last point, in small letters.
+@inline(never)
+priv fn work_ending(name: str) -> str {
+    let .Some(i) = work_last(name, '.') else { return "" }
+    let end = name[i + 1..].clone()
+    std.text.ascii_lower_str(end)
+}
+
+/// Whether the ending is one of these, which stand between spaces.
+@inline(never)
+priv fn work_ends(name: str, in_all: str) -> bool {
+    let e = work_ending(name)
+    e != "" && !e.contains(" ") && in_all.contains(" $e ")
+}
+
+@inline(never)
+priv fn work_last(t: str, c: u8) -> Option<u64> {
+    let i = t.len()
+    while i > 0 {
+        i -= 1
+        if t.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+/// The last part of a path.
+@inline(never)
+priv fn work_base(path: str) -> str { if work_last(path, '/') is .Some(i) { path[i + 1..].clone() } else { path.clone() } }
+
+/// A name without its ending.
+priv fn work_bare(name: str) -> str {
+    if work_last(name, '.') is .Some(i) { if i + 1 < name.len() { return name[..i].clone() } }
+    name.clone()
+}
+
+/// Whether these signs stand in a text from this byte on.
+@inline(never)
+priv fn work_stands(t: str, i: u64, what: str) -> bool {
+    if i + what.len() > t.len() { return false }
+    for k in 0..what.len() { if t.byte(i + k) != what.byte(k) { return false } }
+    true
+}
+
+/// The folder with this ending that a file lies in, up to the innermost, and nothing for a file in none. An instrument writes one for every run.
+@inline(never)
+priv fn work_folder(path: str, ending: str) -> str {
+    let small = std.text.ascii_lower_str(path)
+    let from: u64 = 0
+    let found: u64 = 0
+    for i in 0..small.len() {
+        if small.byte(i) == '\n' || small.byte(i) == '\r' {
+            if found > 0 { break }
+            from = i + 1
+        }
+        if work_stands(small, i, ending) { found = i + ending.len() - 1 }
+    }
+    if found > 0 { path[from..found].clone() } else { "" }
+}
+
+/// Settings, reports and logs that instrument software keeps beside its runs. Hidden files too.
+priv fn work_aside(path: str) -> bool {
+    work_base(path).starts_with(".") || work_ends(path, " pdf xml m reg ini log bak jpg png doc docx xls ms acaml scml rx amx sqx lcm gcm lcb gcb mtx met seq htm html ")
+}
+
+priv const WORK_TRACE: str = " ch uv "
+priv const WORK_BOOK: str = " xlsx xlsm "
+priv const WORK_OURS: str = " isocratic json isomethod "
+
+/// Everything of a drop: the files in the order they are read, and behind them each Waters folder, whose files only make
+/// sense together. What a file is worth depends on what lies beside it, so all names are looked at together.
+priv struct WorkDrop { names: Vec<str>, paths: Vec<str>, dirs: Vec<str>, of: Vec<J>, files: u64, lone: bool }
+
+@inline(never)
+priv fn work_enter(mut d: WorkDrop, name: str, path: str, of: J) {
+    d.names.push(name.clone())
+    d.paths.push(path.clone())
+    d.dirs.push(work_folder(path, ".d/"))
+    d.of.push(of.clone())
+}
+
+/// Where in the drop a file lies.
+priv fn work_num_of(d: WorkDrop, i: u64) -> J { if d.of[i] is .List(all) { given(all, 0) } else { .Null } }
+
+priv fn work_skips(d: WorkDrop, i: u64) -> bool {
+    let path = d.paths[i].clone()
+    if d.dirs[i] != "" {
+        // Text in a run folder is a printed table or a copy of the traces. It counts only where there are no traces.
+        for k in 0..d.files { if d.dirs[k] == d.dirs[i] && work_ends(d.paths[k], WORK_TRACE) { return !work_ends(path, " ch uv cdf ") } }
+        return !work_ends(path, " ch cdf csv txt ")
+    }
+    if work_folder(path, ".rslt/") != "" || work_folder(path, ".sirslt/") != "" { return !work_ends(path, " dx ") || work_base(path).starts_with(".") }
+    // A workbook beside runs in a folder is somebody's report. Alone, or picked by hand, it may hold a trace.
+    d.files > 1 && (work_aside(path) || (work_ends(path, WORK_BOOK) && path.contains("/") && !d.lone))
+}
+
+/// What to open of a drop and in which order: `steps`, each `[what, name, name of the run, folder, what lies beside it, places of its files]`.
+/// Or first `read`, the files that may be projects, whose `kinds` the page then brings. Or `ask`, a question whose answer it brings as
+/// well: a saved project beside newer runs must never stand in for them without a word. Nothing where the answer was to leave it.
+priv fn work_open(files: [J], kinds: J, answer: str) -> J {
+    let d = WorkDrop { names: [], paths: [], dirs: [], of: [], files: files.len(), lone: true }
+    // Spectra come after the traces they belong to.
+    for late in [false, true] {
+        for i in 0..files.len() {
+            let .List(f) = files[i] else { continue }
+            let name = said_at(f, 0)
+            let path = said_at(f, 1)
+            if work_ends(name, " uv ") != late { continue }
+            work_enter(mut d, name, path, .List([work_num(i)]))
+            if !work_ends(path, WORK_BOOK) && !work_aside(path) { d.lone = false }
+        }
+    }
+    // Every file that stands for itself, then the Waters folders.
+    let left: Vec<u64> = []
+    let packs: Vec<str> = []
+    for i in 0..d.files {
+        let raw = work_folder(d.paths[i], ".raw/")
+        if raw == "" {
+            left.push(i)
+            continue
+        }
+        let at: u64 = 0
+        while at < packs.len() && packs[at] != raw { at += 1 }
+        if at == packs.len() {
+            work_enter(mut d, work_base(raw), work_base(raw), .List([]))
+            packs.push(raw)
+        }
+        if d.of[d.files + at] is .List(all) {
+            let more = all.clone()
+            more.push(work_num_of(d, i))
+            d.of[d.files + at] = .List(more)
+        }
+    }
+    for k in 0..packs.len() { left.push(d.files + k) }
+    let ours: Vec<u64> = []
+    for i in left { if work_ends(d.names[i], WORK_OURS) { ours.push(i) } }
+    if ours.len() > 0 && left.len() > 1 {
+        let kind: Vec<J> = []
+        if kinds is .List(all) { kind = all.clone() } else {
+            for i in ours { put(mut kind, work_num_of(d, i)) }
+            return work_map("read", [.List(kind)])
+        }
+        let saved: Vec<u64> = []
+        for k in 0..ours.len() { if said_at(kind, k) == "isocratic-project" { saved.push(ours[k]) } }
+        let raw = left.len() - ours.len()
+        let some = if raw > 0 { 1 } else { 0 }
+        let one = saved.len() == 1
+        if saved.len() > 0 && (raw > 0 || !one) {
+            let ways: Vec<J> = []
+            if raw > 0 { put(mut ways, .Str(work_says(if raw == 1 { "The run beside ##" } else { "The # files beside #" }, [if raw == 1 { .Str("") } else { work_num(raw) }, .Str(if one { "it" } else { "them" })]))) }
+            for i in saved { if ways.len() < 5 + some { put(mut ways, .Str(work_says("Project #", [.Str(work_bare(d.names[i]))]))) } }
+            let way: u64 = 0
+            while way < ways.len() && said_at(ways, way) != answer { way += 1 }
+            if way == ways.len() {
+                if answer != "" { return .Null }
+                put(mut ways, .Str("Cancel"))
+                return work_map("ask", [.List([.Str(if one { "A saved project lies among these files" } else { work_says("# saved projects lie among these files", [work_num(saved.len())]) }), .Str("A project brings its own copy of its runs. They can be older than the files beside it."), .List(ways)])])
+            }
+            if way >= some { left = [saved[way - some]] } else { left = work_without(left, saved) }
+        }
+        // Other programs write .json too. One that is none of ours does not stop the runs beside it.
+        if raw > 0 && left.len() > 1 {
+            let other: Vec<u64> = []
+            for k in 0..ours.len() { if said_at(kind, k) != "isocratic-method" { other.push(ours[k]) } }
+            left = work_without(left, other)
+        }
+    }
+    let steps: Vec<J> = []
+    for i in left { put(mut steps, work_step(d, left, i)) }
+    work_map("steps", [.List(steps)])
+}
+
+@inline(never)
+priv fn work_without(all: [u64], gone: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in all {
+        let out_of = false
+        for g in gone { if g == i { out_of = true } }
+        if !out_of { out.push(i) }
+    }
+    out
+}
+
+/// What one file of a drop is.
+priv fn work_step(d: WorkDrop, left: [u64], i: u64) -> J {
+    let own = d.names[i].clone()
+    let path = d.paths[i].clone()
+    let dir = d.dirs[i].clone()
+    let name = own.clone()
+    let what = "run"
+    let beside: Vec<J> = []
+    if work_ends(own, WORK_OURS) {
+        what = "ours"
+        name = work_bare(own)
+    } else if dir != "" && own.eq_ignore_ascii_case("report.txt") { what = "report" }
+    // The instrument software's own results. Its Result.xml also tells where the baselines ran.
+    else if dir != "" && own.eq_ignore_ascii_case("result.xml") { what = "result" }
+    else if work_skips(d, i) { what = "skip" }
+    else if dir != "" {
+        name = work_says("#/#", [.Str(work_base(dir)), .Str(own.clone())])
+        for k in 0..d.files { if d.dirs[k] == dir && !work_ends(d.paths[k], WORK_TRACE) { put(mut beside, .Str(work_base(d.paths[k]))) } }
+    } else if work_last(path, '/') is .Some(at) {
+        // Thirty folders that each hold an "Injection 1.csv" are told apart by the folder.
+        let same: u64 = 0
+        for k in left { if d.names[k] == own { same += 1 } }
+        let folder = path[..at].clone()
+        if same > 1 { name = work_says("#/#", [.Str(work_base(folder)), .Str(work_base(path))]) }
+    }
+    .List([.Str(what), .Str(own), .Str(name), if dir == "" { .Null } else { .Str(dir) }, .List(beside), d.of[i].clone(), .Bool(i >= d.files)])
+}
+
+/// Why files did not open: `bad` is a list of `[name, why, whether the name always goes in front]`, `empty` the run folders that gave none.
+/// One or two are said in a sentence, more in a box.
+priv fn work_faults(bad: [J], empty: [J], twice: [J]) -> J {
+    let all: Vec<J> = []
+    for b in bad {
+        let .List(b) = b else { continue }
+        let name = said_at(b, 0)
+        let why = if given(b, 1) is .Null { "this file is damaged or not from Isocratic" } else { said_at(b, 1) }
+        all.push(.Str(if why.starts_with(name) && !given(b, 2).truthy() { why } else { work_says("#: #", [.Str(name), .Str(why)]) }))
+    }
+    for e in empty { all.push(.Str(work_says("# holds no detector signal this version can read", [.Str(work_base(e.text()))]))) }
+    for t in twice { all.push(t.clone()) }
+    if all.len() == 0 { return .Null }
+    if all.len() < 3 { return .Str(work_joined(all, ". ")) }
+    let list = classed("ul", "plain")
+    for t in all { put(mut list, worded_element("li", "", t.text())) }
+    .List([.Str(work_says("# files did not open", [work_num(all.len())])), .List(list), .List([.Str("Close")])])
+}
+
+// Runs that join the sequence ----------------------------------------------------
+
+priv fn work_numbered(injection: J) -> str { if injection is .Null { "" } else { ", injection ${injection.text()}" } }
+
+/// Runs join the open ones: `[archive, sample, file, injection, SHA-256, hints, files that belong to it]` for each. Answers the order they
+/// come in without those that are open already, the sort and amount of each, and the words for the trail. The unit is the first one a name gives.
+priv fn work_add(fresh: [J], open: [J], unit: J) -> J {
+    let keys: Vec<J> = []
+    for f in fresh { if f is .List(p) { put(mut keys, if given(p, 0) is .Null { given(p, 1) } else { given(p, 0) }) } }
+    // The runs of one archive stay in the order they were injected.
+    let nth: Vec<f64> = []
+    for f in fresh { if f is .List(p) { nth.push(given(p, 3).number() ?? 0.0) } }
+    let places: Vec<J> = []
+    let twice: Vec<J> = []
+    let runs: Vec<J> = []
+    let odd: Vec<J> = []
+    let vague: Vec<J> = []
+    let read_out: u64 = 0
+    let text = ""
+    let first = ""
+    let at: Option<u64> = .None
+    let some: Option<u64> = .None
+    let counts = unit.clone()
+    let named = false
+    for i in work_order(keys, nth) {
+        let .List(p) = fresh[i] else { continue }
+        let known = false
+        for o in open { if o is .List(q) { if alike(given(q, 0), given(p, 4)) && alike(given(q, 1), given(p, 3)) { known = true } } }
+        if known {
+            put(mut twice, .List([work_num(i), .Str(work_says("## is already open", [given(p, 2), .Str(work_numbered(given(p, 3)))]))]))
+            continue
+        }
+        // What the file says about itself comes first. A plain "sample" is often only a default.
+        let sample = said_at(p, 1)
+        let called = if sample == "" { said_at(p, 2) } else { sample.clone() }
+        let g = guess(called)
+        let said = under(given(p, 5), "role")
+        let role = if said.truthy() && said.text() != "sample" { said.text() } else { g.role.clone() }
+        let its_unit = text_or_null(g.unit)
+        if g.amount is .Some(_) && !counts.truthy() {
+            counts = its_unit.clone()
+            named = true
+        }
+        let amount: J = if role == "standard" || role == "check" { convert(maybe(g.amount), its_unit, counts.clone()) } else { .Null }
+        if g.amount is .Some(_) && amount is .Null { put(mut odd, .Str(sample.clone())) }
+        if g.doubt is .Some(w) {
+            put(mut vague, .Str(called.clone()))
+            put(mut vague, .Str(w.clone()))
+        }
+        if !(amount is .Null) { read_out += 1 }
+        if role == "unknown" && at is .None { at = .Some(places.len()) }
+        if role != "blank" && some is .None { some = .Some(places.len()) }
+        if places.len() == 0 { first = sample } else { text.push(", ") }
+        text.push(work_told_file(p))
+        for a in work_list(p, 6) { if a is .List(q) {
+            text.push(", ")
+            text.push(work_told_file(q))
+        } }
+        runs.push(work_map("role amount dilution", [.Str(role.clone()), amount, if role == "unknown" { under(given(p, 5), "dilution") } else { .Null }]))
+        put(mut places, work_num(i))
+    }
+    let say = ""
+    if odd.len() > 0 {
+        let few: Vec<J> = []
+        for o in odd { if few.len() < 3 { put(mut few, o.clone()) } }
+        say = work_says("#: the amount in the name is not in #. Type it in under Sequence", [.Str(work_joined(few, ", ")), counts.clone()])
+    } else if vague.len() > 0 {
+        let n = vague.len() / 2
+        say = work_says(if n > 1 { "The unit in # names is not clear, such as “#” in #. Type the amount in under Sequence" } else { "The unit in one# name is not clear, such as “#” in #. Type the amount in under Sequence" }, [if n > 1 { work_num(n) } else { .Str("") }, vague[1].clone(), vague[0].clone()])
+    } else if read_out > 0 {
+        say = work_says(if read_out > 1 { "The amounts of # standards and checks came from the names. Have a look under Sequence" } else { "The amount of one standard came from the name. Have a look under Sequence" }, [work_num(read_out)])
+    }
+    let n = places.len()
+    work_map("order twice runs text name at said unit", [.List(places), .List(twice), .List(runs), .Str(text), .Str(if n > 1 { "New sequence" } else { first }), work_num(at ?? some ?? 0), .Str(say), if named { .List([counts]) } else { .Null }])
+}
+
+/// A file as the audit trail names it.
+priv fn work_told_file(p: [J]) -> str {
+    let seal = said_at(p, 4)
+    work_says("## (#)", [given(p, 2), .Str(work_numbered(given(p, 3))), .Str("${seal[..12]}")])
+}
+
+/// What is said once the runs have joined and are measured: `[words, how long they stay]`. `runs` holds what each open run counts in,
+/// the unit its times were set to by hand, and its notes.
+priv fn work_opened(said: J, runs: [J], counts: J) -> J {
+    let units: Vec<str> = []
+    let many: Vec<u64> = []
+    let open: J = .Null
+    for r in runs {
+        let .List(p) = r else { continue }
+        let u = said_at(p, 0)
+        let k = units.len()
+        for i in 0..units.len() { if units[i] == u { k = i } }
+        if k == units.len() {
+            units.push(u)
+            many.push(0)
+        }
+        many[k] += 1
+        if open is .Null { open = work_loose(given(p, 1), work_list(p, 2)) }
+    }
+    if units.len() > 1 {
+        let all: Vec<J> = []
+        for i in 0..units.len() { all.push(.Str(work_says("# in #", [work_num(many[i]), .Str(units[i].clone())]))) }
+        return .List([.Str(work_says("These runs are not measured along the same axis: #. The method counts in #. The others are shown, but not compared", [.Str(work_joined(all, ", ")), counts.clone()])), .Num(12000.0)])
+    }
+    if said.truthy() { return .List([said.clone()]) }
+    if open is .Null { return .Null }
+    .List([.Str(work_says("The file does not say minutes or seconds. It was read as #. Change it under Run, on the right", [open]))])
+}
+
+/// Where the demo opens: at the last compound, and at the last peak of the run that has a name.
+priv fn work_demo_at(seen: Seen, id: f64) -> J {
+    let peak: J = .Null
+    if chart_result(seen, id) is .Some(r) { if r.get("amounts") is .Some(x) { if x is .Array(all) {
+        for a in all { let k = plot_real(a, "peak"); if !std.f64.is_nan(k) { peak = .Num(k) } }
+    } } }
+    work_map("last peak", [.Num(listed(seen.method, "compounds").len().to_f64() - 1.0), peak])
+}
+
+priv fn work_dropped(paths: str) -> Vec<J> {
+    let out: Vec<J> = []
+    for p in std.text.split(paths, "|") { out.push(.List([.Str(work_base(p.clone())), .Str(p.clone())])) }
+    out
+}
+
+/// What each step of a drop is and what its run is called, for the tests.
+priv fn work_plan(said: J) -> str {
+    let out = ""
+    for s in listed(said, "steps") {
+        if out != "" { out.push("|") }
+        if s is .List(p) { out.push("${said_at(p, 0)} ${said_at(p, 2)}") }
+    }
+    out
+}
+
+test "a drop is sorted out by what lies beside each file" {
+    assert work_plan(work_open(work_dropped("a.uv|b.csv|notes.pdf"), .Null, "")) == "run b.csv|skip notes.pdf|run a.uv"
+    assert work_plan(work_open(work_dropped("S/A.D/x.UV|S/A.D/x.ch|S/A.D/Report.TXT|S/A.D/t.csv|S/A.D/data.ms"), .Null, "")) == "run A.D/x.ch|report Report.TXT|skip t.csv|skip data.ms|run A.D/x.UV"
+    assert work_plan(work_open(work_dropped("r1/Injection 1.csv|r2/Injection 1.csv|r2/b.csv"), .Null, "")) == "run r1/Injection 1.csv|run r2/Injection 1.csv|run b.csv"
+    assert work_plan(work_open(work_dropped("q/W.raw/_HEADER.TXT|q/W.raw/_FUNC001.DAT"), .Null, "")) == "run W.raw"
+    assert work_plan(work_open(work_dropped("one.xlsx"), .Null, "")) == "run one.xlsx" && work_plan(work_open(work_dropped("f/one.xlsx|f/a.csv"), .Null, "")) == "skip one.xlsx|run a.csv"
+}
+
+test "a project beside runs is asked about" {
+    let files = work_dropped("a.csv|p.isocratic|other.json")
+    assert write(work_open(files, .Null, "")) == "{\"read\":[1,2]}"
+    let kinds: J = .List([.Str("isocratic-project"), .Null])
+    let ask = write(work_open(files, kinds, ""))
+    assert ask.contains("The run beside it") && ask.contains("Project p") && ask.contains("Cancel")
+    assert work_open(files, kinds, "Cancel") is .Null
+    assert work_plan(work_open(files, kinds, "The run beside it")) == "run a.csv" && work_plan(work_open(files, kinds, "Project p")) == "ours p"
+}
+
+test "what did not open is said in a sentence or a box" {
+    let bad: Vec<J> = [.List([.Str("a.csv"), .Str("a.csv is empty")]), .List([.Str("b.json"), .Null])]
+    assert work_faults([], [], []) is .Null
+    assert work_faults(bad, [], []).text() == "a.csv is empty. b.json: this file is damaged or not from Isocratic"
+    assert work_faults(bad, [.Str("x/B.D")], []) is .List(_)
+}

@@ -1,0 +1,377 @@
+// Scores the pass marks of docs/inside/methods.md against the measured tables, which stay outside this
+// repository.
+//
+//   blood build plan_score.main -o bin/plan-score && bin/plan-score <folder of the tables>
+//
+// Exit status 1 when a mark is missed. See tools/prove_methods.sh.
+namespace plan_score
+
+/// A table of comma separated cells, quoted where a cell holds a comma. The first row names them.
+priv fn table(folder: str, name: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all = std.sys.Fs.read_text(std.path.join(folder, name))?
+    let out: Vec<Vec<str>> = []
+    for line in all.split("\n") {
+        if line.trim().len() == 0 { continue }
+        let row: Vec<str> = []
+        let cell = std.bytes.Bytes.new()
+        let quoted = false
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            if c == '"' {
+                quoted = !quoted
+            } else if c == ',' && !quoted {
+                row.push(std.bytes.Bytes.into_str_lossy(move cell))
+                cell = std.bytes.Bytes.new()
+            } else if c != '\r' {
+                cell.push_byte(c)
+            }
+        }
+        row.push(std.bytes.Bytes.into_str_lossy(move cell))
+        out.push(row)
+    }
+    out
+}
+
+priv fn value(s: str) -> f64 { std.num.parse_f64(s.trim()) ?? -1.0 }
+
+priv fn object(members: Vec<(str, iso.json.Value)>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    for m in members { o.put(m.0.clone(), m.1.clone()) }
+    .Object(o)
+}
+
+/// The value under `key`, or null.
+priv fn get(v: iso.json.Value, key: str) -> iso.json.Value {
+    let out = iso.json.Value.Null
+    if v.get(key) is .Some(x) { out = x.to_owned() }
+    out
+}
+
+priv fn items(v: iso.json.Value) -> Vec<iso.json.Value> {
+    match v {
+        .Array(a) => a.clone(),
+        _ => [],
+    }
+}
+
+priv fn text_of(v: iso.json.Value) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        _ => "",
+    }
+}
+
+priv fn asked(op: str, params: iso.json.Value) -> iso.json.Value fails { iso.plan.Refused } {
+    match iso.plan.call(op, params)? {
+        .Some(v) => v.clone(),
+        .None => iso.json.Value.Null,
+    }
+}
+
+/// The predicted time of one compound in a reply, or -1.
+priv fn time_of(out: iso.json.Value, name: str) -> f64 {
+    for p in items(get(out, "peaks")) {
+        if text_of(get(p, "name")) == name { return get(p, "at_min").as_f64() ?? -1.0 }
+    }
+    -1.0
+}
+
+/// The middle of a sorted list, and the value 95 of 100 lie at or below (nearest rank).
+priv fn middle(sorted: [f64]) -> f64 {
+    let n = sorted.len()
+    if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 }
+}
+
+priv fn p95(sorted: [f64]) -> f64 {
+    let rank = (0.95 * sorted.len().to_f64()).ceil().to_u64()
+    sorted[rank - 1]
+}
+
+priv fn mean(v: [f64]) -> f64 {
+    let sum = 0.0
+    for x in v { sum += x }
+    sum / v.len().to_f64()
+}
+
+priv fn largest(v: [f64]) -> f64 {
+    let m = 0.0
+    for x in v { m = iso.maths.max(m, x) }
+    m
+}
+
+priv fn places(x: f64, n: u64) -> str { std.text.fmt_f64_fixed(x, n) }
+
+priv fn verdict(ok: bool, mut missed: u64) -> str {
+    if ok { return "met" }
+    missed += 1
+    "MISSED"
+}
+
+// Temperature: Schmidt and Molnar 2013, Table 2 ----------------------------------
+
+priv fn run_of(name: str, minutes: f64, temp: f64) -> iso.json.Value {
+    object([
+        ("name", iso.json.Value.Str(name.clone())),
+        ("program", iso.json.pairs([[0.0, 10.0], [minutes, 90.0]])),
+        ("temp_c", iso.json.Value.Float(temp)),
+    ])
+}
+
+priv fn schmidt(folder: str, mut missed: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let rows = table(folder, "ebastine.csv")?
+    let names: Vec<str> = []
+    for i in 1..rows.len() {
+        if rows[i][1] == "0" { names.push(rows[i][0].clone()) }
+    }
+    let compounds: Vec<iso.json.Value> = []
+    let measured: Vec<f64> = []
+    for name in names {
+        let at: Vec<iso.json.Value> = []
+        for point in 1..5 {
+            for i in 1..rows.len() {
+                if rows[i][0] == name && value(rows[i][1]) == point.to_f64() { at.push(.Float(value(rows[i][5]))) }
+            }
+        }
+        for i in 1..rows.len() {
+            if rows[i][0] == name && rows[i][1] == "0" { measured.push(value(rows[i][5])) }
+        }
+        compounds.push(object([("name", iso.json.Value.Str(name.clone())), ("at_min", iso.json.Value.Array(at))]))
+    }
+    let runs: Vec<iso.json.Value> = [run_of("1", 2.7, 66.0), run_of("2", 3.3, 66.0), run_of("3", 3.3, 54.0), run_of("4", 2.7, 54.0)]
+
+    std.sys.Stdio.write_out("Schmidt Table 2: from runs 1 to 4 predict run 0, 8 compounds. Mark: mean 0.025, worst 0.06 min\n")?
+    std.sys.Stdio.write_out("  dead  delay  compounds   mean   worst\n")?
+    let deads: [f64; 4] = [0.1, 0.2, 0.3, 0.4]
+    let delays: [f64; 4] = [0.05, 0.2, 0.35, 0.5]
+    let all_met = true
+    for dead in deads {
+        for delay in delays {
+            let study = object([
+                ("compounds", iso.json.Value.Array(compounds.clone())),
+                ("dead_min", iso.json.Value.Float(dead)),
+                ("dwell_min", iso.json.Value.Float(delay)),
+                ("runs", iso.json.Value.Array(runs.clone())),
+            ])
+            let at = object([("temp_c", iso.json.Value.Float(60.0)), ("gradient_min", iso.json.Value.Float(3.0))])
+            let errors: Vec<f64> = []
+            let line = try {
+                let out = asked("plan_at", object([("study", study), ("at", at)]))?
+                for i in 0..names.len() {
+                    let t = time_of(out, names[i])
+                    if t > 0.0 { errors.push((t - measured[i]).abs()) }
+                }
+                if errors.len() < names.len() || mean(errors) > 0.025 || largest(errors) > 0.06 { all_met = false }
+                "  ${places(dead, 2)}  ${places(delay, 2)}  ${errors.len()}          ${places(mean(errors), 4)}  ${places(largest(errors), 4)}\n"
+            } catch { r => {
+                all_met = false
+                "  ${places(dead, 2)}  ${places(delay, 2)}  refused: ${r.why}\n"
+            } }
+            std.sys.Stdio.write_out(line)?
+        }
+    }
+    let said = verdict(all_met, mut missed)
+    std.sys.Stdio.write_out("  mark for every dead and delay time: $said\n\n")?
+}
+
+// Temperature: RepoRT, one gradient at 30 and 50 C ------------------------------
+
+priv fn report(folder: str, mut missed: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, iso.plan.Refused } {
+    let splits = table(folder, "splits.csv")?
+    let ours: Vec<f64> = []
+    let plain: Vec<f64> = []
+    let sets: u64 = 0
+    let better_sets: u64 = 0
+    for s in 1..splits.len() {
+        if splits[s][0] != "temperature" { continue }
+        let rows = table(folder, "${splits[s][1]}.csv")?
+        let compounds: Vec<iso.json.Value> = []
+        for i in 1..rows.len() {
+            let at: Vec<iso.json.Value> = [.Float(value(rows[i][3])), .Float(value(rows[i][5]))]
+            compounds.push(object([("name", iso.json.Value.Str("$i")), ("at_min", iso.json.Value.Array(at))]))
+        }
+        // With one gradient at each temperature the program does not enter the prediction.
+        let program = iso.json.pairs([[0.0, 0.0], [10.0, 100.0]])
+        let runs: Vec<iso.json.Value> = [
+            object([("name", iso.json.Value.Str("30 C")), ("program", program.clone()), ("temp_c", iso.json.Value.Float(30.0))]),
+            object([("name", iso.json.Value.Str("50 C")), ("program", program.clone()), ("temp_c", iso.json.Value.Float(50.0))]),
+        ]
+        let study = object([("compounds", iso.json.Value.Array(compounds)), ("runs", iso.json.Value.Array(runs))])
+        let out = asked("plan_at", object([("study", study), ("at", object([("temp_c", iso.json.Value.Float(40.0))]))]))?
+        let found = items(get(out, "peaks"))
+        let here: Vec<f64> = []
+        let there: Vec<f64> = []
+        // The reply is in order of time, so each peak is looked up by its row number.
+        for p in found {
+            let i = std.num.parse_u64(text_of(get(p, "name"))) ?? 0
+            let t = get(p, "at_min").as_f64() ?? -1.0
+            let truth = value(rows[i][7])
+            here.push((t - truth).abs())
+            there.push(((value(rows[i][3]) + value(rows[i][5])) / 2.0 - truth).abs())
+        }
+        sets += 1
+        if mean(here) < mean(there) { better_sets += 1 }
+        for e in here { ours.push(e) }
+        for e in there { plain.push(e) }
+    }
+    ours.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    plain.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    std.sys.Stdio.write_out("RepoRT: same gradient at 30 and 50 C, predict 40 C. $sets sets, ${ours.len()} compounds\n")?
+    std.sys.Stdio.write_out("                 median     95th      mean\n")?
+    std.sys.Stdio.write_out("  plain middle   ${places(middle(plain), 5)}   ${places(p95(plain), 5)}   ${places(mean(plain), 5)}\n")?
+    std.sys.Stdio.write_out("  iso.plan       ${places(middle(ours), 5)}   ${places(p95(ours), 5)}   ${places(mean(ours), 5)}\n")?
+    std.sys.Stdio.write_out("  lower mean error than the plain middle in $better_sets of $sets sets\n")?
+    let said = verdict(middle(ours) <= middle(plain) && p95(ours) <= p95(plain), mut missed)
+    std.sys.Stdio.write_out("  mark (median and 95th no worse): $said\n\n")?
+}
+
+// Blends: Euerby and others 2006, Tables 2 to 5 ------------------------------
+
+priv const PEAKS: [str; 8] = ["1", "2", "3", "4", "AZD", "5", "6", "7"]
+
+/// The study of Table 2, from the runs whose blend is not left out. 30 x 3 mm, 2 mL/min, dead time
+/// 0.13 min, dwell 0.55 min, 3.3 to 65% organic.
+priv fn euerby(inputs: [Vec<str>], left_out: f64, between: str) -> iso.json.Value {
+    let runs: Vec<iso.json.Value> = []
+    let kept: Vec<str> = []
+    for i in 1..inputs.len() {
+        if inputs[i][0] != "1" || value(inputs[i][3]) == left_out { continue }
+        let minutes = value(inputs[i][2])
+        kept.push(inputs[i][1].clone())
+        runs.push(object([
+            ("name", iso.json.Value.Str("run ${inputs[i][1]}")),
+            ("program", iso.json.pairs([[0.0, 3.3], [minutes, 65.0], [minutes + 1.0, 65.0]])),
+            ("blend_pct", iso.json.Value.Float(value(inputs[i][3]))),
+        ]))
+    }
+    let compounds: Vec<iso.json.Value> = []
+    for name in PEAKS {
+        let at: Vec<iso.json.Value> = []
+        let wide: Vec<iso.json.Value> = []
+        for run in kept {
+            for i in 1..inputs.len() {
+                if inputs[i][0] == name && inputs[i][1] == run {
+                    at.push(.Float(value(inputs[i][4])))
+                    wide.push(.Float(value(inputs[i][6])))
+                }
+            }
+        }
+        compounds.push(object([
+            ("name", iso.json.Value.Str(name.clone())),
+            ("at_min", iso.json.Value.Array(at)),
+            ("width_half_min", iso.json.Value.Array(wide)),
+        ]))
+    }
+    object([
+        ("between_blends", iso.json.Value.Str(between.clone())),
+        ("compounds", iso.json.Value.Array(compounds)),
+        ("dead_min", iso.json.Value.Float(0.13)),
+        ("dwell_min", iso.json.Value.Float(0.55)),
+        ("flow_ml_min", iso.json.Value.Float(2.0)),
+        ("runs", iso.json.Value.Array(runs)),
+    ])
+}
+
+priv fn foretell(study: iso.json.Value, minutes: f64, blend: f64, start: f64) -> iso.json.Value fails { iso.plan.Refused } {
+    let at = object([
+        ("gradient_min", iso.json.Value.Float(minutes)),
+        ("blend_pct", iso.json.Value.Float(blend)),
+        ("start", iso.json.Value.Float(start)),
+        ("end", iso.json.Value.Float(65.0)),
+    ])
+    asked("plan_at", object([("study", study.clone()), ("at", at)]))?
+}
+
+priv fn peak_value(out: iso.json.Value, name: str, key: str) -> f64 {
+    for p in items(get(out, "peaks")) {
+        if text_of(get(p, "name")) == name { return get(p, key).as_f64() ?? -1.0 }
+    }
+    -1.0
+}
+
+priv fn blends(folder: str, mut missed: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, iso.plan.Refused } {
+    let inputs = table(folder, "ternary_inputs.csv")?
+    let checks = table(folder, "ternary_checks.csv")?
+    let pairs = table(folder, "resolution.csv")?
+
+    std.sys.Stdio.write_out("Euerby: which rule between blends. Fit 0, 75 and 100%, predict the two 25% runs\n")?
+    let rules: [str; 2] = ["straight", "curve"]
+    let means: Vec<f64> = []
+    for rule in rules {
+        let study = euerby(inputs, 25.0, rule)
+        let errors: Vec<f64> = []
+        for i in 1..inputs.len() {
+            if value(inputs[i][3]) != 25.0 { continue }
+            let out = foretell(study, value(inputs[i][2]), 25.0, 3.3)?
+            errors.push((peak_value(out, inputs[i][0], "at_min") - value(inputs[i][4])).abs())
+        }
+        means.push(mean(errors))
+        std.sys.Stdio.write_out("  $rule: ${errors.len()} times, mean ${places(mean(errors), 4)}, worst ${places(largest(errors), 4)} min\n")?
+    }
+    let chosen = if means[1] < means[0] { "curve" } else { "straight" }
+    let said = verdict(iso.maths.min(means[0], means[1]) <= 0.10, mut missed)
+    std.sys.Stdio.write_out("  chosen: $chosen. Mark (mean at most 0.10): $said\n\n")?
+
+    let study = euerby(inputs, -1.0, chosen)
+    let widths: Vec<f64> = []
+    let tables: [str; 3] = ["3", "4", "6"]
+    let start_of: [f64; 3] = [3.3, 3.3, 25.0]
+    let replies: Vec<iso.json.Value> = []
+    std.sys.Stdio.write_out("All eight runs, the paper's check runs:\n  table   mean    worst   mark\n")?
+    for n in 0..3 {
+        let errors: Vec<f64> = []
+        let out: iso.json.Value = .Null
+        for i in 1..checks.len() {
+            if checks[i][0] != tables[n] { continue }
+            if out is .Null { out = foretell(study, value(checks[i][2]), value(checks[i][3]), start_of[n])? }
+            errors.push((peak_value(out, checks[i][1], "at_min") - value(checks[i][6])).abs())
+            widths.push((peak_value(out, checks[i][1], "width_half_min") / value(checks[i][4]) - 1.0).abs())
+        }
+        let ok = if n < 2 { mean(errors) <= 0.030 && largest(errors) <= 0.08 } else { mean(errors) <= 0.05 }
+        let said = verdict(errors.len() == 8 && ok, mut missed)
+        std.sys.Stdio.write_out("  ${tables[n]}       ${places(mean(errors), 4)}  ${places(largest(errors), 4)}  $said\n")?
+        replies.push(out)
+    }
+
+    let wrong: u64 = 0
+    std.sys.Stdio.write_out("\n  table  pair      measured Rs  ours\n")?
+    for i in 1..pairs.len() {
+        let n: u64 = if pairs[i][0] == "3" { 0 } else { 1 }
+        let out = replies[n].clone()
+        let apart = (peak_value(out, pairs[i][2], "at_min") - peak_value(out, pairs[i][1], "at_min")).abs()
+        let both = peak_value(out, pairs[i][1], "width_half_min") + peak_value(out, pairs[i][2], "width_half_min")
+        let rs = apart * 2.354820045 / (2.0 * both)
+        let measured = value(pairs[i][3])
+        if rs >= 1.5 && measured < 1.5 { wrong += 1 }
+        std.sys.Stdio.write_out("  ${pairs[i][0]}      ${pairs[i][1]} and ${pairs[i][2]}   ${places(measured, 2)}         ${places(rs, 2)}\n")?
+    }
+    let said = verdict(wrong == 0, mut missed)
+    std.sys.Stdio.write_out("  pairs called resolved that were measured below 1.5: $wrong. $said\n")?
+    widths.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let said = verdict(middle(widths) <= 0.10, mut missed)
+    std.sys.Stdio.write_out("  widths: ${widths.len()}, middle error ${places(100.0 * middle(widths), 1)}%. Mark (at most 10%): $said\n\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let folder = std.sys.Env.arg(0) ?? ""
+        let missed: u64 = 0
+        schmidt(folder, mut missed)?
+        report(folder, mut missed)?
+        blends(folder, mut missed)?
+        std.sys.Stdio.write_out("marks missed: $missed\n")?
+        if missed > 0 { 1 } else { 0 }
+    } catch {
+        iso.plan.Refused { why } => {
+            std.sys.Stdio.eprintln(why)
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write: $path")
+            2
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("a table is not text")
+            2
+        }
+    }
+}

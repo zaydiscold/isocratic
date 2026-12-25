@@ -1,0 +1,611 @@
+// From a batch to peaks and numbers (engine.rs: sensible, measure, process, compare, area_above).
+// The search for peaks and the sums over a sequence belong to other packages and come in as parts.
+namespace iso.engine
+
+/// What `measure` hands on: a row for every run, the settings that were used, and what the
+/// sequence is measured along when that is not minutes.
+pub struct Measured { rows: Vec<Row>, set: iso.model.Settings, axis: Option<str> }
+
+priv fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x == y,
+            .None => false,
+        },
+        .None => b is .None,
+    }
+}
+
+priv fn named(compounds: [iso.model.Compound], name: str) -> bool {
+    for c in compounds {
+        if c.name == name { return true }
+    }
+    false
+}
+
+/// Refuses settings that cannot be meant.
+pub fn Engine.sensible(mut e: Engine, m: iso.model.Method) fails { Refused } {
+    if m.integration.peak_width_min is .Some(w) {
+        if !(w > 0.0) { fail Refused { why: "Peak width must be above zero" } }
+    }
+    if m.integration.widening is .Some(w) {
+        if !(w >= 0.0 && w < 1.0) { fail Refused { why: "Widening is the part of its time that a peak is wide, so it lies between 0 and 1" } }
+    }
+    if m.integration.from_min is .Some(a) {
+        if m.integration.to_min is .Some(b) {
+            if a >= b { fail Refused { why: "The time window ends before it starts" } }
+        }
+    }
+    for k in 0..m.compounds.len() {
+        if !(m.compounds[k].window_min > 0.0) { fail Refused { why: "${m.compounds[k].name}: the window must be above zero" } }
+        for j in 0..k {
+            if m.compounds[j].name == m.compounds[k].name { fail Refused { why: "Two compounds are called ${m.compounds[k].name}" } }
+        }
+    }
+    for c in m.compounds {
+        let wrong = false
+        if c.relative_response is .Some(r) {
+            if !(r > 0.0) { wrong = true }
+        }
+        if c.limit_percent is .Some(l) {
+            if !(l >= 0.0) { wrong = true }
+        }
+        if wrong { fail Refused { why: "${c.name}: a relative response must be above zero and a limit cannot be below it" } }
+    }
+    if m.limits.internal_range_percent is .Some(r) {
+        if !(r[0] <= r[1]) { fail Refused { why: "The range of the internal standard ends before it starts" } }
+    }
+    if m.related is .Some(r) {
+        let wrong: Option<str> = .None
+        match e.parts.related_sound {
+            .Some(sound) => {
+                wrong = sound(r, m.compounds).clone()
+                if e.stage.on { passed(mut e, "related_sound", 0, 0, said_sound(wrong))? }
+            }
+            .None => {
+                if !e.stage.on { fail e.lacks("related_sound", "iso.numbers") }
+                wrong = staged_sound(mut e)?
+            }
+        }
+        if wrong is .Some(why) { fail Refused { why } }
+    }
+    if m.uniformity is .Some(u) {
+        if !named(m.compounds, u.compound) { fail Refused { why: "Content uniformity: ${u.compound} is not in the list of compounds" } }
+        if !(u.target_percent > 0.0) { fail Refused { why: "Content uniformity: the target must be above zero" } }
+    }
+    if m.calibration.internal is .Some(n) {
+        if !named(m.compounds, n) { fail Refused { why: "The internal standard $n is not in the list of compounds" } }
+    }
+}
+
+/// The same invalidation as the peak cache applies to both the raw scan and widths.
+priv fn Engine.reading(mut e: Engine, at: u64, signal: u64) -> u64 {
+    let run = e.runs[at].id
+    for i in 0..e.readings.len() {
+        if e.readings[i].run == run && e.readings[i].signal == signal { return i }
+    }
+    let scan: Option<Scan> = .None
+    if e.parts.scan is .Some(measure) { scan = .Some(measure(e.runs[at].signals[signal]).clone()) }
+    e.readings.push(Reading { run, signal, scan, key: "", widths: iso.model.Widths.default() })
+    e.readings.len() - 1
+}
+
+/// The widths of every trace that counts: those of the standards when `only`, or of all runs.
+priv fn Engine.widths(mut e: Engine, rows: [Row], same: [bool], only: bool, set: iso.model.Settings, parallel: bool, many: ([iso.model.Run], [Row], [u64], iso.model.Settings) -> Vec<iso.model.Widths>) -> Vec<iso.model.Widths> fails { Refused } {
+    let out: Vec<iso.model.Widths> = Vec.new()
+    let key = iso.json.write(set.to_json())
+    if parallel && rows.len() >= 8 && !e.stage.on {
+        let pending: Vec<u64> = Vec.new()
+        let readings: Vec<u64> = Vec.new()
+        for n in 0..rows.len() {
+            if rows[n].taken is .None && same[n] && (!only || rows[n].role == "standard") {
+                let k = e.reading(rows[n].run, rows[n].signal)
+                if e.readings[k].key != key && !readings.contains(k) {
+                    pending.push(n)
+                    readings.push(k)
+                }
+            }
+        }
+        if pending.len() >= 8 {
+            let got = many(e.runs, rows, pending, set)
+            assert got.len() == pending.len()
+            for i in 0..pending.len() {
+                e.readings[readings[i]].widths = got[i]
+                e.readings[readings[i]].key = key.clone()
+            }
+        }
+    }
+    for n in 0..rows.len() {
+        if same[n] && (!only || rows[n].role == "standard") {
+            let id = e.runs[rows[n].run].id
+            match e.parts.widths_for {
+                .Some(widths_for) => {
+                    // A trace with its blank taken off is not the run's own, so nothing kept fits it.
+                    let w = iso.model.Widths.default()
+                    if rows[n].taken is .Some(_) {
+                        w = widths_for(e.searched(rows[n]), set)
+                    } else {
+                        let k = e.reading(rows[n].run, rows[n].signal)
+                        if e.readings[k].key != key {
+                            let own = widths_for(e.runs[rows[n].run].signals[rows[n].signal], set)
+                            e.readings[k].widths = own
+                            e.readings[k].key = key.clone()
+                        }
+                        w = e.readings[k].widths
+                    }
+                    if e.stage.on { passed(mut e, "widths", id, rows[n].signal, said_widths(w))? }
+                    out.push(w)
+                }
+                .None => {
+                    if !e.stage.on { fail e.lacks("widths_for", "iso.peaks") }
+                    out.push(staged_widths(mut e, id, rows[n].signal)?)
+                }
+            }
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Missing { id: u32, signal: u64, blank: u32, n: u64 }
+
+priv fn source_blank(row: Row) -> u32 {
+    match row.taken { .Some(t) => t.from, .None => 0 }
+}
+
+/// Finds and measures the peaks of every run, with the settings that were used.
+pub fn Engine.measure(mut e: Engine, batch: iso.model.Batch) -> Measured fails { Refused } {
+    e.measure_with(batch, false, { _, _, _, _ => Vec.new() }, { _, _, _, _ => Vec.new() })?
+}
+
+/// The scheduler can change, but validation, settings, cache updates and result order stay here.
+pub fn Engine.measure_with(mut e: Engine, batch: iso.model.Batch, parallel: bool,
+    widths_batch: ([iso.model.Run], [Row], [u64], iso.model.Settings) -> Vec<iso.model.Widths>,
+    search: ([iso.model.Run], [Row], [u64], [iso.model.Settings]) -> Vec<iso.model.Found>) -> Measured fails { Refused } {
+    e.sensible(batch.method)?
+    if batch.method.blank is .Some(how) && how != "latest" {
+        fail Refused { why: "There is no way of choosing a blank called \"$how\". Use latest, or name the blank on the run" }
+    }
+    let cuts = cuts_of(batch.method)?
+    let rows: Vec<Row> = Vec.new()
+    for k in 0..batch.runs.len() {
+        let id = batch.runs[k].id
+        let .Some(at) = e.at(id) else { fail Refused { why: "run $id is not open" } }
+        let said = batch.runs[k].role.clone()
+        let role = "unknown"
+        if said == "unknown" || said == "standard" || said == "check" || said == "blank" {
+            role = said.clone()
+        } else if said != "" && said != "sample" {
+            fail Refused { why: "${e.runs[at].file}: there is no role \"$said\". Use standard, check, blank or unknown" }
+        }
+        let checked: std.Result<Vec<str>, str> = .Err("")
+        match e.parts.item_sensible {
+            .Some(check) => {
+                checked = check(batch.method, batch.runs[k], e.runs[at], role, batch.saved).clone()
+                if e.stage.on { passed(mut e, "item_sensible", id, 0, said_item(checked))? }
+            }
+            .None => {
+                if !e.stage.on { fail e.lacks("item_sensible", "iso.numbers") }
+                checked = staged_item(mut e, id)?
+            }
+        }
+        let notes: Vec<str> = match move checked {
+            .Ok(v) => v,
+            .Err(why) => fail Refused { why },
+        }
+        let signal = signal_of(e.runs[at], batch.runs[k].signal)?
+        let taken = e.take_blank(batch, k, at, signal)?
+        if taken is .Some(t) {
+            notes.push(t.said.clone())
+        } else if batch.method.blank is .Some(_) && role != "blank" && batch.runs[k].blank is .None {
+            notes.push("No blank stands before this run in the sequence, so nothing was taken off its trace")
+        }
+        let scan: Option<Scan> = .None
+        if taken is .Some(t) {
+            if e.parts.scan is .Some(look) { scan = .Some(look(t.trace).clone()) }
+        } else {
+            let reading = e.reading(at, signal)
+            scan = e.readings[reading].scan.clone()
+        }
+        rows.push(Row { scan: move scan, item: k, run: at, role, signal, peaks: Vec.new(), matches: Matches.default(), notes, done: Vec.new(), trims: Vec.new(), taken: move taken })
+    }
+    // Every run in a sequence is treated alike, so a width that is not set is measured once: the
+    // middle one of the standards, or of all runs when there are none.
+    let set = batch.method.integration.clone()
+    // A method is about minutes or about millilitres. What a run says along the other one, its times
+    // and widths cannot be applied to. The first standard says which, or else the first run.
+    let lead: Option<u64> = .None
+    for n in 0..rows.len() {
+        if lead is .None && rows[n].role == "standard" { lead = .Some(n) }
+    }
+    if lead is .None && rows.len() > 0 { lead = .Some(0) }
+    let axis: Option<str> = .None
+    let same: Vec<bool> = Vec.with_capacity(rows.len())
+    if lead is .Some(l) {
+        axis = e.searched(rows[l]).axis.clone()
+        for n in 0..rows.len() {
+            let id = e.runs[rows[n].run].id
+            match e.parts.comparable {
+                .Some(comparable) => {
+                    let alike = comparable(e.searched(rows[l]), e.searched(rows[n]))
+                    if e.stage.on { passed(mut e, "comparable", id, rows[n].signal, said_same(alike))? }
+                    same.push(alike)
+                }
+                .None => {
+                    if !e.stage.on { fail e.lacks("comparable", "iso.numbers") }
+                    same.push(staged_same(mut e, id, rows[n].signal)?)
+                }
+            }
+        }
+    }
+    let along = axis ?? "min"
+    if set.peak_width_min is .None || set.widening is .None {
+        let widths = e.widths(rows, same, true, set, parallel, widths_batch)?
+        if widths.len() == 0 { widths = e.widths(rows, same, false, set, parallel, widths_batch)? }
+        iso.maths.stable(mut widths) { a, b => iso.maths.total_cmp(a.narrowest, b.narrowest).then(iso.maths.total_cmp(a.widening, b.widening)) }
+        if widths.len() > 0 {
+            let mid = widths.len() / 2
+            set.peak_width_min = .Some(widths[mid].narrowest)
+            set.widening = .Some(widths[mid].widening)
+        }
+    }
+    // A trace in another unit is searched with its own idea of what is high. Times stay times.
+    let wanted: Vec<iso.model.Settings> = Vec.with_capacity(rows.len())
+    let texts: Vec<str> = Vec.with_capacity(rows.len())
+    for n in 0..rows.len() {
+        let s = set.clone()
+        if !same[n] {
+            let alike = same_text(e.searched(rows[n]).axis, axis)
+            s = iso.model.Settings.default()
+            s.overlap = set.overlap
+            s.dips = set.dips
+            if alike {
+                s.from_min = set.from_min
+                s.to_min = set.to_min
+            }
+        }
+        let key = iso.json.write(s.to_json())
+        if rows[n].taken is .Some(t) { key.push(fingerprint(t.trace)) }
+        texts.push(move key)
+        wanted.push(move s)
+    }
+    // The search is the slow part. A run searched before with the same settings is not searched again.
+    let missing: Vec<Missing> = Vec.new()
+    for n in 0..rows.len() {
+        let id = batch.runs[rows[n].item].id
+        let blank = source_blank(rows[n])
+        let need = match e.kept_for(id, rows[n].signal, blank) {
+            .Some(k) => e.found[k].settings != texts[n],
+            .None => true,
+        }
+        if need { missing.push(Missing { id, signal: rows[n].signal, blank, n }) }
+    }
+    iso.maths.stable(mut missing) { a, b => a.id.cmp(b.id).then(a.signal.cmp(b.signal)).then(a.blank.cmp(b.blank)).then(a.n.cmp(b.n)) }
+    let distinct: Vec<u64> = Vec.with_capacity(missing.len())
+    for i in 0..missing.len() {
+        if i == 0 || missing[i].id != missing[i - 1].id || missing[i].signal != missing[i - 1].signal || missing[i].blank != missing[i - 1].blank {
+            distinct.push(missing[i].n)
+        }
+    }
+    let results: Vec<iso.model.Found> = Vec.new()
+    if parallel && distinct.len() > 0 && !e.stage.on {
+        results = search(e.runs, rows, distinct, wanted)
+        assert results.len() == distinct.len()
+    }
+    for i in 0..distinct.len() {
+        let n = distinct[i]
+        let id = batch.runs[rows[n].item].id
+        let signal = rows[n].signal
+        let found = iso.model.Found.default()
+        if results.len() > 0 {
+            std.mem.swap(mut found, mut results[i])
+        } else {
+            match e.parts.find {
+                .Some(find) => found = find(e.searched(rows[n]), wanted[n], rows[n].scan).clone(),
+                // The stage tape has what `complete` made of it, so nothing needs to be found.
+                .None => if !e.stage.on { fail e.lacks("find", "iso.peaks") },
+            }
+        }
+        let blank = source_blank(rows[n])
+        match e.kept_for(id, signal, blank) {
+            .Some(k) => {
+                e.found[k].settings = texts[n].clone()
+                e.found[k].found = move found
+            }
+            .None => e.found.push(Kept { run: id, signal, blank, settings: texts[n].clone(), found: move found }),
+        }
+    }
+    for n in 0..rows.len() {
+        let s = rows[n].signal
+        let id = batch.runs[rows[n].item].id
+        let .Some(k) = e.kept_for(id, s, source_blank(rows[n])) else { fail Refused { why: "nothing was kept for run $id" } }
+        let void: Option<f64> = if same_text(e.searched(rows[n]).axis, axis) { batch.method.void_min } else { .None }
+        let found = iso.model.Found.default()
+        if cuts.len() > 0 {
+            let .Some(ruled) = e.parts.ruled else { fail e.lacks("ruled", "iso.peaks") }
+            let got = ruled(e.searched(rows[n]), wanted[n], e.found[k].found, batch.runs[rows[n].item].edits, void, cuts, rows[n].scan)
+            found = got.found.clone()
+            rows[n].trims = got.trims.clone()
+        } else { match e.parts.complete {
+            .Some(complete) => {
+                found = complete(e.searched(rows[n]), wanted[n], e.found[k].found, batch.runs[rows[n].item].edits, void, rows[n].scan).clone()
+                if e.stage.on { passed(mut e, "complete", id, s, said_found(found))? }
+            }
+            .None => {
+                if !e.stage.on { fail e.lacks("complete", "iso.peaks") }
+                found = staged_complete(mut e, id, s)?
+            }
+        } }
+        let count = batch.method.compounds.len()
+        let matches = Matches { peaks: Vec.with_capacity(count), at: Vec.with_capacity(count), follows: false }
+        if same[n] {
+            match e.parts.identify {
+                .Some(identify) => {
+                    matches = identify(batch.method.compounds, found.peaks, batch.method.fixed_windows).clone()
+                    if e.stage.on { passed(mut e, "identify", id, s, said_matches(matches))? }
+                }
+                .None => {
+                    if !e.stage.on { fail e.lacks("identify", "iso.numbers") }
+                    matches = staged_matches(mut e, id, s)?
+                }
+            }
+        } else {
+            for c in 0..count {
+                matches.peaks.push(.None)
+                matches.at.push(0.0)
+            }
+        }
+        for note in found.notes { rows[n].notes.push(note.clone()) }
+        // Windows that did not move have nothing to say, so the part is only asked when they did.
+        if matches.follows {
+            let note: Option<str> = .None
+            match e.parts.moved {
+                .Some(moved) => {
+                    note = moved(matches, batch.method.compounds, along).clone()
+                    if e.stage.on { passed(mut e, "moved", id, s, said_moved(note))? }
+                }
+                .None => {
+                    if !e.stage.on { fail e.lacks("moved", "iso.numbers") }
+                    note = staged_moved(mut e, id, s)?
+                }
+            }
+            if note is .Some(text) { rows[n].notes.push(text) }
+        }
+        rows[n].matches = move matches
+        rows[n].peaks = found.peaks.clone()
+        rows[n].done = found.done.clone()
+    }
+    for q in batch.method.compounds {
+        if !q.qualifiers.is_empty() || q.reference_spectrum.is_some() {
+            let .Some(confirm) = e.parts.confirm else { fail e.lacks("confirm", "iso.studies") }
+            let copy = set.clone()
+            let given = batch.clone()
+            confirm(mut e, move given, move copy, mut rows)
+            break
+        }
+    }
+    Measured { rows: move rows, set: move set, axis: move axis }
+}
+
+priv fn number_or_null(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => iso.json.float(v),
+        .None => .Null,
+    }
+}
+
+/// The peaks and numbers of a batch (engine.rs `process`).
+pub fn Engine.process(mut e: Engine, batch: iso.model.Batch) -> iso.json.Value fails { Refused } {
+    let got = e.measure(batch)?
+    e.process_measured(batch, got)?
+}
+
+pub fn Engine.process_measured(mut e: Engine, batch: iso.model.Batch, got: Measured) -> iso.json.Value fails { Refused } {
+    let worked: std.Result<iso.json.Value, str> = .Err("")
+    match e.parts.work_out {
+        .Some(work_out) => {
+            worked = work_out(e, batch, got.rows).clone()
+            if e.stage.on { passed(mut e, "work_out", 0, 0, said_result("ok", worked))? }
+        }
+        .None => {
+            if !e.stage.on { fail e.lacks("work_out", "iso.numbers") }
+            worked = staged_work_out(mut e)?
+        }
+    }
+    let out: iso.json.Value = match move worked {
+        .Ok(v) => v,
+        .Err(why) => fail Refused { why },
+    }
+    let o = match move out {
+        .Object(o) => o,
+        .Null => iso.json.Object.new(),
+        other => fail no_key("peak_width_min", other),
+    }
+    o.put("peak_width_min", number_or_null(got.set.peak_width_min))
+    o.put("widening", number_or_null(got.set.widening))
+    o.put("axis", match got.axis {
+        .Some(a) => iso.json.Value.Str(a.clone()),
+        .None => .Null,
+    })
+    if takes_blanks(batch) { o.put("blank", blank_record(e, batch, got.rows)) }
+    if batch.method.rules.len() > 0 { o.put("rules", rules_record(e, batch, got.rows)) }
+    .Object(move o)
+}
+
+/// Everything a run in a project may say. The rest is a slip of the pen, and is refused.
+priv const RUN_FIELDS: [str; 27] = ["id", "sample", "time_unit", "signal", "role", "amount", "amounts", "dilution", "prep", "edits", "skip", "repeat_group", "block", "file", "path", "sha256", "data", "also", "kept", "vendor", "demo", "injection", "beside", "data_from", "bands", "reference", "blank"]
+
+/// The same list for whoever holds a schema to it (apps/cli/drift_tests.blood).
+pub fn run_fields() -> [str; 27] { RUN_FIELDS }
+
+priv fn run_field(key: str) -> bool {
+    for f in RUN_FIELDS {
+        if f == key { return true }
+    }
+    false
+}
+
+/// A batch out of a value, refusing in serde's words.
+pub fn batch_of(v: iso.json.Value) -> iso.model.Batch fails { Refused } {
+    try { iso.model.Batch.from_json(v)? } catch { b => fail Refused { why: b.text() } }
+}
+
+/// The operation `process`.
+priv fn process_asked(mut e: Engine, p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let batch = checked_batch(p)?
+    e.process(batch)?
+}
+
+pub fn checked_batch(p: iso.json.Value) -> iso.model.Batch fails { Refused } {
+    if p.get("runs") is .Some(runs) {
+        if runs is .Array(list) {
+            for i in 0..list.len() {
+                if list[i] is .Object(o) {
+                    for m in o.members {
+                        if !run_field(m.key) { fail Refused { why: "run ${i + 1}: there is no setting called \"${m.key}\"" } }
+                    }
+                }
+            }
+        }
+    }
+    batch_of(p)?
+}
+
+/// The area between the trace and a straight line from one time and level to another.
+priv fn area_above(s: iso.model.Signal, a: [f64; 2], b: [f64; 2]) -> Option<f64> {
+    let count = s.values.len()
+    if count == 0 { return .None }
+    let last = count - 1
+    // Every sampled point in between, and the two ends, which seldom fall on one.
+    let i = iso.maths.max(((a[0] - s.start_min) / s.step_min).ceil(), 0.0).to_u64()
+    let j = iso.maths.min(((b[0] - s.start_min) / s.step_min).floor(), last.to_f64()).to_u64()
+    let times: Vec<f64> = Vec.new()
+    times.push(a[0])
+    let k = i
+    while k <= j {
+        times.push(s.time(k))
+        k += 1
+    }
+    times.push(b[0])
+    let sum = -0.0
+    for w in 1..times.len() {
+        sum = sum + (times[w] - times[w - 1]) * s.area_factor() * (height_above(s, last, a, b, times[w - 1]) + height_above(s, last, a, b, times[w])) / 2.0
+    }
+    .Some(sum)
+}
+
+priv fn height_above(s: iso.model.Signal, last: u64, a: [f64; 2], b: [f64; 2], t: f64) -> f64 {
+    let x = iso.maths.clamp((t - s.start_min) / s.step_min, 0.0, last.to_f64())
+    let i = x.to_u64()
+    let most = if last > 0 { last - 1 } else { 0 }
+    if i > most { i = most }
+    let next = if i + 1 < last { i + 1 } else { last }
+    let y = s.values[i] + (s.values[next] - s.values[i]) * (x - i.to_f64())
+    y - (a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]))
+}
+
+priv fn off(a: Option<f64>, b: f64) -> iso.json.Value {
+    match a {
+        .Some(x) => if b != 0.0 { iso.json.float((x / b - 1.0) * 100.0) } else { .Null },
+        .None => .Null,
+    }
+}
+
+/// Our peaks beside the instrument software's, for every signal that has both.
+priv fn Engine.compare(mut e: Engine, id: u32, settings: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let .Some(at) = e.at(id) else { fail Refused { why: "no such run" } }
+    let signals: Vec<iso.json.Value> = Vec.new()
+    for i in 0..e.runs[at].signals.len() {
+        if e.runs[at].signals[i].vendor.len() > 0 {
+            let item = iso.json.Object.new()
+            item.put("id", .Uint(id.to_u64()))
+            item.put("signal", .Uint(i))
+            let items: Vec<iso.json.Value> = Vec.new()
+            items.push(.Object(move item))
+            let asked = iso.json.Object.new()
+            asked.put("method", one("integration", settings.clone()))
+            asked.put("runs", .Array(move items))
+            let batch = batch_of(.Object(move asked))?
+            let out = e.process(batch)?
+            let ours: Vec<iso.model.Peak> = Vec.new()
+            match out.get("runs") {
+                .Some(runs) => match runs {
+                    .Array(list) => {
+                        if list.len() == 0 { fail Refused { why: "cannot access index 0 of JSON array" } }
+                        let peaks = under(list[0], "peaks")
+                        ours = try { iso.model.peaks_from_json(peaks)? } catch { b => fail Refused { why: b.text() } }
+                    }
+                    other => fail Refused { why: "cannot access index 0 of JSON ${kind(other)}" },
+                },
+                .None => fail Refused { why: "cannot access index 0 of JSON null" },
+            }
+            let total = -0.0
+            for v in e.runs[at].signals[i].vendor { total = total + v.area.abs() }
+            let rows: Vec<iso.json.Value> = Vec.new()
+            for v in e.runs[at].signals[i].vendor {
+                // Ours, unless another of theirs lies closer to it.
+                let best: Option<u64> = .None
+                for j in 0..ours.len() {
+                    match best {
+                        .Some(k) => if iso.maths.total_cmp((ours[j].retention_min - v.retention_min).abs(), (ours[k].retention_min - v.retention_min).abs()) is .Less { best = .Some(j) },
+                        .None => best = .Some(j),
+                    }
+                }
+                if best is .Some(k) {
+                    let near = (ours[k].retention_min - v.retention_min).abs()
+                    let fits = near <= iso.maths.max(ours[k].width_half_min ?? 0.05, 0.02)
+                    for o in e.runs[at].signals[i].vendor {
+                        if !((o.retention_min - ours[k].retention_min).abs() >= near) { fits = false }
+                    }
+                    if !fits { best = .None }
+                }
+                let same: Option<f64> = match v.baseline {
+                    .Some(line) => area_above(e.runs[at].signals[i], line[0], line[1]),
+                    .None => .None,
+                }
+                let our_area: Option<f64> = .None
+                let our_height: Option<f64> = .None
+                let warnings = iso.json.Value.Null
+                if best is .Some(k) {
+                    our_area = .Some(ours[k].area)
+                    our_height = .Some(ours[k].height)
+                    warnings = iso.json.strs(ours[k].warnings)
+                }
+                let row = iso.json.Object.new()
+                row.put("retention_min", iso.json.float(v.retention_min))
+                row.put("their_area", iso.json.float(v.area))
+                row.put("our_area", number_or_null(our_area))
+                row.put("area_difference_percent", off(our_area, v.area))
+                row.put("on_their_baseline_percent", off(same, v.area))
+                row.put("height_difference_percent", off(our_height, v.height))
+                row.put("area_share_percent", iso.json.float(100.0 * v.area.abs() / total))
+                row.put("warnings", move warnings)
+                rows.push(.Object(move row))
+            }
+            let one_signal = iso.json.Object.new()
+            one_signal.put("signal", .Str(e.runs[at].signals[i].name.clone()))
+            one_signal.put("their_peaks", .Uint(e.runs[at].signals[i].vendor.len()))
+            one_signal.put("our_peaks", .Uint(ours.len()))
+            one_signal.put("rows", .Array(move rows))
+            signals.push(.Object(move one_signal))
+        }
+    }
+    if signals.len() == 0 { fail Refused { why: "${e.runs[at].file}: the instrument software left no peak table with this run" } }
+    let o = iso.json.Object.new()
+    o.put("file", .Str(e.runs[at].file.clone()))
+    o.put("signals", .Array(move signals))
+    .Object(move o)
+}
+
+/// The operation `compare`.
+priv fn compare_asked(mut e: Engine, p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let id: u32 = match p.u64_at("run") {
+        .Some(n) => as_id(n),
+        .None => 0,
+    }
+    let settings = match p.get("integration") {
+        .Some(v) => v.to_owned(),
+        .None => iso.json.Value.Object(iso.json.Object.new()),
+    }
+    e.compare(id, settings)?
+}

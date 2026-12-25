@@ -1,0 +1,403 @@
+// Following the slope of a trace to its peaks, and the shape of their sides. Ported from
+// integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// Where a peak starts, tops and ends, as points of the trace.
+@derive(Copy)
+struct Span {
+    start: u64,
+    apex: u64,
+    end: u64,
+}
+
+@inline
+fn apart_by(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The largest of `m` and the sizes of `d[from..to]`.
+priv fn corner(d: [f64], from: u64, to: u64, steepest: f64) -> bool {
+    let m = 0.0f64
+    let k = from
+    while k < to {
+        m = iso.maths.max(m, d[k].abs())
+        k += 1
+    }
+    m > 0.5 * steepest
+}
+
+/// The sum of `d[from..=to]`, as Rust adds it.
+fn sum_through(d: [f64], from: u64, to: u64) -> f64 {
+    let s = NEG_ZERO
+    let k = from
+    while k <= to {
+        s += d[k]
+        k += 1
+    }
+    s
+}
+
+/// Follows the slope: rise, apex, fall, then baseline or the next rise.
+fn walk(d: [f64], up: f64, low: f64, quiet: u64) -> Vec<Span> {
+    let n = d.len()
+    let spans: Vec<Span> = Vec.new()
+    let i: u64 = 0
+    while i + 3 < n {
+        if !(d[i] > up && d[i + 1] > up && d[i + 2] > up) {
+            i += 1
+            continue
+        }
+        let floor = if spans.len() > 0 { spans[spans.len() - 1].end } else { 0 }
+        let start = i
+        while start > floor && d[start - 1] > low { start -= 1 }
+        let apex = i + 2
+        while apex + 1 < n && d[apex] > 0.0 { apex += 1 }
+        let end = apex
+        let calm: u64 = 0
+        while end + 1 < n {
+            end += 1
+            // A rise ends this peak where it is steep enough to start the next one. Lesser ripples on
+            // the way down belong to the way down.
+            if d[end] > low && d[least_of_two(end + 1, n - 1)] > low {
+                let rise: u64 = 0
+                while end + rise < n && d[end + rise] > low { rise += 1 }
+                let steep = false
+                let k = end
+                while k + 3 <= end + rise {
+                    if d[k] > up && d[k + 1] > up && d[k + 2] > up {
+                        steep = true
+                        break
+                    }
+                    k += 1
+                }
+                if steep { break }
+            }
+            calm = if d[end] > -low { calm + 1 } else { 0 }
+            if calm >= quiet {
+                // A detector at its limit draws a flat top with sharp corners. That is no end if the
+                // trace comes back down from it soon.
+                let steepest = 0.0f64
+                for k in start..apex + 1 { steepest = iso.maths.max(steepest, d[k]) }
+                let risen = sum_through(d, start, apex)
+                let soon = least_of_two(apex + 4 * (apex - start), n - 1)
+                let gone_end = -sum_through(d, apex + 1, end) / risen
+                let gone_soon = -sum_through(d, apex + 1, soon) / risen
+                if gone_end.abs() < 0.01 && gone_soon > 0.7 && corner(d, most_of_two(less(apex, quiet), start), apex, steepest) {
+                    let found = false
+                    let k = end
+                    while k < soon {
+                        if d[k] < -up {
+                            found = corner(d, k, least_of_two(k + quiet, n), steepest)
+                            break
+                        }
+                        k += 1
+                    }
+                    if found {
+                        end = k
+                        calm = 0
+                        continue
+                    }
+                }
+                end -= quiet - 1
+                break
+            }
+        }
+        spans.push(Span { start, apex, end })
+        i = most_of_two(end, apex + 1)
+    }
+    spans
+}
+
+/// The point `k` steps from the edge towards the apex.
+@inline
+priv fn inwards(edge: u64, apex: u64, k: u64) -> u64 { if edge > apex { edge - k } else { edge + k } }
+
+/// The first `len` points from the edge lie on one straight line, give or take four times `level`.
+priv fn straight(s: [f64], edge: u64, apex: u64, len: u64, level: f64) -> bool {
+    let (from, to) = (s[inwards(edge, apex, 0)], s[inwards(edge, apex, len)])
+    let k: u64 = 1
+    while k < len {
+        if !((s[inwards(edge, apex, k)] - from - (to - from) * k.to_f64() / len.to_f64()).abs() <= 4.0 * level) { return false }
+        k += 1
+    }
+    true
+}
+
+/// Moves the edge of a peak in when its outer part is only drift. The drift line is learned from
+/// the outer part of the longest straight stretch, carried inwards, and left where the peak rises
+/// off it. A valley between two peaks is not straight, so it stays.
+fn trim(s: [f64], edge: u64, apex: u64, least: u64, level: f64) -> u64 {
+    let side = apart_by(edge, apex)
+    // A peak still has something to lose within four half widths of its top.
+    let half_way = (s[apex] + s[edge]) / 2.0
+    let found = side
+    for k in 0..side {
+        if s[inwards(edge, apex, side - k)] < half_way {
+            found = k
+            break
+        }
+    }
+    let keep = 4 * found
+    if keep >= side { return edge }
+    let (good, bad) = (least, side)
+    if good >= bad || !straight(s, edge, apex, good, level) { return edge }
+    while bad - good > 1 {
+        let mid = (good + bad) / 2
+        if straight(s, edge, apex, mid, level) { good = mid } else { bad = mid }
+    }
+    let outer = most_of_two(good * 2 / 3, 2)
+    let mid = (outer.to_f64() - 1.0) / 2.0
+    let sum = NEG_ZERO
+    for k in 0..outer { sum += s[inwards(edge, apex, k)] }
+    let mean = sum / outer.to_f64()
+    let (xy, xx) = (0.0f64, 0.0f64)
+    for k in 0..outer {
+        let x = k.to_f64() - mid
+        xy = xy + x * s[inwards(edge, apex, k)]
+        xx = xx + x * x
+    }
+    let leave = outer
+    while leave < side && s[inwards(edge, apex, leave)] - mean - xy / xx * (leave.to_f64() - mid) < 1.5 * level { leave += 1 }
+    inwards(edge, apex, least_of_two(leave, side - keep))
+}
+
+/// Sorts pairs of whole numbers, by the first and then the second.
+fn sort_pairs(mut v: Vec<(u64, u64)>) {
+    for i in 1..v.len() {
+        let x = v[i]
+        let j = i
+        while j > 0 && (v[j - 1].0 > x.0 || (v[j - 1].0 == x.0 && v[j - 1].1 > x.1)) {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+    }
+}
+
+fn sort_wholes(mut v: Vec<u64>) {
+    for i in 1..v.len() {
+        let x = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > x {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = x
+    }
+}
+
+/// Places where one side of a peak eases off and then steepens again, because something else lies
+/// there, and how far on it is steepest. Changes in slope below `least`, or below this `part` of the
+/// steepest slope, do not count.
+fn shoulders(d: [f64], p: Span, least: f64, part: f64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = Vec.new()
+    for way in 0..2u64 {
+        let sign = if way == 0 { 1.0f64 } else { -1.0f64 }
+        let count = if way == 0 { p.end - p.apex + 1 } else { p.apex - p.start + 1 }
+        // Seen from the top, the slope of a single peak drops to its steepest and then only recovers.
+        let deepest = 0.0f64
+        for k in 0..count {
+            let i = if way == 0 { p.apex + k } else { p.apex - k }
+            deepest = iso.maths.min(deepest, iso.maths.min(sign * d[i], 0.0))
+        }
+        let step = iso.maths.max(least, part * -deepest)
+        let (low, high, at, eased, open) = (0.0f64, LEAST, p.apex, false, false)
+        for k in 0..count {
+            let i = if way == 0 { p.apex + k } else { p.apex - k }
+            let v = iso.maths.min(sign * d[i], 0.0)
+            if !eased {
+                if v < low {
+                    low = v
+                    if open && out.len() > 0 {
+                        let last = out.len() - 1
+                        out[last].1 = apart_by(i, out[last].0)
+                    }
+                }
+                if v > low + step {
+                    eased = true
+                    high = v
+                    at = i
+                }
+            } else if v > high {
+                high = v
+                at = i
+            } else if v < high - step {
+                out.push((at, apart_by(i, at)))
+                eased = false
+                low = v
+                open = true
+            }
+        }
+    }
+    sort_pairs(mut out)
+    out
+}
+
+/// Places where the side of a peak bends outwards. The logarithm of one peak, tailing or not, only
+/// ever bends downwards. That of two peaks bends upwards between them, however small the second is.
+/// `z` is the trace over its baseline, `apex` the top, `wide` the width at half height in points.
+/// `off` is how far the baseline may be wrong. A side that touches a neighbour counts only high above the valley.
+fn bulges(z: [f64], apex: u64, wide: f64, sigma: f64, off: f64, valley: (f64, f64)) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let parts: [f64; 4] = [8.0, 4.0, 4.0, 2.0]
+    let reaches: [f64; 4] = [3.0, 3.0, 2.0, 2.0]
+    for turn in 0..4u64 {
+        let (part, reach) = (parts[turn], reaches[turn])
+        let len = (wide / part).to_u64() | 1
+        let gap = (wide / reach).round().to_u64()
+        if (len < 3 && part < 8.0) || gap < 2 || z.len() < 3 * len { continue }
+        // Averaging three times keeps one peak one peak: it cannot make a bend that was not there.
+        let v = averaged(averaged(averaged(z, len), len), len)
+        let error = sigma * (0.564 / len.to_f64()).sqrt()
+        let height = v[apex]
+        for way in 0..2u64 {
+            let rising = way == 0
+            let beside = if rising { valley.0 } else { valley.1 }
+            let least = iso.maths.max(iso.maths.max(iso.maths.max(0.01 * height, 8.0 * error), 4.0 * off), 10.0 * beside)
+            let best: Option<(f64, u64)> = .None
+            // Rising: from `apex - gap` down to `gap`. Falling: from `apex + gap` up to the end less `gap`.
+            let i = if rising { less(apex, gap) } else { apex + gap }
+            let last = less(z.len(), gap)
+            let q = 2.355 / reach
+            loop {
+                if rising {
+                    if i < gap { break }
+                } else if i >= last {
+                    break
+                }
+                let (near, far) = if rising { (v[i + gap], v[i - gap]) } else { (v[i - gap], v[i + gap]) }
+                if far < least { break }
+                let bend = iso.maths.log(near * far / (v[i] * v[i]))
+                let doubt = error * (1.0 / (near * near) + 4.0 / (v[i] * v[i]) + 1.0 / (far * far)).sqrt()
+                let shift = off * iso.maths.max(1.0 / near + 1.0 / far - 2.0 / v[i], 0.0)
+                let clear = bend - shift - 6.0 * doubt
+                // The one nearest the top matters most.
+                if best is .Some(b) {
+                    if clear <= b.0 { break }
+                    best = .Some((clear, i))
+                } else if !(clear <= 0.1 * (q * q)) {
+                    best = .Some((clear, i))
+                }
+                if rising { i -= 1 } else { i += 1 }
+            }
+            if best is .Some(b) {
+                let alone = true
+                for o in out {
+                    if (o < apex) == (b.1 < apex) { alone = false }
+                }
+                if alone { out.push(b.1) }
+            }
+        }
+    }
+    sort_wholes(mut out)
+    out
+}
+
+/// Each point becomes the average of the `len` points around it.
+fn averaged(v: [f64], len: u64) -> Vec<f64> {
+    let half = len / 2
+    let n = v.len()
+    let sums: Vec<f64> = Vec.filled(n + 1, 0.0f64)
+    for i in 0..n { sums[i + 1] = sums[i] + v[i] }
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    let edge = least_of_two(half, n / 2)
+    for i in 0..edge {
+        let width = 2 * i + 1
+        out[i] = (sums[width] - sums[0]) / width.to_f64()
+        out[n - 1 - i] = (sums[n] - sums[n - width]) / width.to_f64()
+    }
+    if edge < n - edge {
+        let width = 2 * edge + 1
+        for i in edge..n - edge {
+            out[i] = (sums[i + edge + 1] - sums[i - edge]) / width.to_f64()
+        }
+    }
+    out
+}
+
+/// The lowest and highest of `v[from..=to]`, as Rust folds them from the largest and smallest double.
+priv fn ends(v: [f64], from: u64, to: u64) -> (f64, f64) {
+    let (a, b) = (MOST, LEAST)
+    for k in from..to + 1 {
+        a = iso.maths.min(a, v[k])
+        b = iso.maths.max(b, v[k])
+    }
+    (a, b)
+}
+
+/// A step in the baseline only ever goes one way. A peak goes up and comes down again: its sides are
+/// steeper than the ground at both feet, one upwards and one downwards. That only needs asking where
+/// the baseline moves under the peak.
+fn both_ways(steep: [f64], z: [f64], base: [f64], p: Span, up: f64) -> bool {
+    let (deep, high) = ends(base, p.start, p.end)
+    if high - deep <= 0.25 * (z[p.apex] - iso.maths.min(z[p.start], z[p.end])) { return true }
+    let (l, r) = (steep[p.start], steep[p.end])
+    let (top, low) = (ends(steep, p.start, p.apex).1, ends(steep, p.apex, p.end).0)
+    let least = iso.maths.max(0.1 * (top - low), up)
+    top > iso.maths.max(l, r) + least && low < iso.maths.min(l, r) - least
+}
+
+/// One side of a peak, from `from` to `to` whichever way that runs, point `k` of it.
+@inline
+priv fn along_side(from: u64, to: u64, k: u64) -> u64 { if to >= from { from + k } else { from - k } }
+
+/// Where a foot ends on one side: from the steepest point on, the first whose own slope is small
+/// beside the slope of the ground.
+priv fn foot(steep: [f64], d: [f64], from: u64, to: u64, sign: f64, up: f64) -> Option<u64> {
+    let count = apart_by(from, to) + 1
+    // The last of the steepest, as Rust's `max_by` picks it.
+    let best: u64 = 0
+    for k in 1..count {
+        if !below(sign * d[along_side(from, to, k)], sign * d[along_side(from, to, best)]) { best = k }
+    }
+    for k in best..count {
+        let i = along_side(from, to, k)
+        let least = 0.2 * (steep[i] - d[i]).abs()
+        if least > up && sign * d[i] < least { return .Some(i) }
+    }
+    .None
+}
+
+/// On a climbing baseline the course is never known exactly, and what is left of the climb looks
+/// like a long foot. A foot ends where its own slope is small beside the slope of the ground.
+fn grounded(steep: [f64], d: [f64], p: Span, up: f64) -> Span {
+    let start = foot(steep, d, p.apex, p.start, 1.0, up) ?? p.start
+    let end = foot(steep, d, p.apex, p.end, -1.0, up) ?? p.end
+    Span { start, apex: p.apex, end }
+}
+
+/// With one foot known, the other side ends where its own steep part does.
+priv fn settled(d: [f64], from: u64, to: u64, sign: f64) -> Option<u64> {
+    let count = apart_by(from, to) + 1
+    // The first of the steepest, as Rust's `min_by` picks it.
+    let best: u64 = 0
+    for k in 1..count {
+        if below(sign * d[along_side(from, to, k)], sign * d[along_side(from, to, best)]) { best = k }
+    }
+    let steepest = along_side(from, to, best)
+    for k in best..count {
+        let i = along_side(from, to, k)
+        if sign * d[i] > 0.05 * sign * d[steepest] { return .Some(i) }
+    }
+    .None
+}
+
+/// Pulls the ends of a peak in to its own feet where something much broader lies under it.
+fn feet(d: [f64], z: [f64], p: Span, least: f64) -> Span {
+    let out = p
+    for one in shoulders(d, p, least, 0.0) {
+        let (at, reach) = one
+        let middle = (z[p.apex] + z[at]) / 2.0
+        let (front, back) = (0u64, 0u64)
+        while front < p.apex - p.start && z[p.apex - front] > middle { front += 1 }
+        while back < p.end - p.apex && z[p.apex + back] > middle { back += 1 }
+        let wide = least_of_two(front, back)
+        // The part above the foot has to be a peak in its own right, not the tip of one.
+        if reach <= 3 * wide || z[p.apex] - z[at] < 0.25 * z[p.apex] { continue }
+        if at < p.apex { out.start = most_of_two(out.start, at) } else { out.end = least_of_two(out.end, at) }
+    }
+    if out.start > p.start && out.end == p.end {
+        out.end = settled(d, p.apex, p.end, 1.0) ?? p.end
+    } else if out.end < p.end && out.start == p.start {
+        out.start = settled(d, p.apex, p.start, -1.0) ?? p.start
+    }
+    out
+}

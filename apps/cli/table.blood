@@ -1,0 +1,234 @@
+// Every command and option of the command line, as 1.0 has them in cli.rs.
+// Made by tools/cli/table.py from the public version. Do not edit by hand: run it again.
+namespace iso.cli
+
+/// As many words as there are.
+pub const MANY: u64 = 0xffffffffffffffff
+
+pub fn first_commands() -> Vec<Command> {
+    let all: Vec<Command> = Vec.new()
+    all.push(Command {
+        name: "peaks", usage: "<files or folders>", part: "One run", least: 1, most: MANY,
+        about: "Find and measure peaks, in one file or in thousands",
+        needs: "a file or a folder",
+        more: "Settings you leave out are measured from the run itself. A run measured in millilitres takes its\noptions in ml too.",
+        options: options([opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("width", .Number, "<min>", "Width at half height of the narrowest peak"), opt("widening", .Number, "<v>", "How much wider peaks get per minute, 0 for a gradient"), opt("slope", .Number, "<v>", "Slope that starts a peak, per minute"), opt("min-height", .Number, "<v>", "Smallest height to keep"), opt("overlap", .Words(list(["auto", "drop", "fit"])), "<word>", "Merged peaks: auto, drop (cut at the valley) or fit"), opt("dips", .Nothing, "", "Count what goes below the baseline as peaks"), opt("void", .Number, "<min>", "Void time, for retention factors"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("csv", .Nothing, "", "One table for all runs, one row per peak"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic peaks run.cdf", "isocratic peaks run.cdf --from 2 --signal 1", "isocratic peaks data/ --csv > peaks.csv", "curl -s https://example.org/run.csv | isocratic peaks -"]),
+    })
+    all.push(Command {
+        name: "look", usage: "<file or project> [new.png or new.svg]", part: "One run", least: 1, most: 2,
+        about: "Draw a run or a peak with its baselines",
+        needs: "a file",
+        more: "Without a name for the picture it gets the name of the run, in the folder you are in.",
+        options: options([opt("changes", .Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("run", .Count, "<n>", "Which run of the project, from 1"), opt("compound", .Text, "<name>", "Which compound"), opt("peak", .Count, "<n>", "Zoom to this peak, from 1"), opt("panels", .Words(list(["both", "full", "baseline"])), "<word>", "both, full (whole height) or baseline (the bottom)"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say")]),
+        examples: list(["isocratic look run.cdf", "isocratic look run.cdf --peak 3 figure.svg", "isocratic look project.json --run 5 --compound Caffeine"]),
+    })
+    all.push(Command {
+        name: "read", usage: "<file>", part: "One run", least: 1, most: 1,
+        about: "What a file holds: sample, signals, how long",
+        needs: "a file",
+        more: "",
+        options: options([opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say")]),
+        examples: list(["isocratic read run.D", "isocratic read week.cmbx --injection 8"]),
+    })
+    all.push(Command {
+        name: "trace", usage: "<file or project>", part: "One run", least: 1, most: 1,
+        about: "Every point as CSV, or a short trace as JSON",
+        needs: "a file",
+        more: "CSV gives every point. JSON keeps high and low points in the chosen stretch.",
+        options: options([opt("run", .Count, "<n>", "Which run of the project, from 1"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("points", .Count, "<n>", "With --json, about 10 to 2000 points (default 400)")]),
+        examples: list(["isocratic trace run.cdf > trace.csv"]),
+    })
+    all.push(Command {
+        name: "spectra", usage: "<file or project>", part: "One run", least: 1, most: 1,
+        about: "Does each peak keep one spectrum from front to tail?",
+        needs: "a file",
+        more: "For files with diode array spectra.",
+        options: options([opt("run", .Count, "<n>", "Which run of the project, from 1"), opt("at", .Number, "<min>", "The spectrum at this time, less the background"), opt("nm", .Number, "<nm>", "The peaks as measured at this wavelength"), opt("width", .Number, "<nm>", "How many nm around it to average, 4 if left out"), opt("blank", .Text, "<file>", "A run of the solvent alone, taken away first"), opt("blank-injection", .CountOrName, "<n or name>", "Which injection of the blank, from 1"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1")]),
+        examples: list(["isocratic spectra run.D", "isocratic spectra run.D --nm 280"]),
+    })
+    all.push(Command {
+        name: "compare", usage: "<file>", part: "One run", least: 1, most: 1,
+        about: "Our peaks beside the instrument software's",
+        needs: "a file",
+        more: "Works where the instrument software saved a peak table with the run: .D folders, .cdf and\nLabSolutions text.",
+        options: options([opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("width", .Number, "<min>", "Width at half height of the narrowest peak"), opt("widening", .Number, "<v>", "How much wider peaks get per minute, 0 for a gradient"), opt("slope", .Number, "<v>", "Slope that starts a peak, per minute"), opt("min-height", .Number, "<v>", "Smallest height to keep"), opt("overlap", .Words(list(["auto", "drop", "fit"])), "<word>", "Merged peaks: auto, drop (cut at the valley) or fit"), opt("dips", .Nothing, "", "Count what goes below the baseline as peaks"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic compare run.D"]),
+    })
+    all.push(Command {
+        name: "folder", usage: "<folder>", part: "Many runs", least: 1, most: 1,
+        about: "The runs in a folder, and what each one probably is",
+        needs: "a folder",
+        more: "Standards, checks, blanks and amounts are read from the names. They are guesses.",
+        options: Vec.new(),
+        examples: list(["isocratic folder data/"]),
+    })
+    all.push(Command {
+        name: "together", usage: "<files, folders or project>", part: "Many runs", least: 0, most: MANY,
+        about: "Which runs differ from the rest, and where",
+        needs: "files or a folder",
+        more: "Lines the runs up in time, in the order of their names. --reference can be given again for more.\nWithout it all samples and checks are the reference. Nothing is judged by fewer than five. Use\n--from to skip the solvent front. In the table an empty cell means not found, not zero.",
+        options: options([opt("summary", .Nothing, "", "Short JSON, as the agent tools answer"), opt("reference", .Texts, "<text>", "Runs that show what is usual: text in their name"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("no-stretch", .Nothing, "", "Only move runs, never stretch them evenly"), opt("table", .Nothing, "", "Every peak in every run as CSV"), opt("demo", .Nothing, "", "Use the built-in thirty example injections")]),
+        examples: list(["isocratic together data/ --from 1.5", "isocratic together --demo"]),
+    })
+    all.push(Command {
+        name: "diff", usage: "<reference> <run> or <project> --runs <a,b>", part: "Many runs", least: 0, most: 2,
+        about: "One run against another, peak by peak: new, gone, more, less",
+        needs: "two runs",
+        more: "The second run is moved, and stretched evenly, until its peaks lie on those of the first.\nA peak that noise or a larger neighbour could hide is called \"not sure\", never \"gone\".\nWithout files it shows an example peptide.",
+        options: options([opt("summary", .Nothing, "", "Short JSON, as the agent tools answer"), opt("runs", .Text, "<a,b>", "Two runs of a project, from 1, reference first"), opt("over", .Number, "<percent>", "Smallest change to remark on, 5 if left out"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injections", .Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("no-line-up", .Nothing, "", "Compare at the times as recorded"), opt("keep-size", .Nothing, "", "Do not take out a larger or smaller injection"), opt("csv", .Nothing, "", "One table for all runs, one row per peak"), opt("demo", .MaybeText, "<name>", "An example pair, such as \"Peptide, heat stress\"")]),
+        examples: list(["isocratic diff fresh.cdf stressed.cdf", "isocratic diff week.cmbx --injections 3,8 --from 1.5", "isocratic diff --demo \"Seized methamphetamine, two bags\""]),
+    })
+    all.push(Command {
+        name: "process", usage: "<project>", part: "Many runs", least: 1, most: 1,
+        about: "A whole sequence: peaks, calibration, amounts, checks",
+        needs: "a project",
+        more: "The exit code is 3 when it ran and some checks failed. How to write a project:\nisocratic help project",
+        options: options([opt("run", .Count, "<n>", "Which run of the project, from 1"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic help project > project.json", "isocratic process project.json", "isocratic process project.json --run 5"]),
+    })
+    all.push(Command {
+        name: "explain", usage: "<project or file>", part: "Many runs", least: 1, most: 1,
+        about: "How one number came about, and what would move it",
+        needs: "a project or a run",
+        more: "Without --run and --compound, a word for every result.\n--run 9 is always the ninth run. For a sample that is called 9: --sample 9",
+        options: options([opt("run", .CountOrName, "<n or name>", "Which run. A number is its place from 1, a name its sample or file"), opt("sample", .Text, "<name>", "The run by its sample, for a name that is a number"), opt("run-file", .Text, "<name>", "The run by the name of its file"), opt("compound", .Text, "<name>", "Which compound"), opt("at", .Number, "<min>", "Time of a peak without a name"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic explain project.json --run \"Filter coffee\" --compound Caffeine", "isocratic explain project.json --sample 9 --compound Caffeine"]),
+    })
+    all.push(Command {
+        name: "watch", usage: "<folder>", part: "Many runs", least: 1, most: 1,
+        about: "Measure each new run as it lands in a folder",
+        needs: "a folder",
+        more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.",
+        options: options([opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("width", .Number, "<min>", "Width at half height of the narrowest peak"), opt("widening", .Number, "<v>", "How much wider peaks get per minute, 0 for a gradient"), opt("slope", .Number, "<v>", "Slope that starts a peak, per minute"), opt("min-height", .Number, "<v>", "Smallest height to keep"), opt("overlap", .Words(list(["auto", "drop", "fit"])), "<word>", "Merged peaks: auto, drop (cut at the valley) or fit"), opt("dips", .Nothing, "", "Count what goes below the baseline as peaks"), opt("void", .Number, "<min>", "Void time, for retention factors"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say"), opt("csv", .Nothing, "", "One table for all runs, one row per peak"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer"), opt("all", .Nothing, "", "Also measure the runs that are there already")]),
+        examples: list(["isocratic watch data/", "isocratic watch data/ --csv > peaks.csv"]),
+    })
+    all.push(Command {
+        name: "plan", usage: "<plan.json>", part: "Many runs", least: 1, most: 1,
+        about: "The next gradient, from two or more runs",
+        needs: "a plan",
+        more: "",
+        options: options([opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic plan demo", "isocratic plan plan.json"]),
+    })
+    all.push(Command {
+        name: "try", usage: "<file or project> <changes.json>", part: "Many runs", least: 2, most: 2,
+        about: "Preview baseline or method changes without saving",
+        needs: "a run or project and a JSON list of changes",
+        more: "Use - for changes on standard input. See isocratic schema tool:try_changes.",
+        options: options([opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say")]),
+        examples: list(["isocratic try demo changes.json"]),
+    })
+    all.push(Command {
+        name: "table", usage: "<project> <amounts, peaks, checks or calibration> [new.csv]", part: "To keep or pass on", least: 2, most: 3,
+        about: "Results as a table, printed or in a new file",
+        needs: "a project, and which table: amounts, peaks, checks or calibration",
+        more: "",
+        options: options([opt("changes", .Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin")]),
+        examples: list(["isocratic table project.json amounts", "isocratic table project.json checks checks.csv"]),
+    })
+    all.push(Command {
+        name: "report", usage: "<project> [new.html]", part: "To keep or pass on", least: 1, most: 2,
+        about: "Printable report with checks, amounts and chromatograms",
+        needs: "a project",
+        more: "With no file name, print HTML to standard output. Open it offline to print or save as PDF.",
+        options: options([opt("changes", .Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin"), opt("no-charts", .Nothing, "", "Leave out chromatograms for a smaller file")]),
+        examples: list(["isocratic report demo review.html", "isocratic report project.json --no-charts"]),
+    })
+    all.push(Command {
+        name: "export", usage: "<file or project> <new file>", part: "To keep or pass on", least: 2, most: 2,
+        about: "For Excel (.xlsx), scripts (.csv) and other software (.cdf)",
+        needs: "a run or a project, and a name for the new file",
+        more: "The ending says what it becomes: .xlsx with live formulas, .csv with one row per run and compound,\nor .cdf (AIA/ANDI), one file per run. The options are for a single run. A project has its own.",
+        options: options([opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("injection", .CountOrName, "<n or name>", "Which run of a file that holds several, from 1"), opt("from", .Number, "<min>", "Leave out what comes before this time"), opt("to", .Number, "<min>", "Leave out what comes after this time"), opt("width", .Number, "<min>", "Width at half height of the narrowest peak"), opt("widening", .Number, "<v>", "How much wider peaks get per minute, 0 for a gradient"), opt("slope", .Number, "<v>", "Slope that starts a peak, per minute"), opt("min-height", .Number, "<v>", "Smallest height to keep"), opt("overlap", .Words(list(["auto", "drop", "fit"])), "<word>", "Merged peaks: auto, drop (cut at the valley) or fit"), opt("dips", .Nothing, "", "Count what goes below the baseline as peaks"), opt("void", .Number, "<min>", "Void time, for retention factors"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say")]),
+        examples: list(["isocratic export project.json results.xlsx", "isocratic export run.ch run.cdf"]),
+    })
+    all.push(Command {
+        name: "save", usage: "<project> <new.isocratic>", part: "To keep or pass on", least: 2, most: 2,
+        about: "One sealed file with every run inside, for the app",
+        needs: "a project, and a name for the new file",
+        more: "",
+        options: options([opt("changes", .Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin"), opt("reason", .Texts, "<run.change: why>", "Why a change was made by hand, kept in the audit trail. Runs and changes count from 1, as isocratic reasons lists them"), opt("reasons", .Text, "<reasons.json>", "Many reasons at once: [{\"run\": 2, \"change\": 1, \"reason\": \"why\"}]. A dash reads the list from stdin"), opt("review", .Text, "<note>", "Record that the method, the runs and every change by hand were looked at. Refused while a change has no reason")]),
+        examples: list(["isocratic save project.json new.isocratic"]),
+    })
+    all.push(Command {
+        name: "verify", usage: "<project>", part: "To keep or pass on", least: 1, most: 1,
+        about: "Was a saved project changed outside Isocratic?",
+        needs: "a saved project",
+        more: "",
+        options: Vec.new(),
+        examples: list(["isocratic verify new.isocratic"]),
+    })
+    all.push(Command {
+        name: "demo", usage: "", part: "More", least: 0, most: 0,
+        about: "Work the built-in example sequence through",
+        needs: "",
+        more: "\"demo\" also stands for a project: isocratic explain demo",
+        options: options([opt("run", .Count, "<n>", "Which run of the project, from 1"), opt("summary", .Nothing, "", "Short JSON, as the agent tools answer")]),
+        examples: list(["isocratic demo", "isocratic demo --run 9"]),
+    })
+    all.push(Command {
+        name: "schema", usage: "[command or tool:name]", part: "More", least: 0, most: 1,
+        about: "Commands, options and exit codes as JSON",
+        needs: "",
+        more: "Use tool:name for one tool and its argument schema.",
+        options: Vec.new(),
+        examples: list(["isocratic schema", "isocratic schema tool:process_sequence"]),
+    })
+    all.push(Command {
+        name: "call", usage: "<tool> [arguments.json]", part: "More", least: 1, most: 2,
+        about: "Call one agent tool and print its JSON answer",
+        needs: "a tool name",
+        more: "Omit the file for an empty object. Use - to read JSON from standard input.",
+        options: Vec.new(),
+        examples: list(["isocratic call run_demo", "isocratic call process_sequence -"]),
+    })
+    all.push(Command {
+        name: "mcp", usage: "", part: "More", least: 0, most: 0,
+        about: "Serve the same tools to an agent",
+        needs: "",
+        more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.",
+        options: Vec.new(),
+        examples: list(["claude mcp add isocratic -- isocratic mcp", "codex mcp add isocratic -- isocratic mcp", "isocratic help skill"]),
+    })
+    all.push(Command {
+        name: "completions", usage: "<bash, zsh, fish or powershell>", part: "More", least: 1, most: 1,
+        about: "Let the Tab key finish commands",
+        needs: "the name of your shell: bash, zsh, fish or powershell",
+        more: "Prints a script. Put it where your shell looks for such scripts, or load it at the start.",
+        options: Vec.new(),
+        examples: list(["echo 'eval \"$$(isocratic completions zsh)\"' >> ~/.zshrc", "echo 'eval \"$$(isocratic completions bash)\"' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $$PROFILE"]),
+    })
+    all
+}
+
+/// Words people try, and the command that does it.
+pub fn also() -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = Vec.new()
+    all.push(("open", "peaks"))
+    all.push(("integrate", "peaks"))
+    all.push(("measure", "peaks"))
+    all.push(("info", "read"))
+    all.push(("doctor", "read"))
+    all.push(("identify", "read"))
+    all.push(("plot", "look"))
+    all.push(("draw", "look"))
+    all.push(("show", "look"))
+    all.push(("view", "look"))
+    all.push(("figure", "look"))
+    all.push(("ls", "folder"))
+    all.push(("list", "folder"))
+    all.push(("dir", "folder"))
+    all.push(("convert", "export"))
+    all.push(("csv", "trace"))
+    all.push(("calibrate", "process"))
+    all.push(("quantify", "process"))
+    all.push(("run", "process"))
+    all.push(("check", "verify"))
+    all.push(("gradient", "plan"))
+    all.push(("server", "mcp"))
+    all
+}
+
+/// The parts of the list of commands, in the order they are shown.
+pub fn parts() -> [str; 4] { ["One run", "Many runs", "To keep or pass on", "More"] }

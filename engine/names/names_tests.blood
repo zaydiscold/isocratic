@@ -1,0 +1,135 @@
+// The rules for names, held to the tests of 1.0 and to what Rust answers.
+namespace iso.names
+
+/// A name and what it has to say. `why` only where Rust's own words are known.
+priv struct Row { name: str, role: str, amount: Option<f64>, unit: Option<str>, why: Option<str> }
+
+priv fn row(name: str, role: str, amount: Option<f64>, unit: Option<str>, why: Option<str>) -> Row {
+    Row { name: name.clone(), role: role.clone(), amount: amount, unit: unit.clone(), why: why.clone() }
+}
+
+priv fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x == y } }
+    a is .None && b is .None
+}
+
+priv fn same_number(a: Option<f64>, b: Option<f64>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x.to_bits() == y.to_bits() } }
+    a is .None && b is .None
+}
+
+/// The names that say something else than they have to, one on a line.
+priv fn wrong_ones(rows: [Row]) -> str {
+    let out = ""
+    for r in rows {
+        let g = guess(r.name)
+        let fine = g.role == r.role && same_number(g.amount, r.amount) && same_text(g.unit, r.unit) && (r.why is .None || same_text(.Some(g.why.clone()), r.why))
+        if !fine { out.push("${r.name}: ${g.role} ${plain_f64(g.amount ?? -1.0)} ${g.unit ?? "none"} (${g.why})\n") }
+    }
+    out
+}
+
+priv fn told(name: str, role: str, amount: f64, unit: str) -> Row { row(name, role, .Some(amount), .Some(unit.clone()), .None) }
+priv fn silent(name: str, role: str) -> Row { row(name, role, .None, .None, .None) }
+
+test "names say what a run is for" {
+    let v = [
+        told("Standard 25 ppm", "standard", 25.0, "ppm"), told("Std 1,000 ppb", "standard", 1000.0, "ppb"), told("Caffeine 31,25 ppm.ch", "standard", 31.25, "ppm"), told("caf_std_0.5mgL", "standard", 0.5, "mg/L"), told("std10ppm", "standard", 10.0, "ppm"),
+        told("QC-25_ug-mL", "check", 25.0, "µg/mL"), told("25uM cal", "standard", 25.0, "µM"), told("10 µg/mL", "standard", 10.0, "µg/mL"), told("Std 5 ng", "standard", 5.0, "ng"),
+        silent("Tablet 200 mg", "unknown"), silent("Standard 3", "standard"), silent("STD_L4", "standard"), silent("Cal 2.dx", "standard"),
+        silent("Tea 5 mm column", "unknown"), told("5 mM phosphate QC", "check", 5.0, "mM"), silent("Blank", "blank"),
+        silent("Tea 100ppm Sample", "unknown"), told("Sample std 10 ppm", "standard", 10.0, "ppm"), silent("MeOH_blank_01", "blank"), silent("MeOH", "blank"), silent("MeOH extract of tea", "unknown"), silent("spiked blank 10 ppm", "unknown"),
+        silent("Calcium tablets", "unknown"), silent("Checkerberry", "unknown"), silent("Blankenship 4", "unknown"), silent("25 min gradient", "unknown"),
+        // And the names of the forty runs in the study.
+        told("002_STD1_5ugmL_inj1.csv", "standard", 5.0, "µg/mL"), told("040_QC3_25ugmL.csv", "check", 25.0, "µg/mL"), silent("001_Blank.csv", "blank"), silent("013_Lot 200 tablet.csv", "unknown"), told("std_50ppm.csv", "standard", 50.0, "ppm"),
+    ]
+    assert wrong_ones(v) == ""
+}
+
+test "a name says the same here as on the page" {
+    let rows = shared_rows()
+    assert rows.len() == 104 && wrong_ones(rows) == ""
+    assert guess("Std 5 mg per tablet").why.contains("\"5 mg per tablet\" is not clear")
+}
+
+test "hostile names end quickly and quietly" {
+    let long = [std.text.repeat("1", 5000), std.text.repeat("mg/", 4000), std.text.repeat("1 mg per ", 3000), std.text.repeat("1 000 ", 3000), std.text.repeat(",.", 5000)]
+    // What Rust says of each.
+    for i in 0..long.len() {
+        let g = guess(long[i])
+        assert g.role == "unknown" && g.why == "name says nothing else"
+    }
+    assert wrong_ones([silent("", "unknown"), silent(" ", "unknown"), silent("\u{0}", "unknown"), silent("5 µ", "unknown"), silent("5 İg", "unknown"), silent("5 ﬁg", "unknown"), silent("1 mﬁ", "unknown"), silent("9 K\u{212a}g", "unknown")]) == ""
+}
+
+test "every name says what Rust says" {
+    let rows = rust_rows()
+    assert rows.len() == 678 && wrong_ones(rows) == ""
+}
+
+test "a number halfway between two ways to write it is printed as Rust prints it" {
+    assert plain_f64(1125899906842624.25) == "1125899906842624.3" && plain_f64(-1125899906842624.75) == "-1125899906842624.8"
+    assert plain_f64(0.30000000000000004) == "0.30000000000000004" && plain_f64(2251799813685248.5) == "2251799813685248.5" && plain_f64(0.5) == "0.5" && plain_f64(40.0) == "40"
+}
+
+test "numbers are read as Rust reads them" {
+    let out = ""
+    for x in rust_numbers() { if !same_number(number(x.0), x.1) { out.push("${x.0}: ${plain_f64(number(x.0) ?? -1.0)}\n") } }
+    assert out == ""
+}
+
+test "a dose keeps what is clear apart from what is not" {
+    let two = dose("A 10 ppm B 20 ppm", false)
+    assert two.amount is .None && two.strength && (two.doubt ?? "") == "10 ppm"
+    let bare = dose("Tablet 200 mg", false)
+    assert bare.amount is .None && !bare.strength && bare.doubt is .None
+    assert (dose("Tablet 200 mg", true).amount is .Some(a)) && a.0 == 200.0 && a.1 == "mg"
+    // The same amount said in two units is one amount, the first one.
+    assert (dose("1 mg/L 1000 ng/mL", false).amount is .Some(b)) && b.0 == 1.0 && b.1 == "mg/L"
+    assert dose("1 mg/L 1 ppm", false).amount is .None
+}
+
+test "names are ordered as a person counts" {
+    let c = counted("Run 07b")
+    assert c.len() == 3 && c[0].0 == 1 && c[0].2 == "run " && c[1].0 == 0 && c[1].1 == 7 && c[1].2 == "" && c[2].2 == "b" && counted("").len() == 0
+    // A number too long to hold stays at the largest there is.
+    assert counted("99999999999999999999999")[0].1 == std.u64.MAX
+    assert by_count("run2", "run10") == std.Ordering.Less && by_count("run10", "run2") == std.Ordering.Greater
+    assert by_count("a.cdf", "A.cdf") == std.Ordering.Equal && by_count_and_name("a.cdf", "A.cdf") == std.Ordering.Greater
+    assert by_count("run", "run1") == std.Ordering.Less && by_count("run1", "run") == std.Ordering.Greater
+    assert by_count("1", "a") == std.Ordering.Less && by_count("run2", "run02") == std.Ordering.Equal
+    let v: Vec<str> = Vec.new()
+    for x in ["run10", "B1", "run2", "b1", "A.cdf", "a.cdf", "run"] { v.push(x.clone()) }
+    let w = v.clone()
+    v.sort_by { a, b => by_count(a, b) }
+    assert std.text.join(v, " ") == "A.cdf a.cdf B1 b1 run run2 run10"
+    w.sort_by { a, b => by_count_and_name(a, b) }
+    assert std.text.join(w, " ") == "A.cdf a.cdf B1 b1 run run2 run10"
+}
+
+test "hundreds of names are sorted as Rust sorts them" {
+    let rows = rust_rows()
+    let v: Vec<str> = Vec.new()
+    for r in rows { v.push(r.name.clone()) }
+    let w = v.clone()
+    v.sort_by { a, b => by_count(a, b) }
+    w.sort_by { a, b => by_count_and_name(a, b) }
+    let wrong: u64 = 0
+    for i in 0..v.len() {
+        if v[i] != rows[RUST_BY_COUNT[i]].name { wrong += 1 }
+        if w[i] != rows[RUST_BY_COUNT_AND_NAME[i]].name { wrong += 1 }
+    }
+    assert v.len() == RUST_BY_COUNT.len() && wrong == 0
+}
+
+test "the file says what part a run plays, or else its names do" {
+    let g = part("Tea 4", "std_10ppm.csv", .None)
+    assert g.role == "standard" && (g.amount ?? 0.0) == 10.0 && g.why == "name says std"
+    // The sample's name says something, so the file's is not asked.
+    assert part("sample 4", "std_10ppm.csv", .None).role == "unknown"
+    let said = part("Std 10 ppm", "a.csv", .Some("check"))
+    assert said.role == "check" && (said.amount ?? 0.0) == 10.0 && (said.unit ?? "") == "ppm" && said.why == "the file says so"
+    assert part("Std 10 ppm", "a.csv", .Some("sample")).why == "name says Std" && part("Std 10 ppm", "a.csv", .Some("standard")).why == "name says Std"
+    let odd = part("Std 10 ppm", "a.csv", .Some("other"))
+    assert odd.role == "unknown" && (odd.amount ?? 0.0) == 10.0 && odd.why == "the file says so"
+}

@@ -1,0 +1,405 @@
+namespace iso.windows
+
+/// A rule of a window, or one of the rules a method holds for every run (iso.model.Cut).
+priv struct Rule { kind: str, left: Edge, right: Edge, cut: Option<iso.model.Cut> }
+
+priv fn read_rule(v: iso.json.Value) -> Rule fails { Refused } {
+    let kind = word(v,"kind")?
+    if iso.model.is_cut(kind) {
+        let cut = match iso.model.Cut.read(v) {
+            .Ok(c) => c,
+            .Err(why) => fail no(why),
+        }
+        return Rule { kind, left: Edge { offset: 0.0 }, right: Edge { offset: 0.0 }, cut: .Some(cut) }
+    }
+    if kind == "split" {
+        keys(v,["kind","at_min"],"cut")?
+        let at = edge(field(v,"at_min")?)?
+        return Rule { kind, left: at.clone(), right: at, cut: .None }
+    }
+    keys(v,["kind","start_min","end_min"],"rule")?
+    if kind != "set" && kind != "remove" && kind != "only" {
+        fail no("Choose set, split, remove or only")
+    }
+    let left = edge(field(v,"start_min")?)?
+    let right = edge(field(v,"end_min")?)?
+    if left.marker == right.marker { span(left.offset,right.offset)? }
+    Rule { kind,left,right,cut: .None }
+}
+
+priv struct Proposal {
+    kind: str
+    bounds: Span = Span { a: 0.0,b: 0.0 }
+    hits: Vec<u64> = []
+    warnings: Vec<str> = []
+    blocked: bool = false
+    resolved: bool = false
+    /// The area under a flat baseline, where there are values to tell it from.
+    held: Option<f64> = .None
+}
+
+priv fn stop(mut p: Proposal, move why: str) {
+    p.blocked = true
+    p.warnings.push(why)
+}
+
+priv fn covers(p: iso.model.Peak, t: f64) -> bool { t > p.start_min && t < p.end_min }
+
+priv fn propose(rule: Rule, r: Trace, dt: f64) -> Proposal {
+    let p = Proposal { kind: rule.kind.clone() }
+    // What a rule of the method takes depends on what the window rules leave, so it comes later.
+    if rule.cut is .Some(_) { return p }
+    let s = try {
+        let a = locate(r,rule.left)?
+        let b = locate(r,rule.right)?
+        if rule.kind == "split" { Span { a,b } } else { span(a,b)? }
+    } catch { err => {
+        stop(mut p,err.why.clone())
+        return p
+    } }
+    p.resolved = true
+    p.bounds = s
+    for i in 0..r.peaks.len() {
+        let q = r.peaks[i]
+        let hit = if rule.kind == "split" { covers(q,s.a) }
+                  else { inside(s,q.retention_min) != (rule.kind == "only") }
+        if hit { p.hits.push(i) }
+    }
+    let n = p.hits.len()
+    if n == 0 {
+        if rule.kind == "set" { p.warnings.push("No peak found here. The rule draws a new peak") }
+        else { stop(mut p,"No peak to change here") }
+    }
+    if n > 1 {
+        if rule.kind == "split" { stop(mut p,"The cut hits $n peaks. Choose one by hand") }
+        else { p.warnings.push("This rule affects $n peaks") }
+    }
+    if rule.kind == "split" && n == 1 {
+        let q = r.peaks[p.hits[0]]
+        if q.baseline_curve is .Some(c) {
+            if c[0][0] == c[1][0] || c[c.len()-2][0] == c[c.len()-1][0] {
+                stop(mut p,"Cannot cut safely. The recorded baseline repeats an endpoint")
+            }
+        }
+        let m = index(r,dt,s.a)
+        if m < index(r,dt,q.start_min)+2 || index(r,dt,q.end_min) < m+2 {
+            stop(mut p,"The cut needs two sample intervals on each side")
+        }
+    }
+    if rule.kind == "set" && index(r,dt,s.b) < index(r,dt,s.a)+3 {
+        stop(mut p,"Drawing one peak needs at least four samples")
+    }
+    p
+}
+
+priv fn overlaps(a: Span, b: Span) -> bool { a.a <= b.b && b.a <= a.b }
+
+priv fn both_hit(a: Proposal, b: Proposal) -> bool {
+    let k: u64 = 0
+    for i in a.hits {
+        while k < b.hits.len() && b.hits[k] < i { k += 1 }
+        if k < b.hits.len() && b.hits[k] == i { return true }
+    }
+    false
+}
+
+// Either child of a split can have its apex anywhere in the original span.
+priv fn footprint(r: Trace, p: Proposal) -> Span {
+    if p.kind == "split" && p.hits.len() == 1 {
+        let q = r.peaks[p.hits[0]]
+        return Span { a: q.start_min,b: q.end_min }
+    }
+    p.bounds
+}
+
+priv fn clash(r: Trace, a: Proposal, b: Proposal) -> bool {
+    if !a.resolved || !b.resolved { return false }
+    if a.kind == "only" && b.kind == "only" { return true }
+    if a.kind == "only" || b.kind == "only" {
+        let keep = if a.kind == "only" { a.bounds } else { b.bounds }
+        let other = if a.kind == "only" { footprint(r,b) } else { footprint(r,a) }
+        if a.kind == "set" || b.kind == "set" || a.kind == "split" || b.kind == "split" {
+            return !inside(keep,other.a) || !inside(keep,other.b)
+        }
+        return both_hit(a,b)
+    }
+    both_hit(a,b) || overlaps(footprint(r,a),footprint(r,b))
+}
+
+priv fn hand_span(e: iso.model.Edit) -> Span fails { Refused } {
+    match e {
+        .Set { start_min,end_min } | .Remove { start_min,end_min } => {
+            let a = minute(start_min)?
+            let b = minute(end_min)?
+            Span { a: iso.maths.min(a,b), b: iso.maths.max(a,b) }
+        },
+        .Integrate { start_min, end_min, .. } => Span { a: minute(start_min)?, b: minute(end_min)? },
+        .Split { at_min } => Span { a: minute(at_min)?, b: at_min },
+    }
+}
+
+priv fn protected(r: Trace, hand: [iso.model.Edit], p: Proposal) -> bool fails { Refused } {
+    if !p.resolved { return false }
+    for i in p.hits { if r.peaks[i].manual { return true } }
+    if p.kind == "set" || p.kind == "split" {
+        let affected = footprint(r,p)
+        for q in r.peaks {
+            if q.manual && q.start_min < affected.b && q.end_min > affected.a { return true }
+        }
+    }
+    for e in hand {
+        let s = hand_span(e)?
+        if p.kind != "only" && overlaps(s,footprint(r,p)) { return true }
+        for i in p.hits {
+            if e is .Split { .. } {
+                if covers(r.peaks[i],s.a) { return true }
+            } else if inside(s,r.peaks[i].retention_min) { return true }
+        }
+    }
+    false
+}
+
+priv fn edits_for(r: Trace, p: Proposal) -> Vec<iso.model.Edit> {
+    let s = p.bounds
+    if p.blocked || p.kind == "flat" { return [] }
+    if p.kind == "leave_out" || p.kind == "smallest_area" || p.kind == "smallest_share" {
+        let out: Vec<iso.model.Edit> = []
+        for i in p.hits {
+            // A time that has been through JSON can come back one last digit off, so the edit allows
+            // for that on both sides. It is far less than the time between two samples.
+            let t = r.peaks[i].retention_min
+            out.push(.Remove { start_min: t - 1e-9, end_min: t + 1e-9 })
+        }
+        return out
+    }
+    if p.kind == "set" { return [.Set { start_min: s.a, end_min: s.b }] }
+    if p.kind == "split" { return [.Split { at_min: s.a }] }
+    if p.kind == "remove" { return [.Remove { start_min: s.a, end_min: s.b }] }
+    // Remove is inclusive at both ends. Leave space between the last rejected
+    // apex and the allowed boundary, even when that boundary is itself an apex.
+    let left: Option<f64> = .None
+    let right: Option<f64> = .None
+    for i in p.hits {
+        let t = r.peaks[i].retention_min
+        if t < s.a { left = .Some(iso.maths.max(t,left ?? t)) }
+        if t > s.b { right = .Some(iso.maths.min(t,right ?? t)) }
+    }
+    let out: Vec<iso.model.Edit> = []
+    if left is .Some(t) {
+        let mid = (t+s.a)*0.5
+        out.push(.Remove { start_min: r.t[0], end_min: if mid < s.a { mid } else { t } })
+    }
+    if right is .Some(t) {
+        let mid = (t+s.b)*0.5
+        out.push(.Remove { start_min: if mid > s.b { mid } else { t }, end_min: r.t[r.t.len()-1] })
+    }
+    out
+}
+
+priv fn after(r: Trace, dt: f64, p: Proposal, width: f64, widening: f64) -> Option<f64> {
+    if p.kind == "remove" || p.kind == "only" || p.kind == "leave_out" || p.kind == "smallest_area" || p.kind == "smallest_share" { return .Some(0.0) }
+    if p.kind == "flat" { return p.held }
+    if r.y.len() == 0 { return .None }
+    if p.kind == "set" {
+        return .Some(set_area(r,dt,p.bounds,iso.maths.max(width,widening*p.bounds.a)))
+    }
+    let q = r.peaks[p.hits[0]]
+    let m = index(r,dt,p.bounds.a)
+    let a = index(r,dt,q.start_min)
+    let b = index(r,dt,q.end_min)
+    .Some(cut_area(r,dt,q,a,m)+cut_area(r,dt,q,m,b))
+}
+
+priv fn change(r: Trace, dt: f64, p: Proposal, width: f64, widening: f64, first: u64, n: u64) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    out.put("kind",.Str(p.kind.clone()))
+    if p.resolved { out.put("span_min",pair(p.bounds)) }
+    let ids: Vec<iso.json.Value> = []
+    let before = 0.0
+    for i in p.hits {
+        ids.push(.Uint(i))
+        before += r.peaks[i].area
+    }
+    out.put("hits",.Array(ids))
+    out.put("edit_count",.Uint(n))
+    let warnings = p.warnings.clone()
+    if !p.blocked {
+        out.put("first_edit",.Uint(first))
+        out.put("area_before",.Float(before))
+        let count: i64 = if p.kind == "set" { 1 } else if p.kind == "split" { 2 } else if p.kind == "flat" { p.hits.len().to_i64() } else { 0 }
+        out.put("count_change",iso.json.int(count-p.hits.len().to_i64()))
+        if after(r,dt,p,width,widening) is .Some(area) {
+            out.put("area_after",.Float(area))
+            out.put("area_change",.Float(area-before))
+            if count > 0 { warnings.push("Area estimate from the supplied trace. Confirm against the edit record after processing") }
+        } else {
+            out.put("area_after",.Null)
+            out.put("area_change",.Null)
+            warnings.push("Supply the signal values to estimate the new area")
+        }
+    }
+    out.put("warnings",iso.json.strs(warnings))
+    .Object(out)
+}
+
+priv fn preview(v: iso.json.Value, rules: [Rule]) -> iso.json.Value fails { Refused } {
+    keys(v,["name","times","values","peaks","markers","hand","peak_width_min","widening"],"run")?
+    let r = trace(v,false)?
+    let dt = grid(r)?
+    let width = optional(v,"peak_width_min",0.08)?
+    let widening = optional(v,"widening",0.0)?
+    if width <= 0.0 || widening < 0.0 { fail no("Give a positive peak width and nonnegative widening") }
+    let hand: Vec<iso.model.Edit> = []
+    if v.get("hand").is_some() {
+        let items = list(v,"hand",256)?
+        for x in items[0..items.len()] {
+            let e = try { iso.model.Edit.from_json(x)? } catch { b => fail no("Hand edit: ${b.text()}") }
+            hand_span(e)?
+            hand.push(e)
+        }
+    }
+    if rules.len()*(1+rules.len()+hand.len())*(1+r.peaks.len()) > 30000000 {
+        fail no("Preview fewer rules at once for this many peaks")
+    }
+    let plans: Vec<Proposal> = []
+    for rule in rules { plans.push(propose(rule,r,dt)) }
+    for i in 0..plans.len() {
+        if rules[i].cut is .Some(_) { continue }
+        if protected(r,hand,plans[i])? { stop(mut plans[i],"A hand edit wins here. This rule was skipped") }
+        for j in 0..i {
+            if rules[j].cut is .Some(_) { continue }
+            if clash(r,plans[i],plans[j]) {
+                stop(mut plans[i],"Conflicts with rule ${j+1}. Both were skipped")
+                stop(mut plans[j],"Conflicts with rule ${i+1}. Both were skipped")
+            }
+        }
+    }
+    method_rules(r,dt,rules,hand,mut plans)?
+    let rows: Vec<iso.json.Value> = []
+    let edits: Vec<iso.json.Value> = []
+    let count_change: i64 = 0
+    let area_change = 0.0
+    let estimated = true
+    for p in plans {
+        let add = edits_for(r,p)
+        let row = change(r,dt,p,width,widening,edits.len(),add.len())
+        if !p.blocked {
+            count_change += field(row,"count_change")?.as_i64() ?? 0
+            if field(row,"area_change")?.as_f64() is .Some(delta) { area_change += delta }
+            else { estimated = false }
+        }
+        rows.push(row)
+        for e in add { edits.push(e.to_json()) }
+    }
+    let out = iso.json.Object.new()
+    out.put("name",.Str(word(v,"name")?))
+    out.put("changes",.Array(rows))
+    out.put("rule_count_change",iso.json.int(count_change))
+    out.put("rule_area_change",if estimated { .Float(area_change) } else { .Null })
+    out.put("peak_width_min",.Float(width))
+    out.put("widening",.Float(widening))
+    out.put("rule_edits",.Array(edits.clone()))
+    for e in hand { edits.push(e.to_json()) }
+    out.put("edits",.Array(edits))
+    .Object(out)
+}
+
+/// Fills in what the rules of a method take from the peaks the window rules leave, the way
+/// processing does: stretches left out, then flat baselines, then the sizes that do not count.
+priv fn method_rules(r: Trace, dt: f64, rules: [Rule], hand: [iso.model.Edit], mut plans: Vec<Proposal>) fails { Refused } {
+    let cuts: Vec<iso.model.Cut> = []
+    let whose: Vec<u64> = []
+    for i in 0..rules.len() {
+        if rules[i].cut is .Some(c) {
+            cuts.push(c.clone())
+            whose.push(i)
+        }
+    }
+    if cuts.len() == 0 { return }
+    // A peak that a window rule removes is gone, and one made by hand or by a rule stays as it is.
+    let gone: Vec<bool> = []
+    let fixed: Vec<bool> = []
+    for k in 0..r.peaks.len() {
+        let q = r.peaks[k]
+        let taken = false
+        let kept = q.manual
+        for i in 0..plans.len() {
+            if plans[i].blocked || rules[i].cut is .Some(_) || !plans[i].hits.contains(k) { continue }
+            if plans[i].kind == "set" || plans[i].kind == "split" { kept = true } else { taken = true }
+        }
+        for e in hand {
+            let s = hand_span(e)?
+            let split = if e is .Split { .. } { true } else { false }
+            if split && covers(q,s.a) || !split && inside(s,q.retention_min) { kept = true }
+        }
+        gone.push(taken)
+        fixed.push(kept)
+    }
+    let by_hand = "A peak made by hand here is left as it is"
+    for k in 0..r.peaks.len() {
+        if gone[k] { continue }
+        if iso.model.holding(cuts, .LeaveOut, r.peaks[k].retention_min) is .Some(c) {
+            if fixed[k] { plans[whose[c]].warnings.push(by_hand.clone()) }
+            else {
+                plans[whose[c]].hits.push(k)
+                gone[k] = true
+            }
+        }
+    }
+    let chosen: Vec<bool> = []
+    let areas: Vec<f64> = []
+    for k in 0..r.peaks.len() {
+        let asked: Option<u64> = if gone[k] || fixed[k] { .None } else { iso.model.holding(cuts, .Flat, r.peaks[k].retention_min) }
+        let tied = r.peaks[k].kind == "Fit" || r.peaks[k].kind == "TT" || r.peaks[k].riders > 0.0
+        if asked is .Some(c) {
+            if tied { plans[whose[c]].warnings.push("No flat baseline is drawn under a fitted curve, or under a peak that rides on another or carries one") }
+        }
+        chosen.push(asked is .Some(_) && !tied)
+        areas.push(r.peaks[k].area)
+    }
+    for k in 0..r.peaks.len() {
+        if !chosen[k] { continue }
+        let .Some(c) = iso.model.holding(cuts, .Flat, r.peaks[k].retention_min) else { continue }
+        let at = whose[c]
+        plans[at].hits.push(k)
+        if r.y.len() == 0 { continue }
+        let q = r.peaks[iso.model.anchor(r.peaks, chosen, k, cuts[c].at_end)]
+        let level = drawn(q, if cuts[c].at_end { q.end_min } else { q.start_min })
+        areas[k] = level_area(r, dt, r.peaks[k], level)
+        plans[at].held = .Some((plans[at].held ?? 0.0) + areas[k])
+    }
+    let left: Vec<u64> = []
+    let sizes: Vec<f64> = []
+    for k in 0..r.peaks.len() {
+        if gone[k] { continue }
+        left.push(k)
+        sizes.push(areas[k])
+    }
+    let small = iso.model.too_small(cuts, sizes)
+    for n in 0..left.len() {
+        let .Some(c) = small[n] else { continue }
+        if fixed[left[n]] { plans[whose[c]].warnings.push(by_hand.clone()) }
+        else { plans[whose[c]].hits.push(left[n]) }
+    }
+    for i in 0..plans.len() {
+        if rules[i].cut is .None { continue }
+        if plans[i].kind == "flat" {
+            if plans[i].hits.len() > 0 { plans[i].warnings.push("A flat baseline is not an edit of 1.0, so none is made here. It acts when this rule stands under rules in the method") }
+            else { plans[i].warnings.push("No peak to change here") }
+        } else if plans[i].hits.len() == 0 { plans[i].warnings.push("No peak to change here") }
+    }
+}
+
+priv fn rules_for(v: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(v,["rules","runs"],"rule preview")?
+    let specs = list(v,"rules",128)?
+    let runs = list(v,"runs",1000)?
+    if specs.len() == 0 || runs.len() == 0 { fail no("Give at least one rule and one run") }
+    let rules: Vec<Rule> = []
+    for spec in specs[0..specs.len()] { rules.push(read_rule(spec)?) }
+    let rows: Vec<iso.json.Value> = []
+    for run in runs[0..runs.len()] { rows.push(preview(run,rules)?) }
+    let out = iso.json.Object.new()
+    out.put("runs",.Array(rows))
+    .Object(out)
+}

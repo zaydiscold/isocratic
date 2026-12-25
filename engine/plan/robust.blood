@@ -1,0 +1,274 @@
+// Shake every setting within its tolerance ("plan_robust"): each one low, as set and high, in every
+// combination. Reported: how many of these settings fail, the worst of them, and which tolerance the
+// failures follow. They are counts of settings, not the chance of a failure in a laboratory.
+namespace iso.plan
+
+priv const ROBUST_KEYS: [str; 3] = ["study", "at", "tolerances"]
+priv const SHAKEN: [str; 8] = ["gradient_min", "start", "end", "temp_c", "blend_pct", "ph", "flow_ml_min", "dwell_min"]
+
+/// One setting and how far it may be off.
+priv struct Shake {
+    of: str,
+    by: f64,
+    nominal: f64,
+}
+
+/// One point of the grid.
+@derive(Copy)
+priv struct Tried {
+    /// Everything comes out.
+    valid: bool,
+    pass: bool,
+    inside: bool,
+    resolution: f64,
+    first: u64,
+    second: u64,
+}
+
+priv struct Tally {
+    valid: u64,
+    failures: u64,
+    outside: u64,
+    worst: Option<u64>,
+    /// For each shaken setting, the part that fails among the valid points at low, as set and high.
+    levels: Vec<[Option<f64>; 3]>,
+    /// The largest of those parts less the smallest.
+    swing: Vec<f64>,
+}
+
+/// The level (0 low, 1 as set, 2 high) of setting `j` at point `i`.
+priv fn level_at(i: u64, j: u64) -> u64 {
+    let rest = i
+    for _ in 0..j { rest = rest / 3 }
+    rest % 3
+}
+
+priv fn tally(points: [Tried], settings: u64) -> Tally {
+    let valid: u64 = 0
+    let failures: u64 = 0
+    let outside: u64 = 0
+    let worst_: Option<u64> = .None
+    for i in 0..points.len() {
+        let p = points[i]
+        if !p.valid { continue }
+        valid += 1
+        if !p.pass { failures += 1 }
+        if !p.inside { outside += 1 }
+        let lower = match worst_ {
+            .Some(w) => p.resolution < points[w].resolution,
+            .None => true,
+        }
+        if lower { worst_ = .Some(i) }
+    }
+    let levels: Vec<[Option<f64>; 3]> = []
+    let swing: Vec<f64> = []
+    for j in 0..settings {
+        let of_: [u64; 3] = [0, 0, 0]
+        let bad: [u64; 3] = [0, 0, 0]
+        for i in 0..points.len() {
+            if !points[i].valid { continue }
+            let l = level_at(i, j)
+            of_[l] += 1
+            if !points[i].pass { bad[l] += 1 }
+        }
+        let parts_: [Option<f64>; 3] = [.None, .None, .None]
+        let low = 1.0
+        let high = 0.0
+        for l in 0..3 {
+            if of_[l] == 0 { continue }
+            let part = bad[l].to_f64() / of_[l].to_f64()
+            parts_[l] = .Some(part)
+            low = iso.maths.min(low, part)
+            high = iso.maths.max(high, part)
+        }
+        levels.push(parts_)
+        swing.push(iso.maths.max(high - low, 0.0))
+    }
+    Tally { valid, failures, outside, worst: worst_, levels, swing }
+}
+
+/// The settings, the one the failures follow most first. Where that is equal, the one that moves a
+/// peak most.
+priv fn ranked(swing: [f64], shift: [f64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for j in 0..swing.len() { out.push(j) }
+    iso.maths.stable(mut out) { a, b =>
+        if swing[a] != swing[b] { total(swing[b], swing[a]) } else { total(shift[b], shift[a]) }
+    }
+    out
+}
+
+priv fn read_shakes(v: iso.json.Value, c: Condition, base: Wanted, s: Study) -> Vec<Shake> fails { Refused } {
+    let o = object_of(v, "the tolerances", SHAKEN)?
+    let out: Vec<Shake> = []
+    for of in SHAKEN {
+        let by = match maybe_number(o, of, "the tolerances")? {
+            .Some(x) => above_nought(x, 1000.0, "The tolerance of $of")?,
+            .None => { continue },
+        }
+        if !c.ramped && (of == "gradient_min" || of == "start" || of == "end") {
+            fail no("The condition gives a whole program, so $of cannot be shaken. Give gradient_min, start and end instead")
+        }
+        let nominal = if of == "gradient_min" { c.minutes }
+            else if of == "start" { c.start }
+            else if of == "end" { c.end }
+            else if of == "temp_c" { c.factor[0] }
+            else if of == "blend_pct" { c.factor[1] }
+            else if of == "ph" { c.factor[2] }
+            else if of == "dwell_min" { base.dwell ?? s.dwell }
+            else {
+                match c.flow {
+                    .Some(f) => f,
+                    .None => { fail no("To shake the flow, the study must give the flow_ml_min its runs were made at") },
+                }
+            }
+        out.push(Shake { of: of.clone(), by, nominal })
+    }
+    if out.len() == 0 { fail no("Give the tolerance of at least one setting") }
+    out
+}
+
+/// The condition with each shaken setting at its level.
+priv fn shaken(s: Study, base: Wanted, shakes: [Shake], levels: [u64]) -> Condition fails { Refused } {
+    let w = base.copied()
+    for j in 0..shakes.len() {
+        // As set is left alone, so that the middle point is exactly the condition that was asked.
+        if levels[j] == 1 { continue }
+        let off = if levels[j] == 0 { -shakes[j].by } else { shakes[j].by }
+        put_on(mut w, shakes[j].of, shakes[j].nominal + off)
+    }
+    try {
+        condition(s, w)?
+    } catch { r => {
+        fail no("With these tolerances one of the settings cannot be made. ${r.why}")
+    } }
+}
+
+priv fn tried(s: Study, c: Condition) -> Tried {
+    match cell_of(s, c) {
+        .Some(x) => Tried { valid: true, pass: x.low >= s.goal, inside: x.inside, resolution: x.low, first: x.first, second: x.second },
+        .None => Tried { valid: false, pass: false, inside: false, resolution: 0.0, first: 0, second: 0 },
+    }
+}
+
+/// How far the peak that moves most moves, when setting `j` alone is off.
+priv fn largest_shift(s: Study, base: Wanted, shakes: [Shake], j: u64, nominal: [Out]) -> f64 fails { Refused } {
+    let most = 0.0
+    let levels: Vec<u64> = []
+    for _ in 0..shakes.len() { levels.push(1) }
+    let sides: [u64; 2] = [0, 2]
+    for side in sides {
+        levels[j] = side
+        let c = shaken(s, base, shakes, levels)?
+        if foretold(s, c, s.lead, parts(c.percent)) is .Some(moved) {
+            for x in moved {
+                if at_of(nominal, x.who) is .Some(was) { most = iso.maths.max(most, (x.at - was).abs()) }
+            }
+        }
+    }
+    most
+}
+
+priv fn share_value(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => num(v),
+        .None => .Null,
+    }
+}
+
+priv fn robust(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the question", ROBUST_KEYS)?
+    let s = read_study(part_of(top, "study"))?
+    let base = read_wanted(part_of(top, "at"))?
+    let c = condition(s, base)?
+    let shakes = read_shakes(part_of(top, "tolerances"), c, base, s)?
+    let look_ = match study_look(s, c) {
+        .Some(v) => v,
+        .None => { fail no("Something would not come out at all under this condition") },
+    }
+
+    let count_: u64 = 1
+    for _ in shakes { count_ = count_ * 3 }
+    let points: Vec<Tried> = Vec.with_capacity(count_)
+    let levels: Vec<u64> = []
+    for _ in 0..shakes.len() { levels.push(1) }
+    for i in 0..count_ {
+        for j in 0..shakes.len() { levels[j] = level_at(i, j) }
+        points.push(tried(s, shaken(s, base, shakes, levels)?))
+    }
+    let t = tally(points, shakes.len())
+
+    let nominal = match foretold(s, c, s.lead, parts(c.percent)) {
+        .Some(v) => v,
+        .None => { fail no("Something would not come out at all under this condition") },
+    }
+    let shift: Vec<f64> = []
+    for j in 0..shakes.len() { shift.push(largest_shift(s, base, shakes, j, nominal)?) }
+
+    let factors: Vec<iso.json.Value> = []
+    for j in ranked(t.swing, shift) {
+        let o = iso.json.Object.new()
+        o.put("fail_as_set", share_value(t.levels[j][1]))
+        o.put("fail_high", share_value(t.levels[j][2]))
+        o.put("fail_low", share_value(t.levels[j][0]))
+        o.put("largest_shift_min", num(shift[j]))
+        o.put("nominal", num(shakes[j].nominal))
+        o.put("of", text(shakes[j].of))
+        o.put("swing", num(t.swing[j]))
+        o.put("tolerance", num(shakes[j].by))
+        factors.push(.Object(o))
+    }
+
+    let worst_: iso.json.Value = .Null
+    if t.worst is .Some(i) {
+        let at = shaken(s, base, shakes, worst_levels(i, shakes.len()))?
+        let p = points[i]
+        let settings = iso.json.Object.new()
+        for j in 0..shakes.len() {
+            let l = level_at(i, j)
+            let off = if l == 0 { -shakes[j].by } else if l == 2 { shakes[j].by } else { 0.0 }
+            settings.put(shakes[j].of.clone(), num(shakes[j].nominal + off))
+        }
+        let o = iso.json.Object.new()
+        o.put("condition", condition_value(s, at))
+        o.put("pair", .Array([text(s.kept[p.first].name), text(s.kept[p.second].name)]))
+        o.put("resolution", num(p.resolution))
+        o.put("settings", .Object(settings))
+        worst_ = .Object(o)
+    }
+
+    let middle = count_ / 2
+    let invalid = count_ - t.valid
+    let verdict = if !points[middle].pass { "fails as set" }
+        else if t.failures > 0 || invalid > 0 { "not robust" }
+        else if t.outside > 0 { "robust, partly outside the runs" }
+        else { "robust" }
+    let notes = s.notes.clone()
+    notes.push("Each tolerance is tried low, as set and high, in every combination. These are counts of settings, not the chance of a failure in the laboratory")
+    for k in shakes {
+        if k.of == "flow_ml_min" { notes.push("A change of flow moves the times here. How the plate number changes with flow is not modelled") }
+    }
+    if t.outside > 0 { notes.push("${t.outside} of the settings lie outside the runs the models were fitted on. What they say is a guess") }
+
+    let o = iso.json.Object.new()
+    o.put("compounds", .Array(s.said.clone()))
+    o.put("factors", .Array(factors))
+    o.put("failures", count(t.failures))
+    o.put("goal", num(s.goal))
+    o.put("invalid", count(invalid))
+    o.put("model", text(model_name(s)))
+    o.put("nominal", look_)
+    o.put("notes", word_list(notes))
+    o.put("outside", count(t.outside))
+    o.put("points", count(count_))
+    o.put("valid", count(t.valid))
+    o.put("verdict", text(verdict))
+    o.put("worst", worst_)
+    .Object(o)
+}
+
+priv fn worst_levels(i: u64, settings: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for j in 0..settings { out.push(level_at(i, j)) }
+    out
+}

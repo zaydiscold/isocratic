@@ -1,0 +1,508 @@
+// Hand edits and settings: making them, trying them, and saying plainly what each one did.
+// Ported from changes.rs.
+namespace iso.cli
+
+/// Where a setting of `changes` lives in a method.
+priv fn place(setting: str) -> str {
+    if setting == "fixed_windows" { return "/" }
+    if setting == "curve" || setting == "weight" || setting == "height" { return "calibration" }
+    "integration"
+}
+
+/// A change in words, with a mark where the unit belongs, and the run it is about. Only the files
+/// say whether a run counts in minutes, and they are read later.
+pub struct Made { text: str, run: Option<u64> }
+
+/// The mark that stands for the unit: a character no name holds.
+priv fn unit_mark() -> str { spelled([0]) }
+
+/// What a mistake of the program itself is answered with, where 1.0 stopped on one.
+pub fn our_mistake() -> Stop { no("this went wrong inside Isocratic. That is a mistake in Isocratic, not in your data") }
+
+/// The words for changes, once `result` tells what each run is measured in.
+pub fn in_words(made: [Made], result: iso.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for m in made {
+        let unit = match m.run {
+            .Some(n) => along(idx(at(result, "runs"), n - 1)),
+            .None => along(result),
+        }
+        out.push(std.text.replace(m.text, unit_mark(), unit))
+    }
+    out
+}
+
+/// A whole number from a JSON number, as Rust's `as usize` makes one.
+pub fn as_count(x: f64) -> u64 {
+    if !(x > 0.0) { return 0 }
+    if x >= 18446744073709551615.0 { return 0xffffffffffffffff }
+    std.f64.trunc(x).to_u64()
+}
+
+priv fn known_compound(i: u64, name: str, names: [str]) -> u64 fails { Stop } {
+    for k in 0..names.len() { if names[k] == name { return k } }
+    fail no("changes[$i] names \"$name\", which is not in method.compounds.${meant(name, names)} It has: ${std.text.join(list(names), ", ")}")
+}
+
+/// Makes changes to a project and says what each was, in words for the audit trail.
+pub fn apply(mut p: iso.json.Value, wanted: iso.json.Value) -> Vec<Made> fails { Stop } {
+    let tools = listed()
+    check(wanted, changes_schema(tools), "changes")?
+    let unit = unit_mark()
+    let names: Vec<str> = Vec.new()
+    for c in list_at(at(p, "method"), "compounds") { if c.str_at("name") is .Some(n) { names.push(n) } }
+    let said: Vec<Made> = Vec.new()
+    let all = arr(wanted)
+    for i in 0..all.len() {
+        let c = all[i]
+        let acts: Vec<str> = Vec.new()
+        for k in ["edit", "clear_edit", "leave_out", "bring_back", "compound", "setting"] { if has(c, k) { acts.push(k.clone()) } }
+        if acts.len() != 1 {
+            fail no("changes[$i] must do one thing: edit, clear_edit, leave_out, bring_back, compound or setting. It has ${if acts.len() == 0 { "none of them" } else { std.text.join(acts, " and ") }}")
+        }
+        let act = acts[0].clone()
+        let on_run = act != "compound" && act != "setting"
+        // A field that would do nothing is a slip, and says so.
+        if has(c, "run") && !on_run { fail no("changes[$i]: \"run\" means nothing beside \"$act\"") }
+        for k in ["retention_min", "window_min"] { if has(c, k) && act != "compound" { fail no("changes[$i]: \"$k\" means nothing beside \"$act\"") } }
+        if has(c, "value") && act != "setting" { fail no("changes[$i]: \"value\" means nothing beside \"$act\"") }
+        if on_run {
+            let count = len_at(p, "runs") ?? 0
+            let .Some(asked) = f64_at(c, "run") else { fail no("changes[$i] needs \"run\"") }
+            let n = as_count(asked)
+            if n == 0 || n > count { fail no("changes[$i]: there is no run $n. The sequence has $count") }
+            let runs = list_at(p, "runs")
+            let r = runs[n - 1].clone()
+            let edits = list_at(r, "edits")
+            let skip = list_at(r, "skip")
+            if act == "edit" {
+                let e = at(c, "edit")
+                let span = "${shown_json(sig_at(e, "start_min"))} to ${shown_json(sig_at(e, "end_min"))} $unit"
+                let kind = e.str_at("kind") ?? ""
+                said.push(Made { text: if kind == "integrate" { "Run $n: peaks from $span measured again by ${word_at(e, "method")}" } else if kind == "set" { "Run $n: baseline drawn from $span" } else if kind == "remove" { "Run $n: peaks removed from $span" } else { "Run $n: peak split at ${shown_json(sig_at(e, "at_min"))} $unit" }, run: .Some(n) })
+                edits.push(e)
+            } else if act == "clear_edit" {
+                let k = as_count(f_or(c, "clear_edit", 0.0))
+                if k > edits.len() { fail no("changes[$i]: run $n has ${edits.len()} hand edits, so there is no edit $k") }
+                if k == 0 { fail our_mistake() }
+                let kept: Vec<iso.json.Value> = Vec.new()
+                for at_k in 0..edits.len() { if at_k != k - 1 { kept.push(edits[at_k].clone()) } }
+                edits = kept
+                said.push(Made { text: "Run $n: hand edit $k taken back", run: .None })
+            } else {
+                let name = word_at(c, act)
+                let _k = known_compound(i, name, names)?
+                let out = act == "leave_out"
+                let there = false
+                for s in skip { if s is .Str(t) { if t == name { there = true } } }
+                if out == there { fail no("changes[$i]: $name is ${if out { "left out of" } else { "on" }} its curve in run $n already") }
+                if out { skip.push(.Str(name.clone())) } else {
+                    let kept: Vec<iso.json.Value> = Vec.new()
+                    for s in skip { if !((s is .Str(t)) && t == name) { kept.push(s.clone()) } }
+                    skip = kept
+                }
+                said.push(Made { text: "Run $n: $name ${if out { "left out of" } else { "put back on" }} its curve", run: .None })
+            }
+            set(mut r, "edits", .Array(edits))
+            set(mut r, "skip", .Array(skip))
+            runs[n - 1] = r
+            set(mut p, "runs", .Array(runs))
+        } else if act == "compound" {
+            let name = word_at(c, "compound")
+            let k = known_compound(i, name, names)?
+            if !has(c, "retention_min") && !has(c, "window_min") { fail no("changes[$i] needs \"retention_min\" or \"window_min\"") }
+            let method = at(p, "method")
+            let compounds = list_at(method, "compounds")
+            for pair in [("retention_min", "looked for at"), ("window_min", "window")] {
+                if has(c, pair.0) {
+                    // Only a compound that has a name is in the list of names, so the places agree
+                    // as long as every compound has one, which the check of the project sees to.
+                    if k < compounds.len() { set(mut compounds[k], pair.0, at(c, pair.0)) }
+                    said.push(Made { text: "$name: ${pair.1} ${shown_json(sig_at(c, pair.0))} $unit", run: .None })
+                }
+            }
+            set(mut method, "compounds", .Array(compounds))
+            set(mut p, "method", method)
+        } else {
+            let name = word_at(c, "setting")
+            if !holds(c, "value") { fail no("changes[$i] needs \"value\". null makes $name automatic") }
+            let where = place(name)
+            let method = at(p, "method")
+            if method is .Null { method = object() }
+            let home = if where == "/" { method.clone() } else { at(method, where) }
+            if where != "/" && (home is .Null) { home = object() }
+            let value = at(c, "value")
+            if value is .Null {
+                if home is .Object(_) { let _was = take(mut home, name) }
+            } else {
+                let one = object()
+                set(mut one, name, value.clone())
+                let tools_method = at2(project_schema(tools), "properties", "method")
+                let schema = if where == "/" { tools_method } else { at2(tools_method, "properties", where) }
+                check(one, schema, "changes[$i].value") catch { Stop { why, .. } => fail no(std.text.replace(why, ".value.$name", ".value")) }
+                set(mut home, name, value.clone())
+            }
+            if where == "/" { method = home } else { set(mut method, where, home) }
+            set(mut p, "method", method)
+            said.push(Made { text: "$name: ${if value is .Null { "automatic" } else { std.text.replace(shown_json(value), "\"", "") }}", run: .None })
+        }
+    }
+    said
+}
+
+// What an edit did ------------------------------------------------------
+
+priv fn num(v: iso.json.Value, k: str) -> f64 { f64_at(v, k) ?? std.f64.NAN }
+
+/// The level of a peak's baseline at a time.
+priv fn level(p: iso.json.Value, t: f64) -> f64 {
+    let line: Vec<[f64; 2]> = Vec.new()
+    let curve = list_at(p, "baseline_curve")
+    if curve.len() > 1 {
+        for q in curve { line.push([idx(q, 0).as_f64() ?? 0.0, idx(q, 1).as_f64() ?? 0.0]) }
+    } else {
+        let base = at(p, "baseline")
+        line.push([num(p, "start_min"), idx(base, 0).as_f64() ?? 0.0])
+        line.push([num(p, "end_min"), idx(base, 1).as_f64() ?? 0.0])
+    }
+    let k: u64 = 0
+    while k < line.len() && line[k][0] < t { k += 1 }
+    if k < 1 { k = 1 }
+    if k > line.len() - 1 { k = line.len() - 1 }
+    let a = line[k - 1]
+    let b = line[k]
+    if b[0] > a[0] { a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]) } else { a[1] }
+}
+
+priv fn same_peak(a: iso.json.Value, b: iso.json.Value) -> bool {
+    for f in ["start_min", "retention_min", "end_min", "area"] { if !same(at(a, f), at(b, f)) { return false } }
+    true
+}
+
+priv fn times_of(l: [iso.json.Value]) -> str {
+    let out: Vec<str> = Vec.new()
+    for p in l { out.push(float_text(num(p, "retention_min"), 3)) }
+    std.text.join(out, " and ")
+}
+
+/// A number with so many places, as Rust writes it: one that is no number is NaN.
+pub fn float_text(x: f64, places: u64) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if !std.f64.is_finite(x) { return if x > 0.0 { "inf" } else { "-inf" } }
+    fixed(x, places)
+}
+
+priv fn total_of(l: [iso.json.Value]) -> f64 {
+    let sum = 0.0
+    for p in l { sum += num(p, "area") }
+    sum
+}
+
+/// The peaks of one run with the first so many of its edits.
+priv fn peaks_with(mut e: iso.engine.Engine, method: iso.json.Value, item: iso.json.Value, edits: [iso.json.Value], upto: u64) -> Vec<iso.json.Value> fails { Stop } {
+    let some: Vec<iso.json.Value> = Vec.new()
+    for i in 0..upto { some.push(edits[i].clone()) }
+    let run = j().k("id", at(item, "id")).k("signal", at(item, "signal")).k("edits", .Array(some)).done()
+    let asked = j().k("method", method.clone()).k("runs", .Array(list_one(run))).done()
+    let v = iso.all.call(mut e, "process", asked, []) catch { iso.engine.Refused { why } => fail no(why) }
+    list_at(idx(at(v, "runs"), 0), "peaks")
+}
+
+/// A list of one value.
+pub fn list_one(move v: iso.json.Value) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    out.push(v)
+    out
+}
+
+/// A line for every hand edit: what it changed, the areas before and after, and a warning when the
+/// line it drew runs through a peak. An edit that did nothing says so and why.
+/// `items` carry the engine's own run numbers, `out` is the result with all edits in place.
+pub fn what_edits_did(mut e: iso.engine.Engine, method: iso.json.Value, items: [iso.json.Value], out: iso.json.Value) -> Vec<iso.json.Value> fails { Stop } {
+    let lines: Vec<iso.json.Value> = Vec.new()
+    // The widths measured for the whole sequence, so that one run by itself is searched the same way.
+    let method = method.clone()
+    let integration = at(method, "integration")
+    if integration is .Null { integration = object() }
+    for k in ["peak_width_min", "widening"] { set(mut integration, k, at(out, k)) }
+    set(mut method, "integration", integration)
+    for n in 0..items.len() {
+        let item = items[n]
+        let edits = list_at(item, "edits")
+        if edits.len() == 0 { continue }
+        let id = (item.u64_at("id") ?? 0).to_u32()
+        let unit = e.axis(id, at(item, "signal")) ?? "min"
+        let automatic = peaks_with(mut e, method, item, edits, 0)?
+        let before = automatic.clone()
+        for k in 0..edits.len() {
+            let edit = edits[k]
+            let after = peaks_with(mut e, method, item, edits, k + 1)?
+            let gone: Vec<iso.json.Value> = Vec.new()
+            for a in before {
+                let there = false
+                for b in after { if same_peak(a, b) { there = true } }
+                if !there { gone.push(a.clone()) }
+            }
+            let new: Vec<iso.json.Value> = Vec.new()
+            for a in after {
+                let there = false
+                for b in before { if same_peak(a, b) { there = true } }
+                if !there { new.push(a.clone()) }
+            }
+            let span = "between ${shown_json(sig_at(edit, "start_min"))} and ${shown_json(sig_at(edit, "end_min"))} $unit"
+            let kind = edit.str_at("kind") ?? ""
+            let none_gone = gone.len() == 0
+            let none_new = new.len() == 0
+            let by_hand = false
+            for p in before { if yes_at(p, "manual") { by_hand = true } }
+            let did = if kind == "integrate" {
+                if none_gone && none_new { "nothing: the peaks $span are measured that way already, or none lies there" } else { "measured the peaks at ${times_of(new)} $unit again by ${word_at(edit, "method")}" }
+            } else if kind == "set" {
+                if none_gone && none_new { if by_hand { "nothing: the peak was measured there already" } else { "nothing: the run has too few points $span" } } else if none_gone { "added a peak at ${times_of(new)} $unit" } else { "measured the peak at ${times_of(gone)} $unit again, on a baseline drawn by hand" }
+            } else if kind == "remove" {
+                if none_gone { "nothing: no peak has its top $span" } else { "removed the peak at ${times_of(gone)} $unit" }
+            } else if none_gone { "nothing: no peak lies at ${shown_json(sig_at(edit, "at_min"))} $unit, or that is its very edge" } else { "cut the peak at ${times_of(gone)} $unit in two" }
+            let line = j().n("run", n + 1).n("edit", k + 1).s("did", did).done()
+            if !none_gone { set(mut line, "area_before", iso.json.float(total_of(gone))) }
+            if !none_new { set(mut line, "area_after", iso.json.float(total_of(new))) }
+            // A line that leaves the automatic baseline by much of the peak's height cuts through it.
+            if kind == "set" {
+                let remarks: Vec<str> = Vec.new()
+                for p in new {
+                    for end in 0..2 {
+                        let t = if end == 0 { num(p, "start_min") } else { num(p, "end_min") }
+                        let side = if end == 0 { "start" } else { "end" }
+                        let there: Option<u64> = .None
+                        for q in 0..automatic.len() { if (there is .None) && t >= num(automatic[q], "start_min") && t <= num(automatic[q], "end_min") { there = .Some(q) } }
+                        let .Some(q) = there else { continue }
+                        let tall = num(p, "height")
+                        for a in automatic { if num(a, "retention_min") >= num(p, "start_min") && num(a, "retention_min") <= num(p, "end_min") { tall = iso.maths.max(tall, num(a, "height")) } }
+                        let off = (idx(at(p, "baseline"), end).as_f64() ?? 0.0) - level(automatic[q], t)
+                        if std.f64.abs(off) > 0.05 * tall {
+                            remarks.push("The $side of this baseline lies ${shown_json(sig(iso.json.float(std.f64.abs(off))))} ${if off > 0.0 { "above" } else { "below" }} the automatic one, ${float_text(100.0 * std.f64.abs(off) / tall, 0)}% of the height of the peak. The line probably runs through a peak, and the area is then wrong")
+                        }
+                    }
+                }
+                if remarks.len() > 0 { set(mut line, "warnings", texts(remarks)) }
+            }
+            lines.push(line)
+            before = after
+        }
+    }
+    lines
+}
+
+// Before and after ------------------------------------------------------
+
+priv fn far(a: iso.json.Value, b: iso.json.Value) -> bool {
+    if a.as_f64() is .Some(x) {
+        if b.as_f64() is .Some(y) { return std.f64.abs(x - y) > 1e-9 * iso.maths.max(std.f64.abs(x), std.f64.abs(y)) }
+    }
+    !same(a, b)
+}
+
+priv fn peak_named(peaks: [iso.json.Value], x: iso.json.Value) -> iso.json.Value {
+    match x.u64_at("peak") {
+        .Some(k) => if k < peaks.len() { peaks[k].clone() } else { .Null },
+        .None => .Null,
+    }
+}
+
+/// Peaks without a name, told apart by where they start and end.
+priv fn unnamed(r: iso.json.Value, peaks: [iso.json.Value]) -> Vec<iso.json.Value> {
+    let named: Vec<u64> = Vec.new()
+    for x in list_at(r, "amounts") { if x.u64_at("peak") is .Some(k) { named.push(k) } }
+    let out: Vec<iso.json.Value> = Vec.new()
+    for k in 0..peaks.len() { if !named.contains(k) { out.push(peaks[k].clone()) } }
+    out
+}
+
+/// The nearest one, not the first in reach: a wide peak can have a narrow neighbour within its width.
+priv fn nearest(p: iso.json.Value, l: [iso.json.Value]) -> Option<u64> {
+    let reach = f_or(p, "width_half_min", 0.02) / 2.0
+    let best: Option<u64> = .None
+    let least = 0.0
+    for i in 0..l.len() {
+        let apart = std.f64.abs(num(p, "retention_min") - num(l[i], "retention_min"))
+        if !(apart <= reach) { continue }
+        if (best is .None) || (iso.maths.total_cmp(apart, least) is .Less) {
+            best = .Some(i)
+            least = apart
+        }
+    }
+    best
+}
+
+priv fn pass_of(l: [Check], x: Check) -> Option<iso.json.Value> {
+    for y in l { if y.compound == x.compound && y.check == x.check { return .Some(at(y.all, "pass")) } }
+    .None
+}
+
+priv fn pass_word(p: Option<iso.json.Value>) -> str {
+    match p {
+        .Some(.Bool(true)) => "passed",
+        .Some(_) => "failed",
+        .None => "not tested",
+    }
+}
+
+priv fn only_in(x: [Said], y: [Said]) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    for s in x {
+        let places: Vec<str> = Vec.new()
+        for p in s.places {
+            let old = false
+            for o in y { if o.text == s.text && one_of_words(p, o.places) { old = true } }
+            if !old { places.push(p.clone()) }
+        }
+        if places.len() > 0 { out.push(j().s("text", s.text).k("at", texts(places)).done()) }
+    }
+    out
+}
+
+priv fn row_of(move cells: Vec<iso.json.Value>) -> iso.json.Value { .Array(cells) }
+
+priv fn curve_shown(v: iso.json.Value) -> iso.json.Value {
+    if v.null_at("fit") { return at(v, "problem") }
+    let c = at2(v, "fit", "coefficients")
+    j().k("c0", sig(idx(c, 0))).k("c1", sig(idx(c, 1))).k("c2", sig(idx(c, 2))).k("r2", sig(at2(v, "fit", "r2"))).done()
+}
+
+/// Only what differs between two results of the same sequence.
+pub fn changes_compare(before: iso.json.Value, after: iso.json.Value, wanted: [str]) -> iso.json.Value {
+    let amounts: Vec<iso.json.Value> = Vec.new()
+    let peaks: Vec<iso.json.Value> = Vec.new()
+    let checks: Vec<iso.json.Value> = Vec.new()
+    let curves: Vec<iso.json.Value> = Vec.new()
+    let same_amounts: u64 = 0
+    let same_peaks: u64 = 0
+    let runs_a = list_at(before, "runs")
+    let runs_b = list_at(after, "runs")
+    for i in 0..lower(runs_a.len(), runs_b.len()) {
+        let a = runs_a[i]
+        let b = runs_b[i]
+        let n = at(a, "run")
+        let pa = list_at(a, "peaks")
+        let pb = list_at(b, "peaks")
+        let xa = list_at(a, "amounts")
+        let xb = list_at(b, "amounts")
+        for k in 0..lower(xa.len(), xb.len()) {
+            let x = xa[k]
+            let y = xb[k]
+            let p = peak_named(pa, x)
+            let q = peak_named(pb, y)
+            if !far(at(x, "amount"), at(y, "amount")) && !far(at(p, "area"), at(q, "area")) && same(at(x, "note"), at(y, "note")) {
+                same_amounts += 1
+                continue
+            }
+            let percent: iso.json.Value = .Null
+            if f64_at(x, "amount") is .Some(was) {
+                if f64_at(y, "amount") is .Some(is) { if was != 0.0 { percent = iso.json.float(std.f64.round((is / was - 1.0) * 100.0 * 100.0) / 100.0) } }
+            }
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(n.clone())
+            row.push(at(a, "sample"))
+            row.push(at(x, "compound"))
+            row.push(amount_of(x))
+            row.push(amount_of(y))
+            row.push(percent)
+            row.push(sig_at(p, "area"))
+            row.push(sig_at(q, "area"))
+            amounts.push(row_of(row))
+        }
+        let ua = unnamed(a, pa)
+        let ub = unnamed(b, pb)
+        for p in ua {
+            let found = nearest(p, ub)
+            if found is .Some(k) {
+                if !far(at(p, "area"), at(ub[k], "area")) {
+                    same_peaks += 1
+                    continue
+                }
+            }
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(n.clone())
+            row.push(sig_at(p, "retention_min"))
+            row.push(sig_at(p, "area"))
+            row.push(match found {
+                .Some(k) => sig_at(ub[k], "area"),
+                .None => .Str("gone"),
+            })
+            peaks.push(row_of(row))
+        }
+        for q in ub {
+            if nearest(q, ua) is .Some(_) { continue }
+            let row: Vec<iso.json.Value> = Vec.new()
+            row.push(n.clone())
+            row.push(sig_at(q, "retention_min"))
+            row.push(.Str("not there"))
+            row.push(sig_at(q, "area"))
+            peaks.push(row_of(row))
+        }
+        let ca = checks_of(a)
+        let cb = checks_of(b)
+        for round in 0..2 {
+            for x in if round == 0 { ca } else { cb } {
+                if round == 1 && (pass_of(ca, x) is .Some(_)) { continue }
+                let was = pass_word(pass_of(ca, x))
+                let is = pass_word(pass_of(cb, x))
+                if was != is {
+                    let row: Vec<iso.json.Value> = Vec.new()
+                    row.push(n.clone())
+                    row.push(.Str(x.compound.clone()))
+                    row.push(.Str(x.check.clone()))
+                    row.push(.Str(was))
+                    row.push(.Str(is))
+                    checks.push(row_of(row))
+                }
+            }
+        }
+    }
+    let curves_a = list_at(before, "curves")
+    let curves_b = list_at(after, "curves")
+    for i in 0..lower(curves_a.len(), curves_b.len()) {
+        let a = curves_a[i]
+        let b = curves_b[i]
+        let moved = false
+        for k in 0..3 { if far(idx(at2(a, "fit", "coefficients"), k), idx(at2(b, "fit", "coefficients"), k)) { moved = true } }
+        if moved { curves.push(j().k("compound", at(a, "compound")).k("before", curve_shown(a)).k("after", curve_shown(b)).done()) }
+    }
+    let ma = grouped(before)
+    let mb = grouped(after)
+    // Another curve moves every amount and no area. Then the areas say nothing.
+    let heads: Vec<str> = list(["run", "sample", "compound", "before", "after", "change_percent", "area_before", "area_after"])
+    let areas_same = true
+    for r in amounts { if !same(idx(r, 6), idx(r, 7)) { areas_same = false } }
+    if areas_same {
+        heads = list(heads[0..6])
+        for i in 0..amounts.len() {
+            let row = arr(amounts[i])
+            amounts[i] = .Array(row[0..6].to_vec())
+        }
+    }
+    let nothing = amounts.len() == 0 && peaks.len() == 0 && checks.len() == 0 && curves.len() == 0
+    let v = j().s("measured_in", along(after)).k("tried", texts(wanted)).k("saved", .Bool(false)).s("verdict_before", verdict(before)).s("verdict_after", verdict(after))
+        .k("amount_unit", at(after, "amount_unit")).k("area_unit", area_unit_of(after))
+        .k("amounts", j().k("columns", texts(heads)).k("rows", .Array(amounts)).done())
+        .k("unnamed_peaks", j().k("columns", texts(["run", "retention_min", "area_before", "area_after"])).k("rows", .Array(peaks)).done())
+        .k("checks", j().k("columns", texts(["run", "compound", "check", "before", "after"])).k("rows", .Array(checks)).done())
+        .k("curves", .Array(curves)).k("edits", at(after, "edits")).k("new_warnings", .Array(only_in(mb, ma))).k("warnings_gone", .Array(only_in(ma, mb)))
+        .s("same", "$same_amounts amount${if same_amounts == 1 { "" } else { "s" }} and $same_peaks unnamed peak${if same_peaks == 1 { "" } else { "s" }} stay as they were").done()
+    if nothing { set(mut v, "nothing_changed", .Bool(true)) }
+    round_edits(mut v)
+    lean(mut v)
+    v
+}
+
+test "a change is refused in the words of 1.0 and made as it says" {
+    let p = js("{\"method\":{\"compounds\":[{\"name\":\"Caffeine\",\"retention_min\":8.47}]},\"runs\":[{\"file\":\"a.cdf\"},{\"file\":\"b.cdf\",\"edits\":[{\"kind\":\"split\",\"at_min\":2.0}]}]}")
+    let made = apply(mut p, js("[{\"run\":1,\"edit\":{\"kind\":\"set\",\"start_min\":1.0,\"end_min\":2.5}},{\"run\":2,\"clear_edit\":1},{\"compound\":\"Caffeine\",\"window_min\":0.3},{\"setting\":\"slope\",\"value\":2},{\"run\":1,\"leave_out\":\"Caffeine\"}]")) catch { Stop { why, .. } => { assert why == ""; Vec.new() } }
+    let said = in_words(made, js("{\"measured_in\":\"ml\",\"runs\":[{},{}]}"))
+    assert std.text.join(said, "|") == "Run 1: baseline drawn from 1 to 2.5 min|Run 2: hand edit 1 taken back|Caffeine: window 0.3 ml|slope: 2|Run 1: Caffeine left out of its curve"
+    assert iso.json.write(p) == "{\"method\":{\"compounds\":[{\"name\":\"Caffeine\",\"retention_min\":8.47,\"window_min\":0.3}],\"integration\":{\"slope\":2}},\"runs\":[{\"edits\":[{\"end_min\":2.5,\"kind\":\"set\",\"start_min\":1.0}],\"file\":\"a.cdf\",\"skip\":[\"Caffeine\"]},{\"edits\":[],\"file\":\"b.cdf\",\"skip\":[]}]}"
+    let why = ""
+    let _none = apply(mut p, js("[{\"run\":3,\"clear_edit\":1}]")) catch { Stop { why: w, .. } => { why = w; Vec.new() } }
+    assert why == "changes[0]: there is no run 3. The sequence has 2"
+    let _none = apply(mut p, js("[{\"compound\":\"Cafeine\",\"window_min\":0.3}]")) catch { Stop { why: w, .. } => { why = w; Vec.new() } }
+    assert why == "changes[0] names \"Cafeine\", which is not in method.compounds. Did you mean \"Caffeine\"? It has: Caffeine"
+}

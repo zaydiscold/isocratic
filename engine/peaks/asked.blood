@@ -1,0 +1,465 @@
+// What can be asked about diode-array spectra: the picture, one spectrum, the highest point, and
+// one wavelength as a trace. Ported from spectra.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// The largest and smallest single precision numbers.
+const MOST32: f32 = std.f32.from_bits(0x7f7fffff)
+const LEAST32: f32 = std.f32.from_bits(0xff7fffff)
+
+/// Six digits that count. The detector gives no more. Rust: `round`.
+fn six(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() { return 0.0 }
+    let k = iso.maths.powi(10.0, 5 - iso.maths.log10(v.abs()).floor().to_i32())
+    if k.is_finite() && k > 0.0 { (v * k).round() / k } else { v }
+}
+
+/// Single precision numbers as a list of doubles with six digits that count.
+priv fn six_each(v: [f32]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity<iso.json.Value>(v.len())
+    for x in v { out.push(iso.json.float(six(x.to_f64()))) }
+    .Array(out)
+}
+
+/// The middle one of a list in order, nothing for an empty one. Rust: `median` of spectra.rs.
+priv fn middle_of(move v: Vec<f64>) -> Option<f64> {
+    if v.len() == 0 { return .None }
+    sort_total(mut v)
+    .Some(v[v.len() / 2])
+}
+
+/// Where the highest of a row of single precision numbers stands, the last of them where several
+/// are as high. Rust: `max_by` with `total_cmp`.
+priv fn highest_at(v: [f32]) -> u64 {
+    let at: u64 = 0
+    for i in 1..v.len() {
+        if rank32(v[i]) >= rank32(v[at]) { at = i }
+    }
+    at
+}
+
+/// The spectra less those of a blank run at the same moments.
+priv fn take_away(s: iso.model.Spectra, run: iso.model.Run) -> std.Result<iso.model.Spectra, str> {
+    let .Some(b) = run.spectra else { return .Err("${run.file} holds no spectra, so it cannot serve as the blank") }
+    // Every wavelength needs its own partner in the blank.
+    let shift = b.column(s.start_nm).round()
+    let other = "${run.file} was recorded at other wavelengths, so it cannot serve as the blank"
+    if shift < 0.0 || shift.to_u64() + s.wavelengths > b.wavelengths { return .Err(other) }
+    let by = shift.to_u64()
+    for j in 0..s.wavelengths {
+        if (s.nm(j) - b.nm(j + by)).abs() > 0.01 * b.step_nm { return .Err(other) }
+    }
+    // 1.0 stops here on a blank with one spectrum, and answers that something went wrong inside.
+    if b.times < 2 { return .Err("this went wrong inside Isocratic") }
+    let out = s.clone()
+    let (k, wide) = (0u64, s.wavelengths)
+    for i in 0..s.times {
+        let t = s.time(i)
+        while k + 2 < b.times && b.time(k + 1) < t { k += 1 }
+        let f = iso.maths.clamp((t - b.time(k)) / (b.time(k + 1) - b.time(k)), 0.0, 1.0).to_f32()
+        let (p, q) = (b.row(k), b.row(k + 1))
+        for j in 0..wide { out.values[i * wide + j] -= p[j + by] + (q[j + by] - p[j + by]) * f }
+    }
+    .Ok(out)
+}
+
+/// What the spectra cover, and their highest point.
+priv fn highest_of(s: iso.model.Spectra) -> iso.json.Value {
+    let at = highest_at(s.values)
+    let (i, j) = (at / s.wavelengths, at % s.wavelengths)
+    let o = iso.json.Object.new()
+    o.put("spectra", .Uint(s.times))
+    o.put("wavelengths", .Uint(s.wavelengths))
+    o.put("from_min", iso.json.float(six(s.time(0))))
+    o.put("to_min", iso.json.float(six(s.time(s.times - 1))))
+    o.put("from_nm", iso.json.float(s.start_nm))
+    o.put("to_nm", iso.json.float(s.nm(s.wavelengths - 1)))
+    o.put("units", .Str(s.units.clone()))
+    o.put("highest", iso.json.float(six(s.values[at].to_f64())))
+    o.put("highest_at_min", iso.json.float(six(s.time(i))))
+    o.put("highest_nm", iso.json.float(s.nm(j)))
+    .Object(o)
+}
+
+// The picture -----------------------------------------------------------
+
+priv struct Frame {
+    width: u64,
+    height: u64,
+    from_min: Option<f64>,
+    to_min: Option<f64>,
+    from_nm: Option<f64>,
+    to_nm: Option<f64>,
+    /// Measures every wavelength from its own usual level, so that solvent does not colour it all.
+    level: bool,
+}
+
+priv const FRAME_FIELDS: [str; 7] = ["width", "height", "from_min", "to_min", "from_nm", "to_nm", "level"]
+
+/// A number or nothing, as serde reads an `Option<f64>`.
+priv fn maybe(v: iso.json.Value) -> Option<f64> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_f64(v)?)
+}
+
+priv fn frame_of(v: iso.json.Value) -> Frame fails { iso.json.Bad } {
+    let .Object(o) = v else { fail iso.json.wrong_type(v, "struct Frame") }
+    let (width, height): (Option<u64>, Option<u64>) = (.None, .None)
+    let f = Frame { width: 0, height: 0, from_min: .None, to_min: .None, from_nm: .None, to_nm: .None, level: false }
+    for m in o.members {
+        if m.key == "width" { width = .Some(iso.json.to_usize(m.value)?) }
+        else if m.key == "height" { height = .Some(iso.json.to_usize(m.value)?) }
+        else if m.key == "from_min" { f.from_min = maybe(m.value)? }
+        else if m.key == "to_min" { f.to_min = maybe(m.value)? }
+        else if m.key == "from_nm" { f.from_nm = maybe(m.value)? }
+        else if m.key == "to_nm" { f.to_nm = maybe(m.value)? }
+        else if m.key == "level" { f.level = iso.json.to_bool(m.value)? }
+        else { fail iso.json.unknown_field(m.key, FRAME_FIELDS) }
+    }
+    let .Some(w) = width else { fail iso.json.missing("width") }
+    let .Some(h) = height else { fail iso.json.missing("height") }
+    f.width = w
+    f.height = h
+    f
+}
+
+/// Where a time falls among the rows, counted from 0.
+priv fn row_place(s: iso.model.Spectra, t: f64) -> f64 {
+    if s.at.len() == 0 { return (t - s.start_min) / s.step_min }
+    let at = iso.maths.first_above(s.at, t)
+    let i = if at < 1 { 1 } else if at > s.times - 1 { s.times - 1 } else { at }
+    (i - 1).to_f64() + (t - s.at[i - 1]) / (s.at[i] - s.at[i - 1])
+}
+
+/// A cell of one side: the samples it takes its values from, or two with a place between them.
+@derive(Copy)
+priv struct Cell {
+    from: u64,
+    to: u64,
+    part: f32,
+}
+
+/// Where each cell of a side takes its values from: the samples that fall into it, or a place between
+/// two when none does. `rows` says that the side counts times, not wavelengths.
+priv fn cells(s: iso.model.Spectra, rows: bool, from: f64, to: f64, count: u64) -> Vec<Cell> {
+    let n = if rows { s.times } else { s.wavelengths }
+    let last = (n - 1).to_f64()
+    let out: Vec<Cell> = Vec.with_capacity<Cell>(count)
+    for k in 0..count {
+        let at: [f64; 3] = [k.to_f64(), k.to_f64() + 1.0, k.to_f64() + 0.5]
+        let edge: [f64; 3] = [0.0, 0.0, 0.0]
+        for e in 0..3 {
+            let place = from + (to - from) * at[e] / count.to_f64()
+            edge[e] = if rows { row_place(s, place) } else { s.column(place) }
+        }
+        let (a, b, mid) = (iso.maths.clamp(edge[0], -0.5, last + 0.5), iso.maths.clamp(edge[1], -0.5, last + 0.5), iso.maths.clamp(edge[2], 0.0, last))
+        let (i, j) = (iso.maths.max(a.ceil(), 0.0), iso.maths.min(b.ceil() - 1.0, last))
+        if j >= i {
+            out.push(Cell { from: i.to_u64(), to: j.to_u64(), part: -1.0f32 })
+        } else {
+            let first = iso.maths.min(mid.floor(), last - 1.0).to_u64()
+            let second = mid.floor().to_u64() + 1
+            let part = (mid - mid.floor()).to_f32()
+            if part < 0.0f32 {
+                out.push(Cell { from: first, to: second, part })
+            } else {
+                out.push(Cell { from: first, to: least_of_two(first + 1, n - 1), part: if second > n - 1 { 1.0f32 } else { part } })
+            }
+        }
+    }
+    out
+}
+
+/// The level one wavelength spends most of the run at.
+priv fn usual_level(s: iso.model.Spectra, j: u64) -> f32 {
+    let every = (s.times + 999) / 1000
+    let all: Vec<f64> = Vec.new()
+    let i: u64 = 0
+    while i < s.times {
+        all.push(s.values[i * s.wavelengths + j].to_f64())
+        i += every
+    }
+    (middle_of(move all) ?? 0.0).to_f32()
+}
+
+priv const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Bytes as base64: rows from the longest wavelength down, two bytes a cell, the low one first.
+priv fn letters(b: [u8]) -> str {
+    let from = std.bytes.of_str(LETTERS)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len() {
+        let n = least_of_two(b.len() - i, 3)
+        let v: u64 = b[i].to_u64() * 65536 + (if n > 1 { b[i + 1].to_u64() } else { 0 }) * 256 + (if n > 2 { b[i + 2].to_u64() } else { 0 })
+        for k in 0..4u64 {
+            if k <= n { out.push_byte(from[(v >> (18 - 6 * k)) & 63]) } else { out.push_byte('=') }
+        }
+        i += 3
+    }
+    out.to_str() ?? ""
+}
+
+/// The whole run in as many cells as there is room for. A cell keeps the highest point in it, so
+/// no peak can vanish.
+priv fn picture_of(s: iso.model.Spectra, f: Frame) -> std.Result<iso.json.Value, str> {
+    let (end, top) = (s.time(s.times - 1), s.nm(s.wavelengths - 1))
+    let (x0, x1, y0, y1) = (f.from_min ?? s.start_min, f.to_min ?? end, f.from_nm ?? s.start_nm, f.to_nm ?? top)
+    if !(x1 > x0 && y1 > y0) || !x0.is_finite() || !x1.is_finite() || !y0.is_finite() || !y1.is_finite() { return .Err("the picture ends before it starts") }
+    let (across, up) = (cells(s, true, x0, x1, f.width), cells(s, false, y0, y1, f.height))
+    let wide = s.wavelengths
+    let level: Vec<f32> = Vec.filled(wide, 0.0f32)
+    if f.level {
+        for j in 0..wide { level[j] = usual_level(s, j) }
+    }
+    // First along the wavelengths of every row that is needed, then along the time.
+    let (a, z) = (across[0].from, across[0].to)
+    for c in across {
+        a = least_of_two(a, c.from)
+        z = most_of_two(z, c.to)
+    }
+    let thin: Vec<f32> = Vec.filled((z - a + 1) * f.height, 0.0f32)
+    for i in a..z + 1 {
+        let r = s.row(i)
+        for k in 0..f.height {
+            let c = up[k]
+            if c.part < 0.0f32 {
+                let most = LEAST32
+                for j in c.from..c.to + 1 { most = max32(most, r[j] - level[j]) }
+                thin[(i - a) * f.height + k] = most
+            } else {
+                let (u, v) = (r[c.from] - level[c.from], r[c.to] - level[c.to])
+                thin[(i - a) * f.height + k] = u + (v - u) * c.part
+            }
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity<f32>(f.width * f.height)
+    let (lo, hi) = (MOST32, LEAST32)
+    let k = f.height
+    while k > 0 {
+        k -= 1
+        for c in across {
+            let v = if c.part < 0.0f32 {
+                let most = LEAST32
+                for i in c.from..c.to + 1 { most = max32(most, thin[(i - a) * f.height + k]) }
+                most
+            } else {
+                let (p, q) = (thin[(c.from - a) * f.height + k], thin[(c.to - a) * f.height + k])
+                p + (q - p) * c.part
+            }
+            out.push(v)
+            lo = min32(lo, v)
+            hi = max32(hi, v)
+        }
+    }
+    let unit = if hi > lo { 65535.0 / (hi.to_f64() - lo.to_f64()) } else { 0.0 }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(2 * out.len())
+    for v in out {
+        let whole = iso.maths.clamp(((v.to_f64() - lo.to_f64()) * unit).round(), 0.0, 65535.0)
+        let n = if whole >= 0.0 { whole.to_u64() } else { 0 }
+        bytes.push((n & 255).to_u8())
+        bytes.push((n >> 8).to_u8())
+    }
+    let o = iso.json.Object.new()
+    o.put("width", .Uint(f.width))
+    o.put("height", .Uint(f.height))
+    o.put("from_min", iso.json.float(x0))
+    o.put("to_min", iso.json.float(x1))
+    o.put("from_nm", iso.json.float(y0))
+    o.put("to_nm", iso.json.float(y1))
+    o.put("lowest", iso.json.float(lo.to_f64()))
+    o.put("highest", iso.json.float(hi.to_f64()))
+    o.put("cells", .Str(letters(bytes)))
+    .Ok(.Object(o))
+}
+
+// One spectrum ----------------------------------------------------------
+
+priv const MOMENT_FIELDS: [str; 2] = ["at_min", "between"]
+
+/// The lowest point between each place and the last higher one before it.
+fn lowest_before(y: [f64]) -> Vec<f64> {
+    let higher: Vec<(f64, f64)> = Vec.new()
+    let out: Vec<f64> = Vec.with_capacity<f64>(y.len())
+    for v in y {
+        let low = v
+        while higher.len() > 0 && higher[higher.len() - 1].0 <= v {
+            low = iso.maths.min(low, higher[higher.len() - 1].1)
+            higher.truncate(higher.len() - 1)
+        }
+        higher.push((v, low))
+        out.push(low)
+    }
+    out
+}
+
+/// The same seen from the other end: the lowest point between each place and the next higher one.
+priv fn lowest_after(y: [f64]) -> Vec<f64> {
+    let n = y.len()
+    let turned: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n { turned.push(y[n - 1 - i]) }
+    let low = lowest_before(turned)
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n { out.push(low[n - 1 - i]) }
+    out
+}
+
+/// The wavelengths a spectrum has its tops at, leaving out ripples.
+priv fn tops(s: iso.model.Spectra, v: [f32]) -> Vec<f64> {
+    let y: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    let (lo, hi) = (MOST, LEAST)
+    for x in v {
+        y.push(x.to_f64())
+        lo = iso.maths.min(lo, x.to_f64())
+        hi = iso.maths.max(hi, x.to_f64())
+    }
+    let (left, right) = (lowest_before(y), lowest_after(y))
+    let out: Vec<f64> = Vec.new()
+    for j in 1..less(y.len(), 1) {
+        if y[j] > y[j - 1] && y[j] >= y[j + 1] && y[j] - iso.maths.max(left[j], right[j]) > 0.03 * (hi - lo) { out.push(s.nm(j)) }
+    }
+    out
+}
+
+priv struct Moment {
+    at_min: f64,
+    /// Two times. The straight line between their spectra is taken away.
+    between: Option<[f64; 2]>,
+}
+
+priv fn moment_of(p: iso.json.Value) -> Moment fails { iso.json.Bad } {
+    let .Object(o) = p else { fail iso.json.wrong_type(p, "struct Moment") }
+    let at_min: Option<f64> = .None
+    let between: Option<[f64; 2]> = .None
+    for m in o.members {
+        if m.key == "at_min" { at_min = .Some(iso.json.to_f64(m.value)?) }
+        else if m.key == "between" {
+            if !(m.value is .Null) { between = .Some(iso.json.to_pair(m.value)?) }
+        }
+        else { fail iso.json.unknown_field(m.key, MOMENT_FIELDS) }
+    }
+    let .Some(at) = at_min else { fail iso.json.missing("at_min") }
+    Moment { at_min: at, between }
+}
+
+/// One spectrum, less the blank at the same moment and less the line between two others.
+priv fn spectrum_of(s: iso.model.Spectra, blanked: bool, run: iso.model.Run, p: iso.json.Value) -> std.Result<iso.json.Value, str> {
+    let m = match try moment_of(p) {
+        .Ok(m) => m,
+        .Err(b) => { return .Err(b.text()) }
+    }
+    let (at, between) = (m.at_min, m.between)
+    let in_order = if between is .Some(b) { b[1] > b[0] } else { true }
+    if !at.is_finite() || !in_order { return .Err("a spectrum needs a time, and a background two times in order") }
+    // Only the rows that matter, so that a pointer can move over the picture and be followed.
+    let rows: Vec<u64> = Vec.new()
+    rows.push(s.row_at(at))
+    if between is .Some(b) {
+        rows.push(s.row_at(b[0]))
+        rows.push(s.row_at(b[1]))
+    }
+    let wide = s.wavelengths
+    let times: Vec<f64> = Vec.with_capacity<f64>(rows.len())
+    let some: Vec<f32> = Vec.with_capacity<f32>(rows.len() * wide)
+    for r in rows {
+        times.push(s.time(r))
+        for x in s.row(r) { some.push(x) }
+    }
+    if blanked {
+        // The blank is followed forwards in time, one moment after the other.
+        for k in 0..rows.len() {
+            let one = iso.model.Spectra.default()
+            one.start_min = s.start_min
+            one.step_min = s.step_min
+            one.start_nm = s.start_nm
+            one.step_nm = s.step_nm
+            one.wavelengths = wide
+            one.times = 1
+            one.at.push(times[k])
+            for x in s.row(rows[k]) { one.values.push(x) }
+            one.nms = s.nms.clone()
+            match take_away(one, run) {
+                .Ok(less) => {
+                    for j in 0..wide { some[k * wide + j] = less.values[j] }
+                }
+                .Err(e) => { return .Err(e) }
+            }
+        }
+    }
+    let v: Vec<f32> = Vec.with_capacity<f32>(wide)
+    for j in 0..wide { v.push(some[j]) }
+    let away: Option<str> = .None
+    if blanked { away = .Some("the blank run ${run.file} at the same moment") }
+    if rows.len() == 3 && times[2] > times[1] {
+        let f = ((times[0] - times[1]) / (times[2] - times[1])).to_f32()
+        for j in 0..wide { v[j] -= some[wide + j] + (some[2 * wide + j] - some[wide + j]) * f }
+        let (first, second) = (fixed(times[1], 3), fixed(times[2], 3))
+        let line = "a straight line from the spectrum at $first min to the one at $second min"
+        away = match away {
+            .Some(a) => .Some("$a, then $line"),
+            .None => .Some(line),
+        }
+    }
+    let best = highest_at(v)
+    let o = iso.json.Object.new()
+    o.put("at_min", iso.json.float(times[0]))
+    o.put("tops_nm", iso.json.floats(tops(s, v)))
+    o.put("units", .Str(s.units.clone()))
+    o.put("start_nm", iso.json.float(s.start_nm))
+    o.put("step_nm", iso.json.float(s.step_nm))
+    o.put("nms", if s.nms.len() > 0 { iso.json.floats(s.nms) } else { .Null })
+    o.put("highest", iso.json.float(six(v[best].to_f64())))
+    o.put("highest_nm", iso.json.float(s.nm(best)))
+    o.put("taken_away", match away {
+        .Some(a) => .Str(a),
+        .None => .Null,
+    })
+    o.put("values", six_each(v))
+    .Ok(.Object(o))
+}
+
+/// Answers one question about spectra. `p` are the parameters without the run and the blank.
+/// `run` is the blank run whose spectra are taken away first, and counts only when `blanked`.
+fn asked(op: str, s: iso.model.Spectra, blanked: bool, run: iso.model.Run, p: iso.json.Value) -> std.Result<iso.json.Value, str> {
+    if op == "spectrum" { return spectrum_of(s, blanked, run, p) }
+    // What has to be read is read before the blank is taken away, as in 1.0.
+    let frame = Frame { width: 0, height: 0, from_min: .None, to_min: .None, from_nm: .None, to_nm: .None, level: false }
+    if op == "picture" {
+        match try frame_of(p) {
+            .Ok(f) => { frame = f }
+            .Err(b) => { return .Err(b.text()) }
+        }
+        if frame.width < 1 || frame.width > 4096 || frame.height < 1 || frame.height > 4096 { return .Err("a picture is 1 to 4096 cells wide and high") }
+    }
+    let question = Question { peaks: Vec.new(), from_nm: .None, to_nm: .None, short: false }
+    if op == "evenness" {
+        match try question_of(p) {
+            .Ok(q) => { question = q }
+            .Err(b) => { return .Err(b.text()) }
+        }
+    }
+    if blanked {
+        return match take_away(s, run) {
+            .Ok(less) => answered(op, less, .Some(run.file.clone()), p, frame, question),
+            .Err(e) => .Err(e),
+        }
+    }
+    answered(op, s, .None, p, frame, question)
+}
+
+/// The answer on spectra that have their blank taken away already. `blank` is the file of that run.
+priv fn answered(op: str, s: iso.model.Spectra, blank: Option<str>, p: iso.json.Value, frame: Frame, question: Question) -> std.Result<iso.json.Value, str> {
+    if op == "highest" { return .Ok(highest_of(s)) }
+    if op == "picture" { return picture_of(s, frame) }
+    if op == "evenness" { return evenness_of(s, blank, question) }
+    if op == "band" {
+        let b = match try iso.model.Band.from_json(p) {
+            .Ok(b) => b,
+            .Err(bad) => { return .Err(bad.text()) }
+        }
+        return match band(s, b) {
+            .Ok(signal) => .Ok(signal.to_json()),
+            .Err(e) => .Err(e),
+        }
+    }
+    .Err("unknown operation $op")
+}

@@ -1,0 +1,290 @@
+// Elements for the page, written the way its own `el` takes them: a list of the tag, the properties
+// and then what stands inside. The page makes real elements of it (`grow` in view.js), so a screen
+// reader finds the same tables, lists and buttons as before.
+//
+// A property whose name starts with `on` holds a deed: a list, the name of what shall happen first
+// and what it needs after it. The page looks the name up and does it when the event comes.
+namespace page
+
+/// Sets a property that is text.
+@inline(never)
+pub fn say(mut props: Vec<Pair>, key: str, value: str) { props.push(Pair { key: key.clone(), value: .Str(value.clone()) }) }
+
+/// Starts an element. What stands inside is pushed after, and `.List` of the whole is the element.
+@inline(never)
+pub fn element(tag: str, move props: Vec<Pair>) -> Vec<J> {
+    let out: Vec<J> = []
+    out.push(.Str(tag.clone()))
+    out.push(.Map(props))
+    out
+}
+
+/// An element with one class and one text inside, which is most of them.
+@inline(never)
+pub fn worded_element(tag: str, class: str, text: str) -> J {
+    let props: Vec<Pair> = []
+    if class.len() > 0 { say(mut props, "className", class) }
+    let e = element(tag, move props)
+    e.push(.Str(text.clone()))
+    .List(e)
+}
+
+/// Starts an element that has a class and nothing else.
+@inline(never)
+pub fn classed(tag: str, class: str) -> Vec<J> {
+    let props: Vec<Pair> = []
+    say(mut props, "className", class)
+    element(tag, move props)
+}
+
+/// Starts an element without properties.
+@inline(never)
+pub fn bare(tag: str) -> Vec<J> {
+    let none: Vec<Pair> = []
+    element(tag, move none)
+}
+
+/// Puts a child into an element. Kept out of line: an element is built from many of these.
+@inline(never)
+pub fn put(mut e: Vec<J>, move kid: J) { e.push(kid) }
+
+/// Puts an element, or a list of them, into an element.
+@inline(never)
+pub fn put_list(mut e: Vec<J>, move kid: Vec<J>) { e.push(.List(kid)) }
+
+/// Puts text into an element.
+@inline(never)
+pub fn put_text(mut e: Vec<J>, text: str) { e.push(.Str(text.clone())) }
+
+/// Starts a deed. What it needs is pushed after.
+@inline(never)
+pub fn deed(name: str) -> Vec<J> {
+    let out: Vec<J> = []
+    out.push(.Str(name.clone()))
+    out
+}
+
+/// A button as the page's `button` makes one, with the deed of a click.
+@inline(never)
+pub fn button_element(text: str, class: str, move click: Vec<J>, more: [Pair]) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "className", class)
+    say(mut props, "type", "button")
+    props.push(Pair { key: "onclick", value: .List(click) })
+    for p in more { props.push(Pair { key: p.key.clone(), value: p.value.clone() }) }
+    let e = element("button", move props)
+    e.push(.Str(text.clone()))
+    .List(e)
+}
+
+// What a person types into or chooses from ------------------------------------
+//
+// The deed of such an element is asked with what was typed or chosen (`given` in deeds.blood), and
+// answers what shall happen.
+
+/// One thing to choose: what it stands for, how it reads, and a hint. `off` greys it out.
+pub struct Choice { value: str, text: str, title: str, off: bool }
+
+/// A choice that is its own name.
+pub fn choice(value: str, text: str) -> Choice { Choice { value: value.clone(), text: text.clone(), title: "", off: false } }
+
+/// A box to type into with its label, as the page's `field` made one. The id names the box by what
+/// it means, so it stays the same box when others come and go.
+@inline(never)
+pub fn field_element(id: str, text: str, value: str, move change: Vec<J>, title: str, placeholder: str) -> J {
+    let h: Vec<J> = []
+    put_text(mut h, id)
+    put(mut h, if title == "" { .Null } else { .Str(title.clone()) })
+    put_text(mut h, text)
+    put_text(mut h, id)
+    put(mut h, .Str(value.clone()))
+    put(mut h, .Str(placeholder.clone()))
+    put_list(mut h, move change)
+    fill("div.field(label htmlFor=$ title=$ ($) input id=$ value=$ inputMode=decimal placeholder=$ autocomplete=off onchange=$)", h)
+}
+
+/// A list to choose one from, as the page's `select` made one. `on` is the value that stands chosen.
+@inline(never)
+pub fn select_element(name: str, options: [Choice], on: str, move change: Vec<J>) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "aria-label", name)
+    props.push(Pair { key: "onchange", value: .List(change) })
+    let e = element("select", move props)
+    for o in options {
+        let p: Vec<Pair> = []
+        say(mut p, "value", o.value)
+        p.push(Pair { key: "selected", value: .Bool(o.value == on) })
+        let one = element("option", move p)
+        put_text(mut one, o.text)
+        put_list(mut e, move one)
+    }
+    .List(e)
+}
+
+/// A row of buttons of which one is on, as the page's `segments` made one. A click asks the deed
+/// `does` with the value and the text of the button.
+@inline(never)
+pub fn segments_element(name: str, options: [Choice], on: str, does: str) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "className", "seg")
+    say(mut props, "role", "group")
+    say(mut props, "aria-label", name)
+    let e = element("div", move props)
+    for o in options {
+        let click = deed(does)
+        put_text(mut click, o.value)
+        put_text(mut click, o.text)
+        let p: Vec<Pair> = []
+        say(mut p, "type", "button")
+        say(mut p, "aria-pressed", if o.value == on { "true" } else { "false" })
+        if o.title != "" { say(mut p, "title", o.title) }
+        p.push(Pair { key: "disabled", value: .Bool(o.off) })
+        p.push(Pair { key: "onclick", value: .List(click) })
+        let one = element("button", move p)
+        put_text(mut one, o.text)
+        put_list(mut e, move one)
+    }
+    .List(e)
+}
+
+// Patterns ----------------------------------------------------------------
+//
+// Most of a screen is the same every time. A pattern says that part in one text, and a `$` stands
+// where something is put in: the holes, taken in the order in which the pattern names them.
+//
+//   tr.pick aria-selected=$ onclick=$ (td.l($) td('none') td class=$ ($))
+//
+// An element is its tag, classes after points, properties as key=value, and in brackets what stands
+// inside. A value is text in single quotes, a bare word, a number, or a hole. A hole holds text, an
+// element, several elements, a deed for a property that starts with `on`, or nothing.
+
+priv fn in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' }
+
+priv fn word_end(p: str, from: u64) -> u64 {
+    let at = from
+    while at < p.len() && in_word(p.byte(at)) { at += 1 }
+    at
+}
+
+priv fn spaces_end(p: str, from: u64) -> u64 {
+    let at = from
+    while at < p.len() && (p.byte(at) == ' ' || p.byte(at) == '\n') { at += 1 }
+    at
+}
+
+/// Where the reader of a pattern stands, and which hole comes next.
+priv struct Reading { at: u64, hole: u64 }
+
+/// A value in a pattern: a hole, quoted text, a whole number or a bare word.
+priv fn pattern_value(p: str, mut r: Reading, holes: [J]) -> J {
+    if r.at >= p.len() { return .Null }
+    let b = p.byte(r.at)
+    if b == '$' {
+        r.at += 1
+        r.hole += 1
+        return if r.hole <= holes.len() { holes[r.hole - 1].clone() } else { .Null }
+    }
+    if b == '\'' {
+        let to = r.at + 1
+        while to < p.len() && p.byte(to) != '\'' { to += 1 }
+        let text = p[r.at + 1..to].clone()
+        r.at = if to < p.len() { to + 1 } else { to }
+        return .Str(text)
+    }
+    let to = r.at
+    let whole = true
+    let n: f64 = 0.0
+    while to < p.len() && p.byte(to) != ' ' && p.byte(to) != '(' && p.byte(to) != ')' && p.byte(to) != '\n' {
+        if p.byte(to) >= '0' && p.byte(to) <= '9' { n = n * 10.0 + (p.byte(to) - '0').to_f64() } else { whole = false }
+        to += 1
+    }
+    let word = p[r.at..to].clone()
+    let some = to > r.at
+    r.at = to
+    if whole && some { .Num(n) } else { .Str(word) }
+}
+
+priv fn pattern_element(p: str, mut r: Reading, holes: [J]) -> J {
+    let end = word_end(p, r.at)
+    let tag = p[r.at..end].clone()
+    // Something that is no element: stepped over, so that a slip in a pattern cannot hold the page up.
+    if end == r.at { r.at += 1 }
+    else { r.at = end }
+    let props: Vec<Pair> = []
+    let class = ""
+    while r.at < p.len() && p.byte(r.at) == '.' {
+        let to = word_end(p, r.at + 1)
+        if class.len() > 0 { class.push(" ") }
+        class.push(p[r.at + 1..to])
+        r.at = to
+    }
+    if class.len() > 0 { say(mut props, "className", class) }
+    loop {
+        let from = spaces_end(p, r.at)
+        let to = word_end(p, from)
+        if to == from || to >= p.len() || p.byte(to) != '=' { break }
+        let key = p[from..to].clone()
+        r.at = to + 1
+        let value = pattern_value(p, mut r, holes)
+        props.push(Pair { key: if key == "class" { "className" } else { key }, value })
+    }
+    let out = element(tag, move props)
+    let from = spaces_end(p, r.at)
+    if from < p.len() && p.byte(from) == '(' {
+        r.at = from + 1
+        pattern_inside(p, mut r, holes, mut out)
+    }
+    .List(out)
+}
+
+/// What stands inside an element, up to its closing bracket or the end of the pattern.
+priv fn pattern_inside(p: str, mut r: Reading, holes: [J], mut into: Vec<J>) {
+    loop {
+        r.at = spaces_end(p, r.at)
+        if r.at >= p.len() { break }
+        let b = p.byte(r.at)
+        if b == ')' {
+            r.at += 1
+            break
+        }
+        if b == '\'' || b == '$' { into.push(pattern_value(p, mut r, holes)) } else { into.push(pattern_element(p, mut r, holes)) }
+    }
+}
+
+/// What a pattern makes with its holes filled: one element, or several as an element without a tag,
+/// which the page takes as what stands inside it.
+@inline(never)
+pub fn fill(pattern: str, holes: [J]) -> J {
+    let r = Reading { at: 0, hole: 0 }
+    let all = bare("")
+    pattern_inside(pattern, mut r, holes, mut all)
+    if all.len() == 3 { all[2].clone() } else { .List(all) }
+}
+
+/// A pattern without holes.
+@inline(never)
+pub fn fixed_pattern(pattern: str) -> J {
+    let none: Vec<J> = []
+    fill(pattern, none)
+}
+
+test "a pattern makes elements with its holes filled" {
+    let h: Vec<J> = []
+    put_text(mut h, "true")
+    let go = deed("pick")
+    go.push(.Num(2.0))
+    put_list(mut h, move go)
+    put_text(mut h, "Lot 7")
+    put_text(mut h, "")
+    put(mut h, .Null)
+    assert write(fill("tr.pick aria-selected=$ onclick=$ (td.l($) td('none') td class=$ colSpan=4 ('a (b)' $))", h)) == "[\"tr\",{\"className\":\"pick\",\"aria-selected\":\"true\",\"onclick\":[\"pick\",2]},[\"td\",{\"className\":\"l\"},\"Lot 7\"],[\"td\",{},\"none\"],[\"td\",{\"className\":\"\",\"colSpan\":4},\"a (b)\",null]]"
+    assert write(fixed_pattern("p.note.wide style='margin:4px 0' ('x') br")) == "[\"\",{},[\"p\",{\"className\":\"note wide\",\"style\":\"margin:4px 0\"},\"x\"],[\"br\",{}]]"
+}
+
+test "an element is written as the page takes it" {
+    let click = deed("go")
+    click.push(.Num(2.0))
+    let none: Vec<Pair> = []
+    assert write(button_element("Open", "btn", move click, none)) == "[\"button\",{\"className\":\"btn\",\"type\":\"button\",\"onclick\":[\"go\",2]},\"Open\"]"
+    assert write(worded_element("p", "", "x")) == "[\"p\",{},\"x\"]" && write(worded_element("h2", "part", "Why")) == "[\"h2\",{\"className\":\"part\"},\"Why\"]"
+}

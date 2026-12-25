@@ -1,0 +1,64 @@
+// Joins the page to the shell, before anything of the page runs. The page finds its few calls under
+// the name it always had, __TAURI__. Everything goes out as one kind of message, and what may be
+// called is decided in shell.blood, not here.
+namespace desktop
+
+pub const BRIDGE: str = r#"(() => {
+  if (window.top !== window) return;
+  const line = window.chrome?.webview ?? window.webkit.messageHandlers.shell, post = (m) => line.postMessage(m);
+  const waiting = new Map(), ears = new Map();
+  let last = 0;
+  const invoke = (call, args = {}) => new Promise((ok, no) => {
+    const id = ++last;
+    waiting.set(id, [ok, no]);
+    post(JSON.stringify({ id, call, args }));
+  });
+  const listen = async (event, ear) => {
+    if (!ears.has(event)) ears.set(event, new Set());
+    ears.get(event).add(ear);
+    return () => ears.get(event).delete(ear);
+  };
+  const shell = Object.freeze({
+    tell(id, good, value) { const w = waiting.get(id); waiting.delete(id); w?.[good ? 0 : 1](value); },
+    hear(event, payload) { for (const ear of ears.get(event) ?? []) ear({ event, payload }); },
+  });
+  Object.defineProperty(window, '__shell', { value: shell });
+
+  const win = Object.freeze({
+    isFullscreen: () => invoke('is_fullscreen'),
+    // The handler may keep the window open. When it fails the window stays too, so nothing is lost.
+    async onCloseRequested(handler) {
+      let asking = false;
+      const off = await listen('close-requested', async () => {
+        if (asking) return;
+        asking = true;
+        let stay = false;
+        try { await handler({ preventDefault() { stay = true; } }); } catch { stay = true; } finally { asking = false; }
+        invoke(stay ? 'stay' : 'destroy');
+      });
+      await invoke('mind_closing');
+      return off;
+    },
+  });
+  const message = (text, { title = 'Isocratic', buttons = {} } = {}) =>
+    invoke('message', { title, text, buttons: typeof buttons === 'object' ? [buttons.yes, buttons.no, buttons.cancel].filter(Boolean) : [] });
+  window.__TAURI__ = Object.freeze({ core: Object.freeze({ invoke }), event: Object.freeze({ listen }), window: Object.freeze({ getCurrentWindow: () => win }), dialog: Object.freeze({ message }) });
+
+  // The top bar moves the window, except where something in it can be pressed.
+  const pressable = 'a, button, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"]), [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"]';
+  const bar = (e) => e.button === 0 && e.target instanceof HTMLElement && e.target.hasAttribute('data-tauri-drag-region') && !e.target.parentElement?.closest(pressable);
+  const mac = /Mac/.test(navigator.userAgent);
+  let from = null;
+  document.addEventListener('mousedown', (e) => {
+    if (!bar(e) || e.detail > 2) return;
+    // A Mac makes the window large when the second click ends, and only where it began.
+    if (e.detail === 2 && mac) { from = [e.clientX, e.clientY]; return; }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    invoke(e.detail === 2 ? 'zoom' : 'drag');
+  });
+  if (mac) document.addEventListener('mouseup', (e) => { if (bar(e) && e.detail === 2 && from?.[0] === e.clientX && from[1] === e.clientY) invoke('zoom'); });
+
+  invoke('hello');
+})();
+"#

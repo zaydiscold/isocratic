@@ -1,0 +1,826 @@
+// The maths of Isocratic 1.0, the same to the last bit on every machine.
+//
+// Every function here is the one of the same name in the Rust crate libm 0.2.16, which is what the
+// reference engine calls. The order of every sum and product is kept, because that order decides the
+// last bit. Nothing here may be fused into a multiply-add or reordered.
+//
+// What libm does on the reference machine (Mac arm64): sqrt is the processor's own instruction, and
+// so is Blood's. Everything else is the plain code below. libm also has a fused multiply-add and a
+// rounding instruction for arm64, but none of these functions call them.
+namespace iso.maths
+
+priv const X1P1023: f64 = std.f64.from_bits(0x7fe0000000000000)
+priv const X1P54: f64 = std.f64.from_bits(0x4350000000000000)
+priv const X1P24: f64 = std.f64.from_bits(0x4170000000000000)
+priv const X1P_24: f64 = std.f64.from_bits(0x3e70000000000000)
+/// 2^-969: the smallest normal number times 2^53, as libm's scalbn steps down.
+priv const X1P_969: f64 = std.f64.from_bits(0x0360000000000000)
+priv const EXP_OVER: f64 = std.f64.from_bits(0x40862e42fefa39ef)
+priv const EXP_UNDER: f64 = std.f64.from_bits(0xc086232bdd7abcd2)
+priv const EXP_NOTHING: f64 = std.f64.from_bits(0xc0874910d52d3051)
+priv const EXP2_REDUX: f64 = std.f64.from_bits(0x42b8000000000000)
+priv const EXP2_P1: f64 = std.f64.from_bits(0x3fe62e42fefa39ef)
+priv const EXP2_P2: f64 = std.f64.from_bits(0x3fcebfbdff82c575)
+priv const EXP2_P3: f64 = std.f64.from_bits(0x3fac6b08d704a0a6)
+priv const EXP2_P4: f64 = std.f64.from_bits(0x3f83b2ab88f70400)
+priv const EXP2_P5: f64 = std.f64.from_bits(0x3f55d88003875c74)
+priv const POW_THIRD: f64 = std.f64.from_bits(0x3fd5555555555555)
+priv const TO_INT: f64 = std.f64.from_bits(0x4338000000000000)
+priv const HYPOT_SPLIT: f64 = std.f64.from_bits(0x41a0000002000000)
+priv const X1P700: f64 = std.f64.from_bits(0x6bb0000000000000)
+priv const X1P_700: f64 = std.f64.from_bits(0x1430000000000000)
+priv const X1P_120: f64 = std.f64.from_bits(0x3870000000000000)
+priv const X1P_1022: f64 = std.f64.from_bits(0x0010000000000000)
+
+@inline
+priv fn high(x: f64) -> u32 { (x.to_bits() >> 32).to_u32() }
+
+@inline
+priv fn low(x: f64) -> u32 { x.to_bits().to_u32() }
+
+@inline
+priv fn with_high(f: f64, hi: u32) -> f64 { std.f64.from_bits((f.to_bits() & 0x00000000ffffffff) | (hi.to_u64() << 32)) }
+
+@inline
+priv fn with_low(f: f64, lo: u32) -> f64 { std.f64.from_bits((f.to_bits() & 0xffffffff00000000) | lo.to_u64()) }
+
+/// x times 2^n, in at most three steps so that nothing is rounded twice on the way down.
+@overflow(wrap)
+pub fn scalbn(v: f64, by: i32) -> f64 {
+    let x = v
+    let n = by
+    if n > 1023 {
+        x *= X1P1023
+        n -= 1023
+        if n > 1023 {
+            x *= X1P1023
+            n -= 1023
+            if n > 1023 { n = 1023 }
+        }
+    } else if n < -1022 {
+        x *= X1P_969
+        n += 969
+        if n < -1022 {
+            x *= X1P_969
+            n += 969
+            if n < -1022 { n = -1022 }
+        }
+    }
+    x * std.f64.from_bits((1023 + n).to_u64() << 52)
+}
+
+/// e to the power of x.
+@overflow(wrap)
+pub fn exp(v: f64) -> f64 {
+    let x = v
+    let hx = high(x)
+    let sign: i32 = (hx >> 31).to_i32()
+    hx = hx & 0x7fffffff
+    if hx >= 0x4086232b {
+        if x.is_nan() { return x }
+        if x > EXP_OVER { return x * X1P1023 }
+        if x < EXP_UNDER {
+            if x < EXP_NOTHING { return 0.0 }
+        }
+    }
+    let k: i32 = 0
+    let hi = 0.0f64
+    let lo = 0.0f64
+    if hx > 0x3fd62e42 {
+        if hx >= 0x3ff0a2b2 {
+            k = (EXP_INVLN2 * x + EXP_HALF[sign.to_u64()]).to_i32()
+        } else {
+            k = 1 - sign - sign
+        }
+        hi = x - k.to_f64() * EXP_LN2HI
+        lo = k.to_f64() * EXP_LN2LO
+        x = hi - lo
+    } else if hx > 0x3e300000 {
+        hi = x
+    } else {
+        return 1.0 + x
+    }
+    let xx = x * x
+    let c = x - xx * (EXP_P1 + xx * (EXP_P2 + xx * (EXP_P3 + xx * (EXP_P4 + xx * EXP_P5))))
+    let y = 1.0 + (x * c / (2.0 - c) - lo + hi)
+    if k == 0 { y } else { scalbn(y, k) }
+}
+
+/// The natural logarithm.
+@overflow(wrap)
+pub fn log(v: f64) -> f64 {
+    let x = v
+    let ui = x.to_bits()
+    let hx = (ui >> 32).to_u32()
+    let k: i32 = 0
+    if hx < 0x00100000 || (hx >> 31) != 0 {
+        if (ui << 1) == 0 { return -1.0 / (x * x) }
+        if (hx >> 31) != 0 { return (x - x) / 0.0 }
+        k -= 54
+        x *= X1P54
+        ui = x.to_bits()
+        hx = (ui >> 32).to_u32()
+    } else if hx >= 0x7ff00000 {
+        return x
+    } else if hx == 0x3ff00000 && (ui << 32) == 0 {
+        return 0.0
+    }
+    hx += 0x3ff00000 - 0x3fe6a09e
+    k += (hx >> 20).to_i32() - 0x3ff
+    hx = (hx & 0x000fffff) + 0x3fe6a09e
+    ui = (hx.to_u64() << 32) | (ui & 0xffffffff)
+    x = std.f64.from_bits(ui)
+    let f = x - 1.0
+    let hfsq = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let t1 = w * (LOG_LG2 + w * (LOG_LG4 + w * LOG_LG6))
+    let t2 = z * (LOG_LG1 + w * (LOG_LG3 + w * (LOG_LG5 + w * LOG_LG7)))
+    let r = t2 + t1
+    let dk = k.to_f64()
+    s * (hfsq + r) + dk * LOG_LN2_LO - hfsq + f + dk * LOG_LN2_HI
+}
+
+/// The logarithm to base ten.
+@overflow(wrap)
+pub fn log10(v: f64) -> f64 {
+    let x = v
+    let ui = x.to_bits()
+    let hx = (ui >> 32).to_u32()
+    let k: i32 = 0
+    if hx < 0x00100000 || (hx >> 31) > 0 {
+        if (ui << 1) == 0 { return -1.0 / (x * x) }
+        if (hx >> 31) > 0 { return (x - x) / 0.0 }
+        k -= 54
+        x *= X1P54
+        ui = x.to_bits()
+        hx = (ui >> 32).to_u32()
+    } else if hx >= 0x7ff00000 {
+        return x
+    } else if hx == 0x3ff00000 && (ui << 32) == 0 {
+        return 0.0
+    }
+    hx += 0x3ff00000 - 0x3fe6a09e
+    k += (hx >> 20).to_i32() - 0x3ff
+    hx = (hx & 0x000fffff) + 0x3fe6a09e
+    ui = (hx.to_u64() << 32) | (ui & 0xffffffff)
+    x = std.f64.from_bits(ui)
+    let f = x - 1.0
+    let hfsq = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let t1 = w * (LOG10_LG2 + w * (LOG10_LG4 + w * LOG10_LG6))
+    let t2 = z * (LOG10_LG1 + w * (LOG10_LG3 + w * (LOG10_LG5 + w * LOG10_LG7)))
+    let r = t2 + t1
+    let hi = std.f64.from_bits((f - hfsq).to_bits() & 0xffffffff00000000)
+    let lo = f - hi - hfsq + s * (hfsq + r)
+    let val_hi = hi * LOG10_IVLN10HI
+    let dk = k.to_f64()
+    let y = dk * LOG10_LOG10_2HI
+    let val_lo = dk * LOG10_LOG10_2LO + (lo + hi) * LOG10_IVLN10LO + lo * LOG10_IVLN10HI
+    w = y + val_hi
+    val_lo += (y - w) + val_hi
+    val_hi = w
+    val_lo + val_hi
+}
+
+/// The part behind the point and the whole part, each with the sign of x.
+priv fn modf(x: f64) -> (f64, f64) {
+    let u = x.to_bits()
+    let e: i32 = ((u >> 52) & 0x7ff).to_i32() - 0x3ff
+    if e >= 52 {
+        if e == 0x400 && (u << 12) != 0 { return (x, x) }
+        return (std.f64.from_bits(u & 0x8000000000000000), x)
+    }
+    if e < 0 { return (x, std.f64.from_bits(u & 0x8000000000000000)) }
+    let mask: u64 = 0x000fffffffffffff >> e.to_u64()
+    if (u & mask) == 0 { return (std.f64.from_bits(u & 0x8000000000000000), x) }
+    let whole = std.f64.from_bits(u & ~mask)
+    (x - whole, whole)
+}
+
+/// Two to the power of x.
+@overflow(wrap)
+priv fn exp2(v: f64) -> f64 {
+    let x = v
+    let ui = x.to_bits()
+    let ix = (ui >> 32) & 0x7fffffff
+    if ix >= 0x408ff000 {
+        if ix >= 0x40900000 && (ui >> 63) == 0 { return x * X1P1023 }
+        if ix >= 0x7ff00000 { return -1.0 / x }
+        if (ui >> 63) != 0 {
+            if x <= -1075.0 { return 0.0 }
+        }
+    } else if ix < 0x3c900000 {
+        return 1.0 + x
+    }
+    let us = (x + EXP2_REDUX).to_bits()
+    let i0: u32 = us.to_u32()
+    i0 = i0.wrapping_add(128)
+    let ku: u32 = i0 / 256 * 256
+    let ki: i32 = ku.to_i32() / 256
+    i0 = i0 % 256
+    let uf = std.f64.from_bits(us) - EXP2_REDUX
+    let z = x - uf
+    let t = std.f64.from_bits(EXP2_TBL[2 * i0.to_u64()])
+    z -= std.f64.from_bits(EXP2_TBL[2 * i0.to_u64() + 1])
+    let r = t + t * z * (EXP2_P1 + z * (EXP2_P2 + z * (EXP2_P3 + z * (EXP2_P4 + z * EXP2_P5))))
+    scalbn(r, ki)
+}
+
+/// Ten to the power of x.
+pub fn exp10(x: f64) -> f64 {
+    let parts = modf(x)
+    let y = parts.0
+    let n = parts.1
+    let u = n.to_bits()
+    if ((u >> 52) & 0x7ff) < 0x3ff + 4 {
+        let at = (n.to_i64() + 15).to_u64()
+        if y == 0.0 { return EXP10_P10[at] }
+        y = exp2(EXP10_LN10 * y)
+        return y * EXP10_P10[at]
+    }
+    pow(10.0, x)
+}
+
+/// x to the power of y.
+@overflow(wrap)
+pub fn pow(x: f64, y: f64) -> f64 {
+    let hx: i32 = (x.to_bits() >> 32).to_i32()
+    let lx: u32 = x.to_bits().to_u32()
+    let hy: i32 = (y.to_bits() >> 32).to_i32()
+    let ly: u32 = y.to_bits().to_u32()
+    let ix: i32 = hx & 0x7fffffff
+    let iy: i32 = hy & 0x7fffffff
+    if (iy.to_u32() | ly) == 0 { return 1.0 }
+    if hx == 0x3ff00000 && lx == 0 { return 1.0 }
+    if ix > 0x7ff00000 || (ix == 0x7ff00000 && lx != 0) || iy > 0x7ff00000 || (iy == 0x7ff00000 && ly != 0) { return x + y }
+    // 0 when y is no whole number, 1 when it is odd, 2 when it is even. Only asked for a negative x.
+    let yisint: i32 = 0
+    let k: i32 = 0
+    let j: i32 = 0
+    if hx < 0 {
+        if iy >= 0x43400000 {
+            yisint = 2
+        } else if iy >= 0x3ff00000 {
+            k = (iy >> 20) - 0x3ff
+            if k > 20 {
+                j = (ly >> (52 - k).to_u32()).to_i32()
+                if (j << (52 - k)) == ly.to_i32() { yisint = 2 - (j & 1) }
+            } else if ly == 0 {
+                j = iy >> (20 - k)
+                if (j << (20 - k)) == iy { yisint = 2 - (j & 1) }
+            }
+        }
+    }
+    if ly == 0 {
+        if iy == 0x7ff00000 {
+            if ((ix - 0x3ff00000) | lx.to_i32()) == 0 { return 1.0 }
+            if ix >= 0x3ff00000 { return if hy >= 0 { y } else { 0.0 } }
+            return if hy >= 0 { 0.0 } else { -y }
+        }
+        if iy == 0x3ff00000 { return if hy >= 0 { x } else { 1.0 / x } }
+        if hy == 0x40000000 { return x * x }
+        if hy == 0x3fe00000 {
+            if hx >= 0 { return x.sqrt() }
+        }
+    }
+    let ax = x.abs()
+    if lx == 0 {
+        if ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000 {
+            let z = ax
+            if hy < 0 { z = 1.0 / z }
+            if hx < 0 {
+                if ((ix - 0x3ff00000) | yisint) == 0 {
+                    z = (z - z) / (z - z)
+                } else if yisint == 1 {
+                    z = -z
+                }
+            }
+            return z
+        }
+    }
+    let s = 1.0f64
+    if hx < 0 {
+        if yisint == 0 { return (x - x) / (x - x) }
+        if yisint == 1 { s = -1.0 }
+    }
+    let t1 = 0.0f64
+    let t2 = 0.0f64
+    if iy > 0x41e00000 {
+        if iy > 0x43f00000 {
+            if ix <= 0x3fefffff { return if hy < 0 { POW_HUGE * POW_HUGE } else { POW_TINY * POW_TINY } }
+            if ix >= 0x3ff00000 { return if hy > 0 { POW_HUGE * POW_HUGE } else { POW_TINY * POW_TINY } }
+        }
+        if ix < 0x3fefffff { return if hy < 0 { s * POW_HUGE * POW_HUGE } else { s * POW_TINY * POW_TINY } }
+        if ix > 0x3ff00000 { return if hy > 0 { s * POW_HUGE * POW_HUGE } else { s * POW_TINY * POW_TINY } }
+        let t = ax - 1.0
+        let w = (t * t) * (0.5 - t * (POW_THIRD - t * 0.25))
+        let u = POW_IVLN2_H * t
+        let v = t * POW_IVLN2_L - w * POW_IVLN2
+        t1 = with_low(u + v, 0)
+        t2 = v - (t1 - u)
+    } else {
+        let n: i32 = 0
+        if ix < 0x00100000 {
+            ax *= POW_TWO53
+            n -= 53
+            ix = high(ax).to_i32()
+        }
+        n += (ix >> 20) - 0x3ff
+        j = ix & 0x000fffff
+        let kk: i32 = 0
+        ix = j | 0x3ff00000
+        if j <= 0x3988E {
+            kk = 0
+        } else if j < 0xBB67A {
+            kk = 1
+        } else {
+            kk = 0
+            n += 1
+            ix -= 0x00100000
+        }
+        ax = with_high(ax, ix.to_u32())
+        let bp = POW_BP[kk.to_u64()]
+        let u = ax - bp
+        let v = 1.0 / (ax + bp)
+        let ss = u * v
+        let s_h = with_low(ss, 0)
+        let t_h = with_high(0.0, ((ix.to_u32() >> 1) | 0x20000000) + 0x00080000 + (kk.to_u32() << 18))
+        let t_l = ax - (t_h - bp)
+        let s_l = v * ((u - s_h * t_h) - s_h * t_l)
+        let s2 = ss * ss
+        let r = s2 * s2 * (POW_L1 + s2 * (POW_L2 + s2 * (POW_L3 + s2 * (POW_L4 + s2 * (POW_L5 + s2 * POW_L6)))))
+        r += s_l * (s_h + ss)
+        let s3 = s_h * s_h
+        let t_h2 = with_low(3.0 + s3 + r, 0)
+        let t_l2 = r - ((t_h2 - 3.0) - s3)
+        let u2 = s_h * t_h2
+        let v2 = s_l * t_h2 + t_l2 * ss
+        let p_h0 = with_low(u2 + v2, 0)
+        let p_l0 = v2 - (p_h0 - u2)
+        let z_h = POW_CP_H * p_h0
+        let z_l = POW_CP_L * p_h0 + p_l0 * POW_CP + POW_DP_L[kk.to_u64()]
+        let t = n.to_f64()
+        t1 = with_low(((z_h + z_l) + POW_DP_H[kk.to_u64()]) + t, 0)
+        t2 = z_l - (((t1 - t) - POW_DP_H[kk.to_u64()]) - z_h)
+    }
+    let y1 = with_low(y, 0)
+    let p_l = (y - y1) * t1 + y * t2
+    let p_h = y1 * t1
+    let z = p_l + p_h
+    j = (z.to_bits() >> 32).to_i32()
+    let i: i32 = z.to_bits().to_i32()
+    if j >= 0x40900000 {
+        if ((j - 0x40900000) | i) != 0 { return s * POW_HUGE * POW_HUGE }
+        if p_l + POW_OVT > z - p_h { return s * POW_HUGE * POW_HUGE }
+    } else if (j & 0x7fffffff) >= 0x4090cc00 {
+        if ((j.to_u32() - 0xc090cc00) | i.to_u32()) != 0 { return s * POW_TINY * POW_TINY }
+        if p_l <= z - p_h { return s * POW_TINY * POW_TINY }
+    }
+    let i2: i32 = j & 0x7fffffff
+    k = (i2 >> 20) - 0x3ff
+    let n: i32 = 0
+    if i2 > 0x3fe00000 {
+        n = j + (0x00100000 >> (k + 1))
+        k = ((n & 0x7fffffff) >> 20) - 0x3ff
+        let t = with_high(0.0, (n & ~(0x000fffff >> k)).to_u32())
+        n = ((n & 0x000fffff) | 0x00100000) >> (20 - k)
+        if j < 0 { n = -n }
+        p_h -= t
+    }
+    let t = with_low(p_l + p_h, 0)
+    let u = t * POW_LG2_H
+    let v = (p_l - (t - p_h)) * POW_LG2 + t * POW_LG2_L
+    z = u + v
+    let w = v - (z - u)
+    let tt = z * z
+    let t3 = z - tt * (POW_P1 + tt * (POW_P2 + tt * (POW_P3 + tt * (POW_P4 + tt * POW_P5))))
+    let r = (z * t3) / (t3 - 2.0) - (w + z * w)
+    z = 1.0 - (r - z)
+    j = high(z).to_i32()
+    j += n << 20
+    if (j >> 20) <= 0 {
+        z = scalbn(z, n)
+    } else {
+        z = with_high(z, j.to_u32())
+    }
+    s * z
+}
+
+/// The sine of x + y for a small x, where y is the tail of x. `tail` says whether y counts.
+priv fn k_sin(x: f64, y: f64, tail: bool) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = K_SIN_S2 + z * (K_SIN_S3 + z * K_SIN_S4) + z * w * (K_SIN_S5 + z * K_SIN_S6)
+    let v = z * x
+    if !tail { x + v * (K_SIN_S1 + z * r) } else { x - ((z * (0.5 * y - v * r) - y) - v * K_SIN_S1) }
+}
+
+/// The cosine of x + y for a small x, where y is the tail of x.
+priv fn k_cos(x: f64, y: f64) -> f64 {
+    let z = x * x
+    let w = z * z
+    let r = z * (K_COS_C1 + z * (K_COS_C2 + z * K_COS_C3)) + w * w * (K_COS_C4 + z * (K_COS_C5 + z * K_COS_C6))
+    let hz = 0.5 * z
+    let w2 = 1.0 - hz
+    w2 + (((1.0 - w2) - hz) + (z * r - x * y))
+}
+
+/// What is left of x after whole quarter turns are taken away, as a number and its tail, and how
+/// many quarter turns that was.
+@overflow(wrap)
+priv fn rem_medium(x: f64, ix: u32) -> (i32, f64, f64) {
+    let tmp = x * REM_PIO2_INV_PIO2 + TO_INT
+    let f_n = tmp - TO_INT
+    let n = f_n.to_i32()
+    let r = x - f_n * REM_PIO2_PIO2_1
+    let w = f_n * REM_PIO2_PIO2_1T
+    let y0 = r - w
+    let ey: i32 = (y0.to_bits() >> 52).to_i32() & 0x7ff
+    let ex: i32 = (ix >> 20).to_i32()
+    if ex - ey > 16 {
+        let t = r
+        w = f_n * REM_PIO2_PIO2_2
+        r = t - w
+        w = f_n * REM_PIO2_PIO2_2T - ((t - r) - w)
+        y0 = r - w
+        let ey2: i32 = (y0.to_bits() >> 52).to_i32() & 0x7ff
+        if ex - ey2 > 49 {
+            let t2 = r
+            w = f_n * REM_PIO2_PIO2_3
+            r = t2 - w
+            w = f_n * REM_PIO2_PIO2_3T - ((t2 - r) - w)
+            y0 = r - w
+        }
+    }
+    let y1 = (r - y0) - w
+    (n, y0, y1)
+}
+
+/// The same for one, two, three or four quarter turns, where plain subtraction is exact enough.
+priv fn rem_near(x: f64, turns: f64, minus: bool) -> (i32, f64, f64) {
+    if !minus {
+        let z = x - turns * REM_PIO2_PIO2_1
+        let y0 = z - turns * REM_PIO2_PIO2_1T
+        return (turns.to_i32(), y0, (z - y0) - turns * REM_PIO2_PIO2_1T)
+    }
+    let z = x + turns * REM_PIO2_PIO2_1
+    let y0 = z + turns * REM_PIO2_PIO2_1T
+    (-turns.to_i32(), y0, (z - y0) + turns * REM_PIO2_PIO2_1T)
+}
+
+@overflow(wrap)
+priv fn rem_pio2(x: f64) -> (i32, f64, f64) {
+    let minus = (x.to_bits() >> 63) != 0
+    let ix: u32 = (x.to_bits() >> 32).to_u32() & 0x7fffffff
+    if ix <= 0x400f6a7a {
+        if (ix & 0xfffff) == 0x921fb { return rem_medium(x, ix) }
+        if ix <= 0x4002d97c { return rem_near(x, 1.0, minus) }
+        return rem_near(x, 2.0, minus)
+    }
+    if ix <= 0x401c463b {
+        if ix <= 0x4015fdbc {
+            if ix == 0x4012d97c { return rem_medium(x, ix) }
+            return rem_near(x, 3.0, minus)
+        }
+        if ix == 0x401921fb { return rem_medium(x, ix) }
+        return rem_near(x, 4.0, minus)
+    }
+    if ix < 0x413921fb { return rem_medium(x, ix) }
+    if ix >= 0x7ff00000 {
+        let y0 = x - x
+        return (0, y0, y0)
+    }
+    let ui = x.to_bits()
+    ui = ui & 0x000fffffffffffff
+    ui = ui | 0x4160000000000000
+    let z = std.f64.from_bits(ui)
+    let tx = [0.0f64; 3]
+    for i in 0..2u64 {
+        tx[i] = z.to_i32().to_f64()
+        z = (z - tx[i]) * X1P24
+    }
+    tx[2] = z
+    let last: u64 = 2
+    while last != 0 && tx[last] == 0.0 { last -= 1 }
+    let got = rem_pio2_large(tx, last + 1, (ix.to_i32() >> 20) - (0x3ff + 23))
+    if minus { return (-got.0, -got.1, -got.2) }
+    got
+}
+
+/// The same for a number of any size, given as up to three pieces of 24 bits. Payne and Hanek's
+/// way: multiply by as many digits of 2 / pi as the size of the number asks for. This is libm's
+/// routine with the precision fixed at the one that doubles use.
+@overflow(wrap)
+priv fn rem_pio2_large(x: [f64], nx: u64, e0: i32) -> (i32, f64, f64) {
+    let f = [0.0f64; 20]
+    let fq = [0.0f64; 20]
+    let q = [0.0f64; 20]
+    let iq = [0i32; 20]
+    let jk: u64 = 4
+    let jp = jk
+    let jx = nx - 1
+    let first: i32 = (e0 - 3) / 24
+    if first < 0 { first = 0 }
+    let q0: i32 = e0 - 24 * (first + 1)
+    let jv: u64 = first.to_u64()
+    let from: i32 = first - jx.to_i32()
+    for i in 0..=jx + jk {
+        f[i] = if from < 0 { 0.0 } else { REM_PIO2_LARGE_IPIO2[from.to_u64()].to_f64() }
+        from += 1
+    }
+    for i in 0..=jk {
+        let fw = 0.0f64
+        for j in 0..=jx { fw += x[j] * f[jx + i - j] }
+        q[i] = fw
+    }
+    let jz = jk
+    let n: i32 = 0
+    let ih: i32 = 0
+    let z = 0.0f64
+    loop {
+        let at: u64 = 0
+        z = q[jz]
+        let j = jz
+        while j >= 1 {
+            let fw = (X1P_24 * z).to_i32().to_f64()
+            iq[at] = (z - X1P24 * fw).to_i32()
+            z = q[j - 1] + fw
+            at += 1
+            j -= 1
+        }
+        z = scalbn(z, q0)
+        z -= 8.0 * (z * 0.125).floor()
+        n = z.to_i32()
+        z -= n.to_f64()
+        ih = 0
+        if q0 > 0 {
+            let top = iq[jz - 1] >> (24 - q0)
+            n += top
+            iq[jz - 1] -= top << (24 - q0)
+            ih = iq[jz - 1] >> (23 - q0)
+        } else if q0 == 0 {
+            ih = iq[jz - 1] >> 23
+        } else if z >= 0.5 {
+            ih = 2
+        }
+        if ih > 0 {
+            n += 1
+            let carry = false
+            for i in 0..jz {
+                let digit = iq[i]
+                if !carry {
+                    if digit != 0 {
+                        carry = true
+                        iq[i] = 0x1000000 - digit
+                    }
+                } else {
+                    iq[i] = 0xffffff - digit
+                }
+            }
+            if q0 == 1 { iq[jz - 1] = iq[jz - 1] & 0x7fffff }
+            if q0 == 2 { iq[jz - 1] = iq[jz - 1] & 0x3fffff }
+            if ih == 2 {
+                z = 1.0 - z
+                if carry { z -= scalbn(1.0, q0) }
+            }
+        }
+        if z == 0.0 {
+            let any: i32 = 0
+            for i in jk..jz { any = any | iq[i] }
+            if any == 0 {
+                let more: u64 = 1
+                while iq[jk - more] == 0 { more += 1 }
+                for i in jz + 1..=jz + more {
+                    f[jx + i] = REM_PIO2_LARGE_IPIO2[jv + i].to_f64()
+                    let fw = 0.0f64
+                    for j in 0..=jx { fw += x[j] * f[jx + i - j] }
+                    q[i] = fw
+                }
+                jz += more
+                continue
+            }
+        }
+        break
+    }
+    if z == 0.0 {
+        jz -= 1
+        q0 -= 24
+        while iq[jz] == 0 {
+            jz -= 1
+            q0 -= 24
+        }
+    } else {
+        z = scalbn(z, -q0)
+        if z >= X1P24 {
+            let fw = (X1P_24 * z).to_i32().to_f64()
+            iq[jz] = (z - X1P24 * fw).to_i32()
+            jz += 1
+            q0 += 24
+            iq[jz] = fw.to_i32()
+        } else {
+            iq[jz] = z.to_i32()
+        }
+    }
+    let scale = scalbn(1.0, q0)
+    let i = jz + 1
+    while i > 0 {
+        i -= 1
+        q[i] = scale * iq[i].to_f64()
+        scale *= X1P_24
+    }
+    i = jz + 1
+    while i > 0 {
+        i -= 1
+        let fw = 0.0f64
+        let k: u64 = 0
+        while k <= jp && k <= jz - i {
+            fw += REM_PIO2_LARGE_PIO2[k] * q[i + k]
+            k += 1
+        }
+        fq[jz - i] = fw
+    }
+    let sum = 0.0f64
+    i = jz + 1
+    while i > 0 {
+        i -= 1
+        sum += fq[i]
+    }
+    let y0 = if ih == 0 { sum } else { -sum }
+    sum = fq[0] - sum
+    for m in 1..=jz { sum += fq[m] }
+    let y1 = if ih == 0 { sum } else { -sum }
+    (n & 7, y0, y1)
+}
+
+/// The sine of x, x in radians.
+pub fn sin(x: f64) -> f64 {
+    let ix: u32 = (x.to_bits() >> 32).to_u32() & 0x7fffffff
+    if ix <= 0x3fe921fb {
+        if ix < 0x3e500000 { return x }
+        return k_sin(x, 0.0, false)
+    }
+    if ix >= 0x7ff00000 { return x - x }
+    let r = rem_pio2(x)
+    let part = r.0 & 3
+    if part == 0 { return k_sin(r.1, r.2, true) }
+    if part == 1 { return k_cos(r.1, r.2) }
+    if part == 2 { return -k_sin(r.1, r.2, true) }
+    -k_cos(r.1, r.2)
+}
+
+/// The cosine of x, x in radians.
+pub fn cos(x: f64) -> f64 {
+    let ix: u32 = (x.to_bits() >> 32).to_u32() & 0x7fffffff
+    if ix <= 0x3fe921fb {
+        if ix < 0x3e46a09e {
+            if x.to_i32() == 0 { return 1.0 }
+        }
+        return k_cos(x, 0.0)
+    }
+    if ix >= 0x7ff00000 { return x - x }
+    let r = rem_pio2(x)
+    let part = r.0 & 3
+    if part == 0 { return k_cos(r.1, r.2) }
+    if part == 1 { return -k_sin(r.1, r.2, true) }
+    if part == 2 { return -k_cos(r.1, r.2) }
+    k_sin(r.1, r.2, true)
+}
+
+priv fn acos_r(z: f64) -> f64 {
+    let p = z * (ACOS_PS0 + z * (ACOS_PS1 + z * (ACOS_PS2 + z * (ACOS_PS3 + z * (ACOS_PS4 + z * ACOS_PS5)))))
+    let q = 1.0 + z * (ACOS_QS1 + z * (ACOS_QS2 + z * (ACOS_QS3 + z * ACOS_QS4)))
+    p / q
+}
+
+/// The angle whose cosine is x, in radians.
+@overflow(wrap)
+pub fn acos(x: f64) -> f64 {
+    let hx = high(x)
+    let ix = hx & 0x7fffffff
+    if ix >= 0x3ff00000 {
+        if ((ix - 0x3ff00000) | low(x)) == 0 {
+            if (hx >> 31) != 0 { return 2.0 * ACOS_PIO2_HI + X1P_120 }
+            return 0.0
+        }
+        return 0.0 / (x - x)
+    }
+    if ix < 0x3fe00000 {
+        if ix <= 0x3c600000 { return ACOS_PIO2_HI + X1P_120 }
+        return ACOS_PIO2_HI - (x - (ACOS_PIO2_LO - x * acos_r(x * x)))
+    }
+    if (hx >> 31) != 0 {
+        let z = (1.0 + x) * 0.5
+        let s = z.sqrt()
+        let w = acos_r(z) * s - ACOS_PIO2_LO
+        return 2.0 * (ACOS_PIO2_HI - (s + w))
+    }
+    let z = (1.0 - x) * 0.5
+    let s = z.sqrt()
+    let df = std.f64.from_bits(s.to_bits() & 0xffffffff00000000)
+    let c = (z - df * df) / (s + df)
+    let w = acos_r(z) * s + c
+    2.0 * (df + w)
+}
+
+priv fn erfc1(x: f64) -> f64 {
+    let s = x.abs() - 1.0
+    let p = ERF_PA0 + s * (ERF_PA1 + s * (ERF_PA2 + s * (ERF_PA3 + s * (ERF_PA4 + s * (ERF_PA5 + s * ERF_PA6)))))
+    let q = 1.0 + s * (ERF_QA1 + s * (ERF_QA2 + s * (ERF_QA3 + s * (ERF_QA4 + s * (ERF_QA5 + s * ERF_QA6)))))
+    1.0 - ERF_ERX - p / q
+}
+
+priv fn erfc2(ix: u32, v: f64) -> f64 {
+    if ix < 0x3ff40000 { return erfc1(v) }
+    let x = v.abs()
+    let s = 1.0 / (x * x)
+    let r = 0.0f64
+    let big = 0.0f64
+    if ix < 0x4006db6d {
+        r = ERF_RA0 + s * (ERF_RA1 + s * (ERF_RA2 + s * (ERF_RA3 + s * (ERF_RA4 + s * (ERF_RA5 + s * (ERF_RA6 + s * ERF_RA7))))))
+        big = 1.0 + s * (ERF_SA1 + s * (ERF_SA2 + s * (ERF_SA3 + s * (ERF_SA4 + s * (ERF_SA5 + s * (ERF_SA6 + s * (ERF_SA7 + s * ERF_SA8)))))))
+    } else {
+        r = ERF_RB0 + s * (ERF_RB1 + s * (ERF_RB2 + s * (ERF_RB3 + s * (ERF_RB4 + s * (ERF_RB5 + s * ERF_RB6)))))
+        big = 1.0 + s * (ERF_SB1 + s * (ERF_SB2 + s * (ERF_SB3 + s * (ERF_SB4 + s * (ERF_SB5 + s * (ERF_SB6 + s * ERF_SB7))))))
+    }
+    let z = with_low(x, 0)
+    exp(-z * z - 0.5625) * exp((z - x) * (z + x) + r / big) / x
+}
+
+/// One minus the error function, exact also where that is nearly nothing.
+pub fn erfc(x: f64) -> f64 {
+    let ix = high(x)
+    let minus = (ix >> 31) != 0
+    ix = ix & 0x7fffffff
+    if ix >= 0x7ff00000 { return 2.0 * (if minus { 1.0 } else { 0.0 }) + 1.0 / x }
+    if ix < 0x3feb0000 {
+        if ix < 0x3c700000 { return 1.0 - x }
+        let z = x * x
+        let r = ERF_PP0 + z * (ERF_PP1 + z * (ERF_PP2 + z * (ERF_PP3 + z * ERF_PP4)))
+        let s = 1.0 + z * (ERF_QQ1 + z * (ERF_QQ2 + z * (ERF_QQ3 + z * (ERF_QQ4 + z * ERF_QQ5))))
+        let y = r / s
+        if minus || ix < 0x3fd00000 { return 1.0 - (x + x * y) }
+        return 0.5 - (x - 0.5 + x * y)
+    }
+    if ix < 0x403c0000 { return if minus { 2.0 - erfc2(ix, x) } else { erfc2(ix, x) } }
+    if minus { 2.0 - X1P_1022 } else { X1P_1022 * X1P_1022 }
+}
+
+/// A square as two numbers that add up to it exactly.
+priv fn hypot_sq(x: f64) -> (f64, f64) {
+    let xc = x * HYPOT_SPLIT
+    let xh = x - xc + xc
+    let xl = x - xh
+    let hi = x * x
+    let lo = xh * xh - hi + 2.0 * xh * xl + xl * xl
+    (hi, lo)
+}
+
+/// The root of x squared plus y squared, without overflow on the way.
+pub fn hypot(a: f64, b: f64) -> f64 {
+    let uxi = a.to_bits() & 0x7fffffffffffffff
+    let uyi = b.to_bits() & 0x7fffffffffffffff
+    if uxi < uyi {
+        let swap = uxi
+        uxi = uyi
+        uyi = swap
+    }
+    let ex = (uxi >> 52).to_i64()
+    let ey = (uyi >> 52).to_i64()
+    let x = std.f64.from_bits(uxi)
+    let y = std.f64.from_bits(uyi)
+    if ey == 0x7ff { return y }
+    if ex == 0x7ff || uyi == 0 { return x }
+    if ex - ey > 64 { return x + y }
+    let z = 1.0f64
+    if ex > 0x3ff + 510 {
+        z = X1P700
+        x *= X1P_700
+        y *= X1P_700
+    } else if ey < 0x3ff - 450 {
+        z = X1P_700
+        x *= X1P700
+        y *= X1P700
+    }
+    let sx = hypot_sq(x)
+    let sy = hypot_sq(y)
+    z * (sy.1 + sx.1 + sy.0 + sx.0).sqrt()
+}
+
+/// x to a whole power, as Rust's `powi` works it out: by squaring, one multiplication at a time.
+/// Not the same last digit as `pow`.
+pub fn powi(x: f64, n: i32) -> f64 {
+    let a = x
+    let left: u32 = if n < 0 { (0 - n.to_i64()).to_u32() } else { n.to_u32() }
+    let r = 1.0f64
+    loop {
+        if (left & 1) != 0 { r *= a }
+        left = left >> 1
+        if left == 0 { break }
+        a *= a
+    }
+    if n < 0 { 1.0 / r } else { r }
+}

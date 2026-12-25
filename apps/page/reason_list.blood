@@ -1,0 +1,221 @@
+// Every change made by hand, with why it was made, and whether somebody looked at it all afterwards. The engine finds
+// the changes and their reasons in the audit trail (`hand_changes`) and writes the entries (`give_reasons`,
+// `review_project`); here they are shown and asked for. docs/inside/reasons.md.
+// Everything here carries `data-more`, by which the comparison with 1.0 leaves it out.
+// Part: tools
+namespace page
+
+const REASON_STYLE: str = """
+    .r-part { margin-bottom: 0; } .r-part h2 { margin: 0 0 4px; } .r-part h2 ~ h2 { margin-top: 22px; }
+    .r-wide { overflow-x: auto; margin: 10px 0 12px; } .r-part .r-list { width: 100%; } .r-part .r-list td { vertical-align: middle; } .r-part td.r-run { max-width: 220px; overflow: hidden; text-overflow: ellipsis; } .r-part td.r-why { width: 45%; min-width: 200px; white-space: normal; overflow-wrap: anywhere; }
+    .r-part td.r-why input { width: 100%; } .r-part td .link { text-align: left; } .r-part td.r-who { max-width: 200px; white-space: normal; overflow-wrap: anywhere; }
+    .r-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; } .r-line input { flex: 1 1 260px; min-width: 0; max-width: 620px; } .r-said { overflow-wrap: anywhere; } .r-part + table { margin-top: 0; }
+    @media (max-width: 640px) {
+        .r-wide { overflow: visible; } .r-part .r-list, .r-part tbody, .r-part thead { display: block; } .r-part tr { display: grid; grid-template-columns: 34px 1fr; padding: 6px 0; border-bottom: 1px solid var(--line); } .r-part .r-list td, .r-part .r-list th { border: 0; padding: 3px 0; height: auto; }
+        .r-part th:nth-child(2) { font-size: 0; } .r-part th:nth-child(2)::after { content: 'Mark all'; font-size: 13px; } .r-part th:nth-child(n + 3), .r-part td:empty:not(:first-child) { display: none; } .r-part .r-list td:nth-child(n + 3) { grid-column: 2; width: auto; max-width: none; min-width: 0; } .r-part td .link { white-space: normal; }
+    }
+    """
+/// The most the engine takes for a reason or a note.
+const REASON_LONGEST: u64 = 2000
+
+/// What tells a change from the others while it is marked: its place, and what it is.
+priv fn reason_mark(c: J, k: u64) -> str { "${under(c, "run").said()}/$k/${under(c, "in_words").said()}" }
+
+/// Who gave it, and that it was an agent where the trail says so.
+priv fn reason_who(v: J) -> str {
+    let who = under(v, "who").said()
+    if !under(v, "by_agent").truthy() { return method_name(who) }
+    "${method_name(if who.starts_with("agent: ") { who[7..].clone() } else { who })}, by an agent"
+}
+
+priv fn reason_count(n: u64) -> str { "$n change${if n == 1 { "" } else { "s" }}" }
+
+/// The list of changes with their reasons, and one reason for several.
+priv fn reason_table(seen: Seen, mut out: Vec<J>, hand: J) {
+    let all = listed(hand, "changes")
+    let marks: Vec<str> = []
+    for m in calc_all(recall(seen, "reasonMarks")) { marks.push(m.text()) }
+    let rows = element("tbody", [])
+    let picked: Vec<J> = []
+    let missing: Vec<J> = []
+    let every: Vec<J> = []
+    let k: u64 = 0
+    for i in 0..all.len() {
+        let c = all[i]
+        let run = under(c, "run")
+        // The engine counts the changes of each run from one.
+        k = if i > 0 && under(all[i - 1], "run").text() == run.text() { k + 1 } else { 1 }
+        let ri = to_number(run).to_u64() - 1
+        let name = if ri < seen.runs.len() { seen.runs[ri].name.clone() } else { under(c, "file").said() }
+        let words = under(c, "in_words").said()
+        let place = J.Num(k.to_f64())
+        let open = fill("button.link type=button title='Look at it on the Review page' onclick=$ ($)", [app_deed("reasonLook", [run.clone(), under(c, "change")]), .Str(method_name(sentence(words)))])
+        let rule = under(c, "rule")
+        if !(rule is .Null) {
+            put(mut rows, fill("tr(td.l td.l.r-run title=$ ($) td.l($) td.l.r-why($) td.l td.l)", [under(c, "file"), .Str(method_name(name)), open, .Str("Made by rule ${plain(rule)}, which is its reason")]))
+            continue
+        }
+        let mark = reason_mark(c, k)
+        let on = holds_name(marks, mark)
+        let reason = under(c, "reason")
+        let at = J.List([run.clone(), place.clone()])
+        every.push(.Str(mark.clone()))
+        if on { picked.push(at.clone()) }
+        if reason is .Null { missing.push(at) }
+        put(mut rows, fill("tr(td.l(input type=checkbox aria-label=$ checked=$ onchange=$) td.l.r-run title=$ ($) td.l($) td.l.r-why(input aria-label=$ value=$ placeholder='no reason yet' autocomplete=off onchange=$) td.l.r-who($) td.l($))", [
+            J.Str("Mark $name, $words"), .Bool(on), app_deed("reasonMark", [J.Str(mark)]), under(c, "file"), .Str(method_name(name)), open,
+            .Str("Reason for $name, $words"), .Str(reason.said()), app_deed("reasonGive", [run.clone(), place]), .Str(if reason is .Null { "" } else { reason_who(c) }), .Str(under(c, "when").said())]))
+    }
+    let many = every.len()
+    let full = many > 0 && picked.len() == many
+    put(mut out, method_note(if many == 0 { "Every change was made by a rule." } else if missing.len() == 0 { "${reason_count(many)} by hand, each with a reason." } else { "${reason_count(many)} by hand, ${missing.len()} without a reason." }))
+    let head = fill("thead(tr(th.l scope=col (input type=checkbox aria-label='Mark every change' checked=$ disabled=$ onchange=$) th.l scope=col ('Run') th.l scope=col ('Change') th.l scope=col ('Reason') th.l scope=col ('Who') th.l scope=col ('When')))", [J.Bool(full), .Bool(many == 0), app_deed("reasonMarks", [J.List(if full { [] } else { every })])])
+    put(mut out, fill("div.r-wide(table.r-list($ $))", [head, .List(rows)]))
+    let words = if picked.len() > 0 { "One reason for the ${picked.len()} marked" } else if missing.len() == 1 { "A reason for the one without" } else { "One reason for the ${missing.len()} without one" }
+    let these = if picked.len() > 0 { picked } else { missing }
+    if these.len() > 0 {
+        put(mut out, fill("div.r-line(input id=reason-all aria-label=$ placeholder=$ value=$ autocomplete=off onchange=$ $)", [J.Str(words.clone()), .Str(words), .Str(recall(seen, "reasonDraft").said()), app_deed("reasonDraft", [J.Str("reasonDraft")]), app_button("Give this reason", "btn", "reasonGiveAll", [J.List(these)])]))
+    }
+}
+
+/// The last review and whether it still stands, and the way to a new one.
+priv fn reason_review(seen: Seen, mut out: Vec<J>, hand: J, who: str) {
+    put(mut out, worded_element("h2", "", "Review"))
+    let last = under(hand, "review")
+    if last.truthy() {
+        put(mut out, fill("p.r-said($)", [J.Str("Reviewed by ${reason_who(last)}, ${under(last, "when").said()}: ${method_name(under(last, "detail").said())}")]))
+        let stands = under(last, "current").truthy()
+        put(mut out, worded_element("p", if stands { "yes" } else { "no" }, if stands { "It stands: the method and the runs are as they were then." } else { "It no longer stands: the method or the runs were changed since." }))
+    }
+    let missing = to_number(under(hand, "missing"))
+    if missing > 0.0 { put(mut out, method_note("A review is possible once every change by hand has a reason. ${plain(under(hand, "missing"))} ${if missing == 1.0 { "has" } else { "have" }} none.")) } else {
+        put(mut out, fill("div.r-line(input id=reason-note aria-label='Note of the review' placeholder='A note, if you want one' value=$ autocomplete=off onchange=$ $)", [J.Str(recall(seen, "reasonNote").said()), app_deed("reasonDraft", [J.Str("reasonNote")]), app_button("Review", "btn", "reasonReview", [])]))
+    }
+    put(mut out, method_note("A review says that ${method_name(who)} looked at the method, the runs and every change by hand. It records a name that somebody typed. It is not an electronic signature."))
+}
+
+/// What stands on the Audit trail page above the entries.
+priv fn reason_part(seen: Seen, hand: J, who: str) -> J {
+    let out = element("section", [Pair { key: "className", value: .Str("r-part") }, Pair { key: "data-more", value: .Str("") }])
+    put_list(mut out, [.Str("style"), calc_map(), .Str(REASON_STYLE)])
+    if listed(hand, "changes").len() > 0 {
+        put(mut out, worded_element("h2", "", "Changes made by hand"))
+        reason_table(seen, mut out, hand)
+    }
+    reason_review(seen, mut out, hand, who)
+    put(mut out, worded_element("h2", "", "Every entry"))
+    .List(out)
+}
+
+/// The changes with their reasons and the last review, for the report. Nothing while nobody gave a reason or reviewed.
+priv fn reason_report(mut out: Vec<J>, seen: Seen, hand: J) {
+    let review = under(hand, "review")
+    let some = review.truthy()
+    let rows: Vec<J> = []
+    for c in listed(hand, "changes") {
+        let ri = to_number(under(c, "run")).to_u64() - 1
+        let rule = under(c, "rule")
+        let bare_one = under(c, "reason") is .Null
+        if !bare_one { some = true }
+        rows.push(report_row([if ri < seen.runs.len() { seen.runs[ri].name.clone() } else { "" }, sentence(under(c, "in_words").said()), if !(rule is .Null) { "Made by rule ${plain(rule)}" } else if bare_one { "No reason given" } else { under(c, "reason").said() }, if bare_one { "" } else { reason_who(c) }, under(c, "when").said()]))
+    }
+    if !some { return }
+    if rows.len() > 0 { put(mut out, report_part("Changes made by hand", report_table("Run|Change|Reason|Who|When", rows, 5))) }
+    if review.truthy() {
+        let stands = if under(review, "current").truthy() { "It stands: the method and the runs are as they were then." } else { "It no longer stands: the method or the runs were changed since." }
+        put(mut out, report_part("Review", worded_element("p", "", "Reviewed by ${reason_who(review)}, ${under(review, "when").said()}: ${under(review, "detail").said()}. $stands This records a name that somebody typed. It is not an electronic signature.")))
+    }
+}
+
+/// The changes by hand under the peak that is picked on the Review page, or all of the run while none is, each with its
+/// reason to read and to write. A change made by a rule has its reason there. Nothing where there is no such change.
+priv fn reason_beside(seen: Seen, hand: J, ri: u64, peak: J) -> J {
+    let out = element("section", [Pair { key: "className", value: .Str("r-beside") }, Pair { key: "data-more", value: .Str("") }])
+    let some = false
+    let k: u64 = 0
+    for c in listed(hand, "changes") {
+        if number_under(c, "run") != (ri + 1).to_f64() { continue }
+        k += 1
+        if !(under(c, "rule") is .Null) { continue }
+        if peak is .Num(p) { if !(reason_peak(seen, ri, under(c, "change")) is .Num(q)) || q != p { continue } }
+        let words = under(c, "in_words").said()
+        if !some { put(mut out, worded_element("h2", "", "Why it was changed by hand")) }
+        some = true
+        let reason = under(c, "reason")
+        put(mut out, fill("label($ input type=text aria-label=$ title=$ value=$ placeholder='no reason yet' autocomplete=off onchange=$)", [J.Str(method_name(sentence(words))), .Str("Reason for $words"),
+            .Str(if reason is .Null { "" } else { "${reason_who(c)}, ${under(c, "when").said()}" }), .Str(reason.said()), app_deed("reasonGive", [under(c, "run"), .Num(k.to_f64())])]))
+    }
+    if !some { return .Null }
+    put_list(mut out, [.Str("style"), calc_map(), .Str(".r-beside label { display: block; margin: 8px 0; color: var(--soft); } .r-beside input { display: block; width: 100%; margin-top: 4px; }")])
+    .List(out)
+}
+
+// What is used ------------------------------------------------------------------
+
+/// A reason or a note as it is kept, or why it cannot be.
+priv fn reason_text(v: J, what: str) -> str fails { Refused } {
+    let text = trim(v.said())
+    if text.len() > REASON_LONGEST { fail Refused { why: "$what takes at most $REASON_LONGEST letters" } }
+    text
+}
+
+priv fn reason_for(run: J, change: J, text: str) -> J { calc_with(calc_with(calc_with(calc_map(), "run", run.clone()), "change", change.clone()), "reason", .Str(text.clone())) }
+
+/// The peak that a change is about: the one over its time, or that of the compound that was left out.
+priv fn reason_peak(seen: Seen, ri: u64, change: J) -> J {
+    let at = under(change, "at_min")
+    if at is .Null && !(under(change, "start_min") is .Null) { at = .Num((to_number(under(change, "start_min")) + to_number(under(change, "end_min"))) / 2.0) }
+    if at is .Null { for c in listed(seen.method, "compounds") { if method_said(c, "name") == under(change, "compound").said() { at = under(c, "retention_min") } } }
+    let .Num(t) = at else { return .Null }
+    let peaks = calc_all(run_part(seen, ri, "peaks"))
+    for k in 0..peaks.len() { if to_number(under(peaks[k], "start_min")) <= t && to_number(under(peaks[k], "end_min")) >= t { return .Num(k.to_f64()) } }
+    .Null
+}
+
+/// What using one of these elements does, or nothing where the deed is not one of theirs.
+priv fn reason_do(mut seen: Seen, name: str, args: [J], given_now: J) -> Option<J> fails { Refused } {
+    if !name.starts_with("reason") { return .None }
+    if name == "reasonDraft" {
+        remember(mut seen, said_at(args, 0), given_now.clone())
+        return .Some(no_acts())
+    }
+    if name == "reasonMarks" {
+        remember(mut seen, "reasonMarks", given(args, 0))
+        return .Some(method_again())
+    }
+    if name == "reasonMark" {
+        let mark = said_at(args, 0)
+        let left: Vec<J> = []
+        let was = false
+        for m in calc_all(recall(seen, "reasonMarks")) { if m.text() == mark { was = true } else { left.push(m.clone()) } }
+        if !was { left.push(.Str(mark)) }
+        remember(mut seen, "reasonMarks", .List(left))
+        return .Some(method_again())
+    }
+    if name == "reasonLook" {
+        let ri = to_number(given(args, 0)).to_u64() - 1
+        if ri >= seen.runs.len() { return .Some(no_acts()) }
+        return .Some(.List([J.List([J.Str("pick"), seen.runs[ri].id.clone()]), .List([J.Str("pickPeak"), reason_peak(seen, ri, given(args, 1))]), .List([J.Str("go"), .Str("Review")])]))
+    }
+    if name == "reasonGive" {
+        let text = reason_text(given_now, "A reason")?
+        // A reason that was given stays in the trail. An empty box takes nothing back.
+        if text == "" { fail Refused { why: "A reason stays in the trail. Write another one to take its place" } }
+        return .Some(app_act("reasons", [J.List([reason_for(given(args, 0), given(args, 1), text)])]))
+    }
+    if name == "reasonGiveAll" {
+        let text = reason_text(recall(seen, "reasonDraft"), "A reason")?
+        if text == "" { fail Refused { why: "Write the reason first" } }
+        let all: Vec<J> = []
+        for at in calc_all(given(args, 0)) { all.push(reason_for(report_item(at, 0), report_item(at, 1), text)) }
+        remember(mut seen, "reasonDraft", .Null)
+        remember(mut seen, "reasonMarks", .Null)
+        return .Some(app_act("reasons", [J.List(all)]))
+    }
+    if name == "reasonReview" {
+        let note = reason_text(recall(seen, "reasonNote"), "A note")?
+        remember(mut seen, "reasonNote", .Null)
+        return .Some(app_act("review", [J.Str(note)]))
+    }
+    .None
+}

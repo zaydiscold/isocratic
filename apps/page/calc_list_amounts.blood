@@ -1,0 +1,245 @@
+// Entries of the Calculate page: amounts and what they are worth, curves, chiral pairs and water.
+// What each line means stands in docs/inside/calculate.md. The example of an entry is that of the engine's
+// own list (engine/all/operations.blood), and a test holds the two together.
+// Part: tools
+namespace page
+
+pub const CALC_LIST_AMOUNTS: str = """
+    @ interval
+    group sure
+    title Interval around one amount
+    line How far off an amount read from a calibration curve can be, from the scatter of its standards.
+    needs The standards of the curve, and what the sample measured.
+    find confidence uncertainty error bar prediction band plus minus
+    f ~compound|Compound|compound||?@open
+    f ~run|Sample|run||?@open
+    f points*|Standards|table pairs|a:Amount*:number:~unit;r:Response*:number|Type, or paste two columns: amounts and responses|<curve.points
+    f curve|Curve|choice|linear=Line,linear_zero=Through zero,quadratic=Quadratic,cubic=Cubic,power=Power,average_factor=Average factor,one_point=One point|=linear|<curve.kind
+    f weight|Weighting|choice|none=None,1/x=1/x,1/x2=1/x²|=none|<curve.weight
+    f response*|Response of the sample|number||<peak.response
+    f repeats|Readings averaged|whole||=1|How many readings the response is the mean of
+    f level|Confidence|number||=0.95|Between 0 and 1
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say outside|{amount|4} {~unit}, outside the standards
+    say |{amount|4} {~unit}, between {low|4} and {high|4}
+    also |With {level|pc} confidence, a single reading at this response comes from an amount in that range.
+    warn note
+    fig Amount|amount|4|~unit
+    fig Low end|low|4|~unit
+    fig High end|high|4|~unit
+    fig Scatter of the standards|scatter|4
+    fig Standards to spare|spare
+    fig Student's t|t|4
+    sweep response|=points|1
+    chart xy|Amount (~unit)|Response|span:low:high:The interval;sweep:Curve with its interval at every response;dots:=points:.0:.1:Standards;mark:amount:=response:The sample
+    example {"points":[[1,10.1],[2,19.8],[4,40.3],[8,79.9]],"curve":"linear","weight":"none","response":30}
+    @ intervals
+    group sure
+    title Interval on every amount of a sequence
+    line The low and high end of every amount in every run, from the standards of each compound.
+    needs A processed sequence with standards. Nothing has to be typed when one is open.
+    find confidence uncertainty all results batch
+    f .*|Sequence|data|method,runs|Its method and runs go in as they are|<batch
+    f level|Confidence|number||=0.95|Between 0 and 1
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say |{#runs.*.intervals?low|n=amount has an interval/amounts have an interval}, in {#runs|n=run/runs}
+    also #runs.*.intervals?outside:true>0|{#runs.*.intervals?outside:true|n=amount lies/amounts lie} outside the standards, where nothing tested the curve.
+    table Amounts with their intervals|runs.*.intervals|^id:Run:run;compound:Compound;amount:Amount:4:~unit;low:Low:4:~unit;high:High:4:~unit;outside:Outside the standards:yes;note:Note;why:Why there is none|low
+    table Without an interval|runs.*.intervals|^id:Run:run;compound:Compound;why:Why|!low
+    hide level runs.*.intervals.*.level runs.*.intervals.*.t runs.*.intervals.*.spare runs.*.intervals.*.scatter runs.*.intervals.*.peak runs.*.intervals.*.amount
+    stage demo
+    example {"method":{"compounds":[{"name":"Theobromine","retention_min":3.92,"window_min":0.15},{"name":"Theophylline","retention_min":5.36,"window_min":0.15},{"name":"Catechin","retention_min":6.02,"window_min":0.15},{"name":"Caffeine","retention_min":8.47,"window_min":0.15}],"void_min":1.28,"calibration":{"unit":"mg/L"},"integration":{"from_min":1.6}},"runs":[{"id":1,"role":"blank"},{"id":2,"role":"standard","amount":1},{"id":3,"role":"standard","amount":2.5},{"id":4,"role":"standard","amount":5},{"id":5,"role":"standard","amount":10},{"id":6,"role":"standard","amount":25},{"id":7,"role":"standard","amount":50},{"id":9,"role":"unknown"}]}
+    @ standard_addition
+    group sure
+    title Standard addition
+    line What a sample held, from the sample as it is and with known amounts added to it.
+    needs At least three solutions: how much was added, and what each measured.
+    find spike matrix effect extrapolate
+    f points*|Solutions|table pairs|a:Added*:number:~unit;r:Response*:number|0 stands for the sample as it is
+    f level|Confidence|number||=0.95|Between 0 and 1
+    f scale|Multiply the amount by|number||=1|For a dilution, or the volume of sample
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say |The sample held {amount|4} {~unit}
+    also |With {level|pc} confidence between {low|4} and {high|4} {~unit}.
+    warn notes
+    fig Amount|amount|4|~unit
+    fig Low end|low|4|~unit
+    fig High end|high|4|~unit
+    fig Standard error|standard_error|4|~unit
+    fig Slope|slope|4
+    fig Response with nothing added|intercept|4
+    fig R²|r2|5
+    fig Student's t|t|4
+    chart xy|Amount added (~unit)|Response|slope:intercept:slope:Line through the solutions;dots:points:added:response:Solutions;mark:-amount:0:The sample held this much
+    hide compound points
+    example {"points":[[0,2],[1,3],[2,4],[3,5]]}
+    @ recovery
+    group sure
+    title Spike recovery and duplicates
+    line How much of a known addition was found again, and how far two portions of one sample lie apart.
+    needs The result of the sample, and of each spiked portion with what was added.
+    find matrix spike MS MSD RPD relative percent difference duplicate
+    f parent*|Sample before the spike|amount|~unit|Type <0.5 for a result under its limit
+    f spikes*|Spiked portions|table objects|found:Found:amount:~unit;added:Added:number:~unit;volumes.sample:Volume of sample:number;volumes.spike:Volume of spike:number;volumes.stock:Strength of stock:number|Volumes only where the spike thinned the sample
+    f duplicate|Second portion without a spike|amount|~unit
+    f on|Compare two spikes by|choice|recovery=Their recoveries,found=What was found|=recovery
+    f limits.low|Recovery at least|number|%
+    f limits.high|Recovery at most|number|%
+    f limits.difference|Difference at most|number|%
+    f ~unit|Unit of the results|text||=mg/L|<unit
+    say failed>0|{failed|n=check fails/checks fail}, {passed} pass
+    say passed>0&untested=0|All {passed|n=check passes/checks pass}
+    say !spikes.1&spikes.0.recovery_percent|{spikes.0.recovery_percent|.1}% of the addition was found again
+    say |{#spikes?recovery_percent|n=recovery/recoveries} worked out
+    also untested>0|{untested|n=check has/checks have} no number to test.
+    fig Difference between the spikes|difference.percent|.2|%
+    fig Within the limit|difference.within|pass
+    fig Difference of the duplicates|duplicate.percent|.2|%
+    fig Within the limit|duplicate.within|pass
+    warn difference.why
+    warn duplicate.why
+    table Recoveries|spikes|#:Spike;=spikes.#.found:Found:4:~unit;=spikes.#.added:Added:4:~unit;recovery_percent:Recovery:.1:%;between:Lies between:.1:%;within:Within limits:pass;why:Why
+    chart bars|Spike|Recovery (%)|bars:spikes:#:recovery_percent:Recovery;level:=limits.low:Lowest allowed;level:=limits.high:Highest allowed|spikes.1
+    hide difference.on passed failed untested
+    example {"parent":1.22,"spikes":[{"found":2.24,"added":1}]}
+    @ chiral
+    group special
+    title Enantiomeric excess
+    line The minor fraction and the excess of one hand over the other, from the areas of a pair.
+    needs The names and areas of the two peaks.
+    find ee er enantiomer enantiomeric R S chirality optical purity
+    f ~run|Take the areas from|run||?@open
+    f first.name*|First of the pair|name||<pair.first
+    f first.area|Its area|amount||Type <2 if it was not found and 2 is the least that would have been|<pair.first_area
+    f first.factor|Its response factor|number||=1
+    f second.name*|Second of the pair|name||<pair.second
+    f second.area|Its area|amount||<pair.second_area
+    f second.factor|Its response factor|number||=1
+    say excess_percent|{excess_percent|.2}% enantiomeric excess of {major}
+    say excess_above|More than {excess_above|.2}% enantiomeric excess of {major}
+    say |No excess can be given
+    warn why
+    fig Excess|excess_percent|.3|%
+    fig Excess is above|excess_above|.3|%
+    fig Minor fraction|minor_percent|.4|%
+    fig Minor fraction is below|minor_below|.4|%
+    fig Major|major
+    fig Minor|minor
+    fig With its sign|signed_percent|.3|%
+    also signed_percent|The sign counts {signed_is}.
+    hide signed_is
+    example {"first":{"name":"R","area":75},"second":{"name":"S","area":25}}
+    @ balance
+    group special
+    title Ion balance of a water
+    line Whether the charge of the cations matches that of the anions, the first check on a water analysis.
+    needs Each ion with its amount, its charge and, for mg/L, its molar mass.
+    find cation anion charge balance electroneutrality meq milliequivalent water
+    f ions*|Ions|table objects|name:Ion*:text;amount:Amount:amount;unit:Unit:choice::mg/L=mg/L,mmol/L=mmol/L,meq/L=meq/L;charge:Charge*:whole;mass:Molar mass:number:g/mol|The molar mass of the form the amount is stated in: 62.004 for nitrate as nitrate, 14.007 as nitrogen
+    f limit|Balance within|number|%|Leave empty for no judgement
+    say balance_percent&within=true|Balanced: {balance_percent|.2}% apart
+    say balance_percent&within=false|Out of balance: {balance_percent|.2}% apart
+    say balance_percent|The balance is {balance_percent|.2}%
+    say |No plain balance can be given
+    also |{cations_meq|4} meq/L of cations against {anions_meq|4} meq/L of anions. A balance above zero means more cations.
+    warn why
+    fig Balance|balance_percent|.2|%
+    fig Balance lies between|between|.2|%
+    fig Within the limit|within|pass
+    fig Cations|cations_meq|4|meq/L
+    fig Anions|anions_meq|4|meq/L
+    table Ions|ions|name:Ion;charge:Charge;meq:Amount of charge:4:meq/L
+    chart bars|Ion|Charge (meq/L)|bars:ions:name:meq
+    example {"ions":[{"name":"Calcium","amount":1,"charge":2,"unit":"mmol/L"},{"name":"Chloride","amount":2,"charge":-1,"unit":"mmol/L"}]}
+    @ internal_standards
+    group curve
+    title A different internal standard for each compound
+    line Amounts in one sample where every compound can lean on an internal standard of its own.
+    needs Which internal standard each compound uses, the standard injections, and the peaks of the sample.
+    find ISTD internal standard surrogate borrowed curve relative response factor
+    f compounds*|Compounds|table objects|name:Compound*:text;internal:Internal standard:text;curve:Curve borrowed from:text;factor:Response against that curve:number|<istd.compounds
+    f standards*|Standard injections|table group peaks|:Injection*:text;name:Compound*:text;amount:Amount:number:~unit;area:Area*:number|One row for each peak. An empty first cell means the injection above|<istd.standards
+    f ~run|Sample|run||?@open
+    f peaks*|Peaks of the sample|table objects|name:Compound*:text;area:Area*:number;amount:Amount, internal standards only:number:~unit|<istd.peaks
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say |{#amounts?amount|n=amount/amounts} worked out of {#amounts}
+    also #amounts?outside:true>0|{#amounts?outside:true|n=lies/lie} outside the standards.
+    table Amounts|amounts|name:Compound;amount:Amount:4:~unit;internal:Internal standard;curve:Curve;factor:Factor:4;outside:Outside the standards:yes;why:Why there is none
+    chart bars|Compound|Amount (~unit)|bars:amounts:name:amount|amounts.1
+    example {"compounds":[{"name":"A","internal":"I"},{"name":"C","internal":"I","curve":"A","factor":2}],"standards":[{"peaks":[{"name":"A","amount":1,"area":2},{"name":"I","amount":1,"area":1}]},{"peaks":[{"name":"A","amount":2,"area":8},{"name":"I","amount":2,"area":4}]},{"peaks":[{"name":"A","amount":3,"area":6},{"name":"I","amount":1,"area":1}]}],"peaks":[{"name":"C","area":12},{"name":"A","area":12},{"name":"I","amount":1,"area":3}]}
+    @ calibration_options
+    group curve
+    title Weights from the scatter of the standards
+    line A straight line weighted by how much each level really scattered, by relative areas, or through the mean of each level.
+    needs Standards with at least three amounts, and the samples to read off.
+    find weighting inverse variance RSD replicates means relative area linear regression least squares
+    f ~compound|Compound|compound||?@open
+    f sequence*|Name of the sequence|name||=This sequence|It stands beside every amount|<name
+    f basis|Fit the|choice|area=Area,relative_area=Area in percent of the total|=area
+    f standards*|Standards|table objects|amount:Amount*:number:~unit;area:Area*:number|?!basis=relative_area|<curve.areas
+    f samples*|Samples|table objects|name:Sample*:text;area:Area*:number|?!basis=relative_area|<curve.sampled
+    f standards*|Standards|table objects|amount:Amount*:number:~unit;area:Area*:number;total_area:Total area*:number|?basis=relative_area|<curve.standards
+    f samples*|Samples|table objects|name:Sample*:text;area:Area*:number;total_area:Total area*:number|?basis=relative_area|<curve.samples
+    f weight|Weighting|choice|none=None,inverse_variance=1/variance of each level,inverse_rsd=1/relative spread of each level|=none
+    f replicates|Fit through|choice|injections=Every injection,means=The mean of each level|=injections
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say !amounts.1|{amounts.0.name}: {amounts.0.amount|4} {~unit}
+    say |{#amounts?amount|n=amount/amounts} read off the line
+    also |Response = {intercept|4} + {slope|4} × amount.
+    use |Fit the curves of the method this way|weights|For every compound. It needs a method without an internal standard
+    table Amounts|amounts|name:Sample;amount:Amount:4:~unit;outside:Outside the standards:yes;sequence:Sequence;why:Why there is none
+    fig Slope|slope|5
+    fig Intercept|intercept|5
+    fig Degrees of freedom|df
+    fig By injections|df_injections
+    fig By level means|df_means
+    chart xy|Amount (~unit)|Response|slope:intercept:slope:Fitted line;dots:=standards:amount:area:Standards|=basis!=relative_area
+    hide basis replicates weight
+    example {"sequence":"May","replicates":"means","weight":"inverse_variance","basis":"relative_area","standards":[{"amount":1,"area":9,"total_area":100},{"amount":1,"area":22,"total_area":200},{"amount":2,"area":18,"total_area":100},{"amount":2,"area":20,"total_area":100},{"amount":2,"area":22,"total_area":100},{"amount":3,"area":29,"total_area":100},{"amount":3,"area":35,"total_area":100}],"samples":[{"name":"new","area":50,"total_area":200}]}
+    @ calibrate_group
+    group curve
+    title One amount for a group of peaks
+    line Several peaks read as one amount: isomers, a family of impurities, or everything in a stretch of time.
+    needs The peaks of the sample, which of them belong together, and a curve.
+    find sum of isomers total group lump PCB petroleum range impurities
+    f name*|Name of the group|name||=Group
+    f ~run|Sample|run||?@open
+    f members|Peaks by name|table list|.:Name*:text
+    f windows|Peaks by time|table objects|start_min:From*:number:min;end_min:To*:number:min
+    f peaks*|Peaks of the sample|table objects|id:Peak*:text;name:Name:text;retention_min:Time*:number:min;area:Area*:number|<peaks.group
+    f ~compound|Curve of|compound||?@open
+    f curve|Whose curve|name||<curve.name
+    f standards*|Standards of that curve|table objects|amount:Amount*:number:~unit;area:Area*:number|<curve.areas
+    f factor|Response against that curve|number||=1
+    f ~unit|Unit of the amounts|text||=mg/L|<unit
+    say |{name}: {amount|4} {~unit} from {#peaks|n=peak/peaks}
+    say |{name}: {amount|4} {~unit}
+    also outside|This lies outside the standards, where nothing tested the curve.
+    also overlaps>0|{overlaps|n=peak was/peaks were} picked more than once and counted once.
+    fig Amount|amount|4|~unit
+    fig Area of the group|area|.2
+    fig Outside the standards|outside|yes
+    fig Peaks counted|peaks
+    fig Curve|curve
+    fig Response factor|factor|4
+    also |{rule}
+    chart xy|Amount (~unit)|Area|line:=standards:amount:area:Standards joined;dots:=standards:amount:area:Standards;mark:amount:area:Group
+    example {"name":"impurities","curve":"main","members":["A"],"windows":[{"start_min":0,"end_min":2},{"start_min":2,"end_min":4},{"start_min":3,"end_min":5}],"peaks":[{"id":"1","name":"A","retention_min":2,"area":4},{"id":"2","retention_min":3.5,"area":6},{"id":"3","retention_min":6,"area":80}],"standards":[{"amount":1,"area":5},{"amount":2,"area":10},{"amount":3,"area":15}]}
+    @ formula_column
+    group curve
+    title A result column of your own
+    line One formula worked out for every run, from its peaks and the numbers you give beside them.
+    needs A formula such as peak.Caffeine.area / run.mass, and the runs it is worked out for.
+    find custom formula calculated column custom field equation excel
+    f formula*|Formula|text||Uses + - * / ( ) abs sqrt min max, run.key and peak.Name.area. Write peak["two words"].area for a name with spaces|<formula
+    f runs*|Runs|table wide values|name:Run*:text|A column for each number the formula reads as run.key|<formula.runs
+    f peaks|Peaks|table join runs peaks|:Run*:text;name:Peak*:text;area:Area:number;height:Height:number;retention_min:Time:number:min;amount:Amount:number|<formula.peaks
+    f ~unit|Unit of the result|text
+    f ~title|Name of the column|text||=My column|?@open
+    say |{#rows?value|n=run/runs} worked out of {#rows}
+    use |Keep this column in the method|column|There a formula reads run.dilution, run.amount and run.weight, and peaks by name
+    table Results|rows|name:Run;value:Value:6:~unit;why:Why there is none
+    chart bars|Run|Value (~unit)|bars:rows:name:value|rows.1
+    hide rows.*.formula
+    example {"formula":"peak.A.area / run.mass + 2 * sqrt(9)","runs":[{"name":"a","values":{"mass":4},"peaks":[{"name":"A","area":12}]}]}
+    """

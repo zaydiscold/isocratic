@@ -1,0 +1,207 @@
+namespace iso.moving
+
+priv fn problem(row: u64, col: u64, why: str) -> iso.engine.Refused {
+    refuse("Row $row, column $col. $why")
+}
+
+priv fn cells(b: [u8], mut pos: u64, sep: u8, row: u64) -> Vec<str> fails { iso.engine.Refused } {
+    let out: Vec<str> = []
+    loop {
+        let col = out.len()+1
+        if col > 7 { fail problem(row,col,"There are too many fields.") }
+        let field = std.bytes.Bytes.new()
+        let quoted = pos < b.len() && b[pos] == 34
+        if quoted { pos += 1 }
+        let closed = !quoted
+        while pos < b.len() {
+            let c = b[pos]
+            if !quoted && (c == sep || c == 13 || c == 10) { break }
+            pos += 1
+            if c == 0 { fail problem(row,col,"Remove the zero byte.") }
+            if c == 34 {
+                if !quoted { fail problem(row,col,"A quote must start the field.") }
+                if pos == b.len() || b[pos] != 34 { closed = true; break }
+                pos += 1
+            }
+            if field.len() == 4096 { fail problem(row,col,"The field exceeds 4096 bytes.") }
+            field.push_byte(c)
+        }
+        if !closed { fail problem(row,col,"The quoted field has no closing quote.") }
+        let .Ok(s) = try field.to_str() else { fail problem(row,col,"Use UTF-8 text.") }
+        out.push(move s)
+        if pos == b.len() { break }
+        let c = b[pos]
+        pos += 1
+        if c == sep { continue }
+        if c != 13 && c != 10 { fail problem(row,col,"Unexpected text follows a closing quote.") }
+        if c == 13 && pos < b.len() && b[pos] == 10 { pos += 1 }
+        break
+    }
+    move out
+}
+
+priv fn decimal(s: str, row: u64, col: u64) -> f64 fails { iso.engine.Refused } {
+    if s.len() > 128 { fail problem(row,col,"The number is too long.") }
+    let text = s.trim().replace(",",".")
+    let x = std.num.parse_f64(text) ?? std.f64.NAN
+    if !x.is_finite() { fail problem(row,col,"Enter a finite decimal number.") }
+    if x == 0.0 {
+        for i in 0..text.len() {
+            let c = text.byte(i)
+            if c == 'e' || c == 'E' { break }
+            if c >= '1' && c <= '9' { fail problem(row,col,"The number is too small to read.") }
+        }
+    }
+    x
+}
+
+priv fn dangerous(s: str) -> bool {
+    let t = s.trim()
+    s.starts_with("\t") || s.starts_with("\r") || s.starts_with("\n") ||
+        t.starts_with("=") || t.starts_with("+") || t.starts_with("-") || t.starts_with("@")
+}
+
+// Only our marked column convention removes an apostrophe. Plain CSV is literal.
+priv fn unprotect(s: str, protected: bool) -> str {
+    if protected && s.starts_with("'") && (dangerous(s[1..s.len()]) || s.starts_with("''")) { return s[1..s.len()].clone() }
+    s.clone()
+}
+
+priv struct Chemical {
+    name: str, time: f64, window: f64, unit: str, levels: Vec<(str,f64)> = []
+}
+
+priv fn value(c: Chemical) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("name",.Str(c.name.clone()))
+    o.put("time",.Float(c.time))
+    o.put("window",.Float(c.window))
+    o.put("unit",.Str(c.unit.clone()))
+    let levels: Vec<iso.json.Value> = []
+    for pair in c.levels {
+        let a = iso.json.Object.new()
+        a.put("level",.Str(pair.0.clone()))
+        a.put("amount",.Float(pair.1))
+        levels.push(.Object(move a))
+    }
+    o.put("levels",.Array(move levels))
+    .Object(move o)
+}
+
+priv const COLUMNS: [str; 7] = ["name","time","window","level","amount","unit","protected"]
+
+pub fn read_csv(b: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    if b.len() > 8388608 { fail problem(1,1,"The table exceeds 8 MiB.") }
+    let pos = if b.len() >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { 3u64 } else { 0u64 }
+    let sep: u8 = 44
+    for i in pos..b.len() {
+        if b[i] == 59 { sep = 59; break }
+        if b[i] == 44 || b[i] == 10 || b[i] == 13 { break }
+    }
+    let header = cells(b,mut pos,sep,1)?
+    let index = [7u64,7,7,7,7,7,7]
+    for j in 0..header.len() {
+        let label = header[j].trim().ascii_lower_str()
+        let matched = false
+        for k in 0..COLUMNS.len() {
+            if label == COLUMNS[k] {
+                if index[k] != 7 { fail problem(1,j+1,"The heading $label occurs twice.") }
+                index[k] = j
+                matched = true
+            }
+        }
+        if !matched { fail problem(1,j+1,"Unknown heading. Use name, time, window, level, amount and unit.") }
+    }
+    for k in 0u64..6 { if index[k] == 7 { fail problem(1,header.len()+1,"Add the missing ${COLUMNS[k]} column.") } }
+    let entries: Vec<Chemical> = []
+    let row: u64 = 1
+    while pos < b.len() {
+        row += 1
+        if row > 20001 { fail problem(row,1,"The table exceeds 20000 data rows.") }
+        let fields = cells(b,mut pos,sep,row)?
+        if fields.len() != header.len() { fail problem(row,std.num.min(fields.len(),header.len())+1,"The field count differs from the header.") }
+        let protected = index[6] != 7
+        if protected && fields[index[6]] != "1" { fail problem(row,index[6]+1,"Expected 1 for protected text.") }
+        let name = unprotect(fields[index[0]],protected)
+        let time = decimal(fields[index[1]],row,index[1]+1)?
+        let window = decimal(fields[index[2]],row,index[2]+1)?
+        let level = unprotect(fields[index[3]],protected)
+        let amount = fields[index[4]].trim()
+        let unit = unprotect(fields[index[5]],protected)
+        if name.trim().is_empty() { fail problem(row,index[0]+1,"Enter a compound name.") }
+        if window <= 0.0 { fail problem(row,index[2]+1,"The tolerance must be positive.") }
+        if level.is_empty() && !amount.is_empty() { fail problem(row,index[3]+1,"Name the level of this amount.") }
+        if !level.is_empty() && amount.is_empty() { fail problem(row,index[4]+1,"Enter the amount for this level.") }
+        let n = entries.len()
+        if n == 0 || entries[n-1].name != name {
+            if n >= 2048 { fail problem(row,index[0]+1,"The table exceeds 2048 compounds.") }
+            for old in entries { if old.name == name { fail problem(row,index[0]+1,"Keep all levels of one compound together.") } }
+            entries.push(Chemical { name: move name,time,window,unit: move unit })
+        } else {
+            if entries[n-1].time != time { fail problem(row,index[1]+1,"The time changed for this compound.") }
+            if entries[n-1].window != window { fail problem(row,index[2]+1,"The window changed for this compound.") }
+            if entries[n-1].unit != unit { fail problem(row,index[5]+1,"The unit changed for this compound.") }
+            if level.is_empty() || entries[n-1].levels.is_empty() { fail problem(row,index[3]+1,"A repeated compound needs a level on each row.") }
+        }
+        if !level.is_empty() {
+            let i = entries.len()-1
+            if entries[i].levels.len() >= 256 { fail problem(row,index[3]+1,"There are more than 256 levels.") }
+            for pair in entries[i].levels { if pair.0 == level { fail problem(row,index[3]+1,"The same level occurs twice.") } }
+            let x = decimal(amount,row,index[4]+1)?
+            if x < 0.0 { fail problem(row,index[4]+1,"An amount cannot be negative.") }
+            entries[i].levels.push((move level,x))
+        }
+    }
+    if entries.is_empty() { fail problem(2,1,"Supply at least one compound.") }
+    let out: Vec<iso.json.Value> = []
+    for c in entries { out.push(value(c)) }
+    iso.engine.one("compounds",.Array(move out))
+}
+
+priv fn quoted(s: str, row: u64, col: u64) -> str fails { iso.engine.Refused } {
+    let prefix = if dangerous(s) || s.starts_with("'") { "'" } else { "" }
+    if s.len()+prefix.len() > 4096 { fail problem(row,col,"The protected field exceeds 4096 bytes.") }
+    let body = s.replace("\"","\"\"")
+    "\"$prefix$body\""
+}
+
+priv fn numeric(v: iso.json.Value, key: str, row: u64, col: u64) -> str fails { iso.engine.Refused } {
+    let .Some(x) = number(v,key) else { fail problem(row,col,"Supply a numeric $key.") }
+    iso.json.write(.Float(x))
+}
+
+pub fn write_csv(p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let text = "name,time,window,level,amount,unit,protected\r\n"
+    let row: u64 = 1
+    let compounds = list(p,"compounds")
+    for c in compounds {
+        if !c.null_at("time_type") && c.str_at("time_type") != .Some("AbsoluteTime") ||
+            !c.null_at("time_unit") && c.str_at("time_unit") != .Some("min") {
+            fail problem(row+1,2,"Convert the retention time to absolute minutes first.")
+        }
+        if !c.null_at("window_type") || !c.null_at("window_unit") && c.str_at("window_unit") != .Some("min") {
+            fail problem(row+1,3,"Supply a verified tolerance in minutes without a vendor window type.")
+        }
+        let name = quoted(c.str_at("name") ?? "",row+1,1)?
+        let time = numeric(c,"time",row+1,2)?
+        let window = numeric(c,"window",row+1,3)?
+        let .Some(u) = c.str_at("unit") else { fail problem(row+1,6,"Supply a unit or an empty string.") }
+        let unit = quoted(u,row+1,6)?
+        let .Some(a) = c.get("levels") else { fail problem(row+1,4,"Supply levels, or an empty list.") }
+        let .Some(levels) = a.as_array() else { fail problem(row+1,4,"Supply a list of levels.") }
+        for j in 0..std.num.max(1,levels.len()) {
+            row += 1
+            let level = ""
+            let amount = ""
+            if !levels.is_empty() {
+                level = quoted(levels[j].str_at("level") ?? "",row,4)?
+                amount = numeric(levels[j],"amount",row,5)?
+            }
+            text.push("$name,$time,$window,$level,$amount,$unit,1\r\n")
+            if text.len() > 8388608 || row > 20001 { fail problem(row,1,"The table exceeds 8 MiB or 20000 data rows.") }
+        }
+    }
+    let checked = read_csv(text)?
+    if list(checked,"compounds").len() != compounds.len() { fail problem(2,1,"Group all levels in one entry per compound.") }
+    iso.engine.one("csv",.Str(move text))
+}

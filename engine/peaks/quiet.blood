@@ -1,0 +1,100 @@
+// The trace beside the peaks, with the baseline taken out: where a tail settles, and the level
+// the baseline rests on outside a stretch. Ported from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// What the three questions below need to know about a trace.
+struct Quiet {
+    half: u64,
+    /// How much the smoothed trace moves about when nothing is there.
+    sway: f64,
+}
+
+/// Up to `len` free points going one way from `at`, no further than twice that. `taken` marks the
+/// points that belong to a peak.
+fn Quiet.near(q: Quiet, taken: [bool], at: u64, up: bool, len: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    if up {
+        let i = at + 1
+        let end = least_of_two(at + 2 * len, taken.len())
+        while i < end && out.len() < len {
+            if !taken[i] { out.push(i) }
+            i += 1
+        }
+    } else {
+        let i = at
+        let end = less(at, 2 * len)
+        while i > end && out.len() < len {
+            i -= 1
+            if !taken[i] { out.push(i) }
+        }
+    }
+    out
+}
+
+/// Follows a tail from the edge of a peak down to where the trace settles further on.
+fn Quiet.settle(q: Quiet, raw: [f64], smooth: [f64], taken: [bool], edge: u64, up: bool, limit: u64) -> u64 {
+    let free = q.near(taken, edge, up, 24 * q.half)
+    let beyond: Vec<f64> = Vec.new()
+    let k = 4 * q.half
+    while k < free.len() {
+        beyond.push(raw[free[k]])
+        k += 1
+    }
+    if beyond.len() < 6 * q.half { return edge }
+    let ground = middle(move beyond)
+    if smooth[edge] - ground < 2.5 * q.sway { return edge }
+    // A tail only flattens. Ground that falls away faster further on is the side of something broader.
+    let last = smooth.len() - 1
+    let further = if up { least_of_two(edge + 4 * q.half, last) } else { less(edge, 4 * q.half) }
+    let fall_further = smooth[further] - smooth[if up { least_of_two(further + q.half, last) } else { less(further, q.half) }]
+    let fall_edge = smooth[edge] - smooth[if up { least_of_two(edge + q.half, last) } else { less(edge, q.half) }]
+    if fall_further > 0.85 * fall_edge + q.sway { return edge }
+    let at = edge
+    while at != limit && apart_by(at, edge) < 12 * q.half && smooth[at] > ground + q.sway {
+        at = if up { at + 1 } else { at - 1 }
+    }
+    at
+}
+
+/// How far the mean of the raw trace over these points lies off a line, and whether that is within what the sway allows.
+priv fn inline(q: Quiet, raw: [f64], part: [u64], my: f64, slope: f64, mx: f64) -> bool {
+    let sum = NEG_ZERO
+    for i in part { sum += raw[i] - (my + slope * (i.to_f64() - mx)) }
+    (sum / part.len().to_f64()).abs() < 2.0 * q.sway * iso.maths.min((2.0 * q.half.to_f64() / part.len().to_f64()).sqrt(), 1.0)
+}
+
+/// Baseline levels under both ends of a stretch. They rest on the quiet trace outside it, as
+/// far out as that stays in line, because an average over many points is steadier than two.
+fn Quiet.rest(q: Quiet, raw: [f64], smooth: [f64], taken: [bool], a: u64, b: u64) -> (f64, f64) {
+    let plain = (smooth[a], smooth[b])
+    let reaches: [u64; 9] = [40, 28, 20, 14, 10, 7, 5, 3, 2]
+    for m in reaches {
+        let (l, r) = (q.near(taken, a, false, m * q.half), q.near(taken, b, true, m * q.half))
+        if l.len() < q.half || r.len() < q.half { break }
+        let count = (l.len() + r.len()).to_f64()
+        let (mx, my) = (0.0f64, 0.0f64)
+        for i in l {
+            mx = mx + i.to_f64() / count
+            my = my + raw[i] / count
+        }
+        for i in r {
+            mx = mx + i.to_f64() / count
+            my = my + raw[i] / count
+        }
+        let (xy, xx) = (0.0f64, 0.0f64)
+        for i in l {
+            xy = xy + (i.to_f64() - mx) * (raw[i] - my)
+            xx = xx + (i.to_f64() - mx) * (i.to_f64() - mx)
+        }
+        for i in r {
+            xy = xy + (i.to_f64() - mx) * (raw[i] - my)
+            xx = xx + (i.to_f64() - mx) * (i.to_f64() - mx)
+        }
+        let slope = xy / xx
+        let (lh, rh) = (l.len() / 2, r.len() / 2)
+        let straight = inline(q, raw, l[..lh], my, slope, mx) && inline(q, raw, l[lh..], my, slope, mx) && inline(q, raw, r[..rh], my, slope, mx) && inline(q, raw, r[rh..], my, slope, mx)
+        let (at_a, at_b) = (my + slope * (a.to_f64() - mx), my + slope * (b.to_f64() - mx))
+        if straight && (at_a - plain.0).abs() < 3.0 * q.sway && (at_b - plain.1).abs() < 3.0 * q.sway { return (at_a, at_b) }
+    }
+    plain
+}

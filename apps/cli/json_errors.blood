@@ -1,0 +1,261 @@
+// What is wrong with a line that is no JSON, in the words and with the place that 1.0 gave:
+// those of its JSON reader (serde_json) and of Rust's check for UTF-8.
+namespace iso.cli
+
+priv struct Slip {
+    what: str,
+    at: u64,
+}
+
+/// A fault seen at the byte that comes next.
+priv fn seen_next(t: [u8], i: u64, what: str) -> Slip { Slip { what: what.clone(), at: lower(t.len(), i + 1) } }
+
+/// A fault found after the bytes read so far.
+priv fn seen_here(i: u64, what: str) -> Slip { Slip { what: what.clone(), at: i } }
+
+priv fn past_space(t: [u8], mut i: u64) {
+    while i < t.len() && (t[i] == 32 || t[i] == 10 || t[i] == 9 || t[i] == 13) { i += 1 }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn rest_of_word(t: [u8], mut i: u64, rest: str) fails { Slip } {
+    for k in 0..rest.len() {
+        if i >= t.len() { fail seen_here(i, "EOF while parsing a value") }
+        i += 1
+        if t[i - 1] != std.text.byte(rest, k) { fail seen_here(i, "expected ident") }
+    }
+}
+
+priv fn four_hex(t: [u8], mut i: u64) -> u32 fails { Slip } {
+    if i + 4 > t.len() {
+        i = t.len()
+        fail seen_here(i, "EOF while parsing a string")
+    }
+    let n: u32 = 0
+    let sound = true
+    for k in 0..4 {
+        let b = t[i + k]
+        let d: u32 = if b >= 48 && b <= 57 { (b - 48).to_u32() } else if b >= 97 && b <= 102 { (b - 87).to_u32() } else if b >= 65 && b <= 70 { (b - 55).to_u32() } else { 99 }
+        if d == 99 { sound = false } else { n = n * 16 + d }
+    }
+    i += 4
+    if !sound { fail seen_here(i, "invalid escape") }
+    n
+}
+
+/// A text, from after its opening quote.
+priv fn rest_of_text(t: [u8], mut i: u64) fails { Slip } {
+    loop {
+        while i < t.len() && t[i] != 34 && t[i] != 92 && t[i] >= 32 { i += 1 }
+        if i >= t.len() { fail seen_here(i, "EOF while parsing a string") }
+        if t[i] == 34 {
+            i += 1
+            return
+        }
+        if t[i] != 92 {
+            i += 1
+            fail seen_here(i, "control character (\\u0000-\\u001F) found while parsing a string")
+        }
+        i += 1
+        if i >= t.len() { fail seen_here(i, "EOF while parsing a string") }
+        let c = t[i]
+        i += 1
+        if c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116 { continue }
+        if c != 117 { fail seen_here(i, "invalid escape") }
+        let n = four_hex(t, mut i)?
+        if n >= 0xDC00 && n <= 0xDFFF { fail seen_here(i, "lone leading surrogate in hex escape") }
+        if n >= 0xD800 && n <= 0xDBFF {
+            for want in [92u8, 117u8] {
+                if i >= t.len() { fail seen_here(i, "EOF while parsing a string") }
+                i += 1
+                if t[i - 1] != want { fail seen_here(i, "unexpected end of hex escape") }
+            }
+            let low = four_hex(t, mut i)?
+            if low < 0xDC00 || low > 0xDFFF { fail seen_here(i, "lone leading surrogate in hex escape") }
+        }
+    }
+}
+
+/// A number, from its first digit.
+priv fn a_number(t: [u8], mut i: u64, from: u64) fails { Slip } {
+    if i >= t.len() { fail seen_here(i, "EOF while parsing a value") }
+    let first = t[i]
+    i += 1
+    if first == 48 {
+        if i < t.len() && is_digit(t[i]) { fail seen_next(t, i, "invalid number") }
+    } else if first >= 49 && first <= 57 {
+        while i < t.len() && is_digit(t[i]) { i += 1 }
+    } else {
+        fail seen_here(i, "invalid number")
+    }
+    if i < t.len() && t[i] == 46 {
+        i += 1
+        let after = i
+        while i < t.len() && is_digit(t[i]) { i += 1 }
+        if i == after { fail seen_next(t, i, if i < t.len() { "invalid number" } else { "EOF while parsing a value" }) }
+    }
+    if i < t.len() && (t[i] == 101 || t[i] == 69) {
+        i += 1
+        if i < t.len() && (t[i] == 43 || t[i] == 45) { i += 1 }
+        if i >= t.len() { fail seen_here(i, "EOF while parsing a value") }
+        i += 1
+        if !is_digit(t[i - 1]) { fail seen_here(i, "invalid number") }
+        while i < t.len() && is_digit(t[i]) { i += 1 }
+    }
+    let text = std.text.from_utf8_lossy(t[from..i])
+    let size: Option<f64> = try std.num.parse_f64(text)
+    if size is .Some(x) { if !std.f64.is_finite(x) { fail seen_here(i, "number out of range") } }
+}
+
+priv fn a_value(t: [u8], mut i: u64, mut depth: u64) fails { Slip } {
+    past_space(t, mut i)
+    if i >= t.len() { fail seen_next(t, i, "EOF while parsing a value") }
+    let c = t[i]
+    if c == 110 {
+        i += 1
+        rest_of_word(t, mut i, "ull")?
+    } else if c == 116 {
+        i += 1
+        rest_of_word(t, mut i, "rue")?
+    } else if c == 102 {
+        i += 1
+        rest_of_word(t, mut i, "alse")?
+    } else if c == 45 {
+        let from = i
+        i += 1
+        a_number(t, mut i, from)?
+    } else if is_digit(c) {
+        let from = i
+        a_number(t, mut i, from)?
+    } else if c == 34 {
+        i += 1
+        rest_of_text(t, mut i)?
+    } else if c == 91 {
+        depth -= 1
+        if depth == 0 { fail seen_next(t, i, "recursion limit exceeded") }
+        i += 1
+        let first = true
+        loop {
+            past_space(t, mut i)
+            if i >= t.len() { fail seen_next(t, i, "EOF while parsing a list") }
+            if t[i] == 93 { break }
+            if first { first = false } else if t[i] == 44 {
+                i += 1
+                past_space(t, mut i)
+                if i >= t.len() { fail seen_next(t, i, "EOF while parsing a value") }
+                if t[i] == 93 { fail seen_next(t, i, "trailing comma") }
+            } else { fail seen_next(t, i, "expected `,` or `]`") }
+            a_value(t, mut i, mut depth)?
+        }
+        depth += 1
+        i += 1
+    } else if c == 123 {
+        depth -= 1
+        if depth == 0 { fail seen_next(t, i, "recursion limit exceeded") }
+        i += 1
+        let first = true
+        loop {
+            past_space(t, mut i)
+            if i >= t.len() { fail seen_next(t, i, "EOF while parsing an object") }
+            if t[i] == 125 { break }
+            if first {
+                first = false
+                if t[i] != 34 { fail seen_next(t, i, "key must be a string") }
+            } else if t[i] == 44 {
+                i += 1
+                past_space(t, mut i)
+                if i >= t.len() { fail seen_next(t, i, "EOF while parsing a value") }
+                if t[i] == 125 { fail seen_next(t, i, "trailing comma") }
+                if t[i] != 34 { fail seen_next(t, i, "key must be a string") }
+            } else { fail seen_next(t, i, "expected `,` or `}`") }
+            i += 1
+            rest_of_text(t, mut i)?
+            past_space(t, mut i)
+            if i >= t.len() { fail seen_next(t, i, "EOF while parsing an object") }
+            if t[i] != 58 { fail seen_next(t, i, "expected `:`") }
+            i += 1
+            a_value(t, mut i, mut depth)?
+        }
+        depth += 1
+        i += 1
+    } else {
+        fail seen_next(t, i, "expected value")
+    }
+}
+
+priv fn whole_text(t: [u8]) fails { Slip } {
+    let i: u64 = 0
+    let depth: u64 = 128
+    a_value(t, mut i, mut depth)?
+    past_space(t, mut i)
+    if i < t.len() { fail seen_next(t, i, "trailing characters") }
+}
+
+/// What is wrong with a text as JSON, in serde_json's words. Nothing when it is sound.
+pub fn json_fault(t: [u8]) -> Option<str> {
+    whole_text(t) catch {
+        Slip { what, at } => {
+            let line: u64 = 1
+            let start: u64 = 0
+            for k in 0..at {
+                if t[k] == 10 {
+                    line += 1
+                    start = k + 1
+                }
+            }
+            return .Some("$what at line $line column ${at - start}")
+        }
+    }
+    .None
+}
+
+/// What is wrong with bytes as UTF-8, in the words of Rust. Nothing when they are sound.
+pub fn utf8_fault(t: [u8]) -> Option<str> {
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t[i]
+        if b < 128 {
+            i += 1
+            continue
+        }
+        // How many bytes follow, and what the first of them may be.
+        let more: u64 = 0
+        let low: u8 = 0x80
+        let high: u8 = 0xBF
+        if b >= 0xC2 && b <= 0xDF { more = 1 } else if b >= 0xE0 && b <= 0xEF {
+            more = 2
+            if b == 0xE0 { low = 0xA0 }
+            if b == 0xED { high = 0x9F }
+        } else if b >= 0xF0 && b <= 0xF4 {
+            more = 3
+            if b == 0xF0 { low = 0x90 }
+            if b == 0xF4 { high = 0x8F }
+        } else {
+            return .Some("invalid utf-8 sequence of 1 bytes from index $i")
+        }
+        for k in 1..(more + 1) {
+            if i + k >= t.len() { return .Some("incomplete utf-8 byte sequence from index $i") }
+            let c = t[i + k]
+            let sound = if k == 1 { c >= low && c <= high } else { c >= 0x80 && c <= 0xBF }
+            if !sound { return .Some("invalid utf-8 sequence of $k bytes from index $i") }
+        }
+        i += more + 1
+    }
+    .None
+}
+
+test "faults in a line are told as 1.0 told them" {
+    assert json_fault("{nope\n") == .Some("key must be a string at line 1 column 2")
+    assert json_fault("nope\n") == .Some("expected ident at line 1 column 2")
+    assert json_fault("[1\n") == .Some("EOF while parsing a list at line 2 column 0")
+    assert json_fault("{\"a\":1} x") == .Some("trailing characters at line 1 column 9")
+    assert json_fault("{\"a\":[1,2,{\"b\":null}],\"c\":-1.5e3,\"d\":\"\\u00e9\\n\"}\n") is .None
+    assert json_fault("[1,]") == .Some("trailing comma at line 1 column 4")
+    assert json_fault("01") == .Some("invalid number at line 1 column 2")
+    assert json_fault("1e999") == .Some("number out of range at line 1 column 5")
+    assert json_fault(std.text.repeat("[", 200)) == .Some("recursion limit exceeded at line 1 column 128")
+    assert utf8_fault([255, 10]) == .Some("invalid utf-8 sequence of 1 bytes from index 0")
+    assert utf8_fault([97, 0xE2, 0x82]) == .Some("incomplete utf-8 byte sequence from index 1")
+    assert utf8_fault([97, 0xE2, 0x82, 0xAC]) is .None
+}

@@ -1,0 +1,19 @@
+// Normal boiling points of the n-alkanes in kelvin, C1 to C43, from Table 2 of E. W. Lemmon and
+// A. R. H. Goodwin, J. Phys. Chem. Ref. Data 29 (2000) 1,
+// https://srd.nist.gov/jpcrdreprint/1.556054.pdf. Up to C8 they rest on measurements; above that
+// they are the values of the authors' correlation.
+namespace iso.sep
+
+priv const BOILING_K: [f64; 43] = [
+    111.668, 184.561, 230.980, 272.644, 309.195, 341.852, 371.534, 398.783, 423.882, 447.225,
+    469.029, 489.439, 508.658, 526.740, 543.782, 559.975, 575.244, 589.844, 603.618, 616.799,
+    629.319, 641.231, 652.633, 663.513, 673.940, 683.949, 693.429, 702.607, 711.034, 719.396,
+    727.693, 735.866, 743.062, 750.243, 757.287, 764.314, 770.347, 777.217, 783.214, 789.064,
+    794.897, 799.849, 805.581,
+]
+
+/// In degrees Celsius.
+priv fn alkane_boiling_c(carbon: u64) -> Option<f64> {
+    if carbon < 1 || carbon > 43 { return .None }
+    .Some(BOILING_K[carbon - 1] - 273.15)
+}

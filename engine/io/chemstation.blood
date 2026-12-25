@@ -1,0 +1,173 @@
+namespace iso.io
+
+priv fn require_bytes(b: [u8], at: u64, n: u64) fails { ReadError } {
+    if !fits(b,at,n) { fail damaged("file ends before byte $at") }
+}
+
+priv fn be32(b: [u8], i: u64) -> u64 fails { ReadError } {
+    require_bytes(b,i,4)?
+    std.bytes.load_u32_be(b,i).to_u64()
+}
+
+priv fn be_double(b: [u8], i: u64) -> f64 fails { ReadError } {
+    require_bytes(b,i,8)?
+    std.f64.from_bits(std.bytes.load_u64_be(b,i))
+}
+
+priv fn latin(b: [u8]) -> str {
+    let s: str = ""
+    for c in b { std.text.push_scalar(mut s,c.to_u32()) }
+    s
+}
+
+priv fn agilent_text(b: [u8], wide_text: bool, new: u64, old: u64) -> str fails { ReadError } {
+    let at = if wide_text { new } else { old }
+    require_bytes(b,at,1)?
+    let n = b[at].to_u64()*(if wide_text { 2u64 } else { 1u64 })
+    if !fits(b,at+1,n) { fail damaged("text at byte $at runs past the end") }
+    let raw = b[at+1..at+1+n]
+    let s = if wide_text { utf16(raw,false) } else { latin(raw) }
+    let start: u64 = 0
+    let end: u64 = 0
+    let i: u64 = 0
+    for c in s.chars() {
+        i += std.text.scalar_len(s.byte(i))
+        if c != 0 && !std.text.is_whitespace(c) { end = i }
+        else if end == 0 { start = i }
+    }
+    if end == 0 { return "" }
+    s[start..end].clone()
+}
+
+pub fn ch_version(b: [u8]) -> u64 {
+    if b.len() == 0 || !fits(b,1,b[0].to_u64()) { return 0 }
+    let s = std.text.from_utf8_slice(b[1..1+b[0].to_u64()]) ?? ""
+    let v = std.num.parse_u64(s) ?? 0
+    if v == 30 || v == 81 || v == 130 || v == 179 || v == 181 { v } else { 0 }
+}
+
+priv fn known_speed(ms: f64, n: u64, counted: bool) -> bool {
+    for base in [1.0f64,2.0,2.5,5.0,6.25,10.0,6.75,15.0] {
+        if !counted && (base == 6.75 || base == 15.0) { continue }
+        let step = base
+        let count = if base <= 5.0 { 6u64 } else { 11u64 }
+        for _ in 0..count {
+            if (ms/step-(n.to_f64()-1.0)).abs() < 1.6 { return true }
+            step *= if base <= 5.0 { 10.0 } else { 2.0 }
+        }
+    }
+    false
+}
+
+priv fn segments(b: [u8], start: u64, mut values: Vec<f64>) -> bool fails { ReadError } {
+    let at = start
+    let level: i64 = 0
+    loop {
+        if !fits(b,at,2) { fail damaged(SHORT) }
+        let head = std.bytes.load_u16_be(b,at).to_u64()
+        if head == 0 {
+            if b.len()-at > 512 {
+                for c in b[at..b.len()] { if c != 0 { return false } }
+                fail damaged("the end of the file is blank")
+            }
+            return b.len()-at <= 2
+        }
+        if (head >> 12) != 1 { fail damaged("unknown segment marker at byte $at") }
+        at += 2
+        for _ in 0..(head & 4095) {
+            require_bytes(b,at,2)?
+            let d = std.bytes.load_i16_be(b,at)
+            at += 2
+            if d == std.i16.MIN {
+                require_bytes(b,at,4)?
+                level = std.bytes.load_i32_be(b,at).to_i64()
+                at += 4
+            } else { level += d.to_i64() }
+            values.push(level.to_f64())
+        }
+    }
+}
+
+priv fn differences(b: [u8], start: u64, mut values: Vec<f64>) fails { ReadError } {
+    let at = start
+    let level: i64 = 0
+    let slope: i64 = 0
+    while fits(b,at,2) {
+        let d = std.bytes.load_i16_be(b,at)
+        at += 2
+        if d == 32767 {
+            require_bytes(b,at,2)?
+            let high = std.bytes.load_i16_be(b,at).to_i64()
+            level = high*4294967296+be32(b,at+2)?.to_i64()
+            slope = 0
+            at += 6
+        } else {
+            slope = slope.wrapping_add(d.to_i64())
+            level = level.wrapping_add(slope)
+        }
+        values.push(level.to_f64())
+    }
+}
+
+priv fn ch_time(b: [u8], at: u64, lc: bool) -> f64 fails { ReadError } {
+    require_bytes(b,at,4)?
+    let v = if lc { std.bytes.load_i32_be(b,at).to_f64() } else { std.f32.from_bits(std.bytes.load_u32_be(b,at)).to_f64() }
+    v/60000.0
+}
+
+pub fn read_ch(b: [u8]) -> Read fails { ReadError } {
+    let kind = ch_version(b)
+    if kind == 0 { fail unsupported("expected an Agilent .ch trace, version 30, 81, 130, 179 or 181") }
+    let modern = kind >= 100
+    let lc = kind == 30 || kind == 130
+    require_bytes(b,0x108,4)?
+    let block = std.bytes.load_i32_be(b,0x108)
+    if block <= 0 { fail damaged("impossible data block $block") }
+    let start = (block.to_u64()-1)*512
+    let count = be32(b,0x116)?
+    let values: Vec<f64> = []
+    let sure = false
+    if lc { sure = segments(b,start,mut values)? }
+    else if kind == 179 {
+        let i: u64 = 0x1800
+        while fits(b,i,8) {
+            values.push(std.f64.from_bits(std.bytes.load_u64_le(b,i)))
+            i += 8
+        }
+    } else { differences(b,start,mut values)? }
+    let n = values.len()
+    let allowance = if sure { 3u64 } else { 1u64 }
+    if (count > b.len()/512+allowance || kind == 179 && b.len()%8 != 0) && n != count { fail damaged(SHORT) }
+    let t0 = ch_time(b,0x11a,lc)?
+    let t1 = ch_time(b,0x11e,lc)?
+    let shift = be_double(b,if modern { 0x1274 } else { 0x27c })?
+    let scale = be_double(b,if modern { 0x127c } else { 0x284 })?
+    if !scale.is_finite() || scale == 0.0 { fail damaged("unusable scale factor $scale") }
+    if !shift.is_finite() { shift = 0.0 }
+    if n < 2 { fail unsupported("this run holds no points. It may have been stopped before it began") }
+    if !(t1 > t0) { fail damaged("its times or values make no sense") }
+    for v in mut values {
+        v = v*scale+shift
+        if !v.is_finite() { fail damaged("its times or values make no sense") }
+    }
+    if !sure && n != count && !known_speed((t1-t0)*60000.0,n,count > 0) {
+        let minutes = std.text.fmt_f64_fixed_ties_even(t1-t0,2)
+        fail damaged("its $n points do not fill its run time of $minutes minutes at any speed such a detector has, so its end seems to be missing. Copy the file from the instrument again, or export the run as AIA/ANDI (.cdf)")
+    }
+    let name = agilent_text(b,modern,0x1075,0x254)?
+    if name.is_empty() { name = "Detector" }
+    let r = Read { format: "Agilent ChemStation", sample: agilent_text(b,modern,0x35a,0x18)?,
+        operator: agilent_text(b,modern,0x758,0x94)?, acquired: agilent_text(b,modern,0x957,0xb2)?, method: agilent_text(b,modern,0xa0e,0xe4)? }
+    let _ = agilent_text(b,modern,0xc11,0x142)?
+    r.signals.push(iso.model.Signal { name: move name, units: agilent_text(b,modern,0x104c,0x244)?, start_min: t0, step_min: (t1-t0)/(n-1).to_f64(), values: move values,
+        gaps: [], vendor: [], axis: .None, band: .None, measured: .None, source_times: [] })
+    r
+}
+
+test "a cut Agilent file is refused" {
+    let .Err(e) = try read_ch([3u8,49,51,48]) else { assert false; return }
+    assert e.message == "damaged file: file ends before byte 264"
+    let v: Vec<f64> = []
+    assert segments([16u8,3,0,2,128,0,0,0,0,5,255,255,0,0],0,mut v)?
+    assert v.len() == 3 && v[0] == 2.0 && v[1] == 5.0 && v[2] == 4.0
+}

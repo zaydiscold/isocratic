@@ -1,0 +1,231 @@
+// What a run is for, read from its name. Ported from the names part of folder.rs of 1.0.
+namespace iso.names
+
+/// Whole words of a name, as a person reads them: "STD1_5ugmL" is std, 1, 5, ug, ml.
+priv fn words(name: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let one = ""
+    let begun = false
+    let last: u32 = ' '
+    let letters: u64 = 0
+    for c: u32 in name.chars() {
+        // A lone letter stays with its number, so "L4" and "A1" are one word.
+        let split = (digit(c) && letter(last) && letters > 1) || (letter(c) && (digit(last) || last == '.'))
+        if std.text.is_alphanumeric(std.text.Char(c)) || ((c == '.' || c == ',') && digit(last)) {
+            let joined = std.text.is_alphanumeric(std.text.Char(last)) || last == '.' || last == ','
+            if split || !begun || !joined {
+                if begun { out.push(one.clone()) }
+                one = ""
+                begun = true
+            }
+            std.text.push_scalar(mut one, c)
+        }
+        letters = if !letter(c) { 0 } else if split { 1 } else { letters + 1 }
+        last = c
+    }
+    if begun { out.push(one) }
+    out
+}
+
+pub struct Guess {
+    /// "standard", "check", "blank" or "unknown".
+    role: str,
+    amount: Option<f64>,
+    unit: Option<str>,
+    why: str,
+}
+
+/// The name without an ending of one to five plain letters.
+priv fn stem_of(name: str) -> str {
+    let dot = std.text.rfind(name, ".") catch { std.NotFound { .. } => { return name.clone() } }
+    let end = name.len() - dot - 1
+    if dot == 0 || end == 0 || end > 5 { return name.clone() }
+    for c: u32 in name[dot + 1..].chars() { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return name.clone() } }
+    name[..dot].clone()
+}
+
+/// The first word that is on the list when the digits behind it are left out.
+priv fn has(w: [str], list: [str]) -> Option<str> {
+    for x in w {
+        let cut = std.text.rskip_bytes(x, x.len(), { b => (b >= '0' && b <= '9') || b == '.' || b == ',' })
+        if among(small_form(x[..cut]), list) { return .Some(x.clone()) }
+    }
+    .None
+}
+
+/// A name that says only what the run was made with, and maybe a number.
+priv fn only_solvent(w: [str]) -> Option<str> {
+    let kept: Vec<str> = Vec.new()
+    for x in w { if !numeral(x) { kept.push(small_form(x)) } }
+    let only = std.text.join(kept, " ")
+    if among(only, ["solvent", "meoh", "methanol", "acetonitrile", "acn", "water", "h2o", "h 2 o", "mobile phase", "buffer"]) { .Some(only) } else { .None }
+}
+
+/// What a run is for, read from its name, by the same rules as the app. It says only what the name
+/// says: a standard without an amount stays without one, and "Tablet 200 mg" is a sample.
+pub fn guess(name: str) -> Guess {
+    let stem = stem_of(name)
+    let w = words(stem)
+    let spiked = has(w, ["spike", "spiked", "fortified", "recovery"])
+    let blank = has(w, ["blank", "blk", "diluent"])
+    if blank is .None { blank = only_solvent(w) }
+    if spiked is .None { if blank is .Some(b) { return Guess { role: "blank", amount: .None, unit: .None, why: "name says $b" } } }
+    let check = has(w, ["qc", "qcs", "check", "ccv", "icv", "control", "lqc", "mqc", "hqc"])
+    let standard = has(w, ["std", "stds", "standard", "standards", "cal", "calib", "calibration", "calibrator", "level", "lvl"])
+    let named = !(check is .None) || !(standard is .None)
+    let found = dose(stem, named)
+    let other = spiked
+    if other is .None && !named { other = has(w, ["sample", "samples", "unknown", "unk"]) }
+    let role = "unknown"
+    let why = "name says nothing else"
+    if other is .Some(x) {
+        why = "name says $x"
+    } else if check is .Some(x) {
+        role = "check"
+        why = "name says $x"
+    } else if standard is .Some(x) {
+        role = "standard"
+        why = "name says $x"
+    } else if found.amount is .Some(a) {
+        role = "standard"
+        why = "name states ${plain_f64(a.0)} ${a.1}"
+    } else if found.strength {
+        role = "standard"
+        why = "name states more than one amount"
+    }
+    if role == "unknown" { return Guess { role: role, amount: .None, unit: .None, why: why } }
+    if found.doubt is .Some(d) { why.push(", but \"$d\" is not clear, so no amount is taken from it") }
+    let amount: Option<f64> = .None
+    let unit: Option<str> = .None
+    if found.amount is .Some(a) {
+        amount = .Some(a.0)
+        unit = .Some(a.1.clone())
+    }
+    Guess { role: role, amount: amount, unit: unit, why: why }
+}
+
+/// Orders names as a person would: 5 before 10. A number is (0, its value, ""), a text (1, 0, text).
+pub fn counted(name: str) -> Vec<(u8, u64, str)> {
+    let out: Vec<(u8, u64, str)> = Vec.new()
+    let text = ""
+    let n: u64 = 0
+    // What the last piece is: 0 a number, 1 a text, 2 nothing yet.
+    let kind: u8 = 2
+    for c: u32 in small_form(name).chars() {
+        if digit(c) {
+            if kind == 1 { out.push((1, 0, text.clone())) }
+            if kind != 0 { n = 0 }
+            n = n.saturating_mul(10).saturating_add((c - '0').to_u64())
+            kind = 0
+        } else {
+            if kind == 0 { out.push((0, n, "")) }
+            if kind != 1 { text = "" }
+            std.text.push_scalar(mut text, c)
+            kind = 1
+        }
+    }
+    if kind == 0 { out.push((0, n, "")) }
+    if kind == 1 { out.push((1, 0, text)) }
+    out
+}
+
+/// Which of two counted names comes first. One that goes on after the other has ended comes later.
+pub fn compare_counted(a: [(u8, u64, str)], b: [(u8, u64, str)]) -> std.Ordering {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i].0 != b[i].0 { return if a[i].0 < b[i].0 { std.Ordering.Less } else { std.Ordering.Greater } }
+        if a[i].1 != b[i].1 { return if a[i].1 < b[i].1 { std.Ordering.Less } else { std.Ordering.Greater } }
+        let o = std.text.cmp(a[i].2, b[i].2)
+        if o != std.Ordering.Equal { return o }
+    }
+    if a.len() < b.len() { std.Ordering.Less } else if a.len() > b.len() { std.Ordering.Greater } else { std.Ordering.Equal }
+}
+
+/// Two names by their count alone, for `sort_by`, which keeps equal ones in their order.
+pub fn by_count(a: str, b: str) -> std.Ordering { compare_counted(counted(a), counted(b)) }
+
+/// Two names by their count, then byte by byte.
+pub fn by_count_and_name(a: str, b: str) -> std.Ordering {
+    let o = by_count(a, b)
+    if o != std.Ordering.Equal { o } else { std.text.cmp(a, b) }
+}
+
+/// The part a run plays: as the file says, or else by the name of its sample or its file.
+pub fn part(sample: str, file: str, said: Option<str>) -> Guess {
+    let g = guess(sample)
+    // The name of the file helps out where the sample's says nothing.
+    if g.role == "unknown" && g.why.ends_with("else") { g = guess(file) }
+    if said is .Some(role) {
+        if role != "sample" && role != g.role {
+            g.role = if among(role, ["standard", "check", "blank"]) { role.clone() } else { "unknown" }
+            g.why = "the file says so"
+        }
+    }
+    g
+}
+
+/// A number as Rust prints one with {}: no exponent, and no point for a whole number. This and
+/// `laid_out` are copies of `rust_display` and `laid_out` in apps/cli, which this package cannot
+/// depend on. Where the exact value lies halfway between the two shortest ways to write it, JSON
+/// takes the even digit and Rust the one further from zero.
+pub fn plain_f64(f: f64) -> str {
+    let s = laid_out(f)
+    if s.len() < 17 { return s }
+    let dot = std.text.find(s, ".") catch { std.NotFound { .. } => { return s } }
+    // How many places the exact value has: one for every halving it takes to reach a whole number.
+    // Halfway means exactly one place more than was written.
+    let places = s.len() - dot
+    let whole = std.f64.abs(f)
+    let five: u64 = 1
+    for _ in 0..places {
+        // Eighteen digits are the most that lie halfway between two numbers of seventeen.
+        if whole == std.f64.trunc(whole) || places > 26 { return s }
+        whole = whole * 2.0
+        five = five * 5
+    }
+    if whole != std.f64.trunc(whole) || whole * five.to_f64() >= 1e18 { return s }
+    // The exact digits end in the 5 that is left out here, and the one before it goes up. It is no
+    // 9, or there would be a shorter way to write this.
+    let last = whole.to_u64() * five / 10 % 10 + 1
+    "${s[..s.len() - 1]}$last"
+}
+
+/// The shortest digits of a number as JSON finds them, laid out in full.
+priv fn laid_out(x: f64) -> str {
+    if x != x { return "NaN" }
+    if !std.f64.is_finite(x) { return if x > 0.0 { "inf" } else { "-inf" } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    iso.json.push_float(mut out, x)
+    let text = out.to_str() ?? ""
+    // serde_json writes the shortest digits, as Rust does, but with an exponent for the very
+    // large and the very small. Take the digits and the exponent and lay them out in full.
+    let negative = text.starts_with("-")
+    let body = if negative { text[1..].clone() } else { text.clone() }
+    let e = std.text.find(body, "e") catch { std.NotFound { .. } => body.len() }
+    let mantissa = body[..e].clone()
+    let exponent: i64 = if e < body.len() { std.text.parse_i64(body[e + 1..]) ?? 0 } else { 0 }
+    let dot = std.text.find(mantissa, ".") catch { std.NotFound { .. } => mantissa.len() }
+    let digits = "${mantissa[..dot]}${if dot < mantissa.len() { mantissa[dot + 1..] } else { "" }}"
+    // Where the point stands, counted from the left of the digits.
+    let point = dot.to_i64() + exponent
+    let whole = ""
+    let part = ""
+    if point <= 0 {
+        whole = "0"
+        for _ in 0..(0 - point).to_u64() { part.push("0") }
+        part.push(digits)
+    } else if point.to_u64() >= digits.len() {
+        whole = digits.clone()
+        for _ in digits.len()..point.to_u64() { whole.push("0") }
+    } else {
+        whole = digits[..point.to_u64()].clone()
+        part = digits[point.to_u64()..].clone()
+    }
+    // Zeros in front of the whole part and behind the rest say nothing.
+    let first = std.text.skip_bytes(whole, 0, { b => b == '0' })
+    whole = if first >= whole.len() { "0" } else { whole[first..].clone() }
+    let last = std.text.rskip_bytes(part, part.len(), { b => b == '0' })
+    part = part[..last].clone()
+    let sign = if negative { "-" } else { "" }
+    if part == "" { "$sign$whole" } else { "$sign$whole.$part" }
+}

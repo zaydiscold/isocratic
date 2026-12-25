@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.matrix
+
+pub struct SVD {
+    pub u: Matrix
+    pub s: Vec<f64>
+    pub vt: Matrix
+}
+
+priv fn rotate(mut a: Matrix, p: u64, q: u64, c: f64, s: f64) {
+    for i in 0..a.rows {
+        let j = i * a.cols
+        let x = a.data[j + p]
+        let y = a.data[j + q]
+        a.data[j + p] = c * x - s * y
+        a.data[j + q] = s * x + c * y
+    }
+}
+
+priv fn inner(a: Matrix, p: u64, q: u64) -> f64 {
+    let s = 0.0f64
+    for i in 0..a.rows { s += a.data[i * a.cols + p] * a.data[i * a.cols + q] }
+    s
+}
+
+// One-sided Jacobi. Rotate the columns themselves, never form A' A.
+priv fn sweep(mut a: Matrix, mut v: Matrix) -> bool {
+    let quiet = true
+    for p in 0..a.cols {
+        for q in p + 1..a.cols {
+            let x = inner(a, p, p)
+            let y = inner(a, q, q)
+            let z = inner(a, p, q)
+            if z.abs() <= 2.0e-15 * x.sqrt() * y.sqrt() || std.num.min(x, y) < 1.0e-290 { continue }
+            let d = (y - x) / (2.0 * z)
+            let t = (if d < 0.0 { -1.0f64 } else { 1.0f64 }) / (d.abs() + d.hypot(1.0))
+            let c = 1.0 / (1.0 + t * t).sqrt()
+            rotate(mut a, p, q, c, c * t)
+            rotate(mut v, p, q, c, c * t)
+            quiet = false
+        }
+    }
+    quiet
+}
+
+// Complete null columns with orthogonal unit vectors.
+priv fn complete(mut a: Matrix, j: u64) -> bool {
+    let n = a.cols
+    for k in 0..a.rows {
+        for i in 0..a.rows { a.data[i * n + j] = if i == k { 1.0 } else { 0.0 } }
+        for _ in 0..2u64 {
+            for l in 0..j {
+                let d = inner(a, j, l)
+                for i in 0..a.rows {
+                    let v = a.data[i * n + l]
+                    a.data[i * n + j] -= d * v
+                }
+            }
+        }
+        let length = inner(a, j, j).sqrt()
+        if length > 1.0e-6 {
+            for i in 0..a.rows { a.data[i * n + j] /= length }
+            return true
+        }
+    }
+    false
+}
+
+/// Economy SVD, singular values in descending order. None on failed convergence.
+pub fn svd(a: Matrix) -> Option<SVD> {
+    if !a.valid() { return .None }
+    let wide = a.rows < a.cols
+    let u = if wide { transpose(a) } else { a.clone() }
+    let n = u.cols
+    let v = dense(n, n)
+    for i in 0..n { v.data[i * n + i] = 1.0 }
+    let scale = scale_of(u.data)
+    for x in mut u.data { x /= scale }
+    let done = for _ in 0..80u64 {
+        if sweep(mut u, mut v) {
+            break true
+        }
+    } else { false }
+    if !done { return .None }
+    let s = zeros(n)
+    for j in 0..n { s[j] = inner(u, j, j).sqrt() }
+    for j in 0..n {
+        let best = j
+        for l in j + 1..n { if s[l] > s[best] { best = l } }
+        if best != j {
+            let tmp = s[j]
+            s[j] = s[best]
+            s[best] = tmp
+            rotate(mut u, j, best, 0.0, 1.0)
+            rotate(mut v, j, best, 0.0, 1.0)
+        }
+        if s[j] < 1.0e-145 {
+            if !complete(mut u, j) { return .None }
+            s[j] = 0.0
+        } else {
+            for i in 0..u.rows { u.data[i * n + j] /= s[j] }
+            s[j] *= scale
+            if !s[j].is_finite() { return .None }
+        }
+    }
+    if wide { return .Some(SVD { u: v, s, vt: transpose(u) }) }
+    .Some(SVD { u, s, vt: transpose(v) })
+}

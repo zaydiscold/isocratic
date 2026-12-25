@@ -1,0 +1,87 @@
+// The keys of the engine's answers and of the method that the page reads. A key is named by a word of
+// its own here and no text: text handed to a function is built anew at every place that hands it
+// over, and a word is a number.
+namespace page
+
+pub enum K { acceptance_value, after, against, amount, amounts, before, brackets, calibration, coefficients, compound, content, curve, deviation, drift, fit, height, ignored, k, limit, limit_total_percent, main, mean, not_usable, notes, of, outside, pass, peak, peaks, percent, percent_of_label, places, prepared, problem, reference, related, relative_response, relative_retention, reported, response, response_kind, retention_min, rounded, run, runs, sample, state, sum, threshold_percent, total, total_limit, total_pass, total_rounded, uniformity, unit, units, verdict, warnings, without }
+
+/// The key as it stands in the answer.
+@inline(never)
+pub fn key(k: K) -> str {
+    match k {
+        .acceptance_value => "acceptance_value",
+        .after => "after",
+        .against => "against",
+        .amount => "amount",
+        .amounts => "amounts",
+        .before => "before",
+        .brackets => "brackets",
+        .calibration => "calibration",
+        .coefficients => "coefficients",
+        .compound => "compound",
+        .content => "content",
+        .curve => "curve",
+        .deviation => "deviation",
+        .drift => "drift",
+        .fit => "fit",
+        .height => "height",
+        .ignored => "ignored",
+        .k => "k",
+        .limit => "limit",
+        .limit_total_percent => "limit_total_percent",
+        .main => "main",
+        .mean => "mean",
+        .not_usable => "not_usable",
+        .notes => "notes",
+        .of => "of",
+        .outside => "outside",
+        .pass => "pass",
+        .peak => "peak",
+        .peaks => "peaks",
+        .percent => "percent",
+        .percent_of_label => "percent_of_label",
+        .places => "places",
+        .prepared => "prepared",
+        .problem => "problem",
+        .reference => "reference",
+        .related => "related",
+        .relative_response => "relative_response",
+        .relative_retention => "relative_retention",
+        .reported => "reported",
+        .response => "response",
+        .response_kind => "response_kind",
+        .retention_min => "retention_min",
+        .rounded => "rounded",
+        .run => "run",
+        .runs => "runs",
+        .sample => "sample",
+        .state => "state",
+        .sum => "sum",
+        .threshold_percent => "threshold_percent",
+        .total => "total",
+        .total_limit => "total_limit",
+        .total_pass => "total_pass",
+        .total_rounded => "total_rounded",
+        .uniformity => "uniformity",
+        .unit => "unit",
+        .units => "units",
+        .verdict => "verdict",
+        .warnings => "warnings",
+        .without => "without",
+    }
+}
+
+@inline(never)
+pub fn under_k(v: J, k: K) -> J { under(v, key(k)) }
+@inline(never)
+pub fn told_k(v: J, k: K) -> str { told(v, key(k)) }
+@inline(never)
+pub fn listed_k(v: J, k: K) -> Vec<J> { listed(v, key(k)) }
+@inline(never)
+pub fn counted_k(v: J, k: K) -> f64 { counted(v, key(k)) }
+@inline(never)
+pub fn number_under_k(v: J, k: K) -> f64 { number_under(v, key(k)) }
+@inline(never)
+pub fn run_part_k(seen: Seen, ri: u64, k: K) -> J { run_part(seen, ri, key(k)) }
+@inline(never)
+pub fn out_of_k(seen: Seen, k: K) -> J { out_of(seen, key(k)) }

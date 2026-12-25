@@ -1,0 +1,235 @@
+// The leaves of the report after the results: calibration curves, chromatograms, every peak, and the
+// method with its limits. From report.js of 1.0.
+// Part: tools
+namespace page
+
+/// A leaf of its own with a title.
+priv fn report_leaf(title: str, move inside: J) -> J { report_box("section", "leaf", worded_element("h1", "", title), move inside) }
+
+/// An empty place for a drawing: what is drawn there, and of which curve or run.
+priv fn report_drawing(what: str, i: u64) -> J {
+    let props: Vec<Pair> = []
+    say(mut props, "data-draw", "$what $i")
+    .List(element("div", move props))
+}
+
+/// The calibration curves, each with its picture and its numbers.
+priv fn report_curves(seen: Seen) -> J {
+    let k = under_k(seen.method, .calibration)
+    let curve = told_k(k, .curve)
+    let weight = told(k, "weight")
+    let internal = under(k, "internal")
+    let bracketing = told(k, "bracketing")
+    let sort = if curve == "linear" { "Straight line" } else if curve == "linear_zero" { "Straight line through zero" } else if curve == "quadratic" { "Quadratic" } else if curve == "one_point" { "One point and zero" } else { method_called(METHOD_CURVES, curve) }
+    let weighed = if curve == "one_point" || curve == "average_factor" || curve == "power" || curve == "point_to_point" || weight == "none" { "not weighted" } else { "weighted ${method_called(METHOD_WEIGHTS, weight)}" }
+    let beside = if internal.truthy() { ", divided by ${internal.text()} in the same run" } else { "" }
+    let between = if bracketing == "none" { "" } else if bracketing == "overall" { " Every sample has to stand between two sets of standards." } else if bracketing == "each" { " Each sample is measured against the nearest standards on both sides. The lines below show all of them together." } else { "undefined" }
+    let cards = bare("")
+    if out_of(seen, "curves") is .List(all) {
+        for i in 0..all.len() {
+            let c = all[i]
+            if under(c, "internal").truthy() { continue }
+            let h: Vec<J> = []
+            put(mut h, under_k(c, .compound))
+            put(mut h, if listed(c, "points").len() > 0 { report_drawing("curve", i) } else { .Null })
+            put(mut h, report_curve_words(seen, c))
+            put(mut cards, fill("div.curve(h2($) $ $)", h))
+        }
+    }
+    let h: Vec<J> = []
+    put_text(mut h, "$sort, $weighed, by peak ${if under_k(k, .height).truthy() { "height" } else { "area" }}$beside.$between Lower bars show the error of each standard. Hollow ones were left out.")
+    report_leaf("Calibration", report_box("", "", fill("p.gap($)", h), report_box("div", "curves", .List(cards), .Null)))
+}
+
+/// The equation of a curve and how good it is, or why there is none.
+priv fn report_curve_words(seen: Seen, c: J) -> J {
+    let p = bare("p")
+    let fit = under_k(c, .fit)
+    let bad = report_failed_brackets(c)
+    if fit.truthy() {
+        let r2 = under(fit, "r2")
+        let unit = report_amounts_in(seen)
+        let good = if r2 is .Null || bad.len() > 0 { "" } else { " R² ${report_exact(to_number(r2), 4)}." }
+        let lod = under(fit, "lod")
+        let least = if lod is .Null { "" } else { " Detection limit ${short(to_number(lod), 3)}$unit, quantitation limit ${short(number_under(fit, "loq"), 3)}$unit." }
+        put_text(mut p, "${fit_words(fit)}.$good$least")
+    } else {
+        put(mut p, under_k(c, .problem))
+    }
+    if bad.len() > 0 { put_text(mut p, " ${report_curve_fault(seen, c)}.") }
+    let gone: Vec<str> = []
+    for x in listed(c, "points") { if under(x, "skipped").truthy() || under(x, "zero").truthy() { gone.push(name_by(seen, under_k(x, .run))) } }
+    if gone.len() > 0 { put_text(mut p, " Left out: ${joined_texts(gone, ", ")}.") }
+    let notes: Vec<str> = []
+    for n in listed_k(c, .notes) { if n.truthy() { notes.push(n.text()) } }
+    let detection = under(c, "detection_note")
+    if detection.truthy() { notes.push(detection.text()) }
+    if notes.len() > 0 { put_text(mut p, " ${joined_texts(notes, ". ")}.") }
+    .List(p)
+}
+
+/// All runs that share an axis one above the other, and then every run by itself.
+priv fn report_charts(seen: Seen, facts: J) -> J {
+    let files = listed(facts, "runs")
+    let along = report_axis(given(files, report_now(seen)))
+    let like: u64 = 0
+    let cards = bare("")
+    for i in 0..seen.runs.len() {
+        let run = given(files, i)
+        if report_axis(run) == along { like += 1 }
+        let edits = listed(run, "edits").len()
+        let words: Vec<str> = []
+        words.push(report_role(seen.runs[i].role))
+        for t in [under(run, "signal").said(), when(under(run, "acquired").said()), if edits > 0 { "$edits hand edit${if edits > 1 { "s" } else { "" }}" } else { "" }] { if t != "" { words.push(t.clone()) } }
+        let h: Vec<J> = []
+        put_text(mut h, seen.runs[i].name)
+        put_text(mut h, joined_texts(words, ", "))
+        put(mut h, report_drawing("run", i))
+        put(mut cards, fill("div.curve(h2($) p($) $)", h))
+    }
+    let wide: J = .Null
+    if like > 1 {
+        let w: Vec<J> = []
+        put_text(mut w, "${if like == seen.runs.len() { "All runs" } else { "$like runs" }}, one above the other")
+        put(mut w, report_drawing("all", like))
+        wide = fill("div class='curve wide' (h2($) p('All at one scale. The bar on the left says how tall.') $)", w)
+    }
+    report_leaf("Chromatograms", report_box("", "", move wide, report_box("div", "curves", .List(cards), .Null)))
+}
+
+/// Every peak of every run.
+priv fn report_peaks(seen: Seen, facts: J) -> J {
+    let files = listed(facts, "runs")
+    let all = bare("")
+    let unit = report_bracketed(trim(report_amounts_in(seen)))
+    for i in 0..seen.runs.len() {
+        let run = given(files, i)
+        let peaks = run_part_k(seen, i, .peaks)
+        let amounts = run_part_k(seen, i, .amounts)
+        let words = report_words(run)
+        let rows: Vec<J> = []
+        if peaks is .List(list) {
+            let k: u64 = 0
+            for p in list {
+                let place: J = .Num(k.to_f64())
+                let at: u64 = 0
+                while at < seen.runs[i].amounts.len() {
+                    if alike(seen.runs[i].amounts[at].peak, place) { break }
+                    at += 1
+                }
+                let a = report_item(amounts, at)
+                let who = under_k(a, .compound)
+                let word = report_word(words, place, 0)
+                let kind = told(p, "kind")
+                let sort = "$kind${if under(p, "manual").truthy() && kind != "MM" { ", by hand" } else { "" }}${if doubts(seen, i, place).len() > 0 { " !" } else { "" }}"
+                rows.push(report_row([if who is .Null { "Peak ${k + 1}" } else { who.text() }, fixed(number_under_k(p, .retention_min), 3), size(number_under(p, "area")), size(number_under_k(p, .height)), short(number_under_k(a, .amount), 4), fixed(number_under(p, "resolution"), 2), fixed(number_under(p, "tailing"), 2), fixed(number_under(p, "plates"), 0), fixed(number_under(p, "signal_to_noise"), 0), sort, if word == "" { "" } else { steady_word(word) }]))
+                k += 1
+            }
+        }
+        let injection = under(run, "injection")
+        let h: Vec<J> = []
+        put_text(mut h, seen.runs[i].name)
+        put_text(mut h, "${told(run, "file")}${if injection is .Null { "" } else { ", injection ${injection.text()}" }}. SHA-256 ${told(run, "sha256")}")
+        let part = if rows.len() > 0 { report_headed(["Peak", "Retention (${report_axis(run)})", "Area${report_bracketed(report_unit(run, false))}", "Height${report_bracketed(report_unit(run, true))}", "Amount$unit", "Resolution", "Tailing", "Plates", "S/N", "Type", "Steadiness"], rows, 1) } else { fixed_pattern("p('No peaks.')") }
+        put(mut all, report_box("div", "run-peaks", fill("h2($) p($)", h), move part))
+    }
+    report_leaf("Peaks", report_box("", "", .List(all), fixed_pattern("p.gap('Type: B meets the baseline, V a valley, Fit was separated with fitted curves, MM was set by hand. An exclamation mark means that the size of the peak is in doubt. The app says why.')")))
+}
+
+/// A setting of the integration: what was set, what the engine measured, or that it is automatic.
+priv fn report_auto(set: J, measured: J) -> str {
+    if !(set is .Null) { plain(set) } else if !(measured is .Null) { "${short(to_number(measured), 3)}, measured from the runs" } else { "automatic" }
+}
+
+priv fn report_limit(v: J) -> str { if v is .Null { "not tested" } else { plain(v) } }
+
+/// What the method holds beside the settings every method has, a line each: it changes results, so it is named.
+priv fn report_settings(seen: Seen, compounds: [J], along: str) -> Vec<J> {
+    let out: Vec<J> = []
+    if under(under(seen.method, "integration"), "dips").truthy() { out.push(report_row(["Dips below the baseline", "Measured as peaks too"])) }
+    if method_said(seen.method, "blank") != "" { out.push(report_row(["Blank", "Each run has the blank listed last before it in the sequence taken off"])) }
+    for x in listed(seen.method, "rules") { out.push(report_row(["Rule for every run", method_rule_said(x, along)])) }
+    for c in compounds {
+        let words = method_detail_said(c)
+        if words != "" { out.push(report_row([method_name(method_said(c, "name")), words])) }
+        for q in listed(c, "qualifiers") { out.push(report_row(["${method_name(method_said(c, "name"))} confirmed by", method_qualifier_said(q)])) }
+    }
+    let k = method_cal(seen)
+    if method_said(k, "replicates") == "means" { out.push(report_row(["Calibration", "Fitted through the mean of each amount"])) }
+    if method_said(k, "basis") == "relative_area" { out.push(report_row(["Calibration", "By area in percent of all peaks of the run"])) }
+    let source = under(k, "source")
+    if source.truthy() { out.push(report_row(["Calibration", "The standards come from ${method_name(method_said(source, "sequence"))}: ${counted_rows(listed(source, "standards").len())}, measured on ${method_name(method_said(source, "signal"))} in ${method_name(method_said(source, "units"))}. Standards of this sequence are not used"])) }
+    let spread = under(under(seen.method, "limits"), "max_factor_rsd_percent")
+    if !(spread is .Null) { out.push(report_row(["Calibration", "The response factors may spread by at most ${plain(spread)}%"])) }
+    for t in listed(seen.method, "tests") { out.push(report_row(["Check", method_test_said(t)])) }
+    for c in listed(seen.method, "columns") {
+        let unit = method_said(c, "unit")
+        let ends = method_limits_said(c)
+        out.push(report_row(["Result column", "${method_name(method_said(c, "name"))}: ${method_name(method_said(c, "formula"))}${if unit == "" { "" } else { ", in ${method_name(unit)}" }}${if ends == "" { "" } else { ", $ends" }}"]))
+    }
+    out
+}
+
+/// How it was measured: finding peaks, the limits, the windows of the compounds and the hand edits.
+priv fn report_method(seen: Seen, facts: J, compounds: [J], edited: u64) -> J {
+    let files = listed(facts, "runs")
+    let i = under(seen.method, "integration")
+    let l = under(seen.method, "limits")
+    let axis = out_of(seen, "axis")
+    let along = if axis is .Null { "min" } else { axis.text() }
+    let overlap = told(i, "overlap")
+    let from = under(i, "from_min")
+    let to = under(i, "to_min")
+    let finding: Vec<J> = []
+    finding.push(report_row(["Narrowest peak ($along)", report_auto(under(i, "peak_width_min"), out_of(seen, "peak_width_min"))]))
+    finding.push(report_row(["Widening per ${if along == "min" { "minute" } else { along }}", report_auto(under(i, "widening"), out_of(seen, "widening"))]))
+    finding.push(report_row(["Slope", report_auto(under(i, "slope"), .Null)]))
+    finding.push(report_row(["Smallest height", report_auto(under(i, "min_height"), .Null)]))
+    finding.push(report_row(["From", if from is .Null { "start of run" } else { "${plain(from)} $along" }]))
+    finding.push(report_row(["To", if to is .Null { "end of run" } else { "${plain(to)} $along" }]))
+    finding.push(report_row(["Merged peaks", if overlap == "auto" { "automatic" } else if overlap == "drop" { "drop line" } else if overlap == "fit" { "curve fit" } else { "" }]))
+    let limits: Vec<J> = []
+    limits.push(report_row(["Resolution at least", report_limit(under(l, "min_resolution"))]))
+    limits.push(report_row(["Tailing", "${report_limit(under(l, "min_tailing"))} to ${report_limit(under(l, "max_tailing"))}"]))
+    for x in report_data("[[\"Plates at least\",\"min_plates\"],[\"Signal to noise at least\",\"min_signal_to_noise\"],[\"R² at least\",\"min_r2\"],[\"Error at most (%)\",\"max_error_percent\"],[\"Spread of repeats at most (%)\",\"max_rsd_percent\"]]") {
+        limits.push(report_row([report_item(x, 0).said(), report_limit(under(l, report_item(x, 1).said()))]))
+    }
+    let drift = under(l, "max_drift_percent")
+    if !(drift is .Null) { limits.push(report_row(["Drift between standards at most (%)", plain(drift)])) }
+    let blank = false
+    for r in seen.runs { if r.role == "blank" { blank = true } }
+    if blank { limits.push(report_row(["Blank beside a sample at most (%)", report_limit(under(l, "max_blank_percent"))])) }
+    if under(under_k(seen.method, .calibration), "internal").truthy() {
+        let range: Vec<str> = []
+        for v in listed(l, "internal_range_percent") { range.push(plain(v)) }
+        limits.push(report_row(["Internal standard (% of that in the standards)", if under(l, "internal_range_percent").truthy() { joined_texts(range, " to ") } else { "not tested" }]))
+    }
+    let h: Vec<J> = []
+    put(mut h, report_table("Finding peaks|", finding, 1))
+    put(mut h, report_table("Limits|", limits, 1))
+    if compounds.len() > 0 {
+        let rows: Vec<J> = []
+        for c in compounds { rows.push(report_row([told(c, "name"), plain(under_k(c, .retention_min)), "± ${plain(under(c, "window_min"))}"])) }
+        let moved = false
+        for r in 0..seen.runs.len() { if run_part_k(seen, r, .notes) is .List(all) { for n in all { if std.text.contains(n.said(), "moved along") { moved = true } } } }
+        let w: Vec<J> = []
+        put(mut w, report_headed(["Compound", "Retention ($along)", "Window ($along)"], rows, 1))
+        put_text(mut w, if under(seen.method, "fixed_windows").truthy() { "Windows stay where they are in every run." } else { "Windows move along in a run where several compounds came early or late together, and the report names that run. ${if moved { "" } else { "Here that was not needed." }}" })
+        put(mut h, fill("div.gap($ p.gap($))", w))
+    } else { put(mut h, .Null) }
+    let more = report_settings(seen, compounds, along)
+    if more.len() > 0 { put(mut h, report_part("Also set in this method", report_table("What|Setting", more, 2))) }
+    if edited > 0 {
+        let rows: Vec<J> = []
+        for r in 0..seen.runs.len() {
+            let run = given(files, r)
+            for e in listed(run, "edits") {
+                let kind = told(e, "kind")
+                let what = if kind == "split" { "Split at ${fixed(number_under(e, "at_min"), 3)}" } else { "${if kind == "set" { "Baseline" } else { "Removed" }} from ${fixed(number_under(e, "start_min"), 3)} to ${fixed(number_under(e, "end_min"), 3)}" }
+                rows.push(report_row([seen.runs[r].name.clone(), "$what ${report_axis(run)}"]))
+            }
+        }
+        put(mut h, report_part("Hand edits", report_table("Run|Edit", rows, 2)))
+    }
+    report_leaf("Method", fill("div.curves($ $) $ $ $", h))
+}

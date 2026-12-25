@@ -1,0 +1,387 @@
+// What the terminal commands and the agent tools have in common (session.rs of 1.0).
+namespace iso.cli
+
+/// An agent says who it is. Nobody can check that, so it is written down as a claim.
+pub struct Agent {
+    name: str,
+    version: str,
+}
+
+pub struct Session {
+    engine: iso.engine.Engine,
+    /// "minutes" or "seconds", for text files that do not say.
+    time_unit: iso.json.Value,
+    /// The program that asks, by its own account. Nothing at the command line.
+    agent: Option<Agent>,
+    /// The detector signals of every run a project opened, by the engine's number for the run.
+    signals: Vec<(u64, iso.json.Value)>,
+    /// The fingerprints of every file of a run, as it was read for the sums.
+    prints: Vec<(u64, Vec<iso.json.Value>)>,
+    /// Which injection, by number or name, in a file or folder that holds a whole sequence.
+    injection: iso.json.Value,
+    /// What was read from the names of files where a call left it open, to pass on with the answer.
+    guessed: iso.json.Value,
+    /// The folder that names from inside a project file must stay in, with every link followed.
+    /// Without one nothing holds them back: then the caller wrote the names, or vouched for them.
+    fence: Option<str>,
+    /// The line to an agent that waits for the answer, while one of its calls runs.
+    wire: Option<Wire>,
+}
+
+/// A session for one command.
+pub fn session(move time_unit: iso.json.Value, move injection: iso.json.Value) -> Session {
+    Session { engine: iso.all.engine(), time_unit: time_unit, agent: .None, signals: Vec.new(), prints: Vec.new(), injection: injection, guessed: .Null, fence: .None, wire: .None }
+}
+
+/// The files that make up one run.
+pub struct Parts {
+    /// The first one, then the other wavelengths.
+    traces: Vec<str>,
+    /// What the instrument software made of it.
+    report: Option<str>,
+    /// Everything else in its folder.
+    beside: Vec<str>,
+    /// Which injection of the file itself.
+    injection: iso.json.Value,
+}
+
+priv fn base_of(name: str) -> str {
+    let cut = std.text.rskip_bytes(name, name.len(), { b => b != '/' && b != '\\' })
+    name[cut..].clone()
+}
+
+/// The number in `_CHRO012.DAT` and its like.
+priv fn numbered(name: str, start: str, end: str) -> bool {
+    let n = std.text.ascii_upper_str(base_of(name))
+    if !n.starts_with(start) || !n.ends_with(end) || n.len() < start.len() + end.len() { return false }
+    let digits = n[start.len()..n.len() - end.len()]
+    let plain = if digits.starts_with("+") { digits[1..].clone() } else { digits.clone() }
+    if plain.len() == 0 { return false }
+    for i in 0..plain.len() { if !std.text.is_ascii_digit(std.text.byte(plain, i)) { return false } }
+    (std.num.parse_u64(plain) ?? 0) > 0
+}
+
+/// Whether a list of files is that of a run of Waters MassLynx.
+pub fn waters_run(names: [str]) -> bool {
+    for n in names {
+        if std.text.eq_ignore_ascii_case(base_of(n), "_FUNCTNS.INF") || numbered(n, "_CHRO", ".DAT") || numbered(n, "_FUNC", ".IDX") { return true }
+    }
+    false
+}
+
+/// The files of a folder that is a run of Waters MassLynx. Nothing for any other folder.
+pub fn masslynx_files(path: str) -> Vec<(str, u64)> needs { std.sys.Host } {
+    let all: Vec<(str, u64)> = Vec.new()
+    let names: Vec<str> = Vec.new()
+    let listed = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => Vec.new() }
+    for e in listed {
+        if e.kind != std.sys.FileKind.File { continue }
+        let about = std.sys.Fs.stat(joined(path, e.name)) catch { std.sys.IoError { .. } => { continue } }
+        all.push((e.name.clone(), about.len))
+        names.push(e.name.clone())
+    }
+    if waters_run(names) { all } else { Vec.new() }
+}
+
+/// Reads one file, or the files of a folder that is one run. Every one of them is held to the fence.
+pub fn load(path: str, fence: Option<str>) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    kept_in(path, fence)?
+    if !is_dir(path) { return load_file(path, fence)? }
+    let files = masslynx_files(path)
+    let functions: Vec<u8> = Vec.new()
+    for f in files {
+        if std.text.eq_ignore_ascii_case(f.0, "_FUNCTNS.INF") {
+            functions = load(joined(path, f.0), fence)?
+            break
+        }
+    }
+    let chosen: Vec<(str, u64)> = Vec.new()
+    let data = std.bytes.Bytes.new()
+    for i in iso.io.wanted(files, functions) {
+        let bytes = load(joined(path, files[i].0), fence)?
+        chosen.push((files[i].0.clone(), bytes.len()))
+        data.push_bytes(bytes)
+    }
+    iso.io.pack_waters(chosen, data.view_range(0, data.len())) catch { e => fail no("$path: ${e.message}") }
+}
+
+/// The names in a folder, sorted as 1.0 sorts paths.
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Host } fails { std.sys.IoError } {
+    let names: Vec<str> = Vec.new()
+    for e in std.sys.Fs.list(folder)? { names.push(e.name.clone()) }
+    names.sort()
+    names
+}
+
+priv fn ends_with_kind(name: str, kind: str) -> bool {
+    match extension(name) {
+        .Some(x) => std.text.eq_ignore_ascii_case(x, kind),
+        .None => false,
+    }
+}
+
+/// The runs of an OpenLab result folder, in the order of their names.
+pub fn runs_in(folder: str) -> Vec<str> needs { std.sys.Host } {
+    let runs: Vec<str> = Vec.new()
+    let names = names_in(folder) catch { std.sys.IoError { .. } => Vec.new() }
+    for n in names { if ends_with_kind(n, "dx") && !n.starts_with("._") { runs.push(joined(folder, n)) } }
+    runs
+}
+
+/// A whole number from one, as a person types it.
+priv fn typed_number(text: str) -> Option<u64> {
+    let t = std.text.trim(text)
+    let plain = if t.starts_with("+") { t[1..].clone() } else { t.clone() }
+    if plain.len() == 0 { return .None }
+    for i in 0..plain.len() { if !std.text.is_ascii_digit(std.text.byte(plain, i)) { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(plain)
+    n
+}
+
+/// The run without its points, which are long.
+pub fn summary(move run: iso.json.Value) -> iso.json.Value {
+    if !(run.get("signals") is .Some(.Array(_))) { return run }
+    let signals = list_at(run, "signals")
+    for i in 0..signals.len() {
+        let s = signals[i].clone()
+        let count: u64 = 0
+        let lowest = std.f64.MAX
+        let highest = std.f64.MIN
+        if s.get("values") is .Some(.Array(values)) {
+            for x in values {
+                if x.as_f64() is .Some(f) {
+                    count += 1
+                    lowest = iso.maths.min(lowest, f)
+                    highest = iso.maths.max(highest, f)
+                }
+            }
+        }
+        let start = f64_at(s, "start_min") ?? 0.0
+        let step = f64_at(s, "step_min") ?? 0.0
+        let vendor = len_at(s, "vendor") ?? 0
+        set(mut s, "signal", .Uint(i))
+        set(mut s, "points", .Uint(count))
+        set(mut s, "end_min", iso.json.float(start + step * (if count > 0 { count - 1 } else { 0 }).to_f64()))
+        set(mut s, "lowest", iso.json.float(lowest))
+        set(mut s, "highest", iso.json.float(highest))
+        set(mut s, "instrument_peaks", .Uint(vendor))
+        // The points of the file, where they were drawn again at even steps to make `points`.
+        if at2(s, "measured", "values") is .Array(m) { set(mut s, "measured_points", .Uint(m.len())) }
+        if s is .Object(_) {
+            let _values = take(mut s, "values")
+            let _measured = take(mut s, "measured")
+            let _vendor = take(mut s, "vendor")
+            let had = holds(s, "axis")
+            let axis = take(mut s, "axis")
+            set(mut s, "measured_in", if had && !(axis is .Null) { axis } else { .Str("min") })
+        }
+        signals[i] = s
+    }
+    set(mut run, "signals", .Array(signals))
+    run
+}
+
+/// One operation of the engine. What it refuses is said in its own words.
+pub fn Session.ask(mut me: Session, op: str, move params: iso.json.Value, data: [u8]) -> iso.json.Value fails { Stop } {
+    iso.all.call(mut me.engine, op, params, data) catch { iso.engine.Refused { why } => fail no(why) }
+}
+
+/// What to use instead, by the name it has for whoever asks.
+pub fn Session.instead(me: Session, tool: str, command: str) -> str {
+    if me.agent is .Some(_) { "Use $tool" } else { "Use isocratic $command" }
+}
+
+/// The files that make up one run, traces first. A ChemStation run is a folder with one file per
+/// detector signal, and sometimes the report its own software made. An OpenLab result is a folder
+/// with one .dx per injection.
+pub fn Session.parts(me: Session, file: str, injection: iso.json.Value) -> Parts needs { std.sys.Host } fails { Stop } {
+    kept_in(file, me.fence)?
+    // One file, or several that are opened as one.
+    if !is_dir(file) || masslynx_files(file).len() > 0 {
+        return Parts { traces: list([file.clone()]), report: .None, beside: Vec.new(), injection: injection.clone() }
+    }
+    let names = names_in(file) catch { e => fail no("$file: ${trouble(e)}") }
+    // Traces before spectra, so that a run keeps its name and fingerprint from its first trace.
+    let traces: Vec<str> = Vec.new()
+    for kind in ["ch", "uv"] { for n in names { if ends_with_kind(n, kind) { traces.push(n.clone()) } } }
+    if traces.len() == 0 {
+        let runs = runs_in(file)
+        let k: Option<u64> = match injection {
+            .Null => if runs.len() == 1 { .Some(0) } else { .None },
+            .Str(s) => {
+                let found: Option<u64> = .None
+                for i in 0..runs.len() {
+                    let name = file_name(runs[i]) ?? ""
+                    if found is .None && (name == s || file_stem(runs[i]) == .Some(s.clone())) { found = .Some(i) }
+                }
+                if found is .None {
+                    if typed_number(s) is .Some(n) { if n > 0 { found = .Some(n - 1) } }
+                }
+                found
+            }
+            v => match v.as_u64() {
+                .Some(n) => if n > 0 { .Some(n - 1) } else { .None },
+                .None => .None,
+            },
+        }
+        if k is .Some(i) {
+            if i < runs.len() { return Parts { traces: list([runs[i].clone()]), report: .None, beside: Vec.new(), injection: .Null } }
+        }
+        if runs.len() == 0 {
+            if ends_with_kind(file, "raw") { fail no("$file: no trace of Waters MassLynx inside. A whole run has files such as _CHRO001.DAT and _FUNC001.IDX") }
+            if ends_in(file, run_folders()) { fail no("$file: no .ch or .dx trace and no .uv spectra inside") }
+            fail no("$file: this folder is not a run. ${me.instead("read_folder", "folder")}, which lists what is in it")
+        }
+        let choices: Vec<str> = Vec.new()
+        for i in 0..runs.len() { choices.push("${i + 1} (${file_name(runs[i]) ?? ""})") }
+        fail no("$file: this folder holds ${runs.len()} runs. Choose one with its number or name: ${std.text.join(choices, ", ")}")
+    }
+    let beside: Vec<str> = Vec.new()
+    for n in names { if !one_of_words(n, traces) { beside.push(n.clone()) } }
+    let report: Option<str> = .None
+    for wanted in ["Result.xml", "Report.TXT"] {
+        if report is .None { for n in names { if (report is .None) && std.text.eq_ignore_ascii_case(n, wanted) { report = .Some(joined(file, n)) } } }
+    }
+    let paths: Vec<str> = Vec.new()
+    for n in traces { paths.push(joined(file, n)) }
+    Parts { traces: paths, report: report, beside: beside, injection: injection.clone() }
+}
+
+/// Everything a file or folder with several injections holds. Nothing when it is one run.
+pub fn Session.inside(mut me: Session, file: str) -> Option<iso.json.Value> needs { std.sys.Host } fails { Stop } {
+    let rows: Vec<iso.json.Value> = Vec.new()
+    let full: u64 = 0
+    if is_dir(file) {
+        let runs = runs_in(file)
+        for i in 0..runs.len() {
+            let o = object()
+            set(mut o, "injection", .Uint(i + 1))
+            set(mut o, "name", match file_name(runs[i]) {
+                .Some(n) => iso.json.Value.Str(n),
+                .None => .Null,
+            })
+            rows.push(o)
+            full += 1
+        }
+    } else {
+        let bytes = load(file, me.fence)?
+        let v = me.ask("inside", .Null, bytes) catch { Stop { why, .. } => fail no("$file: $why") }
+        for i in list_at(v, "injections") {
+            let o = object()
+            set(mut o, "injection", at(i, "number"))
+            set(mut o, "name", at(i, "name"))
+            if yes_at(i, "empty") { set(mut o, "note", .Str("holds no signal")) } else { full += 1 }
+            rows.push(o)
+        }
+    }
+    if full <= 1 { return .None }
+    let out = object()
+    set(mut out, "file", match file_name(file) {
+        .Some(n) => iso.json.Value.Str(n),
+        .None => .Null,
+    })
+    set(mut out, "holds", .Str("${rows.len()} injections. Choose one by its number or name"))
+    set(mut out, "injections", .Array(rows))
+    .Some(out)
+}
+
+pub fn Session.raw(mut me: Session, file: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let unit = me.time_unit.clone()
+    let injection = me.injection.clone()
+    me.raw_in(file, unit, injection)?
+}
+
+pub fn Session.raw_in(mut me: Session, file: str, unit: iso.json.Value, injection: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    // Only for a person at a terminal. The input of the server belongs to its protocol.
+    if file == "-" && (me.agent is .None) {
+        let bytes = stdin_bytes()?
+        let asked = object()
+        set(mut asked, "name", .Str("standard input"))
+        set(mut asked, "time_unit", unit.clone())
+        set(mut asked, "injection", injection.clone())
+        return me.ask("open", asked, bytes) catch { Stop { why, .. } => fail no("standard input: $why") }
+    }
+    let low = std.text.lower(file)
+    if low.ends_with(".isocratic") || low.ends_with(".json") {
+        fail no("$file: this is a project, not one run. ${me.instead("process_sequence", "process")}")
+    }
+    let parts = me.parts(file, injection)?
+    let run: iso.json.Value = .Null
+    for path in parts.traces {
+        let name = file_name(path) ?? ""
+        let bytes = load(path, me.fence)?
+        let asked = object()
+        set(mut asked, "name", .Str(name.clone()))
+        set(mut asked, "join", at(run, "id"))
+        set(mut asked, "time_unit", unit.clone())
+        set(mut asked, "injection", parts.injection.clone())
+        set(mut asked, "beside", if run is .Null { texts(parts.beside) } else { .Null })
+        run = me.ask("open", asked, bytes) catch { Stop { why, .. } => fail no("$file: $why") }
+        if unit is .Str(u) {
+            if me.overruled(name, bytes, u, run) is .Some(note) {
+                if run.get("notes") is .Some(.Array(_)) {
+                    let notes = list_at(run, "notes")
+                    notes.push(.Str(note))
+                    set(mut run, "notes", .Array(notes))
+                }
+            }
+        }
+    }
+    if parts.report is .Some(r) {
+        let bytes = load(r, me.fence)?
+        let asked = object()
+        set(mut asked, "run", at(run, "id"))
+        let v = me.ask("report", asked, bytes)?
+        if run.get("signals") is .Some(.Array(_)) {
+            let signals = list_at(run, "signals")
+            let tables = list_at(v, "vendor")
+            for i in 0..signals.len() { if i < tables.len() { set(mut signals[i], "vendor", tables[i].clone()) } }
+            set(mut run, "signals", .Array(signals))
+        }
+    }
+    run
+}
+
+/// What to say when a unit was given for a file that has its own.
+priv fn Session.overruled(mut me: Session, name: str, bytes: [u8], unit: str, run: iso.json.Value) -> Option<str> {
+    let asked = object()
+    set(mut asked, "name", .Str(name.clone()))
+    let .Ok(own) = try me.ask("open", asked, bytes) else { return .None }
+    let shut = object()
+    set(mut shut, "id", at(own, "id"))
+    let _closed = try me.ask("close", shut, [])
+    let open = false
+    for n in list_at(own, "notes") { if n is .Str(t) { if t.contains("minutes or seconds") { open = true } } }
+    let .Some(a) = step_of(own) else { return .None }
+    let .Some(b) = step_of(run) else { return .None }
+    if !open && std.f64.abs(a / b - 1.0) > 1e-9 {
+        return .Some("The file itself says what its times are, and that is not $unit. They were read as $unit because you asked for it. Leave time_unit out unless you know that the file is wrong")
+    }
+    .None
+}
+
+pub fn Session.open(mut me: Session, file: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if (me.injection is .Null) && file != "-" {
+        if me.inside(file)? is .Some(list) { return list }
+    }
+    summary(me.raw(file)?)
+}
+
+/// The engine's number for a run.
+pub fn id_of(run: iso.json.Value) -> u64 { run.u64_at("id") ?? 0 }
+
+priv fn step_of(run: iso.json.Value) -> Option<f64> {
+    let signals = list_at(run, "signals")
+    if signals.len() == 0 { return .None }
+    f64_at(signals[0], "step_min")
+}
+
+test "a run of Waters MassLynx is told by its files" {
+    assert waters_run(["a.txt", "_FUNCTNS.INF"]) && waters_run(["x/_chro001.dat"]) && waters_run(["_FUNC012.IDX"]) && !waters_run(["_CHRO000.DAT", "_CHRO.DAT", "_CHROx.DAT", "b.raw"])
+    assert typed_number(" 3 ") == .Some(3) && typed_number("+2") == .Some(2) && (typed_number("2.0") is .None) && (typed_number("") is .None)
+}
+
+test "the summary of a run has no points and says its span" {
+    let v = summary(js("{\"file\":\"a\",\"signals\":[{\"axis\":null,\"start_min\":1.0,\"step_min\":0.5,\"values\":[1.0,3.0,-2.0],\"vendor\":[{}]},{\"axis\":\"ml\",\"values\":[]}]}"))
+    assert iso.json.write(v) == "{\"file\":\"a\",\"signals\":[{\"end_min\":2.0,\"highest\":3.0,\"instrument_peaks\":1,\"lowest\":-2.0,\"measured_in\":\"min\",\"points\":3,\"signal\":0,\"start_min\":1.0,\"step_min\":0.5},{\"end_min\":0.0,\"highest\":-1.7976931348623157e+308,\"instrument_peaks\":0,\"lowest\":1.7976931348623157e+308,\"measured_in\":\"ml\",\"points\":0,\"signal\":1}]}"
+}

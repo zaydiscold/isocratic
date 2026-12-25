@@ -1,0 +1,195 @@
+// Simulated distillation ("sep_distillation"): the area of a chromatogram, blank taken off, is
+// summed along time; the time by which p percent has come out is turned into a boiling point through
+// an n-alkane run made under the same conditions. Area percent stands for mass percent, which holds
+// well for a flame ionisation detector on hydrocarbons.
+namespace iso.sep
+
+priv const DISTIL_KEYS: [str; 5] = ["alkanes", "trace", "blank", "window", "percents"]
+priv const ALKANE_BP_KEYS: [str; 3] = ["carbon", "at_min", "bp_c"]
+priv const PERCENTS: [f64; 15] = [0.5, 1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 95.0, 99.0, 99.5]
+
+@derive(Copy)
+priv struct Boiling {
+    carbon: u64,
+    at: f64,
+    c: f64,
+    given: bool,
+}
+
+priv fn carbon_of(o: iso.json.Object, what: str) -> u64 fails { Refused } {
+    let x = number_of(o, "carbon", what)?
+    if !(x >= 1.0 && x <= 200.0 && x == x.floor()) { fail no("$what: carbon is the number of carbon atoms, a whole number from 1 to 200") }
+    x.to_u64()
+}
+
+priv fn boiling_run(o: iso.json.Object) -> Vec<Boiling> fails { Refused } {
+    let given = list_of(o, "alkanes", "the question", 200)?
+    let out: Vec<Boiling> = []
+    for i in 0..given.len() {
+        let what = "alkane ${i + 1}"
+        let a = object_of(given[i], what, ALKANE_BP_KEYS)?
+        let carbon = carbon_of(a, what)?
+        let at = number_of(a, "at_min", what)?
+        let own = maybe_number(a, "bp_c", what)?
+        let c = match own {
+            .Some(x) => x,
+            .None => match alkane_boiling_c(carbon) {
+                .Some(x) => x,
+                .None => { fail no("No boiling point is built in for C$carbon. Give bp_c for it") },
+            },
+        }
+        out.push(Boiling { carbon, at, c, given: own is .Some(_) })
+    }
+    if out.len() < 2 { fail no("The alkane run needs at least 2 alkanes") }
+    iso.maths.stable(mut out) { a, b => iso.maths.total_cmp(a.at, b.at) }
+    for i in 1..out.len() {
+        if !(out[i].at > out[i - 1].at + 1.0e-6) { fail no("Two alkanes come out at the same minute") }
+        if !(out[i].carbon > out[i - 1].carbon) || !(out[i].c > out[i - 1].c) {
+            fail no("The alkanes do not come out in boiling order: C${out[i - 1].carbon} and C${out[i].carbon} are the wrong way round, or one is given twice")
+        }
+    }
+    out
+}
+
+/// The boiling point that goes with a time, and whether it lies outside the alkane run.
+priv fn boiling_at(run: [Boiling], t: f64) -> (f64, bool) {
+    let n = run.len()
+    let i = 0u64
+    while i + 2 < n && run[i + 1].at < t { i += 1 }
+    let a = run[i].at
+    let b = run[i + 1].at
+    let c = run[i].c + (run[i + 1].c - run[i].c) * ((t - a) / (b - a))
+    (c, t < run[0].at - 1.0e-9 || t > run[n - 1].at + 1.0e-9)
+}
+
+/// The first time at which the running area reaches `target`. Between two samples the signal is a
+/// straight line, so the running area is a parabola.
+priv fn time_of_area(at: [f64], y: [f64], running: [f64], target: f64) -> f64 {
+    let n = at.len()
+    for i in 0..(n - 1) {
+        let h = at[i + 1] - at[i]
+        let y0 = y[i]
+        let y1 = y[i + 1]
+        let reach = running[i + 1]
+        if y0 > 0.0 && y1 < 0.0 { reach = running[i] + h * y0 * (y0 / (y0 - y1)) / 2.0 }
+        if reach >= target {
+            let r = iso.maths.max(0.0, (target - running[i]) / h)
+            let d = y1 - y0
+            let root = iso.maths.max(0.0, y0 * y0 + 2.0 * d * r).sqrt()
+            let under = y0 + root
+            let u = if under > 0.0 { iso.maths.clamp(2.0 * r / under, 0.0, 1.0) } else { 1.0 }
+            return at[i] + u * h
+        }
+    }
+    at[n - 1]
+}
+
+priv fn distil_asked(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let o = object_of(params, "the question", DISTIL_KEYS)?
+    let run = boiling_run(o)?
+    if !has(o, "trace") { fail no("the question needs trace, the sample run") }
+    let tr = trace_of(part_of(o, "trace"), "trace")?
+    let warnings: Vec<str> = []
+    if has(o, "blank") {
+        let blank = trace_of(part_of(o, "blank"), "blank")?
+        let part = window_of(o, tr, "trace")?
+        let first = part.at[0]
+        let last = part.at[part.at.len() - 1]
+        if blank.at[0] > first + 1.0e-6 || blank.at[blank.at.len() - 1] < last - 1.0e-6 {
+            let a = in_words(first)
+            let b = in_words(last)
+            fail no("The blank run does not cover $a to $b minutes, so it cannot be taken off all of the sample")
+        }
+        for i in 0..tr.at.len() { tr.y[i] = tr.y[i] - value_at(blank, tr.at[i]) }
+    } else {
+        warnings.push("No blank was subtracted: column bleed counts as sample")
+    }
+    if !has(o, "window") { warnings.push("No window was given, so the whole run counts, a solvent peak included") }
+    let part = window_of(o, tr, "trace")?
+    let n = part.at.len()
+    let running: Vec<f64> = Vec.with_capacity(n)
+    running.push(0.0)
+    let positive = 0.0f64
+    let negative = 0.0f64
+    for i in 1..n {
+        let step = (part.y[i - 1] + part.y[i]) / 2.0 * (part.at[i] - part.at[i - 1])
+        if step >= 0.0 { positive += step } else { negative -= step }
+        running.push(running[i - 1] + step)
+    }
+    let total = running[n - 1]
+    if !(total > 0.0 && positive > 0.0) { fail no("The area left is not above zero. Check the blank and the window") }
+    let top = part.y[highest(part.y)]
+    let seen = 0u64
+    for v in part.y {
+        if v >= 0.05 * top { seen += 1 }
+    }
+    if seen < 30 { warnings.push("Only $seen samples stand above a twentieth of the highest: too few for boiling points to better than several degrees") }
+    let negative_percent = negative / positive * 100.0
+    if negative_percent > 1.0 {
+        let v = in_words(negative_percent)
+        warnings.push("Negative slices come to $v % of the positive area: the blank does not match the sample run")
+    }
+    if part.y[0].abs() > 0.01 * top {
+        warnings.push("The signal is not at the baseline at the start of the window: the initial boiling point is not to be trusted")
+    }
+    if part.y[n - 1].abs() > 0.01 * top {
+        warnings.push("The signal has not come back to the baseline at the end of the window: part of the sample may not have come off the column, and the final boiling point is not to be trusted")
+    }
+
+    let wanted: Vec<f64> = []
+    if has(o, "percents") {
+        for v in list_of(o, "percents", "the question", 1000)? {
+            let p = a_number(v, "percents")?
+            if !(p > 0.0 && p < 100.0) { fail no("percents lie above 0 and below 100") }
+            wanted.push(p)
+        }
+        iso.maths.stable(mut wanted) { a, b => iso.maths.total_cmp(a, b) }
+    } else {
+        for p in PERCENTS { wanted.push(p) }
+    }
+    let rows: Vec<iso.json.Value> = []
+    let outside_rows = 0u64
+    for p in wanted {
+        let t = time_of_area(part.at, part.y, running, total * p / 100.0)
+        let (c, out_) = boiling_at(run, t)
+        if out_ { outside_rows += 1 }
+        let r = iso.json.Object.new()
+        r.put("off_percent", num(p))
+        r.put("at_min", num(t))
+        r.put("boiling_c", num(c))
+        r.put("outside_alkanes", flag(out_))
+        rows.push(.Object(r))
+    }
+    let out = iso.json.Object.new()
+    let first_t = time_of_area(part.at, part.y, running, total * 0.005)
+    let final_t = time_of_area(part.at, part.y, running, total * 0.995)
+    let (ibp, ibp_out) = boiling_at(run, first_t)
+    let (fbp, fbp_out) = boiling_at(run, final_t)
+    out.put("ibp_c", num(ibp))
+    out.put("fbp_c", num(fbp))
+    out.put("points", .Array(move rows))
+    out.put("area", num(total))
+    out.put("negative_percent", num(negative_percent))
+    if outside_rows > 0 || ibp_out || fbp_out {
+        let lo = in_words(run[0].at)
+        let hi = in_words(run[run.len() - 1].at)
+        warnings.push("Some boiling points come from times outside the alkane run ($lo to $hi minutes): they continue the line through the last two alkanes and are marked")
+    }
+    let used: Vec<iso.json.Value> = []
+    let correlated = false
+    for a in run {
+        if !a.given && a.carbon > 20 { correlated = true }
+        let r = iso.json.Object.new()
+        r.put("carbon", count(a.carbon))
+        r.put("at_min", num(a.at))
+        r.put("boiling_c", num(a.c))
+        r.put("boiling_from", .Str(if a.given { "given" } else { "built in" }.clone()))
+        used.push(.Object(r))
+    }
+    if correlated {
+        warnings.push("Built in boiling points above C20 come from a correlation and can differ by several degrees from the table a distillation standard uses. Give bp_c to use yours")
+    }
+    out.put("alkanes", .Array(move used))
+    out.put("warnings", words(warnings))
+    .Object(out)
+}

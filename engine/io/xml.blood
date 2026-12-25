@@ -1,0 +1,166 @@
+namespace iso.io
+
+priv fn element(x: str, tag: str, mut at: u64) -> Option<view str> from { x } {
+    let open = "<$tag"
+    let close = "</$tag>"
+    while at < x.len() {
+        let .Ok(start) = try x.find_from(open,at) else { return .None }
+        at = start+open.len()
+        if at >= x.len() { return .None }
+        let b = x.byte(at)
+        if b != 62 && b != 47 && b != 32 && b != 9 && b != 13 && b != 10 { continue }
+        let end = xml_end(x,at)?
+        at = end+1
+        if x.byte(end-1) != 47 {
+            let .Ok(k) = try x.find_from(close,at) else { return .None }
+            at = k+close.len()
+        }
+        return .Some(x[start..at])
+    }
+    .None
+}
+
+priv fn inner(e: str) -> view str {
+    let start = if xml_end(e,0) is .Some(i) { i+1 } else { 0u64 }
+    let end = std.num.max(e.rfind("</") ?? start,start)
+    e[start..end]
+}
+
+priv fn xml_end(x: str, start: u64) -> Option<u64> {
+    let quote: u8 = 0
+    let fallback: Option<u64> = .None
+    for i in start..x.len() {
+        let c = x.byte(i)
+        if quote == 0 {
+            if c == 62 { return .Some(i) }
+            if c == 34 || c == 39 { quote = c }
+        } else if c == quote { quote = 0 }
+        else if c == 62 && fallback.is_none() { fallback = .Some(i) }
+    }
+    fallback
+}
+
+priv fn told(move x: str) -> str {
+    if !x.contains("<!--") && !x.contains("<![CDATA[") { return x }
+    let at: u64 = 0
+    let out: str = ""
+    while (try x.find_from("<!",at)) is .Ok(i) {
+        out.push(x[at..i])
+        if magic(x,i,"<!--") {
+            let .Ok(j) = try x.find_from("-->",i+4) else { return out }
+            at = j+3
+        } else if magic(x,i,"<![CDATA[") {
+            let end = x.find_from("]]>",i+9) ?? x.len()
+            out.push(x[i+9..end].clone().replace("&","&amp;").replace("<","&lt;").replace(">","&gt;"))
+            if end == x.len() { return out }
+            at = end+3
+        } else { out.push("<!"); at = i+2 }
+    }
+    out.push(x[at..x.len()])
+    out
+}
+
+priv fn entity(name: str) -> Option<u32> {
+    if name == "lt" { return .Some(60) }
+    if name == "gt" { return .Some(62) }
+    if name == "amp" { return .Some(38) }
+    if name == "quot" { return .Some(34) }
+    if name == "apos" { return .Some(39) }
+    if !name.starts_with("#") { return .None }
+    let radix: u32 = if name.starts_with("#x") || name.starts_with("#X") { 16 } else { 10 }
+    let first: u64 = if radix == 10 { 1 } else { 2 }
+    if first >= name.len() { return .None }
+    let v: u32 = 0
+    for i in first..name.len() {
+        let c = std.text.ascii_lower(name.byte(i))
+        let digit = if between(c,48,57) { c-48 } else if between(c,97,102) { c-87 } else { return .None }
+        if digit.to_u32() >= radix { return .None }
+        v = v*radix+digit.to_u32()
+        if v > 1114111 { return .None }
+    }
+    if v >= 55296 && v <= 57343 { return .None }
+    .Some(v)
+}
+
+priv fn plain(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out: str = ""
+    let at: u64 = 0
+    while (try s.find_from("&",at)) is .Ok(i) {
+        out.push(s[at..i])
+        at = i+1
+        let end = at
+        while end < s.len() && s.byte(end) != 38 && s.byte(end) != 59 { end += 1 }
+        if end < s.len() && s.byte(end) == 59 && entity(s[at..end]) is .Some(c) {
+            if c == 10 { out.push(" ") }
+            else if c != 13 { std.text.push_scalar(mut out,c) }
+            at = end+1
+        } else { out.push("&") }
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+priv fn attribute(e: str, name: str) -> Option<str> {
+    let end = xml_end(e,0)?
+    let at: u64 = 0
+    if name.is_empty() { return .None }
+    while (try e.find_from(name,at)) is .Ok(i) && i+name.len()+2 <= end {
+        at = i+name.len()
+        if i == 0 || !(e.byte(i-1) == 32 || between(e.byte(i-1),9,13)) || e.byte(at) != 61 { continue }
+        let quote = e.byte(at+1)
+        if quote != 34 && quote != 39 { continue }
+        let stop = std.bytes.find_byte(e,at+2,end,quote)
+        if stop == end { return .None }
+        let value = plain(e[at+2..stop].clone()); return .Some(move value)
+    }
+    .None
+}
+
+test "comments, CDATA, numeric entities and quoted greater signs" {
+    let x = xml_decode("<!--<n>fake</n>--><n a='> &#x31;'>&#50;<![CDATA[<&>]]></n>")
+    assert (attribute(x,"a") ?? "") == "> 1"
+    assert (xml_text(x,"n") ?? "") == "2<&>"
+    assert plain("&amp;lt;&#xD800;&#13;&#10;") == "&lt;&#xD800; "
+}
+
+priv fn xml_text(x: str, tag: str) -> Option<str> {
+    let i: u64 = 0
+    let e = element(x,tag,mut i)?
+    let s = plain(inner(e).trim())
+    if s.is_empty() { return .None }
+    .Some(move s)
+}
+
+priv fn finite(s: str) -> Option<f64> {
+    let .Ok(v) = try std.num.parse_f64(s) else { return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn xml_number(x: str, tag: str) -> Option<f64> { finite(xml_text(x,tag)?) }
+
+priv fn xml_decode(b: [u8]) -> str {
+    let s = decode(b)
+    let i: u64 = 0
+    while i+3 <= s.len() && s.byte(i) == 239 && s.byte(i+1) == 187 && s.byte(i+2) == 191 { i += 3 }
+    if i == 0 { return told(move s) }
+    told(s[i..s.len()].clone())
+}
+
+test "XML selects whole elements at every truncation" {
+    let x = "<A k=\"1\"><Name>B &amp; C</Name></A><Ab>no</Ab><A/><A>x</A>"
+    for n in 0..=x.len() {
+        let at: u64 = 0
+        let count: u64 = 0
+        while element(x[0..n],"A",mut at) is .Some(e) {
+            if count == 0 {
+                assert (xml_text(e,"Name") ?? "") == "B & C"
+                assert (attribute(e,"k") ?? "") == "1"
+            } else if count == 1 { assert inner(e) == "" }
+            else { assert inner(e) == "x" }
+            count += 1
+        }
+        assert count <= 3 && (n < x.len() || count == 3)
+    }
+    assert finite("NaN").is_none() && finite("-infinity").is_none()
+}

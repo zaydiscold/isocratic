@@ -1,0 +1,256 @@
+// One run against a reference, peak by peak, for the terminal and for agents (two.rs).
+namespace iso.cli
+
+/// The Compare and Together pages keep the detector, names and hand edits.
+/// Only those settings and the integration method belong in a comparison.
+pub fn comparison(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    for key in ["signal", "time_unit", "from", "to", "injections"] {
+        if has(a, key) { fail no("the project supplies its own settings. Omit $key or compare raw files") }
+    }
+    let (p, home) = sequence_of(mut s, a)?
+    let batch = s.ready(p, home)?
+    if list_is(batch, "runs") {
+        let runs = list_at(batch, "runs")
+        for i in 0..runs.len() {
+            if runs[i] is .Object(_) { runs[i] = only_held(runs[i], ["id", "signal", "role", "sample", "edits", "file", "reference"]) }
+        }
+        set(mut batch, "runs", .Array(runs))
+    }
+    batch
+}
+
+/// An object with only these fields of another, a null under one of them kept.
+priv fn only_held(p: iso.json.Value, keep: [str]) -> iso.json.Value {
+    let o = object()
+    for k in keep { if holds(p, k) { set(mut o, k, at(p, k)) } }
+    o
+}
+
+/// `(x * k).round() / k + 0.0`, or null where there is no number.
+priv fn rounded_to(x: iso.json.Value, k: f64) -> iso.json.Value {
+    match x.as_f64() {
+        .Some(f) => iso.json.float(std.f64.round(f * k) / k + 0.0),
+        .None => .Null,
+    }
+}
+
+priv fn pair_of(move a: iso.json.Value, move b: iso.json.Value) -> iso.json.Value {
+    let two: Vec<iso.json.Value> = Vec.new()
+    two.push(a)
+    two.push(b)
+    .Array(two)
+}
+
+/// Opens the two and lets the engine compare them.
+priv fn two_compared(mut s: Session, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if at(o, "project_file") is .Str(_) {
+        if (at(o, "reference") is .Str(_)) || (at(o, "run") is .Str(_)) || has(o, "demo") {
+            fail no("give project_file and pair, or two files, not both")
+        }
+        let batch = comparison(mut s, o)?
+        if !list_is(batch, "runs") { fail no("project needs runs") }
+        let runs = list_at(batch, "runs")
+        let picked: Vec<iso.json.Value> = Vec.new()
+        for k in 0..2 {
+            let .Some(x) = idx(at(o, "pair"), k).as_f64() else { fail no("give pair as two run numbers, for example [1,2]") }
+            let n = as_count(x)
+            if n == 0 || n > runs.len() { fail no("choose two different runs from 1 to ${runs.len()}") }
+            picked.push(runs[n - 1].clone())
+        }
+        if same(at(picked[0], "id"), at(picked[1], "id")) { fail no("choose two different project runs") }
+        let method = object()
+        for k in ["integration", "compounds"] { if has(at(batch, "method"), k) { set(mut method, k, at2(batch, "method", k)) } }
+        let v = s.ask("two", j().k("method", method).k("runs", pair_of(picked[0].clone(), picked[1].clone())).k("over_percent", at(o, "over")).k("line_up", at(o, "line_up")).k("same_size", at(o, "same_size")).done(), [])?
+        set2(mut v, "reference", "file", at(picked[0], "file"))
+        set2(mut v, "run", "file", at(picked[1], "file"))
+        return v
+    }
+    if has(o, "pair") { fail no("pair needs project_file") }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let compounds: iso.json.Value = .Array(Vec.new())
+    if (at(o, "demo") is .Str(_)) || yes_at(o, "demo") {
+        let name: iso.json.Value = match o.str_at("demo") { .Some(n) => .Str(n.clone()), .None => .Null }
+        let asked: std.Result<iso.json.Value, Stop> = try s.ask("two_demo", j().k("name", name).done(), [])
+        let d: iso.json.Value = .Null
+        match asked {
+            .Ok(found) => { d = found }
+            .Err(e) => {
+                let names: Vec<str> = Vec.new()
+                let all: std.Result<iso.json.Value, Stop> = try s.ask("two_demos", object(), [])
+                if all is .Ok(list) { for x in arr(list) { if x.str_at("name") is .Some(n) { names.push(n.clone()) } } }
+                fail no("${e.why}. There are \"${std.text.join(names, "\", \"")}\"")
+            }
+        }
+        for f in list_at(d, "runs") {
+            runs.push(s.ask("open", j().k("name", at(f, "name")).done(), word_at(f, "text"))?)
+        }
+        compounds = at(d, "compounds")
+    } else {
+        // Two injections of one archive, or one from each of two.
+        let which: Vec<iso.json.Value> = Vec.new()
+        match at(o, "injections") {
+            .Array(a) => { for x in a { which.push(x.clone()) } }
+            .Str(t) => {
+                for part in std.text.split(t, ",") {
+                    let word = std.text.trim(part)
+                    match typed_number(word) {
+                        .Some(n) => which.push(.Uint(n)),
+                        .None => which.push(.Str(word.clone())),
+                    }
+                }
+            }
+            _ => {}
+        }
+        if which.len() != 0 && which.len() != 2 { fail no("injections takes two: the one of the reference, then the one of the run") }
+        let a = word_at(o, "reference")
+        let b = word_at(o, "run")
+        if a == "" || b == "" { fail no("give reference and run as file paths, or project_file and pair") }
+        if a == b && (which.len() == 0 || same(which[0], which[1])) {
+            fail no("$a is the reference and the run. Two runs are needed, or two injections of one file")
+        }
+        for k in 0..2 {
+            s.injection = if k < which.len() { which[k].clone() } else { .Null }
+            runs.push(s.raw(if k == 0 { a } else { b })?)
+        }
+    }
+    let asked_runs: Vec<iso.json.Value> = Vec.new()
+    for r in runs { asked_runs.push(j().k("id", at(r, "id")).k("signal", at(o, "signal")).done()) }
+    let method = j().k("integration", j().k("from_min", at(o, "from")).k("to_min", at(o, "to")).done()).k("compounds", compounds).done()
+    let v = s.ask("two", j().k("method", method).k("runs", .Array(asked_runs)).k("over_percent", iso.json.float(f_or(o, "over", 5.0))).k("line_up", .Bool(!no_at(o, "line_up"))).k("same_size", .Bool(!no_at(o, "same_size"))).done(), [])?
+    for k in 0..2 {
+        let key = if k == 0 { "reference" } else { "run" }
+        set2(mut v, key, "file", at(runs[k], "file"))
+        set2(mut v, key, "notes", at(runs[k], "notes"))
+    }
+    v
+}
+
+/// A change in percent with its sign, short.
+priv fn signed_percent(x: iso.json.Value) -> str {
+    let .Some(f) = x.as_f64() else { return "" }
+    let size = std.f64.abs(f)
+    if size < 0.05 { return "0.0" }
+    let text = if size < 10.0 { fixed(f, 1) } else { fixed(f, 0) }
+    if text.starts_with("-") { text } else { "+$text" }
+}
+
+/// `isocratic diff`: what to print.
+pub fn two_command(files: [str], given: iso.json.Value, json_out: bool) -> str needs { std.sys.Host } fails { Stop } {
+    let o = given.clone()
+    set(mut o, "reference", if files.len() > 0 { .Str(files[0].clone()) } else { .Null })
+    set(mut o, "run", if files.len() > 1 { .Str(files[1].clone()) } else if files.len() > 0 { .Str(files[0].clone()) } else { .Null })
+    set(mut o, "line_up", .Bool(!yes_at(o, "no_line_up")))
+    set(mut o, "same_size", .Bool(!yes_at(o, "keep_size")))
+    if o.str_at("runs") is .Some(pair) {
+        if files.len() != 1 { fail no("--runs needs one project and two run numbers, for example diff data.isocratic --runs 2,3") }
+        let numbers: Vec<iso.json.Value> = Vec.new()
+        let sound = true
+        for part in std.text.split(pair, ",") {
+            match typed_number(part) {
+                .Some(n) => { if n == 0 { sound = false } else { numbers.push(.Uint(n)) } }
+                .None => { sound = false }
+            }
+        }
+        if !sound || numbers.len() != 2 { fail no("--runs takes two numbers from 1, for example --runs 2,3") }
+        set(mut o, "project_file", .Str(files[0].clone()))
+        set(mut o, "pair", .Array(numbers))
+        set(mut o, "allow_outside", .Bool(true))
+        set(mut o, "reference", .Null)
+        set(mut o, "run", .Null)
+    }
+    if files.len() == 0 && !(at(o, "demo") is .Str(_)) { set(mut o, "demo", .Bool(true)) }
+    let s = session(at(o, "time_unit"), .Null)
+    let v = if yes_at(o, "summary") { two_tool(mut s, o)? } else { two_compared(mut s, o)? }
+    if json_out {
+        in_its_unit(mut v)
+        return "${shown_json(v)}\n"
+    }
+    if yes_at(o, "csv") { return together_csv(two_rows(v)) }
+    let unit = along(v)
+    let out = ""
+    wrap("", word_at(v, "verdict"), mut out)
+    out.push("\n")
+    for k in 0..2 {
+        let key = if k == 0 { "reference" } else { "run" }
+        wrap(if k == 0 { "Reference  " } else { "Run        " }, "${word_at(at(v, key), "name")}, ${shown_json(at2(v, key, "count"))} peaks", mut out)
+    }
+    let sized = yes_at(v, "size_taken_out")
+    let rows: Vec<Vec<str>> = Vec.new()
+    for p in list_at(v, "peaks") {
+        let row: Vec<str> = Vec.new()
+        row.push(match f64_at(p, "at_min") { .Some(t) => fixed(t, 2), .None => "" })
+        row.push(fit(word_at(p, "name"), 18))
+        row.push(two_word(at(p, "kind")))
+        row.push(if p.null_at("reference") { "" } else { digits(at2(p, "reference", "area"), 4) })
+        row.push(if p.null_at("run") { "" } else { digits(at2(p, "run", "area"), 4) })
+        row.push(signed_percent(at(p, if sized { "sized_percent" } else { "change_percent" })))
+        row.push(match at2(p, "reference", "share_percent").as_f64() { .Some(x) => fixed(x, 2), .None => "" })
+        row.push(match at2(p, "run", "share_percent").as_f64() { .Some(x) => fixed(x, 2), .None => "" })
+        rows.push(row)
+    }
+    if rows.len() > 0 {
+        out.push("\n")
+        table([unit.clone(), "peak", "what", "ref", "run", if sized { "change % *" } else { "change %" }, "ref %", "run %"], 2, rows, mut out)
+        wrap("  ", "ref and run are areas. ref % and run % are the share of all peak area.", mut out)
+    }
+    if sized { wrap("  * ", "After the size of the whole run is taken out: ${digits(iso.json.float(100.0 * f_or(v, "size", 1.0)), 3)}% of the reference", mut out) }
+    let first = true
+    for p in list_at(v, "peaks") {
+        if !(is_at(p, "kind", "uncertain") || is_at(p, "kind", "new") || is_at(p, "kind", "gone")) { continue }
+        if first { out.push("\nWhy\n") }
+        first = false
+        let name = match p.str_at("name") { .Some(n) => n.clone(), .None => "${fixed(f_or(p, "at_min", 0.0), 2)} $unit" }
+        wrap("  - ", "$name: ${word_at(p, "why")}", mut out)
+    }
+    let late = f_or(v, "late_min", 0.0)
+    let stretch = f_or(v, "stretch_percent", 0.0)
+    let moved = if !yes_at(v, "lined_up") { "The runs were not moved" } else if std.f64.abs(late) < 0.005 && std.f64.abs(stretch) < 0.05 { "The two came at the same time" } else {
+        let more = if std.f64.abs(stretch) < 0.05 { "" } else { ", ${fixed(std.f64.abs(stretch), 1)}% ${if stretch > 0.0 { "slower" } else { "faster" }}," }
+        "The run came ${fixed(std.f64.abs(late), 2)} $unit ${if late > 0.0 { "later" } else { "earlier" }}$more and was laid on the reference"
+    }
+    out.push("\nTo know\n")
+    for f in list_at(v, "facts") { wrap("  - ", str_of(f), mut out) }
+    let none = at(v, "differ").as_u64() == .Some(0)
+    wrap("  - ", "$moved. Changes up to ${digits(at(v, "over_percent"), 3)}% are called the same${if none { ". No difference does not prove that it is the same sample" } else { "" }}.", mut out)
+    let notes: Vec<str> = Vec.new()
+    for n in list_at(v, "notes") { notes.push(str_of(n)) }
+    for k in 0..2 {
+        let key = if k == 0 { "reference" } else { "run" }
+        for n in list_at(at(v, key), "notes") { notes.push("${word_at(at(v, key), "name")}: ${str_of(n)}") }
+    }
+    if notes.len() > 0 {
+        out.push("\nBefore you trust this\n")
+        for n in notes { wrap("  - ", n, mut out) }
+    }
+    out
+}
+
+/// What the agent tool `compare_two_runs` answers.
+pub fn two_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let v = two_compared(mut s, a)?
+    // Areas are signal times seconds, or signal times volume where the runs count in volume.
+    let per = if along(v) == "min" { "s" } else { along(v) }
+    let sides: Vec<iso.json.Value> = Vec.new()
+    for k in 0..2 {
+        let side = at(v, if k == 0 { "reference" } else { "run" })
+        let units = match side.str_at("units") { .Some(u) => if u == "" { "signal" } else { u.clone() }, .None => "signal" }
+        sides.push(j().k("name", at(side, "name")).k("file", at(side, "file")).k("peaks", at(side, "count")).s("area_unit", "$units x $per").k("notes", at(side, "notes")).done())
+    }
+    let rows: Vec<iso.json.Value> = Vec.new()
+    for p in list_at(v, "peaks") {
+        let row: Vec<iso.json.Value> = Vec.new()
+        row.push(at(p, "name"))
+        row.push(rounded_to(at(p, "at_min"), 1e3))
+        row.push(.Str(two_word(at(p, "kind"))))
+        row.push(rounded_to(at2(p, "reference", "area"), 1e3))
+        row.push(rounded_to(at2(p, "run", "area"), 1e3))
+        row.push(rounded_to(at(p, if yes_at(v, "size_taken_out") { "sized_percent" } else { "change_percent" }), 10.0))
+        row.push(rounded_to(at2(p, "reference", "share_percent"), 1e3))
+        row.push(rounded_to(at2(p, "run", "share_percent"), 1e3))
+        row.push(at(p, "why"))
+        rows.push(.Array(row))
+    }
+    let size: iso.json.Value = match f64_at(v, "size") { .Some(x) => iso.json.float(100.0 * x), .None => .Null }
+    let peaks = j().k("columns", texts(["name", "at_min", "what", "reference_area", "run_area", "change_percent", "reference_share_percent", "run_share_percent", "why"])).k("rows", .Array(rows)).done()
+    j().k("verdict", at(v, "verdict")).k("differ", at(v, "differ")).k("uncertain", at(v, "uncertain")).k("facts", at(v, "facts")).k("notes", at(v, "notes")).k("reference", sides[0].clone()).k("run", sides[1].clone()).k("measured_in", at(v, "measured_in")).k("lined_up", at(v, "lined_up")).k("late_min", rounded_to(at(v, "late_min"), 1e3)).k("stretch_percent", rounded_to(at(v, "stretch_percent"), 1e2)).k("size_percent", rounded_to(size, 10.0)).k("size_taken_out", at(v, "size_taken_out")).k("over_percent", at(v, "over_percent")).k("peaks", peaks).done()
+}

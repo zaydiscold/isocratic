@@ -1,0 +1,212 @@
+// How a sample was prepared: the cells for weights and volumes in the sequence, what is typed into
+// them, what a preparation comes to, and the choice of bracketing. From sums.js of 1.0.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn worth_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "prepCells" { return .Some(prep_cells(seen)) }
+    if name == "prepSums" { return .Some(prep_sums(seen)) }
+    if name == "prepSet" { return .Some(prep_set(given(args, 0), text_at(args, 1), text_at(args, 2), text_at(args, 3), said_at(args, 4))) }
+    if name == "bracketOffered" { return .Some(.Bool(worth_bracket_offered(seen))) }
+    if name == "bracketChoice" { return .Some(worth_bracket_choice(seen)) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn worth_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name != "worthBracketing" { return .None }
+    let v = given.said()
+    let patches: Vec<J> = []
+    put_at(mut patches, in_method(["calibration", "bracketing"]), .Str(v.clone()))
+    let words = if v == "overall" { "one curve" } else if v == "each" { "nearest standards on each side" } else { v }
+    .Some(changed("Change calibration", "Bracketing: $words", move patches))
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn worth_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+/// Which standards a sample is measured against.
+pub fn worth_bracket_choice(seen: Seen) -> J {
+    let on = told(under_k(seen.method, .calibration), "bracketing")
+    if !worth_bracket_offered(seen) { return .Null }
+    let h: Vec<J> = []
+    put_list(mut h, deed("worthBracketing"))
+    put(mut h, .Bool(on == "none"))
+    put(mut h, .Bool(on == "overall"))
+    put(mut h, .Bool(on == "each"))
+    fill("select aria-label=Bracketing onchange=$ class=auto title='Nearest standards on each side takes out a slow drift of the detector' (option value=none selected=$ ('No bracketing') option value=overall selected=$ ('Standards before and after, one curve') option value=each selected=$ ('Nearest standards on each side'))", h)
+}
+
+/// The head of each column, the key it writes, its hint, and whether it takes more than a number.
+const PREP_COLUMNS: str = "[[\"Weight\",\"weight\",\"What was weighed, in the mass unit of the amounts: mg for mg/mL\"],[\"Purity %\",\"purity_percent\",\"Purity of a reference standard. Empty means 100\"],[\"Volume\",\"volume\",\"The flask it was dissolved in, in the volume unit of the amounts: mL for mg/mL\"],[\"Diluted\",\"steps\",\"5/50 means 5 taken and made up to 50. Several in a row: 5/50 × 2/20\",true],[\"Unit weighs\",\"unit_weight\",\"Average weight of one tablet or vial, when a pooled powder was weighed\"],[\"Label claim\",\"label_claim\",\"What one unit should hold, in the mass unit\"]]"
+
+const PREP_RECOVERY: str = "[\"Recovery %\",\"recovery_percent\",\"How much of it the preparation gives back. The result is divided by it. Empty means 100\"]"
+
+/// The flask a sample was dissolved in: the one volume that is no dilution.
+priv fn prep_flask(prep: J) -> J {
+    for v in listed(prep, "volumes") { if !(v is .List(_)) { return v.clone() } }
+    .Null
+}
+
+/// The dilutions after the flask, each what was taken and what it was made up to.
+priv fn prep_dilutions(prep: J) -> Vec<J> {
+    let out: Vec<J> = []
+    for v in listed(prep, "volumes") { if v is .List(_) { out.push(v.clone()) } }
+    out
+}
+
+/// The columns, and what stands in them for every run.
+pub fn prep_cells(seen: Seen) -> J {
+    // What a sample gives back of what was in it has a column where a run says so (Set more, in the bar of the sequence).
+    let gives = false
+    for run in listed(seen.shown, "runs") { if !(under(under(run, "prep"), "recovery_percent") is .Null) { gives = true } }
+    let columns = read(if gives { "${PREP_COLUMNS[..PREP_COLUMNS.len() - 1]},$PREP_RECOVERY]" } else { PREP_COLUMNS.clone() }) catch { BadWire { .. } => .Null }
+    let rows: Vec<J> = []
+    for run in listed(seen.shown, "runs") {
+        let prep = under(run, "prep")
+        let row: Vec<J> = []
+        if columns is .List(all) {
+            for c in all {
+                let key = if c is .List(parts) { parts[1].said() } else { "" }
+                if key == "steps" {
+                    let steps: Vec<str> = []
+                    for s in prep_dilutions(prep) { if s is .List(v) { steps.push("${plain(given(v, 0))}/${plain(given(v, 1))}") } }
+                    put_text(mut row, joined_texts(steps, " × "))
+                } else {
+                    put_text(mut row, plain(if key == "volume" { prep_flask(prep) } else { under(prep, key) }))
+                }
+            }
+        }
+        rows.push(.List(row))
+    }
+    let out: Vec<J> = []
+    out.push(columns)
+    out.push(.List(rows))
+    .List(out)
+}
+
+/// What the preparation of every run comes to, and the sum behind it.
+pub fn prep_sums(seen: Seen) -> J {
+    let out: Vec<J> = []
+    let shown = listed(seen.shown, "runs")
+    for i in 0..seen.runs.len() {
+        let two: Vec<J> = []
+        put_text(mut two, comes_to(seen, i))
+        put_text(mut two, if i < shown.len() && under(shown[i], "prep").truthy() { sum_of(seen, i) } else { "" })
+        out.push(.List(two))
+    }
+    .List(out)
+}
+
+priv fn prep_word(c: u32) -> bool { plain_letter(c) || digit(c) || c == '_' }
+
+/// How many characters say "of" between two volumes at this place: a stroke, a colon, or the word "to" by itself.
+priv fn prep_stroke(cs: [u32], i: u64) -> u64 {
+    if i >= cs.len() { return 0 }
+    if cs[i] == '/' || cs[i] == ':' { return 1 }
+    if word_at(cs, i, "to") && (i == 0 || !prep_word(cs[i - 1])) && !prep_word(at(cs, i + 2)) { return 2 }
+    0
+}
+
+/// "5/50 × 2/20": 5 taken and made up to 50, then 2 to 20. Nothing when it is not understood.
+pub fn prep_steps(text: str) -> Option<Vec<J>> {
+    let cs = points(text)
+    let out: Vec<J> = []
+    let pair: Vec<J> = []
+    let piece: Vec<u32> = []
+    let some = false
+    let i: u64 = 0
+    while i <= cs.len() {
+        let j = i
+        while j < cs.len() && space(cs[j]) { j += 1 }
+        let stroke = prep_stroke(cs, j)
+        if stroke > 0 {
+            pair.push(maybe(read_number(spelled(piece))))
+            piece = []
+            some = true
+            i = j + stroke
+            while i < cs.len() && space(cs[i]) { i += 1 }
+            continue
+        }
+        if i < cs.len() && j == i && cs[i] != ';' && cs[i] != 0xd7 && cs[i] != 'x' && cs[i] != 'X' && cs[i] != '*' {
+            piece.push(cs[i])
+            some = true
+            i += 1
+            continue
+        }
+        // One dilution ends here. A comma behind it parts it from the next.
+        if piece.len() > 0 && piece[piece.len() - 1] == ',' { piece.truncate(piece.len() - 1) }
+        if some && (piece.len() > 0 || pair.len() > 0) {
+            pair.push(maybe(read_number(spelled(piece))))
+            if pair.len() != 2 { return .None }
+            let taken = pair[0].number() ?? 0.0
+            let up = pair[1].number() ?? 0.0
+            if !(taken > 0.0 && up > 0.0 && taken <= up) { return .None }
+            out.push(.List(pair))
+        }
+        pair = []
+        piece = []
+        some = false
+        i = if j > i { j } else { i + 1 }
+    }
+    .Some(out)
+}
+
+priv fn prep_put(mut pairs: Vec<Pair>, key: str, move value: J) {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            pairs[i].value = value
+            return
+        }
+    }
+    pairs.push(Pair { key: key.clone(), value })
+}
+
+/// What a typed text makes of a preparation: the new one, and whether the amount typed before goes.
+/// A text that is not understood gives a sentence instead.
+pub fn prep_set(prep: J, role: str, head: str, key: str, text: str) -> J {
+    let flask = prep_flask(prep)
+    let steps = prep_dilutions(prep)
+    let pairs: Vec<Pair> = []
+    if prep is .Map(have) { for p in have { pairs.push(Pair { key: p.key.clone(), value: p.value.clone() }) } }
+    if key == "steps" {
+        let typed = prep_steps(text)
+        if typed is .Some(v) { steps = v.clone() } else { return .Str("Write a dilution as 5/50: 5 taken, made up to 50. “${text}” is not one") }
+    } else {
+        let v: J = .Null
+        if text != "" {
+            let x = read_number(text) ?? 0.0
+            if !(x > 0.0) { return .Str("$head needs a number above 0, not “${text}”") }
+            v = .Num(x)
+        }
+        if key == "volume" { flask = v } else { prep_put(mut pairs, key, v) }
+    }
+    let volumes: Vec<J> = []
+    if !(flask is .Null) { volumes.push(flask.clone()) }
+    for s in steps { volumes.push(s.clone()) }
+    prep_put(mut pairs, "volumes", .List(volumes))
+    let left: Vec<Pair> = []
+    let weighed = false
+    for p in pairs {
+        let empty = match p.value { .Null => true, .List(all) => all.len() == 0, .Map(all) => all.len() == 0, _ => false }
+        if empty { continue }
+        if p.key == "weight" { weighed = true }
+        left.push(Pair { key: p.key.clone(), value: p.value.clone() })
+    }
+    let out: Vec<J> = []
+    out.push(if left.len() == 0 { .Null } else { .Map(left) })
+    // A weight in a volume is an amount. One typed before would only stand in its way.
+    out.push(.Bool(weighed && !(flask is .Null) && (role == "standard" || role == "check")))
+    .List(out)
+}
+
+test "a preparation is typed in words a person uses" {
+    assert prep_steps("5/50 × 2 to 20") is .Some(two) && write(.List(two)) == "[[5,50],[2,20]]"
+    assert prep_steps("1:10, 1:10") is .Some(both) && both.len() == 2 && prep_steps("") is .Some(none) && none.len() == 0
+    assert prep_steps("50/5") is .None && prep_steps("5to50") is .None && prep_steps("5") is .None && prep_steps("5/") is .None
+    assert write(prep_set(.Null, "standard", "Weight", "weight", "12,5")) == "[{\"weight\":12.5},false]"
+    let flask = read("{\"volumes\":[50,[1,10]],\"weight\":2}") catch { BadWire { .. } => .Null }
+    assert write(prep_set(flask, "check", "Volume", "volume", "100")) == "[{\"volumes\":[100,[1,10]],\"weight\":2},true]"
+    assert write(prep_set(flask, "unknown", "Volume", "volume", "0")) == "\"Volume needs a number above 0, not “0”\""
+}

@@ -1,0 +1,132 @@
+// One peak measured on the trace over a baseline. Ported from integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// A peak with nothing in it yet.
+fn blank_peak() -> iso.model.Peak {
+    iso.model.Peak {
+        start_min: 0.0,
+        retention_min: 0.0,
+        end_min: 0.0,
+        height: 0.0,
+        area: 0.0,
+        width_half_min: .None,
+        kind: "",
+        baseline: [0.0, 0.0],
+        baseline_curve: .None,
+        manual: false,
+        plates: .None,
+        tailing: .None,
+        asymmetry: .None,
+        resolution: .None,
+        signal_to_noise: .None,
+        noise_widths: .None,
+        noise_span: .None,
+        retention_factor: .None,
+        peak_to_valley: .None,
+        shoulders: Vec.new(),
+        area_percent: 0.0,
+        dip: false,
+        warnings: Vec.new(),
+        riders: 0.0,
+        outline: .None,
+    }
+}
+
+/// A bent baseline as a row of points, close enough together to look and measure like a curve.
+/// `line` holds the baseline from point `from` on.
+fn traced(sig: iso.model.Signal, from: u64, to: u64, line: [f64]) -> Vec<[f64; 2]> {
+    let out: Vec<[f64; 2]> = Vec.with_capacity<[f64; 2]>(17)
+    for j in 0..17u64 {
+        let i = from + (to - from) * j / 16
+        out.push([sig.time(i), line[i - from]])
+    }
+    out
+}
+
+/// Area above a straight line between two points.
+fn over(z: [f64], a: u64, b: u64) -> f64 {
+    sum_through(z, a, b) - (z[a] + z[b]) / 2.0 * (b - a + 1).to_f64()
+}
+
+/// The plate count. It says something only for a peak that comes out after the injection.
+fn plates(retention: f64, width: f64) -> Option<f64> {
+    if retention > 0.0 { .Some(5.54 * ((retention / width) * (retention / width))) } else { .None }
+}
+
+/// Where the smoothed trace over its baseline first falls below a part of the height, going from
+/// the top towards `to`. `net` holds it from point `first` on.
+priv fn cross(net: [f64], first: u64, from: u64, to: u64, level: f64) -> Option<f64> {
+    let up = to > from
+    let step = if up { 1.0f64 } else { -1.0f64 }
+    let i = from
+    while i != to {
+        let next = if up { i + 1 } else { i - 1 }
+        let (a, b) = (net[i - first], net[next - first])
+        if a >= level && b < level { return .Some(i.to_f64() + step * (a - level) / (a - b)) }
+        i = next
+    }
+    .None
+}
+
+/// Front and back distances from the apex at a part of the height, in points.
+priv fn sides_at(net: [f64], p: Span, top: u64, apex: f64, level: f64) -> Option<(f64, f64)> {
+    let .Some(front) = cross(net, p.start, top, p.start, level) else { return .None }
+    let .Some(back) = cross(net, p.start, top, p.end, level) else { return .None }
+    .Some((apex - front, back - apex))
+}
+
+/// Measures one peak. `line` is the baseline from `p.start` to `p.end`, and `s` the trace with its
+/// noise reduced.
+fn measure(sig: iso.model.Signal, s: [f64], p: Span, line: [f64], move kind: str) -> iso.model.Peak {
+    let y = sig.values
+    let sum = NEG_ZERO
+    for i in p.start..p.end { sum += ((y[i] - line[i - p.start]) + (y[i + 1] - line[i + 1 - p.start])) / 2.0 }
+    let area = sum * sig.step_min * sig.area_factor()
+    // Adding up evens out the noise, so areas come from the trace as it is. Heights and widths hang
+    // on a few points, and those are read from the trace with its noise reduced.
+    let net: Vec<f64> = Vec.with_capacity<f64>(p.end - p.start + 1)
+    for i in p.start..p.end + 1 { net.push(s[i] - line[i - p.start]) }
+    // The last of the highest, as Rust's `max_by` picks it.
+    let top = p.start
+    for i in p.start + 1..p.end + 1 {
+        if !below(net[i - p.start], net[top - p.start]) { top = i }
+    }
+    // A parabola through the top three points places the apex between samples.
+    let (shift, height) = (0.0f64, net[top - p.start])
+    if top > p.start && top < p.end {
+        let (l, c, r) = (net[top - 1 - p.start], net[top - p.start], net[top + 1 - p.start])
+        let bend = l - 2.0 * c + r
+        if bend < 0.0 && ((l - r) / (2.0 * bend)).abs() <= 1.0 {
+            shift = (l - r) / (2.0 * bend)
+            height = c - (l - r) * shift / 4.0
+        }
+    }
+    let apex = top.to_f64() + shift
+    // Where a neighbour hides one side, the other side counts twice.
+    let front = cross(net, p.start, top, p.start, height * 0.5)
+    let back = cross(net, p.start, top, p.end, height * 0.5)
+    let width: Option<f64> = match (front, back) {
+        (.Some(f), .Some(b)) => .Some(((apex - f) + (b - apex)) * sig.step_min),
+        (.Some(f), .None) => .Some(2.0 * (apex - f) * sig.step_min),
+        (.None, .Some(b)) => .Some(2.0 * (b - apex) * sig.step_min),
+        (.None, .None) => .None,
+    }
+    let retention = sig.time(top) + shift * sig.step_min
+    let out = blank_peak()
+    out.start_min = sig.time(p.start)
+    out.retention_min = retention
+    out.end_min = sig.time(p.end)
+    out.height = height
+    out.area = area
+    out.width_half_min = width
+    out.kind = kind
+    out.baseline = [line[0], line[p.end - p.start]]
+    if width is .Some(w) { out.plates = plates(retention, w) }
+    if sides_at(net, p, top, apex, height * 0.05) is .Some(at) {
+        if at.0 > 0.0 { out.tailing = .Some((at.0 + at.1) / (2.0 * at.0)) }
+    }
+    if sides_at(net, p, top, apex, height * 0.1) is .Some(at) {
+        if at.0 > 0.0 { out.asymmetry = .Some(at.1 / at.0) }
+    }
+    out
+}

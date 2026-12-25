@@ -1,0 +1,353 @@
+// The baseline under a trace, and what counts as a rise above it. Ported from integrate.rs of
+// Isocratic 1.0.
+namespace iso.peaks
+
+/// What counts as a rise, learned from the trace itself.
+@derive(Copy)
+struct Limits {
+    /// Noise as a standard deviation.
+    sigma: f64,
+    /// The same for the smoothed trace, slow wander included.
+    sway: f64,
+    /// Slope per point that starts a peak.
+    up: f64,
+    /// Height that stands clear of noise and baseline wander.
+    clear: f64,
+}
+
+/// One sweep of `opened`: for every knot the lowest (or highest) of `v` within `reach` of it.
+priv fn pass(knots: [(f64, f64)], v: [f64], reach: f64, lowest: bool) -> Vec<f64> {
+    let (a, b) = (0u64, 0u64)
+    let out: Vec<f64> = Vec.with_capacity<f64>(knots.len())
+    for k in knots {
+        while knots[a].0 < k.0 - reach { a += 1 }
+        while b < knots.len() && knots[b].0 <= k.0 + reach { b += 1 }
+        if a < b {
+            let best = v[a]
+            for i in a + 1..b { best = if lowest { iso.maths.min(best, v[i]) } else { iso.maths.max(best, v[i]) } }
+            out.push(best)
+        } else {
+            out.push(0.0)
+        }
+    }
+    out
+}
+
+/// The level everything within `reach` can hold, measured against a line of this slope.
+priv fn held_against(knots: [(f64, f64)], reach: f64, slope: f64) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity<f64>(knots.len())
+    for k in knots { v.push(k.1 - slope * k.0) }
+    let out = pass(knots, pass(knots, v, reach, true), reach, false)
+    for i in 0..out.len() { out[i] = out[i] + slope * knots[i].0 }
+    out
+}
+
+/// The highest level that everything within `reach` can hold: narrower bumps are cut off.
+///
+/// Near the first and last point that window sees one side only, and there a level line would cut
+/// off a steady climb too. So where the trace runs straight there, give or take `clear`, it is
+/// also held against that slope.
+fn opened(knots: [(f64, f64)], reach: f64, clear: f64) -> Vec<f64> {
+    let out = held_against(knots, reach, 0.0)
+    if knots.len() == 0 { return out }
+    for turn in 0..2u64 {
+        let end = if turn == 0 { knots[0] } else { knots[knots.len() - 1] }
+        let close: Vec<(f64, f64)> = Vec.new()
+        for k in knots {
+            if (k.0 - end.0).abs() <= 3.0 * reach { close.push(k) }
+        }
+        let slope = usual_slope(close)
+        let level: Vec<f64> = Vec.new()
+        for k in knots {
+            if (k.0 - end.0).abs() <= reach { level.push(k.1 - slope * k.0) }
+        }
+        if 5.0 * spread(level) > clear { continue }
+        let tilted = held_against(knots, reach, slope)
+        for k in 0..out.len() {
+            if (knots[k].0 - end.0).abs() <= reach { out[k] = iso.maths.max(out[k], tilted[k]) }
+        }
+    }
+    out
+}
+
+/// The middle one of the slopes between any two knots (Theil and Sen), which a few peaks do not move.
+fn usual_slope(knots: [(f64, f64)]) -> f64 {
+    let n = knots.len()
+    let all: Vec<f64> = Vec.with_capacity<f64>(n * less(n, 1) / 2)
+    for b in 1..n {
+        for a in 0..b { all.push((knots[b].1 - knots[a].1) / (knots[b].0 - knots[a].0)) }
+    }
+    if all.len() == 0 { 0.0 } else { middle(move all) }
+}
+
+/// The middle level of the calm trace in every stretch of `len` points.
+fn knots(s: [f64], calm: [bool], len: u64, least: u64) -> Vec<(f64, f64)> {
+    let n = s.len()
+    let out: Vec<(f64, f64)> = Vec.new()
+    let near: Vec<f64> = Vec.with_capacity<f64>(least_of_two(len, n))
+    let from: u64 = 0
+    while from < n {
+        let to = least_of_two(from + len, n)
+        near.clear()
+        let count: u64 = 0
+        for i in from..to {
+            if calm[i] { count += 1 }
+        }
+        if count >= least {
+            // The middle one of the calm points, and the middle one of their levels.
+            let (seen, at) = (0u64, from)
+            for i in from..to {
+                if calm[i] {
+                    if seen == count / 2 { at = i }
+                    seen += 1
+                    near.push(s[i])
+                }
+            }
+            let mid = near.len() / 2
+            out.push((at.to_f64(), nth(mut near, mid)))
+        }
+        from += len
+    }
+    out
+}
+
+/// A smooth curve through the knots, straight beyond the first and last.
+fn curve(knots: [(f64, f64)], n: u64) -> Vec<f64> {
+    if knots.len() < 2 { return Vec.filled(n, if knots.len() > 0 { knots[0].1 } else { 0.0f64 }) }
+    let last = knots.len() - 1
+    // Slope at each knot, from the straight lines on both sides, the shorter one counting more.
+    let steep: Vec<f64> = Vec.with_capacity<f64>(last)
+    for k in 0..last { steep.push((knots[k + 1].1 - knots[k].1) / (knots[k + 1].0 - knots[k].0)) }
+    let slope: Vec<f64> = Vec.with_capacity<f64>(last + 1)
+    for k in 0..last + 1 {
+        if k == 0 {
+            slope.push(steep[0])
+        } else if k == last {
+            slope.push(steep[k - 1])
+        } else {
+            let (l, r) = (knots[k].0 - knots[k - 1].0, knots[k + 1].0 - knots[k].0)
+            slope.push((steep[k - 1] * r + steep[k] * l) / (l + r))
+        }
+    }
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    let k: u64 = 0
+    for i in 0..n {
+        let x = i.to_f64()
+        if x <= knots[0].0 {
+            out[i] = knots[0].1 + slope[0] * (x - knots[0].0)
+            continue
+        }
+        if x >= knots[last].0 {
+            out[i] = knots[last].1 + slope[last] * (x - knots[last].0)
+            continue
+        }
+        while knots[k + 1].0 < x { k += 1 }
+        let w = knots[k + 1].0 - knots[k].0
+        let u = (x - knots[k].0) / w
+        let (u2, u3) = (u * u, u * u * u)
+        out[i] = (2.0 * u3 - 3.0 * u2 + 1.0) * knots[k].1 + (u3 - 2.0 * u2 + u) * w * slope[k] + (3.0 * u2 - 2.0 * u3) * knots[k + 1].1 + (u3 - u2) * w * slope[k + 1]
+    }
+    out
+}
+
+/// The slow course of the baseline, for traces that ride on a solvent gradient. It is as stiff as
+/// the calm trace allows: a stiffer curve averages over more points and so carries less noise.
+///
+/// Peaks much wider than the rest can look calm in part. What rises and comes down again within
+/// some forty peak widths is no baseline, so it is taken out of the calm trace here.
+fn course(s: [f64], mut calm: [bool], half: u64, sway: f64, clear: f64) -> Vec<f64> {
+    let all = knots(s, calm, 8 * half, 3 * half)
+    let near = opened(all, 36.0 * half.to_f64(), 0.0)
+    let far = opened(all, 108.0 * half.to_f64(), 0.0)
+    let fine: Vec<(f64, f64)> = Vec.with_capacity<(f64, f64)>(all.len())
+    for k in 0..all.len() {
+        let (x, v) = all[k]
+        let on_peak = v - near[k] > clear && v - near[k] > 0.6 * (v - far[k])
+        if on_peak {
+            let from = x.to_u64() / (8 * half) * (8 * half)
+            let to = least_of_two(from + 8 * half, calm.len())
+            for i in from..to { calm[i] = false }
+        } else {
+            fine.push((x, v))
+        }
+    }
+    let stiff: [u64; 3] = [64, 32, 16]
+    for m in stiff {
+        let base = curve(knots(s, calm, m * half, 3 * half), s.len())
+        let sum = NEG_ZERO
+        for k in fine {
+            let off = k.1 - base[k.0.to_u64()]
+            sum += off * off
+        }
+        let miss = (sum / most_of_two(fine.len(), 1).to_f64()).sqrt()
+        if miss < 0.8 * sway { return base }
+    }
+    curve(fine, s.len())
+}
+
+/// The slopes and the smoothed trace with the baseline taken out.
+fn without(d: [f64], s: [f64], base: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let n = d.len()
+    let level: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let (a, b) = (less(i, 1), least_of_two(i + 1, n - 1))
+        level[i] = d[i] - (base[b] - base[a]) / most_of_two(b - a, 1).to_f64()
+    }
+    let count = least_of_two(s.len(), base.len())
+    let flat: Vec<f64> = Vec.filled(count, 0.0f64)
+    for i in 0..count { flat[i] = s[i] - base[i] }
+    (level, flat)
+}
+
+struct Learned {
+    limits: Limits,
+    calm: Vec<bool>,
+    /// Peaks leave too little calm trace to go by.
+    full: bool,
+    /// Level of the baseline at every point.
+    base: Vec<f64>,
+}
+
+/// The limits that the calm part of a trace gives.
+priv fn limits_of(y: [f64], calm: [bool], d: [f64], s: [f64], base: [f64], half: u64, floor: f64) -> Limits {
+    let n = y.len()
+    let bends: Vec<f64> = Vec.filled(less(n, 2), 0.0f64)
+    if n >= 3 {
+        for i in 0..n - 2 { bends[i] = (y[i] - 2.0 * y[i + 1] + y[i + 2]).abs() }
+    }
+    let sigma = iso.maths.max(noise_of(pick(move bends, calm, 3)), floor)
+    // Real baselines also wander slowly, which fast noise alone does not show.
+    let wide = 2 * half
+    let across: Vec<f64> = Vec.filled(less(s.len(), wide), 0.0f64)
+    if s.len() > wide {
+        for i in 0..s.len() - wide { across[i] = s[i + wide] - s[i] }
+    }
+    let moves = pick(move across, calm, wide + 1)
+    // Too few of them say nothing, and then what was known before stands.
+    let wander = if moves.len() < wide { MOST } else { spread_in(mut moves) }
+    // Noise that drifts from point to point looks small between neighbours. This is all of it.
+    let parts: Vec<f64> = Vec.new()
+    let part: Vec<f64> = Vec.with_capacity<f64>(8 * half)
+    let a: u64 = 0
+    while a < n {
+        part.clear()
+        for i in a..least_of_two(a + 8 * half, n) {
+            if calm[i] { part.push(y[i] - base[i]) }
+        }
+        if part.len() > 4 * half { parts.push(spread(part)) }
+        a += 8 * half
+    }
+    let mid = parts.len() / 2
+    let all_of_it = if parts.len() == 0 { 0.0 } else { nth(mut parts, mid) }
+    // Only the part of it that smoothing leaves counts where a peak has many points.
+    let part_left = share(half)
+    let slow = iso.maths.max(all_of_it * all_of_it - sigma * sigma, 0.0)
+    let total = (slow + (part_left * sigma) * (part_left * sigma)).sqrt()
+    Limits {
+        sigma,
+        sway: iso.maths.max(sigma / (2.0 * half.to_f64() / 2.25).sqrt(), wander / (2.0f64).sqrt()),
+        up: iso.maths.max(4.0 * sigma / squares(half).sqrt(), 3.0 * spread(pick(copied(d), calm, 1))),
+        clear: iso.maths.max(iso.maths.max(10.0 * part_left * sigma, 4.5 * wander), 5.0 * total),
+    }
+}
+
+priv fn turned(v: [f64], sign: f64) -> Vec<f64> {
+    if sign == 1.0 { return copied(v) }
+    let out = copied(v)
+    for i in 0..out.len() { out[i] = sign * out[i] }
+    out
+}
+
+/// Learns the limits from the parts of the trace beside the peaks. The peaks have to be known for
+/// that, so it starts high, finds the tallest, sets them aside and measures again, until nothing
+/// new turns up.
+fn learn(y: [f64], s: [f64], d: [f64], half: u64, floor: f64) -> Learned {
+    let n = y.len()
+    let calm: Vec<bool> = Vec.filled(n, true)
+    // The first guess at the baseline is what is left after cutting off everything as narrow as a
+    // peak. A steady climb comes through that unchanged and is not taken for a peak itself.
+    let rough = knots(s, calm, 4 * half, 1)
+    let nothing: Vec<f64> = Vec.filled(n, 0.0f64)
+    let now = limits_of(y, calm, d, s, nothing, half, floor)
+    let cut = opened(rough, 36.0 * half.to_f64(), now.clear)
+    for k in 0..least_of_two(rough.len(), cut.len()) { rough[k].1 = cut[k] }
+    let base = curve(rough, n)
+    let (level, flat) = without(d, s, base)
+    let full = false
+    let before: Vec<bool> = Vec.new()
+    let waits: u64 = 0
+    let signs: [f64; 2] = [1.0, -1.0]
+    for _ in 0..16u64 {
+        let next: Vec<bool> = Vec.filled(n, true)
+        for sign in signs {
+            let (m, flat_way, steep) = (turned(level, sign), turned(flat, sign), turned(d, sign))
+            for found in walk(m, now.up, now.up / 3.0, half) {
+                if flat_way[found.apex] - iso.maths.min(flat_way[found.start], flat_way[found.end]) >= now.clear && both_ways(steep, flat_way, base, found, now.up) {
+                    let p = if sign > 0.0 { feet(m, flat_way, grounded(d, m, found, now.up), 6.0 * now.sigma / squares(half).sqrt()) } else { found }
+                    for i in p.start..p.end + 1 { next[i] = false }
+                }
+            }
+        }
+        calm = next
+        let left: u64 = 0
+        for c in calm {
+            if c { left += 1 }
+        }
+        let fast = 4.0 * now.sigma / squares(half).sqrt()
+        if left < most_of_two(6 * half, n / 50) {
+            now = Limits { sigma: now.sigma, sway: now.sigma / (2.0 * half.to_f64() / 2.25).sqrt(), up: fast, clear: 10.0 * share(half) * now.sigma }
+            full = true
+            break
+        }
+        if left < n {
+            base = course(s, mut calm, half, now.sway, now.clear)
+            let (l, f) = without(d, s, base)
+            level = l
+            flat = f
+        }
+        // On a real column the baseline itself carries many small bumps. Once these cover a good part
+        // of the run and are a tiny share of what stands above it, looking closer only turns the
+        // baseline into peaks. They then belong to the unrest that the limits allow for.
+        if left.to_f64() < 0.75 * n.to_f64() {
+            let heights = copied(flat)
+            let tall = nth(mut heights, n - 1 - n / 50)
+            if now.clear < 0.001 * tall && now.up > 10.0 * fast { break }
+        }
+        let limits = limits_of(y, calm, level, flat, base, half, floor)
+        let better = Limits { sigma: iso.maths.min(limits.sigma, now.sigma), sway: iso.maths.min(limits.sway, now.sway), up: iso.maths.min(limits.up, now.up), clear: iso.maths.min(limits.clear, now.clear) }
+        if better.up <= 0.95 * now.up || better.clear <= 0.95 * now.clear {
+            now = better
+            before = calm.clone()
+            continue
+        }
+        // A better baseline shows where peaks on a slope really end, which gives a better baseline.
+        // In a run full of peaks that never comes to rest, so there is a limit to it.
+        let moved: u64 = 0
+        for i in 0..least_of_two(calm.len(), before.len()) {
+            if calm[i] != before[i] { moved += 1 }
+        }
+        if moved > n / 100 && waits < 4 {
+            now = better
+            before = calm.clone()
+            waits += 1
+            continue
+        }
+        // Settled. But peaks that fill a run evenly look normal and hide themselves. Then the
+        // trace slopes far more than its noise explains, even where it seems calm.
+        let local: Vec<f64> = Vec.new()
+        let part: Vec<f64> = Vec.with_capacity<f64>(10 * half)
+        let a: u64 = 0
+        while a < n {
+            part.clear()
+            for i in a..least_of_two(a + 10 * half, n) {
+                if calm[i] { part.push(level[i]) }
+            }
+            if part.len() > 5 * half { local.push(spread(part)) }
+            a += 10 * half
+        }
+        let mid = local.len() / 2
+        if local.len() == 0 || nth(mut local, mid) < 4.0 * fast { break }
+        now = Limits { sigma: now.sigma, sway: now.sway / 2.0, up: iso.maths.max(now.up / 2.0, fast), clear: iso.maths.max(now.clear / 2.0, 10.0 * share(half) * now.sigma) }
+    }
+    Learned { limits: now, calm, full, base }
+}

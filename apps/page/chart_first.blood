@@ -1,0 +1,678 @@
+// The chart of the first screen: what part of the runs is in view, and what the pointer does on it (chart.js).
+//
+// A run comes from the page as `[id, signal, floor]`, its signal named as plot_first.blood reads it. A hand on the
+// chart is answered with what changes, in the order it changes: a key that the page's state has takes its value, and
+// the others are what only the page can do, such as a change that can be taken back (DOES in chart.js).
+namespace page
+
+// What is in view --------------------------------------------------------------
+
+/// The unit the method counts in: that of the engine's newest answer.
+priv fn chart_method_axis(seen: Seen) -> str {
+    if seen.out.get("axis") is .Some(a) { if a is .Str(t) { return t.clone() } }
+    "min"
+}
+
+/// What a signal counts in.
+priv fn chart_axis(s: iso.model.Signal) -> str { if s.axis is .Some(a) { a.clone() } else { "min" } }
+
+/// Where measuring starts or ends, for a run that counts as the method does. No number where nothing is set.
+priv fn chart_limit(seen: Seen, axis: str, key: str) -> f64 {
+    if axis == chart_method_axis(seen) { number_under(under(seen.method, "integration"), key) } else { std.f64.NAN }
+}
+
+/// The engine's answer about a run.
+priv fn chart_result(seen: Seen, id: f64) -> Option<view iso.json.Value> {
+    if seen.out.get("runs") is .Some(x) { if x is .Array(all) { for i in 0..all.len() { if plot_real(all[i], "id") == id { return .Some(all[i]) } } } }
+    .None
+}
+
+priv fn chart_end(s: iso.model.Signal) -> f64 { plot_time(s, s.values.len().to_f64() - 1.0) }
+
+/// The first point at or after a time, as near as `Math.round` gets.
+priv fn chart_from(s: iso.model.Signal, t: f64) -> u64 {
+    let i = plot_round((t - s.start_min) / s.step_min)
+    if i > 0.0 { if i < s.values.len().to_f64() { i.to_u64() } else { s.values.len() } } else { 0 }
+}
+
+/// The lowest and the highest level of a stretch. A stray point never counts.
+priv fn chart_levels(s: iso.model.Signal, a: f64, b: f64, strays: [f64]) -> [f64; 2] {
+    let lo = std.f64.INFINITY
+    let hi = -std.f64.INFINITY
+    let i = chart_from(s, a)
+    while i < s.values.len() && plot_time(s, i.to_f64()) <= b {
+        let v = s.values[i]
+        if (v < lo || v > hi) && !chart_stray(strays, i) {
+            if v < lo { lo = v }
+            if v > hi { hi = v }
+        }
+        i += 1
+    }
+    [lo, hi]
+}
+
+@inline(never)
+priv fn chart_stray(strays: [f64], i: u64) -> bool {
+    for x in strays { if x == i.to_f64() { return true } }
+    false
+}
+
+/// The lowest and highest level to show for a stretch of time. What is not integrated only counts when nothing else is
+/// there. `axis` is what the run looked at counts in, and `noise` is no number where it is not known.
+priv fn chart_height(seen: Seen, s: iso.model.Signal, x0: f64, x1: f64, strays: [f64], noise: f64, axis: str) -> [f64; 2] {
+    let from = chart_limit(seen, axis, "from_min")
+    let to = chart_limit(seen, axis, "to_min")
+    let l = chart_levels(s, if from > x0 { from } else { x0 }, if to < x1 { to } else { x1 }, strays)
+    if !(l[1] > l[0]) { l = chart_levels(s, x0, x1, strays) }
+    let lo = if std.f64.is_finite(l[0]) { l[0] } else { 0.0 }
+    let hi = if l[1] > l[0] { l[1] } else { lo + 1.0 }
+    // A flat trace should look flat, not like magnified noise.
+    let least = if std.f64.is_nan(noise) { 0.0 } else { noise * 60.0 }
+    let room = if hi - lo > least { hi - lo } else { least }
+    [lo - room * 0.05, lo + room * 1.12]
+}
+
+/// A run as the page named it.
+priv struct ChartRun { id: f64, at: PlotAt, floor: f64, strays: Vec<f64>, noise: f64 }
+
+priv fn chart_run(seen: Seen, mut sent: Vec<iso.model.Signal>, v: J) -> ChartRun fails { Refused } {
+    let parts = plot_list(v)
+    if parts.len() < 3 { fail Refused { why: "A chart needs its runs" } }
+    let at = plot_find(seen, mut sent, parts[1])?
+    let id = number_at(parts, 0)
+    let strays: Vec<f64> = []
+    let noise = std.f64.NAN
+    if chart_result(seen, id) is .Some(r) {
+        strays = plot_reals(r, "strays")
+        noise = plot_real(r, "noise")
+    }
+    ChartRun { id, at, floor: number_at(parts, 2), strays, noise }
+}
+
+/// The height of a run in a stretch of time.
+priv fn chart_own(seen: Seen, sent: [iso.model.Signal], r: ChartRun, x0: f64, x1: f64) -> [f64; 2] {
+    let s = plot_signal(seen, sent, r.at)
+    chart_height(seen, s, x0, x1, r.strays, r.noise, chart_axis(s))
+}
+
+/// The whole of some runs over each other: from the first time to the last, and up to the highest point above a floor.
+priv fn chart_whole(seen: Seen, sent: [iso.model.Signal], runs: [ChartRun]) -> [f64; 4] {
+    let from = chart_limit(seen, chart_axis(plot_signal(seen, sent, runs[0].at)), "from_min")
+    let top = 1e-9
+    let x0 = std.f64.INFINITY
+    let x1 = -std.f64.INFINITY
+    for k in 0..runs.len() {
+        let s = plot_signal(seen, sent, runs[k].at)
+        let floor = runs[k].floor
+        for i in chart_from(s, from)..s.values.len() {
+            let v = s.values[i] - floor
+            if v > top && !chart_stray(runs[k].strays, i) { top = v }
+        }
+        if s.start_min < x0 { x0 = s.start_min }
+        if chart_end(s) > x1 { x1 = chart_end(s) }
+    }
+    [x0, x1, -top * 0.04, top * 1.08]
+}
+
+/// Everything there is to see: of one run, or of those that are compared.
+priv fn chart_full(seen: Seen, sent: [iso.model.Signal], runs: [ChartRun]) -> [f64; 4] {
+    if !chart_alone(seen) { return chart_whole(seen, sent, runs) }
+    let s = plot_signal(seen, sent, runs[0].at)
+    let x1 = chart_end(s)
+    let y = chart_own(seen, sent, runs[0], s.start_min, x1)
+    [s.start_min, x1, y[0], y[1]]
+}
+
+/// Whether one run is shown by itself.
+priv fn chart_alone(seen: Seen) -> bool { told(seen.view, "mode") == "One" }
+
+/// Whether two places are further apart than a millionth of the whole.
+priv fn chart_off(a: f64, b: f64, whole: f64) -> bool { std.f64.abs(a - b) > whole * 1e-6 }
+
+/// Whether less than everything is in view, or something else.
+priv fn chart_zoomed(seen: Seen, sent: [iso.model.Signal], runs: [ChartRun], v: [f64]) -> bool {
+    let a = chart_full(seen, sent, runs)
+    let w = a[1] - a[0]
+    let h = a[3] - a[2]
+    chart_off(a[0], v[0], w) || chart_off(a[1], v[1], w) || (chart_alone(seen) && (chart_off(a[2], v[2], h) || chart_off(a[3], v[3], h)))
+}
+
+/// Four numbers of the page: a view, its times and then its levels.
+priv fn chart_four(v: J) -> Vec<f64> fails { Refused } {
+    let n = plot_numbers(v)
+    if n.len() < 4 { fail Refused { why: "A chart needs its view" } }
+    n
+}
+
+priv fn chart_numbers(all: [f64]) -> J {
+    let out: Vec<J> = []
+    for x in all { out.push(.Num(x)) }
+    .List(out)
+}
+
+// The pointer ------------------------------------------------------------------
+
+@inline(never)
+priv fn chart_set(mut out: Vec<Pair>, key: str, move value: J) { out.push(Pair { key: key.clone(), value }) }
+
+@inline(never)
+priv fn chart_num(mut out: Vec<Pair>, key: str, x: f64) { chart_set(mut out, key, .Num(x)) }
+
+@inline(never)
+priv fn chart_str(mut out: Vec<Pair>, key: str, t: str) { chart_set(mut out, key, .Str(t.clone())) }
+
+/// A view as the page's state holds it.
+priv fn chart_view(x0: f64, x1: f64, y0: f64, y1: f64) -> J {
+    let v: Vec<Pair> = []
+    chart_num(mut v, "x0", x0)
+    chart_num(mut v, "x1", x1)
+    chart_num(mut v, "y0", y0)
+    chart_num(mut v, "y1", y1)
+    .Map(v)
+}
+
+/// A stretch of time that is being marked with the pointer. As a baseline it is drawn as a line.
+priv fn chart_draft(a: f64, b: f64, line: bool) -> Vec<Pair> {
+    let v: Vec<Pair> = []
+    chart_num(mut v, "a", a)
+    chart_num(mut v, "b", b)
+    if line { chart_set(mut v, "line", .Bool(true)) }
+    v
+}
+
+priv fn chart_span(a: f64, b: f64) -> Vec<Pair> {
+    let v: Vec<Pair> = []
+    chart_num(mut v, "start_min", a)
+    chart_num(mut v, "end_min", b)
+    v
+}
+
+/// A time as the audit trail says it: `toFixed(3)`.
+priv fn chart_told(t: f64) -> str { std.text.fmt_f64_fixed(t, 3) }
+
+/// The time at a place across the picture and the level at one down it are `plot_t` and this.
+priv fn chart_v(f: Frame, py: f64) -> f64 { f.y0 + ((f.t + f.ih - py) / f.ih) * (f.y1 - f.y0) }
+
+/// The peak nearest to a time among those that elute in a stretch.
+priv fn chart_inside(peaks: [PlotPeak], t: f64, a: f64, b: f64) -> J {
+    let best: Option<u64> = .None
+    let least = 0.0
+    for k in 0..peaks.len() {
+        let top = peaks[k].top
+        let d = std.f64.abs(top - t)
+        if top >= a && top <= b && (best is .None || d < least) {
+            best = .Some(k)
+            least = d
+        }
+    }
+    if best is .Some(k) { .Num(k.to_f64()) } else { .Null }
+}
+
+/// The peak at a time.
+priv fn chart_under(peaks: [PlotPeak], t: f64) -> Option<u64> {
+    for k in 0..peaks.len() { if t >= peaks[k].start && t <= peaks[k].end { return .Some(k) } }
+    .None
+}
+
+/// The peaks the engine found in a run.
+priv fn chart_peaks(seen: Seen, id: f64) -> Vec<PlotPeak> {
+    if seen.out.get("runs") is .Some(x) { if x is .Array(all) { for i in 0..all.len() { if plot_real(all[i], "id") == id { return plot_peaks(seen, .Num(i.to_f64())) } } } }
+    []
+}
+
+/// The compound a peak belongs to, by its place in the method.
+priv fn chart_compound(seen: Seen, id: f64, k: u64) -> Option<u64> {
+    if chart_result(seen, id) is .Some(r) { if r.get("amounts") is .Some(x) { if x is .Array(all) {
+        for i in 0..all.len() { if plot_real(all[i], "peak") == k.to_f64() { return .Some(i) } }
+    } } }
+    .None
+}
+
+/// Everything a hand on the chart is about. `at` and `py` are where the pointer is, `t` the time there.
+priv struct ChartHand { sent: Vec<iso.model.Signal>, runs: Vec<ChartRun>, f: Frame, view: Vec<f64>, px: f64, py: f64, t: f64, tool: str, drag: J, more: Vec<J>, peaks: Vec<PlotPeak>, chosen: Option<u64>, alone: bool }
+
+priv fn chart_hand_of(seen: Seen, args: [J]) -> ChartHand fails { Refused } {
+    let sent: Vec<iso.model.Signal> = []
+    let run = chart_run(seen, mut sent, given(args, 1))?
+    // Where the chart was painted last and what it showed then, which may be behind what is in view by now.
+    let p = chart_four(given(args, 3))?
+    let v = chart_four(given(args, 4))?
+    let f = Frame { l: p[0], t: p[1], iw: p[2], ih: p[3], x0: v[0], x1: v[1], y0: v[2], y1: v[3] }
+    let px = number_at(args, 5)
+    let peaks = chart_peaks(seen, run.id)
+    let chosen = number_under(seen.view, "peak")
+    let held: Option<u64> = if chosen >= 0.0 && chosen < peaks.len().to_f64() { .Some(chosen.to_u64()) } else { .None }
+    let t = plot_t(f, px)
+    ChartHand { sent, runs: [run], f, view: chart_four(given(args, 2))?, px, py: number_at(args, 6), t, tool: said_at(args, 7), drag: given(args, 8), more: args[9..].to_vec(), peaks, chosen: held, alone: chart_alone(seen) }
+}
+
+/// The end of the selected peak that is under the pointer: 0 for its start, 1 for its end.
+priv fn chart_handle(h: ChartHand) -> Option<u64> {
+    if !h.alone { return .None }
+    let .Some(k) = h.chosen else { return .None }
+    let ends = [[h.peaks[k].start, h.peaks[k].v0], [h.peaks[k].end, h.peaks[k].v1]]
+    for i in 0..2 {
+        let a = frame_x(h.f, ends[i][0]) - h.px
+        let b = frame_y(h.f, ends[i][1]) - h.py
+        if a * a + b * b < 169.0 { return .Some(i) }
+    }
+    .None
+}
+
+/// A time that is not before the run starts nor after it is over.
+priv fn chart_in(s: iso.model.Signal, t: f64) -> f64 {
+    let b = if t < chart_end(s) { t } else { chart_end(s) }
+    if b > s.start_min { b } else { s.start_min }
+}
+
+/// The file of a run, which the audit trail names.
+priv fn chart_file(seen: Seen, r: ChartRun) -> str { if r.at.lent { seen.lent[r.at.run].file.clone() } else { "undefined" } }
+
+/// A change of the chart that can be taken back: what it is called, what it says, and the edit of the run.
+priv fn chart_edit(mut out: Vec<Pair>, name: str, detail: str, kind: str, move edit: Vec<Pair>, middle: J) {
+    chart_str(mut edit, "kind", kind)
+    chart_set(mut out, "edit", .List([.Str(name.clone()), .Str(detail.clone()), .Map(edit), middle.clone()]))
+}
+
+priv fn chart_down(seen: Seen, h: ChartHand, mut out: Vec<Pair>) {
+    let s = plot_signal(seen, h.sent, h.runs[0].at)
+    let d: Vec<Pair> = []
+    if h.tool == "Split" {
+        chart_num(mut d, "at_min", h.t)
+        chart_set(mut out, "tool", .Null)
+        chart_edit(mut out, "Split peak", "${chart_file(seen, h.runs[0])} at ${chart_told(h.t)} ${chart_axis(s)}", "split", move d, .Null)
+        return
+    }
+    if h.tool == "Draw" {
+        let a = chart_in(s, h.t)
+        chart_str(mut d, "kind", "draw")
+        chart_num(mut d, "a", a)
+        chart_set(mut out, "drag", .Map(d))
+        chart_set(mut out, "draft", .Map(chart_draft(a, a, true)))
+        return
+    }
+    let edge: Option<u64> = if h.tool == "" { chart_handle(h) } else { .None }
+    if edge is .Some(i) { if h.chosen is .Some(k) {
+        chart_str(mut d, "kind", "edge")
+        chart_num(mut d, "edge", i.to_f64())
+        chart_num(mut d, "a", h.peaks[k].start)
+        chart_num(mut d, "b", h.peaks[k].end)
+        chart_num(mut d, "apex", h.peaks[k].top)
+        chart_set(mut out, "drag", .Map(d))
+        return
+    } }
+    chart_str(mut d, "kind", if given(h.more, 0).truthy() { "pan" } else { "zoom" })
+    chart_num(mut d, "px", h.px)
+    chart_num(mut d, "py", h.py)
+    chart_num(mut d, "a", h.t)
+    chart_num(mut d, "v", chart_v(h.f, h.py))
+    chart_set(mut d, "view", chart_numbers(h.view))
+    chart_set(mut out, "drag", .Map(d))
+}
+
+/// The pointer moves. `more` holds the run it is nearest to where several are drawn, the peak beside the pointer, and whether a finger does it.
+priv fn chart_move(seen: Seen, h: ChartHand, mut out: Vec<Pair>) fails { Refused } {
+    let s = plot_signal(seen, h.sent, h.runs[0].at)
+    let kind = if h.drag is .Map(_) { told(h.drag, "kind") } else { "" }
+    chart_num(mut out, "hover", h.t)
+    let a = counted(h.drag, "a")
+    if kind == "" {
+        let edge: Option<u64> = if h.tool == "" { chart_handle(h) } else { .None }
+        chart_str(mut out, "cursor", if edge is .Some(_) { "ew-resize" } else { "crosshair" })
+    } else if kind == "pan" {
+        let v = chart_four(under(h.drag, "view"))?
+        let d = ((counted(h.drag, "px") - h.px) / h.f.iw) * (v[1] - v[0])
+        let u = ((h.py - counted(h.drag, "py")) / h.f.ih) * (v[3] - v[2])
+        chart_set(mut out, "view", chart_view(v[0] + d, v[1] + d, v[2] + u, v[3] + u))
+    } else if kind == "edge" {
+        let gap = s.step_min * 5.0
+        let b = counted(h.drag, "b")
+        let t = chart_in(s, h.t)
+        let at = counted(h.drag, "edge")
+        if at == 0.0 { a = if t < b - gap { t } else { b - gap } } else { b = if t > a + gap { t } else { a + gap } }
+        let d: Vec<Pair> = []
+        chart_str(mut d, "kind", kind)
+        chart_num(mut d, "edge", at)
+        chart_num(mut d, "a", a)
+        chart_num(mut d, "b", b)
+        chart_num(mut d, "apex", counted(h.drag, "apex"))
+        chart_set(mut d, "moved", .Bool(true))
+        chart_set(mut out, "drag", .Map(d))
+        let edit = chart_span(a, b)
+        chart_str(mut edit, "kind", "set")
+        chart_set(mut out, "edge", .Map(edit))
+    } else if kind == "draw" {
+        chart_set(mut out, "draft", .Map(chart_draft(a, chart_in(s, h.t), true)))
+    } else if std.f64.abs(h.px - counted(h.drag, "px")) > 3.0 {
+        let d = chart_draft(a, h.t, false)
+        if h.alone && std.f64.abs(h.py - counted(h.drag, "py")) > 40.0 {
+            chart_num(mut d, "v0", counted(h.drag, "v"))
+            chart_num(mut d, "v1", chart_v(h.f, h.py))
+        }
+        chart_set(mut out, "draft", .Map(d))
+    }
+    // Over several runs, the trace under the pointer says whose it is.
+    let sent: Vec<iso.model.Signal> = []
+    let near = given(h.more, 0)
+    if near is .Null { chart_read(seen, h, s, h.runs[0].id, mut out) } else {
+        let r = chart_run(seen, mut sent, near)?
+        chart_read(seen, h, plot_signal(seen, sent, r.at), r.id, mut out)
+    }
+    let peak: Option<u64> = if kind == "" && h.tool == "" && h.alone && !given(h.more, 2).truthy() { chart_under(h.peaks, h.t) } else { .None }
+    chart_set(mut out, "tip", if peak is .Some(k) { chart_tip(seen, h, k, said_at(h.more, 1), chart_axis(s)) } else { .Null })
+}
+
+/// The time and the level under the pointer.
+priv fn chart_read(seen: Seen, h: ChartHand, s: iso.model.Signal, id: f64, mut out: Vec<Pair>) {
+    let text = ""
+    if !(h.t < s.start_min || h.t > chart_end(s)) {
+        // The unit of the time is that of the run looked at. Only runs that share it are drawn together.
+        text = "${chart_told(h.t)} ${chart_axis(plot_signal(seen, h.sent, h.runs[0].at))}   ${fixed(plot_value(s, h.t), 3)} ${s.units}"
+        if !h.alone { text.push("   ${chart_name(seen, id)}") }
+    }
+    chart_str(mut out, "read", text)
+}
+
+priv fn chart_line(mut e: Vec<J>, name: str, value: str) {
+    if value == "" { return }
+    let line = bare("div")
+    put(mut line, worded_element("span", "", name))
+    put(mut line, worded_element("b", "", value))
+    put_list(mut e, move line)
+}
+
+/// What the peak under the pointer comes to: its name for the page, and what stands in the box unless it is there already.
+priv fn chart_tip(seen: Seen, h: ChartHand, k: u64, there: str, axis: str) -> J {
+    let key = "${number_text(h.runs[0].id)} $k"
+    let e: Vec<J> = [.Str(key.clone())]
+    if key == there { return .List(e) }
+    let .Some(r) = chart_result(seen, h.runs[0].id) else { return .List(e) }
+    let c = chart_compound(seen, h.runs[0].id, k)
+    let name = "Peak ${k + 1}"
+    if c is .Some(i) {
+        let all = listed(seen.method, "compounds")
+        if i < all.len() { name = told(all[i], "name") }
+        if r.get("amounts") is .Some(x) { if x is .Array(rows) {
+            let amount = plot_real(rows[i], "amount")
+            let unit = under(under(seen.method, "calibration"), "unit")
+            put(mut e, worded_element("strong", "", name))
+            if !std.f64.is_nan(amount) { chart_line(mut e, "Amount", "${short(amount, 4)}${if unit.truthy() { " ${unit.text()}" } else { "" }}") }
+        } }
+    } else { put(mut e, worded_element("strong", "", name)) }
+    if r.get("peaks") is .Some(x) { if x is .Array(peaks) {
+        let p = peaks[k]
+        let minutes = axis == "min"
+        chart_line(mut e, if minutes { "Retention" } else { "Elutes at" }, "${fixed(plot_real(p, "retention_min"), 3)} $axis")
+        let share = plot_real(p, "area_percent")
+        if !std.f64.is_nan(share) { chart_line(mut e, "Area", "${fixed(share, 2)}%") }
+        let wide = plot_real(p, "width_half_min")
+        if wide > 0.0 { chart_line(mut e, "Width at half height", "${fixed(wide, 3)} $axis") }
+        chart_line(mut e, "Resolution", fixed(plot_real(p, "resolution"), 2))
+        let clear = plot_real(p, "signal_to_noise")
+        if clear > 0.0 { chart_line(mut e, "Signal to noise", short(clear, 4)) }
+        if p.get("warnings") is .Some(w) { if w is .Array(all) { if all.len() > 0 { if all[0] is .Str(t) { put(mut e, worded_element("p", "", sentence(t))) } } } }
+    } }
+    .List(e)
+}
+
+/// Where the box of a peak stands: right of the pointer, or left of it where the chart ends, and never above or below the chart.
+priv fn chart_tip_at(n: [f64]) -> str {
+    let right = n[0] + 18.0
+    let left = n[0] - 18.0 - n[4]
+    let x = if right + n[4] > n[2] { if left > 4.0 { left } else { 4.0 } } else { right }
+    let low = n[3] - n[5] - 4.0
+    let y = if n[1] - n[5] / 2.0 < low { n[1] - n[5] / 2.0 } else { low }
+    "translate(${number_text(plot_round(x))}px, ${number_text(plot_round(if y > 4.0 { y } else { 4.0 }))}px)"
+}
+
+/// The pointer lets go. `more` holds what was marked, and the run it is nearest to where several are drawn.
+priv fn chart_up(seen: Seen, h: ChartHand, mut out: Vec<Pair>) {
+    let s = plot_signal(seen, h.sent, h.runs[0].at)
+    let kind = told(h.drag, "kind")
+    let a = counted(h.drag, "a")
+    if kind == "edge" {
+        if under(h.drag, "moved").truthy() { chart_set(mut out, "keep", .List([.Str("Move baseline"), .Str(chart_stretch(seen, h, a, counted(h.drag, "b"), chart_axis(s)))])) }
+        return
+    }
+    if kind == "draw" {
+        let t = chart_in(s, h.t)
+        let b = if t > a { t } else { a }
+        if t < a { a = t }
+        chart_set(mut out, "tool", .Null)
+        if b - a < s.step_min * 5.0 {
+            chart_set(mut out, "render", .Null)
+            chart_str(mut out, "toast", "Drag from the start of a peak to its end")
+            return
+        }
+        chart_edit(mut out, "Draw baseline", chart_stretch(seen, h, a, b, chart_axis(s)), "set", chart_span(a, b), .Num((a + b) / 2.0))
+    } else if kind == "zoom" && std.f64.abs(h.px - counted(h.drag, "px")) > 6.0 {
+        let x0 = if h.t < a { h.t } else { a }
+        let x1 = if h.t < a { a } else { h.t }
+        let y = [h.view[2], h.view[3]]
+        if h.alone {
+            let v0 = counted(given(h.more, 0), "v0")
+            let v1 = counted(given(h.more, 0), "v1")
+            y = if std.f64.is_nan(v0) { chart_own(seen, h.sent, h.runs[0], x0, x1) } else if v0 < v1 { [v0, v1] } else { [v1, v0] }
+        }
+        chart_set(mut out, "view", chart_view(x0, x1, y[0], y[1]))
+    } else if kind == "zoom" && h.alone {
+        let k = chart_under(h.peaks, h.t)
+        chart_set(mut out, "peak", if k is .Some(n) { .Num(n.to_f64()) } else { .Null })
+        if k is .Some(n) { if chart_compound(seen, h.runs[0].id, n) is .Some(c) { chart_num(mut out, "last", c.to_f64()) } }
+    } else if kind == "zoom" {
+        let near = given(h.more, 1)
+        if !(near is .Null) {
+            chart_set(mut out, "pick", near)
+            return
+        }
+    }
+    chart_set(mut out, "render", .Null)
+}
+
+/// A stretch of a run as the audit trail says it.
+priv fn chart_stretch(seen: Seen, h: ChartHand, a: f64, b: f64, axis: str) -> str { "${chart_file(seen, h.runs[0])}, ${chart_told(a)} to ${chart_told(b)} $axis" }
+
+/// The wheel: the chart stays where the pointer is and grows by a factor, in time or, where `more` says so, in height.
+priv fn chart_wheel(seen: Seen, h: ChartHand, mut out: Vec<Pair>) {
+    let k = number_at(h.more, 0)
+    let v = h.view
+    if given(h.more, 1).truthy() {
+        let u = chart_v(h.f, h.py)
+        chart_set(mut out, "view", chart_view(v[0], v[1], u - (u - v[2]) * k, u + (v[3] - u) * k))
+        return
+    }
+    let x0 = h.t - (h.t - v[0]) * k
+    let x1 = h.t + (v[1] - h.t) * k
+    if x1 - x0 > plot_signal(seen, h.sent, h.runs[0].at).step_min * 12.0 { chart_set(mut out, "view", chart_view(x0, x1, v[2], v[3])) }
+}
+
+/// Twice on a peak looks at it closely, and twice anywhere else, or again, shows everything.
+priv fn chart_twice(seen: Seen, h: ChartHand, mut out: Vec<Pair>) {
+    let on = false
+    if h.alone { if h.chosen is .Some(k) { on = h.t >= h.peaks[k].start && h.t <= h.peaks[k].end && !chart_zoomed(seen, h.sent, h.runs, h.view) } }
+    if on { chart_num(mut out, "near", 0.0) } else { chart_set(mut out, "home", .Null) }
+    chart_set(mut out, "render", .Null)
+}
+
+// Words and samples of the drawings ---------------------------------------------
+
+/// What a calibration plot counts across and up. `s` is a signal of the run its first point comes from.
+priv fn chart_curve_names(seen: Seen, s: iso.model.Signal) -> J {
+    let k = under(seen.method, "calibration")
+    let unit = under(k, "unit")
+    let internal = under(k, "internal")
+    let height = under(k, "height").truthy()
+    let word = if height { "Height" } else { "Area" }
+    let up = ""
+    if internal.truthy() { up = "$word, divided by ${internal.text()}" } else {
+        // Not every file names the unit of its signal.
+        let named = s.units.len() == 0 || s.units.eq_ignore_ascii_case("unit") || s.units.eq_ignore_ascii_case("units")
+        let along = if chart_axis(s) == "min" { "s" } else { chart_axis(s) }
+        up = if named { if height || along == "s" { word } else { "$word ($along)" } } else if height { "$word (${s.units})" } else { "$word (${s.units} × $along)" }
+    }
+    .List([.Str(if unit.truthy() { "Amount (${unit.text()})" } else { "Amount" }), .Str(up)])
+}
+
+/// Where the samples lie on a curve, of all runs or of one. A curve is read before the dilution is worked in, so that is taken out again.
+priv fn chart_unknowns(seen: Seen, c: f64, one: f64) -> J {
+    let out: Vec<J> = []
+    for r in listed(seen.shown, "runs") {
+        let role = told(r, "role")
+        let id = counted(r, "id")
+        if (role != "unknown" && role != "check") || !(std.f64.is_nan(one) || id == one) { continue }
+        let x = std.f64.NAN
+        if chart_result(seen, id) is .Some(v) { if v.get("amounts") is .Some(a) { if a is .Array(all) { if c < all.len().to_f64() { x = plot_real(all[c.to_u64()], "amount") } } } }
+        let thinner = number_under(r, "dilution")
+        if !std.f64.is_nan(thinner) { x /= thinner }
+        if !(x > 0.0) { continue }
+        let u: Vec<Pair> = []
+        chart_num(mut u, "x", x)
+        if id == one { chart_set(mut u, "on", .Bool(true)) }
+        out.push(.Map(u))
+    }
+    .List(out)
+}
+
+/// What the file of a figure is called: the run it shows, or the batch and how its runs are shown.
+priv fn chart_figure(seen: Seen, id: f64) -> str {
+    if chart_alone(seen) { return chart_name(seen, id) }
+    "${told(seen.view, "name")}, ${if told(seen.view, "mode") == "Stacked" { "stacked" } else { "overlay" }}"
+}
+
+/// What a run is called.
+priv fn chart_name(seen: Seen, id: f64) -> str {
+    for r in listed(seen.shown, "runs") { if counted(r, "id") == id { return told(r, "name") } }
+    ""
+}
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn chart_first_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    let sent: Vec<iso.model.Signal> = []
+    if name == "chartHand" {
+        let h = chart_hand_of(seen, args)?
+        let what = said_at(args, 0)
+        let out: Vec<Pair> = []
+        if what == "move" { chart_move(seen, h, mut out)? } else if what == "down" { chart_down(seen, h, mut out) } else if what == "up" { chart_up(seen, h, mut out) } else if what == "wheel" { chart_wheel(seen, h, mut out) } else { chart_twice(seen, h, mut out) }
+        return .Some(.Map(out))
+    }
+    if name == "chartTip" { return .Some(.Str(chart_tip_at(plot_numbers(.List(args.to_vec()))))) }
+    if name == "chartInside" { return .Some(chart_inside(chart_peaks(seen, number_at(args, 0)), number_at(args, 1), number_at(args, 2), number_at(args, 3))) }
+    if name == "curveNames" {
+        let at = plot_find(seen, mut sent, given(args, 0))?
+        return .Some(chart_curve_names(seen, plot_signal(seen, sent, at)))
+    }
+    if name == "unknownsFor" { return .Some(chart_unknowns(seen, number_at(args, 0), number_at(args, 1))) }
+    if name == "figureName" { return .Some(.Str(chart_figure(seen, number_at(args, 0)))) }
+    if name == "heightFor" {
+        let at = plot_find(seen, mut sent, given(args, 0))?
+        let y = chart_height(seen, plot_signal(seen, sent, at), number_at(args, 1), number_at(args, 2), plot_numbers(given(args, 3)), number_at(args, 4), text_at(args, 5))
+        return .Some(chart_numbers(y))
+    }
+    if name == "zoomTo" {
+        let w = number_at(args, 1)
+        // A peak without a width, or with none at half height, is shown a tenth of a minute wide. 1.0 showed an empty stretch for the second.
+        if !(w > 0.0) { w = 0.1 }
+        w *= 9.0
+        let t = number_at(args, 0)
+        let high = number_at(args, 2)
+        let line = plot_numbers(given(args, 3))
+        let low = std.f64.INFINITY
+        for v in line { if v < low { low = v } }
+        return .Some(chart_view(t - w / 2.0, t + w / 2.0, low - high * 0.08, low + high * 1.16))
+    }
+    if name != "chartView" { return .None }
+    // What is in view: `whole` of some runs, everything there is to see, whether something else is, or what is after another run is looked at.
+    let runs: Vec<ChartRun> = []
+    for r in plot_list(given(args, 1)) { runs.push(chart_run(seen, mut sent, r)?) }
+    if runs.len() == 0 { return .Some(.Null) }
+    let what = said_at(args, 0)
+    if what == "zoomed" { return .Some(.Bool(chart_zoomed(seen, sent, runs, chart_four(given(args, 2))?))) }
+    if what == "refit" {
+        let s = plot_signal(seen, sent, runs[0].at)
+        let was = plot_list(given(args, 3))
+        // Another unit, or no view yet that was made for one.
+        if said_at(was, 1) != chart_axis(s) { return .Some(.Bool(true)) }
+        if !chart_alone(seen) || given(args, 2) is .Null { return .Some(.Null) }
+        let v = chart_four(given(args, 2))?
+        let all = given(was, 0)
+        if (v[0] == number_under(all, "x0") && v[1] == number_under(all, "x1")) || v[0] >= chart_end(s) || v[1] <= s.start_min { return .Some(.Bool(true)) }
+        let y = chart_own(seen, sent, runs[0], v[0], v[1])
+        return .Some(chart_view(v[0], v[1], y[0], y[1]))
+    }
+    let v = if what == "whole" { chart_whole(seen, sent, runs) } else { chart_full(seen, sent, runs) }
+    .Some(chart_view(v[0], v[1], v[2], v[3]))
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn chart_first_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn chart_first_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+// Two runs as the page shows them, with what the engine said about the first. Its peak runs from 1.1 to 1.3.
+const CHART_SHOWN: str = "{\"compounds\":1,\"method\":{\"integration\":{\"from_min\":null,\"to_min\":null},\"calibration\":{\"unit\":\"mg/L\"},\"compounds\":[{\"name\":\"Caffeine\"}]},\"runs\":[{\"id\":1,\"role\":\"unknown\",\"name\":\"Tea\",\"dilution\":2},{\"id\":2,\"role\":\"standard\",\"name\":\"Std\"}]}"
+const CHART_SAID: str = "{\"runs\":[{\"id\":1,\"noise\":0.01,\"strays\":[4],\"peaks\":[{\"start_min\":1.1,\"end_min\":1.3,\"retention_min\":1.2,\"height\":8,\"baseline\":[2,2],\"kind\":\"BB\",\"width_half_min\":0.1,\"area_percent\":100,\"resolution\":null,\"signal_to_noise\":800,\"warnings\":[\"flat top\"]}],\"amounts\":[{\"compound\":\"Caffeine\",\"peak\":0,\"amount\":12.5}]}]}"
+// Five points a tenth of a minute apart, the last a stray one.
+const CHART_RUN: str = "[1,[\"mAU\",null,1,0.1,[0,2,10,4,99],null],0]"
+
+priv fn chart_shown(mode: str, peak: str) -> Seen {
+    let seen = shown_state(CHART_SHOWN, CHART_SAID)
+    assert answer(mut seen, "[\"look\",{\"mode\":\"$mode\",\"peak\":$peak,\"name\":\"Batch\"}]") == "true"
+    seen
+}
+
+/// A hand on a chart whose picture is 400 by 100 at 0, 0, with 1 to 1.4 minutes and 0 to 10 units in view.
+priv fn chart_hears(mut seen: Seen, what: str, at: str, more: str) -> str { answer(mut seen, "[\"chartHand\",\"$what\",$CHART_RUN,[1,1.4,0,10],[0,0,400,100],[1,1.4,0,10],$at,$more]") }
+
+test "what is in view leaves out a stray point and gives a flat trace room" {
+    let seen = chart_shown("One", "null")
+    assert answer(mut seen, "[\"chartView\",\"full\",[$CHART_RUN]]") == "{\"x0\":1,\"x1\":1.4,\"y0\":-0.5,\"y1\":11.200000000000001}"
+    assert answer(mut seen, "[\"heightFor\",[\"mAU\",null,0,1,[5,5,5],null],0,2,null,1,\"min\"]") == "[2,72.2]" && answer(mut seen, "[\"heightFor\",[\"mAU\",null,0,1,[5,5,5],null],0,2,null,null,\"min\"]") == "[4.95,6.12]"
+    assert answer(mut seen, "[\"chartView\",\"zoomed\",[$CHART_RUN],[1,1.4,-0.5,11.200000000000001]]") == "false" && answer(mut seen, "[\"chartView\",\"zoomed\",[$CHART_RUN],[1,1.3,-0.5,11.200000000000001]]") == "true"
+}
+
+test "another run keeps the stretch looked at unless the whole was shown or the unit is another" {
+    let seen = chart_shown("One", "null")
+    assert answer(mut seen, "[\"chartView\",\"refit\",[$CHART_RUN],[1.1,1.2,0,1],[{\"x0\":1,\"x1\":1.4},\"min\"]]") == "{\"x0\":1.1,\"x1\":1.2,\"y0\":1.6,\"y1\":10.96}"
+    assert answer(mut seen, "[\"chartView\",\"refit\",[$CHART_RUN],[1,1.4,0,1],[{\"x0\":1,\"x1\":1.4},\"min\"]]") == "true" && answer(mut seen, "[\"chartView\",\"refit\",[$CHART_RUN],[1.1,1.2,0,1],[{\"x0\":1,\"x1\":1.4},\"mL\"]]") == "true" && answer(mut seen, "[\"chartView\",\"refit\",[$CHART_RUN],[7,8,0,1],[{\"x0\":1,\"x1\":1.4},\"min\"]]") == "true" && answer(mut seen, "[\"chartView\",\"refit\",[$CHART_RUN],null,[null,\"min\"]]") == "null"
+}
+
+test "a press takes the end of the selected peak, marks a stretch or moves the chart" {
+    let seen = chart_shown("One", "0")
+    // The peak starts at 100 across and 80 down.
+    assert chart_hears(mut seen, "down", "104,76", "null,null,false") == "{\"drag\":{\"kind\":\"edge\",\"edge\":0,\"a\":1.1,\"b\":1.3,\"apex\":1.2}}"
+    assert chart_hears(mut seen, "down", "200,50", "null,null,true").starts_with("{\"drag\":{\"kind\":\"pan\"") && chart_hears(mut seen, "down", "200,50", "null,null,false").starts_with("{\"drag\":{\"kind\":\"zoom\"")
+    assert chart_hears(mut seen, "down", "-50,50", "\"Draw\",null,false") == "{\"drag\":{\"kind\":\"draw\",\"a\":1},\"draft\":{\"a\":1,\"b\":1,\"line\":true}}"
+    assert chart_hears(mut seen, "down", "200,50", "\"Split\",null,false").starts_with("{\"tool\":null,\"edit\":[\"Split peak\"")
+}
+
+test "the box beside a peak says what it comes to, once" {
+    let seen = chart_shown("One", "null")
+    let said = chart_hears(mut seen, "move", "200,50", "null,null,null,null,false")
+    assert said.contains("\"cursor\":\"crosshair\",\"read\":\"1.200 min   10.000 mAU\"") && said.contains("[\"1 0\",[\"strong\",{},\"Caffeine\"]") && said.contains("\"12.50 mg/L\"") && said.contains("\"Flat top\"") && !said.contains("Resolution")
+    assert chart_hears(mut seen, "move", "200,50", "null,null,null,\"1 0\",false").ends_with("\"tip\":[\"1 0\"]}") && chart_hears(mut seen, "move", "20,50", "null,null,null,null,false").ends_with("\"tip\":null}") && chart_hears(mut seen, "move", "200,50", "null,null,null,null,true").ends_with("\"tip\":null}")
+    assert answer(mut seen, "[\"chartTip\",100,50,400,100,80,40]") == "\"translate(118px, 30px)\"" && answer(mut seen, "[\"chartTip\",390,98,400,100,80,40]") == "\"translate(292px, 56px)\"" && answer(mut seen, "[\"chartTip\",10,2,60,100,80,40]") == "\"translate(4px, 4px)\""
+}
+
+test "letting go chooses a peak, zooms, or says that a baseline is too short" {
+    let seen = chart_shown("One", "null")
+    let from = "{\"kind\":\"zoom\",\"px\":200,\"py\":50,\"a\":1.2,\"v\":5,\"view\":[1,1.4,0,10]}"
+    assert chart_hears(mut seen, "up", "203,50", "null,$from,null,null") == "{\"peak\":0,\"last\":0,\"render\":null}" && chart_hears(mut seen, "up", "20,50", "null,{\"kind\":\"zoom\",\"px\":20,\"a\":1.02},null,null") == "{\"peak\":null,\"render\":null}"
+    assert chart_hears(mut seen, "up", "300,50", "null,$from,{\"a\":1.2,\"b\":1.3,\"v0\":9,\"v1\":2},null").ends_with("\"y0\":2,\"y1\":9},\"render\":null}")
+    assert chart_hears(mut seen, "up", "210,50", "\"Draw\",{\"kind\":\"draw\",\"a\":1.2},null,null") == "{\"tool\":null,\"render\":null,\"toast\":\"Drag from the start of a peak to its end\"}"
+    assert chart_hears(mut seen, "up", "210,50", "null,{\"kind\":\"edge\",\"a\":1.1,\"b\":1.3},null,null") == "{}"
+    let many = chart_shown("Overlay", "null")
+    assert chart_hears(mut many, "up", "200,50", "null,$from,null,2") == "{\"pick\":2}"
+}
+
+test "an end of a peak never passes the other" {
+    let seen = chart_shown("One", "0")
+    let said = chart_hears(mut seen, "move", "390,50", "null,{\"kind\":\"edge\",\"edge\":0,\"a\":1.1,\"b\":1.3,\"apex\":1.2},null,null,false")
+    assert said.contains("\"a\":0.8,\"b\":1.3,\"apex\":1.2,\"moved\":true") && said.contains("\"edge\":{\"start_min\":0.8,\"end_min\":1.3,\"kind\":\"set\"}")
+}
+
+test "a sample on a curve is read without its dilution, and the axes say what they count" {
+    let seen = chart_shown("Stacked", "null")
+    assert answer(mut seen, "[\"unknownsFor\",0]") == "[{\"x\":6.25}]" && answer(mut seen, "[\"unknownsFor\",0,1]") == "[{\"x\":6.25,\"on\":true}]" && answer(mut seen, "[\"unknownsFor\",0,2]") == "[]"
+    assert answer(mut seen, "[\"curveNames\",[\"mAU\",null,0,1,[],null]]") == "[\"Amount (mg/L)\",\"Area (mAU × s)\"]" && answer(mut seen, "[\"curveNames\",[\"Units\",\"mL\",0,1,[],null]]") == "[\"Amount (mg/L)\",\"Area (mL)\"]" && answer(mut seen, "[\"figureName\",1]") == "\"Batch, stacked\""
+}

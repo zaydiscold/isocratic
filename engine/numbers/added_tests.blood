@@ -1,0 +1,227 @@
+// The pass marks of D2, D4 and D5 in docs/inside/numbers.md, each with the source of its numbers.
+namespace iso.numbers.added
+
+priv fn ask(text: str) -> iso.json.Value fails { iso.json.Bad } { iso.json.read_exact(text)? }
+
+priv fn at(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+priv fn num(v: iso.json.Value, key: str) -> f64 { iso.numbers.support.jnum(at(v, key)) ?? -999999.0 }
+
+priv fn words(v: iso.json.Value, key: str) -> str { iso.numbers.support.jstr(at(v, key)) ?? "" }
+
+priv fn near(got: f64, want: f64, by: f64) -> bool { (got - want).abs() <= by }
+
+priv fn one(v: iso.json.Value, key: str, i: u64) -> iso.json.Value { iso.numbers.support.jidx(at(v, key), i) }
+
+/// The refusal of a call, or nothing where it answered.
+priv fn refused(op: str, text: str) -> str {
+    let p = match try { ask(text)? } {
+        .Ok(v) => v,
+        .Err(_) => return "the test's own JSON cannot be read",
+    }
+    let got: std.Result<iso.json.Value, iso.numbers.support.Fault> = if op == "recovery" { try { iso.numbers.recovery.recovery(p, alone())? } } else if op == "chiral" { try { iso.numbers.chiral.chiral(p, alone())? } } else { try { iso.numbers.balance.balance(p, alone())? } }
+    match got {
+        .Ok(_) => "",
+        .Err(f) => f.text,
+    }
+}
+
+// D2 ------------------------------------------------------------------
+
+// Thermo Fisher, Applications Tip of the Week 112, appendix: fluoride in ocean water, 1.22 mg/L
+// unspiked, 1 mg/L added, 2.24 mg/L found, 102.0 % recovery.
+// https://static.fishersci.com/cmsassets/downloads/segment/Scientific/pdf/WaterAnalysis/Log112tipMatrixSpikeWhySpikeHowtoDoIt.pdf
+test "recovery: fluoride in sea water, as Thermo Fisher works it" {
+    let r = iso.numbers.recovery.recovery(ask("{\"parent\": 1.22, \"spikes\": [{\"found\": 2.24, \"added\": 1}]}")?, alone())?
+    assert near(num(one(r, "spikes", 0), "recovery_percent"), 102.0, 1e-9)
+    assert at(r, "difference") is .Null && at(r, "duplicate") is .Null
+    // The same with the volumes of the example: 0.25 mL of 100 mg/L into 25 mL. By hand:
+    // 100 (2.24 x 25.25 - 1.22 x 25) / (100 x 0.25) = 104.24.
+    let v = iso.numbers.recovery.recovery(ask("{\"parent\": 1.22, \"spikes\": [{\"found\": 2.24, \"volumes\": {\"sample\": 25, \"spike\": 0.25, \"stock\": 100}}]}")?, alone())?
+    assert near(num(one(v, "spikes", 0), "recovery_percent"), 104.24, 1e-9)
+}
+
+// Connecticut guidance on data quality and usability, Example 11: recoveries of 28 and 32 percent
+// have an RPD of 13.3 percent, and a duplicate of 4.5 and 4.7 mg/l an RPD of 4 percent.
+// https://cslib.contentdm.oclc.org/digital/api/collection/p128501coll2/id/143156/download
+test "recovery: the difference of two recoveries and of a duplicate, as Connecticut has them" {
+    assert near(apart(28.0, 32.0) ?? 0.0, 13.3, 0.05)
+    let r = iso.numbers.recovery.recovery(ask("{\"parent\": 4.5, \"duplicate\": 4.7}")?, alone())?
+    assert near(num(at(r, "duplicate"), "percent"), 4.0, 0.5)
+    assert near(num(at(r, "duplicate"), "percent"), 200.0 * 0.2 / 9.2, 1e-9)
+}
+
+// LabDataReview, MS/MSD calculator, worked example: original 10, MS 28, MSD 30, each addition 20:
+// recoveries 90 % and 100 %, RPD of the results 6.89655 %. https://labdatareview.com/tools/ms-msd-calculator/
+test "recovery: two spikes compared on what was found" {
+    let r = iso.numbers.recovery.recovery(ask("{\"parent\": 10, \"on\": \"found\", \"spikes\": [{\"found\": 28, \"added\": 20}, {\"found\": 30, \"added\": 20}]}")?, alone())?
+    assert near(num(one(r, "spikes", 0), "recovery_percent"), 90.0, 1e-9)
+    assert near(num(one(r, "spikes", 1), "recovery_percent"), 100.0, 1e-9)
+    assert near(num(at(r, "difference"), "percent"), 6.89655, 0.000005)
+    assert words(at(r, "difference"), "on") == "found"
+}
+
+// Review job 2 (beat/fresh/missing-astra, finding 10): parent 2, found 6 and 7, 5 added. The two
+// formulas are those of the EPA board memo of 11 May 2000.
+test "recovery: the two differences are not the same number, and the reply names which" {
+    let asked = "{\"parent\": 2, \"spikes\": [{\"found\": 6, \"added\": 5}, {\"found\": 7, \"added\": 5}], \"limits\": {\"difference\": 15, \"low\": 75, \"high\": 125}"
+    let r = iso.numbers.recovery.recovery(ask("${asked}}")?, alone())?
+    assert near(num(one(r, "spikes", 0), "recovery_percent"), 80.0, 1e-9)
+    assert near(num(one(r, "spikes", 1), "recovery_percent"), 100.0, 1e-9)
+    assert near(num(at(r, "difference"), "percent"), 22.22, 0.005)
+    assert words(at(r, "difference"), "on") == "recovery"
+    assert at(at(r, "difference"), "within") is .Bool(false)
+    assert at(r, "passed") is .Uint(2) && at(r, "failed") is .Uint(1) && at(r, "untested") is .Uint(0)
+    let f = iso.numbers.recovery.recovery(ask("${asked}, \"on\": \"found\"}")?, alone())?
+    assert near(num(at(f, "difference"), "percent"), 15.38, 0.005)
+    assert at(at(f, "difference"), "within") is .Bool(false)
+}
+
+test "recovery: what cannot be worked out is not, and says why" {
+    let zero = iso.numbers.recovery.recovery(ask("{\"parent\": 2, \"spikes\": [{\"found\": 6, \"added\": 0}], \"limits\": {\"low\": 75, \"high\": 125}}")?, alone())?
+    assert at(one(zero, "spikes", 0), "recovery_percent") is .Null
+    assert words(one(zero, "spikes", 0), "why") == "Nothing was added, so there is no recovery"
+    assert at(zero, "untested") is .Uint(1)
+    // A parent under its limit of 0.5: between 100 (6 - 0.5) / 5 and 100 x 6 / 5.
+    let under = iso.numbers.recovery.recovery(ask("{\"parent\": {\"below\": 0.5}, \"spikes\": [{\"found\": 6, \"added\": 5}]}")?, alone())?
+    assert at(one(under, "spikes", 0), "recovery_percent") is .Null
+    let range = iso.numbers.support.jvals(at(one(under, "spikes", 0), "between"))
+    assert range.len() == 2 && near(iso.numbers.support.jnum(range[0]) ?? 0.0, 110.0, 1e-9) && near(iso.numbers.support.jnum(range[1]) ?? 0.0, 120.0, 1e-9)
+    assert words(one(under, "spikes", 0), "why") == "The parent lies under its limit of 0.5, so the recovery is only known to lie between 110.0 % and 120.0 %"
+    let gone = iso.numbers.recovery.recovery(ask("{\"parent\": null, \"spikes\": [{\"found\": 6, \"added\": 5}]}")?, alone())?
+    assert words(one(gone, "spikes", 0), "why") == "The unspiked parent is missing, so nothing says what was there before the addition"
+    let uneven = iso.numbers.recovery.recovery(ask("{\"parent\": 2, \"on\": \"found\", \"spikes\": [{\"found\": 6, \"added\": 5}, {\"found\": 9, \"added\": 8}]}")?, alone())?
+    assert at(at(uneven, "difference"), "percent") is .Null
+    assert words(at(uneven, "difference"), "why") == "The two spikes had different additions, so what was found cannot be compared. Compare the recoveries"
+    assert refused("recovery", "{\"parent\": 2}") == "Which spikes? Each has what was found and what was added"
+    assert refused("recovery", "{\"parent\": 2, \"spikes\": [{\"found\": {\"run\": 3, \"compound\": \"Lead\"}, \"added\": 5}]}") == "A quantity taken from a run needs the method and the runs, as process takes them"
+}
+
+// D4 ------------------------------------------------------------------
+
+// LibreTexts, Enantiomeric Excess: "if a mixture contains 75% of the R enantiomer and 25% S, the
+// enantiomeric excess is 50%. Similarly, a mixture that is 95% of one enantiomer, the
+// enantiomeric excess is 90%".
+// https://chem.libretexts.org/Courses/Stanford_Online_High_School/TEN2C-Carbon/04%3A_Chirality/4.04%3A_Enantiomeric_Excess
+test "chiral: the excess of the textbook" {
+    let r = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 75}, \"second\": {\"name\": \"S\", \"area\": 25}}")?, alone())?
+    assert near(num(r, "excess_percent"), 50.0, 1e-12) && near(num(r, "minor_percent"), 25.0, 1e-12)
+    assert words(r, "major") == "R" && words(r, "minor") == "S"
+    let s = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 5}, \"second\": {\"name\": \"S\", \"area\": 95}}")?, alone())?
+    assert near(num(s, "excess_percent"), 90.0, 1e-12) && near(num(s, "signed_percent"), -90.0, 1e-12)
+    assert words(s, "major") == "S" && words(s, "signed_is") == "R minus S"
+    let even = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 50}, \"second\": {\"name\": \"S\", \"area\": 50}}")?, alone())?
+    assert near(num(even, "excess_percent"), 0.0, 0.0) && at(even, "major") is .Null
+}
+
+// Review job 4 (finding 14): R with area 99, S with area 2 and twice the response, another peak
+// of 20 in the same run.
+test "chiral: only the pair counts, with its response factors" {
+    let run = "{\"runs\": [{\"id\": 1, \"amounts\": [{\"compound\": \"R\", \"peak\": 0}, {\"compound\": \"Other\", \"peak\": 1}, {\"compound\": \"S\", \"peak\": 2}], \"peaks\": [{\"area\": 99}, {\"area\": OTHER}, {\"area\": 2}]}]}"
+    let asked = ask("{\"first\": {\"name\": \"R\", \"run\": 1}, \"second\": {\"name\": \"S\", \"run\": 1, \"factor\": 2}}")?
+    let r = iso.numbers.chiral.chiral(asked, Batch { out: .Some(ask(run.replace("OTHER", "20"))?) })?
+    assert near(num(r, "minor_percent"), 1.0, 1e-12) && near(num(r, "signed_percent"), 98.0, 1e-12) && near(num(r, "excess_percent"), 98.0, 1e-12)
+    assert words(r, "major") == "R" && words(r, "minor") == "S"
+    let more = iso.numbers.chiral.chiral(asked, Batch { out: .Some(ask(run.replace("OTHER", "500"))?) })?
+    assert iso.json.write(more) == iso.json.write(r)
+    let swapped = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"S\", \"area\": 2, \"factor\": 2}, \"second\": {\"name\": \"R\", \"area\": 99}}")?, alone())?
+    assert near(num(swapped, "signed_percent"), -98.0, 1e-12) && near(num(swapped, "excess_percent"), 98.0, 1e-12) && words(swapped, "major") == "R"
+}
+
+// Finding 14: with r = 100 and s below 0.2, the excess lies above 100 (99.8 / 100.2) = 99.600798
+// and is at most 100. Absence alone gives no number.
+test "chiral: a partner that was not found gives a bound or nothing" {
+    let r = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 100}, \"second\": {\"name\": \"S\", \"area\": {\"below\": 0.2}}}")?, alone())?
+    assert at(r, "excess_percent") is .Null && at(r, "minor_percent") is .Null
+    assert near(num(r, "excess_above"), 99.600798, 0.0000005) && near(num(r, "minor_below"), 0.199601, 0.0000005)
+    assert words(r, "major") == "R" && words(r, "minor") == "S"
+    assert words(r, "why") == "S was not found. With its bound, the excess of R lies above 99.601 % and is at most 100 %"
+    let gone = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 100}, \"second\": {\"name\": \"S\", \"area\": null}}")?, alone())?
+    assert at(gone, "excess_percent") is .Null && at(gone, "excess_above") is .Null
+    assert words(gone, "why") == "S was not found and has no bound, so the excess is unknown. Give the smallest area that would have been found"
+    let wide = iso.numbers.chiral.chiral(ask("{\"first\": {\"name\": \"R\", \"area\": 1}, \"second\": {\"name\": \"S\", \"area\": {\"below\": 3}}}")?, alone())?
+    assert at(wide, "excess_above") is .Null && at(wide, "major") is .Null
+    assert refused("chiral", "{\"first\": {\"name\": \"R\", \"area\": 1}, \"second\": {\"name\": \"R\", \"area\": 2}}") == "The pair needs two different names"
+    assert refused("chiral", "{\"first\": {\"name\": \"R\", \"area\": 1, \"factor\": 0}, \"second\": {\"name\": \"S\", \"area\": 2}}") == "The response factor of R must be above zero"
+}
+
+// D5 ------------------------------------------------------------------
+
+// C. E. Boyd, Anion-cation balance in water, Global Aquaculture Advocate, April 2002, Table 3,
+// with his equivalent weights (61, 48, 35.45, 20.04, 12.16, 39.1 and 23 mg/meq): bicarbonate
+// 4.07, sulfate 14.38, chloride 27.79, sum 46.24; calcium 12.48, magnesium 1.81, potassium 0.36,
+// sodium 35.65, sum 50.30. https://www.globalseafood.org/advocate/anion-cation-balance-in-water/
+test "balance: Boyd's water" {
+    let r = iso.numbers.balance.balance(ask("{\"ions\": [{\"name\": \"Bicarbonate\", \"amount\": 248, \"charge\": -1, \"mass\": 61}, {\"name\": \"Sulfate\", \"amount\": 690, \"charge\": -2, \"mass\": 96}, {\"name\": \"Chloride\", \"amount\": 985, \"charge\": -1, \"mass\": 35.45}, {\"name\": \"Calcium\", \"amount\": 250, \"charge\": 2, \"mass\": 40.08}, {\"name\": \"Magnesium\", \"amount\": 22, \"charge\": 2, \"mass\": 24.32}, {\"name\": \"Potassium\", \"amount\": 14, \"charge\": 1, \"mass\": 39.1}, {\"name\": \"Sodium\", \"amount\": 820, \"charge\": 1, \"mass\": 23}]}")?, alone())?
+    let printed: [f64; 7] = [4.07, 14.38, 27.79, 12.48, 1.81, 0.36, 35.65]
+    let said = ""
+    for i in 0..7 {
+        let got = num(one(r, "ions", i), "meq")
+        // His table rounds to two places, and 14.375 and 12.475 up.
+        if !near(got, printed[i], 0.005000001) { said.push("\n${words(one(r, "ions", i), "name")}: ${got}, printed ${printed[i]}") }
+    }
+    // His sums add the rounded parts, so ours may differ by the rounding of each part.
+    if !near(num(r, "anions_meq"), 46.24, 0.015) { said.push("\nanions ${num(r, "anions_meq")}") }
+    if !near(num(r, "cations_meq"), 50.30, 0.02) { said.push("\ncations ${num(r, "cations_meq")}") }
+    if !near(num(r, "balance_percent"), 4.21, 0.005) { said.push("\nbalance ${num(r, "balance_percent")}") }
+    if said.len() > 0 { std.test.fail_msg(said) }
+    assert at(r, "why") is .Null
+}
+
+// Finding 18: one mmol/L of calcium and two of chloride balance; half the chloride gives +33.33 %.
+// Nitrate stated as nitrogen counts with the mass of nitrogen.
+test "balance: charge, not weight" {
+    let even = iso.numbers.balance.balance(ask("{\"limit\": 5, \"ions\": [{\"name\": \"Calcium\", \"amount\": 1, \"charge\": 2, \"unit\": \"mmol/L\"}, {\"name\": \"Chloride\", \"amount\": 2, \"charge\": -1, \"unit\": \"mmol/L\"}]}")?, alone())?
+    assert near(num(even, "balance_percent"), 0.0, 0.0) && at(even, "within") is .Bool(true)
+    let half = iso.numbers.balance.balance(ask("{\"limit\": 5, \"ions\": [{\"name\": \"Calcium\", \"amount\": 1, \"charge\": 2, \"unit\": \"mmol/L\"}, {\"name\": \"Chloride\", \"amount\": 1, \"charge\": -1, \"unit\": \"mmol/L\"}]}")?, alone())?
+    assert near(num(half, "balance_percent"), 33.33, 0.005) && at(half, "within") is .Bool(false)
+    let n = iso.numbers.balance.balance(ask("{\"ions\": [{\"name\": \"Sodium\", \"amount\": 1, \"charge\": 1, \"unit\": \"meq/L\"}, {\"name\": \"Nitrate\", \"amount\": 14.007, \"charge\": -1, \"mass\": 14.007}]}")?, alone())?
+    assert near(num(one(n, "ions", 1), "meq"), 1.0, 1e-12) && near(num(n, "balance_percent"), 0.0, 1e-12)
+}
+
+test "balance: over a cation run and an anion run" {
+    let out = ask("{\"runs\": [{\"id\": \"cat\", \"amounts\": [{\"compound\": \"Calcium\", \"amount\": 40.08, \"peak\": 0}, {\"compound\": \"Sodium\", \"amount\": null, \"peak\": null}]}, {\"id\": \"an\", \"amounts\": [{\"compound\": \"Chloride\", \"amount\": 70.9, \"peak\": 0}]}]}")?
+    let r = iso.numbers.balance.balance(ask("{\"cations\": \"cat\", \"anions\": \"an\", \"ions\": [{\"name\": \"Calcium\", \"charge\": 2, \"mass\": 40.08}, {\"name\": \"Chloride\", \"charge\": -1, \"mass\": 35.45}]}")?, Batch { out: .Some(out.clone()) })?
+    assert near(num(r, "cations_meq"), 2.0, 1e-12) && near(num(r, "anions_meq"), 2.0, 1e-12) && near(num(r, "balance_percent"), 0.0, 1e-12)
+    // Sodium is in the method but was not found in the cation run.
+    let lacking = iso.numbers.balance.balance(ask("{\"cations\": \"cat\", \"anions\": \"an\", \"ions\": [{\"name\": \"Calcium\", \"charge\": 2, \"mass\": 40.08}, {\"name\": \"Sodium\", \"charge\": 1, \"mass\": 22.99}, {\"name\": \"Chloride\", \"charge\": -1, \"mass\": 35.45}]}")?, Batch { out: .Some(out) })?
+    assert at(lacking, "balance_percent") is .Null
+    assert words(lacking, "why") == "Sodium is missing, so the sums are not whole and there is no balance"
+}
+
+test "balance: no plain balance where something is missing, under its limit, twice or one-sided" {
+    // Chloride under 0.5 meq/L against 2 of calcium: between 100 (2 - 0.5) / 2.5 and 100.
+    let under = iso.numbers.balance.balance(ask("{\"ions\": [{\"name\": \"Calcium\", \"amount\": 2, \"charge\": 2, \"unit\": \"meq/L\"}, {\"name\": \"Sulfate\", \"amount\": 1, \"charge\": -2, \"unit\": \"meq/L\"}, {\"name\": \"Chloride\", \"amount\": {\"below\": 0.5}, \"charge\": -1, \"unit\": \"meq/L\"}]}")?, alone())?
+    assert at(under, "balance_percent") is .Null
+    let range = iso.numbers.support.jvals(at(under, "between"))
+    assert range.len() == 2 && near(iso.numbers.support.jnum(range[0]) ?? 0.0, 100.0 * 0.5 / 3.5, 1e-9) && near(iso.numbers.support.jnum(range[1]) ?? 0.0, 100.0 / 3.0, 1e-9)
+    assert words(under, "why") == "Chloride lies under the limit, so the balance is only known to lie in a range"
+    let lone = iso.numbers.balance.balance(ask("{\"ions\": [{\"name\": \"Calcium\", \"amount\": 2, \"charge\": 2, \"unit\": \"meq/L\"}]}")?, alone())?
+    assert words(lone, "why") == "There are no anions here, and a balance needs both"
+    assert refused("balance", "{\"ions\": [{\"name\": \"Calcium\", \"amount\": 2, \"charge\": 2, \"unit\": \"meq/L\"}, {\"name\": \"Calcium\", \"amount\": 1, \"charge\": 2, \"unit\": \"meq/L\"}]}") == "Calcium is given twice"
+    assert refused("balance", "{\"ions\": [{\"name\": \"Nitrate\", \"amount\": 2, \"charge\": -1}]}") == "Nitrate needs the molar mass of the form its amount is stated in: 62.004 for nitrate as nitrate, 14.007 as nitrogen"
+    assert refused("balance", "{\"ions\": [{\"name\": \"Nitrate\", \"amount\": 2, \"mass\": 62.004}]}") == "Nitrate needs its charge, a whole number: 2 for calcium, -1 for chloride"
+}
+
+test "added: the new operations are reached through their own call, and no other name is" {
+    let e = iso.engine.Engine.new()
+    let none: Vec<u8> = Vec.new()
+    let pair = iso.numbers.parts.call(mut e, "chiral", ask("{\"first\": {\"name\": \"R\", \"area\": 75}, \"second\": {\"name\": \"S\", \"area\": 25}}")?, none)?
+    assert near(num(pair ?? .Null, "excess_percent"), 50.0, 1e-12)
+    let band = iso.numbers.parts.call(mut e, "interval", ask("{\"points\": [[1, 10.1], [2, 19.8], [4, 40.3], [8, 79.9]], \"curve\": \"linear\", \"weight\": \"none\", \"response\": 30}")?, none)?
+    let got = band ?? .Null
+    assert num(got, "low") < num(got, "amount") && num(got, "amount") < num(got, "high") && at(got, "outside") is .Bool(false)
+    assert at(got, "spare") is .Uint(2)
+    let water = iso.numbers.parts.call(mut e, "balance", ask("{\"ions\": [{\"name\": \"Calcium\", \"amount\": 1, \"charge\": 2, \"unit\": \"mmol/L\"}, {\"name\": \"Chloride\", \"amount\": 2, \"charge\": -1, \"unit\": \"mmol/L\"}]}")?, none)?
+    assert near(num(water ?? .Null, "balance_percent"), 0.0, 0.0)
+    let spiked = iso.numbers.parts.call(mut e, "recovery", ask("{\"parent\": 1.22, \"spikes\": [{\"found\": 2.24, \"added\": 1}]}")?, none)?
+    assert near(num(one(spiked ?? .Null, "spikes", 0), "recovery_percent"), 102.0, 1e-9)
+    assert iso.numbers.parts.call(mut e, "no such operation", .Null, none)? is .None
+    // A refusal of a new operation comes out as the engine's own refusal, in words.
+    let short = ask("{\"points\": [[1, 10], [2, 20]], \"curve\": \"linear\", \"weight\": \"none\", \"response\": 15}")?
+    let why = match try { iso.numbers.parts.call(mut e, "interval", short, none)? } {
+        .Ok(_) => "".clone(),
+        .Err(r) => r.why,
+    }
+    assert why == "This curve needs at least 3 different amounts"
+}

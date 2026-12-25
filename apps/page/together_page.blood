@@ -1,0 +1,417 @@
+// The elements of many runs together: the bar, what is said of them all, the chosen run beside the picture, the
+// table of peaks, and the box in which the reference runs are chosen.
+// Part: tools
+namespace page
+
+const TOG_FEW: u64 = 5
+const TOG_COLUMNS: u64 = 40
+
+pub fn tog_page(seen: Seen, l: TogLook, scene: Option<Tog>, groups: [str], memo: J) -> J {
+    let picture = l.part == "Picture"
+    let bar = bare("")
+    if scene is .Some(_) {
+        put(mut bar, segments_element("What to show", [choice("Picture", "Picture"), choice("Peaks", "Peak table")], l.part, "togetherPart"))
+        if picture { put(mut bar, segments_element("Times", [choice("true", "Lined up"), choice("false", "As recorded")], if l.lined { "true" } else { "false" }, "togetherLined")) }
+        put(mut bar, tog_pressed("Odd ones first", l.odd, "togetherOdd", ""))
+        if groups.len() > 0 {
+            let values: Vec<str> = []
+            let texts: Vec<str> = []
+            values.push("")
+            texts.push("No groups")
+            for v in groups {
+                values.push(v.clone())
+                texts.push(if v == "name" { "By name" } else { "By type" })
+            }
+            put(mut bar, compared_select("Group runs", "togetherGroup", values, texts, l.group))
+        }
+        let click: Vec<J> = []
+        put_list(mut click, deed("togetherRefs"))
+        put(mut bar, fill("button.btn type=button onclick=$ aria-haspopup=menu title='The runs that show what is usual' ('Reference runs')", click))
+        if picture { put(mut bar, compared_whole("togetherWhole", l.x is .Some(_))) }
+    }
+    let all: Vec<J> = []
+    put_list(mut all, move bar)
+    for way in ["undo", "redo"] {
+        put_list(mut all, deed(if way == "undo" { "togetherUndo" } else { "togetherRedo" }))
+        put(mut all, .Bool(!under(memo, way).truthy()))
+    }
+    let inside = bare("")
+    if scene is .Some(g) {
+        put(mut inside, tog_says(seen, g))
+        if picture {
+            let p: Vec<J> = []
+            put_text(mut p, "height:${number_text(tog_tall(l, g, spectra_numbers(under(memo, "room"))))}px")
+            put_text(mut p, "${g.runs.len()} runs as strips, one below the other. ${word_of(seen.kept[g.k].answer, "verdict")} Arrow keys walk through the runs. The same is written beside the picture")
+            put(mut p, tog_side(seen, l, g))
+            put(mut inside, fill("div.tg (div.tg-picture (canvas id=together tabIndex=0 role=img style=$ aria-label=$) $)", p))
+        } else { put(mut inside, tog_grid(seen, l, g)) }
+    } else { put(mut inside, worded_element("p", "lead", "These runs cannot be compared. ${l.problem.text()}.")) }
+    put_list(mut all, move inside)
+    fill("div.bar (h1('Together') $ div.grow button.btn.quiet type=button onclick=$ disabled=$ ('Undo') button.btn.quiet type=button onclick=$ disabled=$ ('Redo')) div.page ($)", all)
+}
+
+/// A button that stays pressed.
+priv fn tog_pressed(text: str, on: bool, does: str, title: str) -> J {
+    let h: Vec<J> = []
+    put_list(mut h, deed(does))
+    put_text(mut h, if on { "true" } else { "false" })
+    put(mut h, if title == "" { .Null } else { .Str(title.clone()) })
+    put_text(mut h, text)
+    fill("button.btn type=button onclick=$ aria-pressed=$ title=$ ($)", h)
+}
+
+/// "3 standards"
+priv fn tog_many(n: f64, word: str) -> str { "${number_text(n)} $word${if n == 1.0 { "" } else { "s" }}" }
+
+priv fn tog_says(seen: Seen, g: Tog) -> J {
+    if g.demo { return fixed_pattern("div.tg-says (h2('Six standards of four compounds, at six amounts') p('The drinks and checks differ on purpose, so the demo shows only the standards here. Apart from how much each holds, the standards should look alike. The weakest one is marked, because noise and drift are a larger part of a small signal.') p.soft.small('Open Review or Checks to see the drinks and the checks.'))") }
+    let o = seen.kept[g.k].answer
+    let (first, rest) = compared_verdict(word_of(o, "verdict"))
+    let n = if o.get("reference") is .Some(x) { if x is .Array(all) { all.len().to_f64() } else { 0.0 } } else { 0.0 }
+    let of = number_of_key(o, "of")
+    let who = if holds(o, "reference_chosen") { "Compared with ${tog_many(n, "reference run")} you chose." } else {
+        "Compared with ${if n == of { "all ${number_text(n)}" } else { "the ${number_text(n)}" }} samples and checks${if n < of { " that line up" } else { "" }}, because no reference was chosen."
+    }
+    let left = ""
+    let standards = number_of_key(o, "standards")
+    let blanks = number_of_key(o, "blanks")
+    if standards > 0.0 { left = tog_many(standards, "standard") }
+    if blanks > 0.0 { left = "$left${if left == "" { "" } else { " and " }}${tog_many(blanks, "blank")}" }
+    let h: Vec<J> = []
+    put_text(mut h, first)
+    put(mut h, if rest == "" { .Null } else { worded_element("p", "", rest) })
+    put_text(mut h, who)
+    put_text(mut h, if left == "" { "" } else { " $left shown, not judged." })
+    let click = deed("togetherRefs")
+    put_text(mut click, "link")
+    put_list(mut h, move click)
+    fill("div.tg-says (h2($) $ p.soft.small($ $ ' ' button.link type=button onclick=$ ('Change')))", h)
+}
+
+/// What a run is, in one line.
+pub fn tog_what(r: TogRun) -> str {
+    if r.notes.len() > 0 {
+        let out = ""
+        for n in r.notes {
+            if out != "" { out.push(". ") }
+            out.push(n.text)
+        }
+        return out
+    }
+    if r.role == "blank" { "Blank" } else if r.agrees { "As usual" } else if r.role == "standard" && !r.reference { "Standard, not judged" } else { "No difference found" }
+}
+
+/// What stands beside the picture: the chosen run, the runs to look at, the drift, and how well all line up.
+pub fn tog_side(seen: Seen, l: TogLook, g: Tog) -> J {
+    let o = seen.kept[g.k].answer
+    let r = g.runs[g.now]
+    let several = r.notes.len() > 1
+    let h: Vec<J> = []
+    put_text(mut h, "${r.name}, run ${r.i + 1} of ${g.runs.len()}")
+    put_text(mut h, if several { "${r.notes.len()} things differ" } else { tog_what(r) })
+    let notes = bare("")
+    for i in 0..r.notes.len() {
+        let n = r.notes[i]
+        let one: Vec<J> = []
+        put(mut one, if several { worded_element("b", "", n.text) } else { .Null })
+        put_text(mut one, n.why)
+        if n.at is .Some(at) {
+            let click = deed("togetherReview")
+            put(mut click, r.id.clone())
+            put(mut click, .Num(i.to_f64()))
+            let link: Vec<J> = []
+            put_list(mut link, move click)
+            put_text(mut link, "Open in Review at ${fixed(n.own ?? tog_own(r, at), 2)} ${g.along}")
+            put(mut one, fill("button.link type=button onclick=$ ($)", link))
+        } else { put(mut one, .Null) }
+        put(mut notes, fill("div.tg-note ($ p.soft($) $)", one))
+    }
+    put_list(mut h, move notes)
+    let mid = g.start + g.step * g.points / 2.0
+    let facts = bare("")
+    tog_fact(mut facts, "Shift", if r.late is .Some(v) { "${signed(r.late, 2)} ${g.along}" } else { "" }, "How much later than the middle run its peaks come, near ${fixed(mid, 0)} ${g.along}")
+    tog_fact(mut facts, "Size against the usual", if r.size is .Some(v) { "${fixed(v, 0)}%" } else { "" }, "The middle ratio of its peak heights to the usual ones")
+    tog_fact(mut facts, "Signal no reference run has", if r.outside is .Some(v) { "${fixed(v, 1)}%" } else { "" }, "Part of the run that lies outside everything the reference runs show")
+    tog_fact(mut facts, "Likeness, cosine", if r.cosine is .Some(v) { fixed(v, 4) } else { "" }, "Beside the middle of the reference runs. 1 is the same shape. A high value alone does not show that two samples are the same")
+    tog_fact(mut facts, "Likeness, correlation", if r.correlation is .Some(v) { fixed(v, 4) } else { "" }, "The same after the mean is taken off")
+    put_list(mut h, move facts)
+    if r.role == "blank" { put(mut h, .Null) } else {
+        let one: Vec<J> = []
+        let change = deed("togetherRefer")
+        put(mut change, r.id.clone())
+        put(mut one, .Bool(r.reference))
+        put_list(mut one, move change)
+        put(mut h, fill("label.tick (input type=checkbox checked=$ onchange=$ 'One of the reference runs')", one))
+    }
+    put(mut h, tog_odd(o, g))
+    put(mut h, tog_drifts(o, g))
+    put_text(mut h, tog_lined_up(o, g))
+    fill("aside.tg-side id=tg-side aria-label='The chosen run and what stands out' (section(p.soft.small($) h2.tg-head($) $ dl.facts($) $) $ $ section(h2('How well they line up') p.soft($)))", h)
+}
+
+priv fn tog_fact(mut into: Vec<J>, name: str, value: str, title: str) {
+    if value == "" { return }
+    let h: Vec<J> = []
+    put_text(mut h, title)
+    put_text(mut h, name)
+    put_text(mut h, title)
+    put_text(mut h, value)
+    put(mut into, fill("dt title=$ ($) dd title=$ ($)", h))
+}
+
+/// The runs in which something was found, the oddest first.
+priv fn tog_odd(o: iso.json.Value, g: Tog) -> J {
+    let keys: Vec<f64> = []
+    let list: Vec<u64> = []
+    for r in g.runs { if r.notes.len() > 0 {
+        keys.push(-tog_weight(r))
+        list.push(r.i)
+    } }
+    if list.len() == 0 { return .Null }
+    let h: Vec<J> = []
+    let judged = if holds(o, "judged") || number_of_key(o, "judged") > 0.0 { ", ${number_text(number_of_key(o, "agree"))} as usual" } else { "" }
+    put_text(mut h, "${list.len()} to look at$judged")
+    let rows = bare("")
+    for k in tog_sorted(keys) {
+        let r = g.runs[list[k]]
+        let one: Vec<J> = []
+        let click = deed("togetherTurn")
+        put(mut click, r.id.clone())
+        put_text(mut one, if r.i == g.now { "true" } else { "false" })
+        put_list(mut one, move click)
+        put_text(mut one, r.name)
+        put_text(mut one, tog_what(r))
+        put(mut rows, fill("button type=button aria-current=$ onclick=$ (b($) span($))", one))
+    }
+    put_list(mut h, move rows)
+    fill("section(h2($) div.tg-list($))", h)
+}
+
+priv fn tog_lined(g: Tog) -> u64 {
+    let n: u64 = 0
+    for r in g.runs { if r.lined { n += 1 } }
+    n
+}
+
+priv fn tog_lined_up(o: iso.json.Value, g: Tog) -> str {
+    let n = tog_lined(g)
+    if n == 0 { return "No two of these runs are alike enough to share one time axis. They are shown as recorded." }
+    let bent = false
+    for r in g.runs { if r.lined && std.f64.abs(r.by - 1.0) > 1e-9 { bent = true } }
+    "$n of ${g.runs.len()} runs share one time axis. Each was moved${if bent { " and evenly stretched" } else { "" }}, never bent. The weakest match is ${fixed(spectra_number_in(o, "check", "weakest_match"), 2)}. Mirror images, which cannot really match, reach ${fixed(spectra_number_in(o, "check", "mirror_highest"), 2)}."
+}
+
+priv fn tog_drifts(o: iso.json.Value, g: Tog) -> J {
+    let n = tog_lined(g)
+    if n < 3 { return .Null }
+    let lines = bare("")
+    let some = false
+    if o.get("drift") is .Some(x) { if x is .Array(all) { for d in all {
+        some = true
+        put(mut lines, worded_element("p", "soft", word_of(d, "text")))
+    } } }
+    if !some { put(mut lines, worded_element("p", "soft", if n < 8 { "Fewer than eight runs cannot tell a drift from chance." } else { "No drift beyond what chance alone would show." })) }
+    let h: Vec<J> = []
+    put_list(mut h, move lines)
+    put_text(mut h, if g.dated { "In the order the runs were acquired." } else { "In the order of the list. The files do not all say when they were acquired." })
+    fill("section(h2('Drift over the sequence') canvas.tg-drift id=tg-drift role=img aria-label='How late each run came, in the order of the runs' $ p.soft.small($))", h)
+}
+
+// Which runs show what is usual -----------------------------------------------
+
+/// The menu: what is read, what stands beside it, and the use that choosing it is.
+pub fn tog_menu(g: Tog) -> J {
+    let out: Vec<J> = []
+    tog_item(mut out, "All samples and checks", if tog_referred(g.shown, g.facts).len() > 0 { "" } else { "in use" }, [], "all samples and checks")
+    let names: Vec<str> = []
+    let of: Vec<Vec<u64>> = []
+    let standards: Vec<u64> = []
+    for r in g.runs {
+        let role = told(g.shown[r.place], "role")
+        if role == "standard" { standards.push(r.i) }
+        if role == "blank" { continue }
+        let f = tog_family(told(g.shown[r.place], "name"))
+        let at = names.len()
+        for k in 0..names.len() { if names[k] == f { at = k } }
+        if at == names.len() {
+            names.push(f)
+            of.push([])
+        }
+        of[at].push(r.i)
+    }
+    let some: u64 = 0
+    if names.len() > 1 { for k in 0..names.len() { if of[k].len() > 1 && some < 8 {
+        some += 1
+        tog_item(mut out, names[k], "${of[k].len()} runs", of[k], "${names[k]}: ${tog_named(g, of[k])}")
+    } } }
+    if standards.len() > 1 { tog_item(mut out, "Standards", "${standards.len()} runs", standards, "standards: ${tog_named(g, standards)}") }
+    let last: Vec<J> = []
+    for t in ["Choose runs…", "", "Choose"] { put_text(mut last, t) }
+    put_list(mut out, move last)
+    .List(out)
+}
+
+priv fn tog_named(g: Tog, runs: [u64]) -> str {
+    let out = ""
+    for i in runs {
+        if out != "" { out.push(", ") }
+        out.push(told(g.shown[g.runs[i].place], "name"))
+    }
+    out
+}
+
+/// A place in the menu that makes these runs the usual ones. The runs are named by their places in the comparison.
+priv fn tog_item(mut out: Vec<J>, text: str, hint: str, runs: [u64], detail: str) {
+    let one: Vec<J> = []
+    for t in [text.clone(), hint.clone(), "Set"] { put_text(mut one, t) }
+    let list: Vec<J> = []
+    for i in runs { list.push(.Num(i.to_f64())) }
+    put_list(mut one, move list)
+    put_text(mut one, detail)
+    put_list(mut out, move one)
+}
+
+/// The box with one tick for every run that can show what is usual.
+pub fn tog_box(l: TogLook, g: Tog) -> J {
+    let rows = bare("")
+    for r in g.runs {
+        let role = told(g.shown[r.place], "role")
+        if role == "blank" { continue }
+        let on = false
+        for id in l.on { if alike(id, r.id) { on = true } }
+        let one: Vec<J> = []
+        let change = deed("togetherTick")
+        put(mut change, r.id.clone())
+        put(mut one, .Bool(on))
+        put_list(mut one, move change)
+        put_text(mut one, told(g.shown[r.place], "name"))
+        put(mut one, if role == "unknown" { .Null } else { worded_element("span", "dim", tog_roled(role)) })
+        put(mut rows, fill("label.tick (input type=checkbox checked=$ onchange=$ $ $)", one))
+    }
+    let n = l.on.len()
+    let h: Vec<J> = []
+    put_text(mut h, if n < TOG_FEW { "With fewer than ${TOG_FEW} the page shows where runs differ, and judges none." } else { "Choose runs you know to be good. What they do counts as usual." })
+    put_list(mut h, move rows)
+    put_list(mut h, deed("togetherUse"))
+    put(mut h, .Bool(n == 0))
+    put_text(mut h, "Use $n run${if n == 1 { "" } else { "s" }}")
+    for yes in [true, false] {
+        let click = deed("togetherAll")
+        put(mut click, .Bool(yes))
+        put_list(mut h, move click)
+    }
+    fill("div.box.choice role=dialog aria-label='Reference runs' (h2('Which runs show what is usual?') p.small($) div.plain($) div.row(button.btn.solid type=button onclick=$ disabled=$ ($) button.btn type=button onclick=$ ('All') button.btn type=button onclick=$ ('None')))", h)
+}
+
+// Peaks by run ----------------------------------------------------------------
+
+/// How the number to show is called, and where a peak holds it.
+pub fn tog_measure(name: str) -> (str, str) { if name == "height" { ("Height", "height") } else if name == "time" { ("Retention", "retention_min") } else { ("Area", "area") } }
+
+/// A peak that was matched over the runs.
+priv struct TogPeak { at: f64, found: f64, place: u64 }
+
+priv fn tog_found(o: iso.json.Value) -> Vec<TogPeak> {
+    let out: Vec<TogPeak> = []
+    if o.get("peaks") is .Some(x) { if x is .Array(all) { for i in 0..all.len() { out.push(TogPeak { at: number_of_key(all[i], "at_min"), found: number_of_key(all[i], "found_in"), place: i }) } } }
+    out
+}
+
+/// The cell of a run in the row of a matched peak.
+priv fn tog_cell(o: iso.json.Value, peak: u64, run: u64) -> Option<iso.json.Value> {
+    if o.get("peaks") is .Some(x) { if x is .Array(all) { if all[peak].get("cells") is .Some(y) { if y is .Array(cells) { if run < cells.len() { if !(cells[run] is .Null) { return .Some(cells[run].clone()) } } } } } }
+    .None
+}
+
+/// The table as rows of cells, for a file or the clipboard.
+pub fn tog_rows(seen: Seen, l: TogLook, g: Tog) -> J {
+    let o = seen.kept[g.k].answer
+    let (_, field) = tog_measure(l.measure)
+    let peaks = tog_found(o)
+    let head: Vec<J> = []
+    for t in ["Run", "Type", "File"] { put_text(mut head, t) }
+    for p in peaks { put_text(mut head, "${fixed(p.at, 3)} ${g.along}") }
+    let out: Vec<J> = []
+    put_list(mut out, move head)
+    for i in g.order {
+        let r = g.runs[i]
+        let row: Vec<J> = []
+        put_text(mut row, r.name)
+        put_text(mut row, tog_roled(r.role))
+        put(mut row, under(g.facts[r.place], "file"))
+        for p in peaks { put(mut row, if tog_cell(o, p.place, i) is .Some(c) { maybe(kept(c, field).number()) } else { .Null }) }
+        put_list(mut out, move row)
+    }
+    .List(out)
+}
+
+pub fn tog_grid(seen: Seen, l: TogLook, g: Tog) -> J {
+    let o = seen.kept[g.k].answer
+    let (word, field) = tog_measure(l.measure)
+    let peaks = tog_found(o)
+    let half = tog_lined(g).to_f64() / 2.0
+    let usual: Vec<TogPeak> = []
+    for p in peaks { if p.found >= half { usual.push(p.clone()) } }
+    let rare = peaks.len() - usual.len()
+    let some = if l.every || usual.len() == 0 { peaks } else { usual }
+    let list = some.clone()
+    if some.len() > TOG_COLUMNS {
+        let keys: Vec<f64> = []
+        for p in some { keys.push(-p.found) }
+        let kept_ones: Vec<TogPeak> = []
+        for k in tog_sorted(keys) { if kept_ones.len() < TOG_COLUMNS { kept_ones.push(some[k].clone()) } }
+        keys = []
+        for p in kept_ones { keys.push(p.at) }
+        list = []
+        for k in tog_sorted(keys) { list.push(kept_ones[k].clone()) }
+    }
+    let h: Vec<J> = []
+    put(mut h, segments_element("Number to show", [choice("area", "Area"), choice("height", "Height"), choice("time", "Retention")], l.measure, "togetherMeasure"))
+    put(mut h, if rare > 0 && usual.len() > 0 { tog_pressed("Rare peaks too", l.every, "togetherEvery", "$rare peaks were found in fewer than half of the runs") } else { .Null })
+    put_list(mut h, deed("togetherSave"))
+    put_list(mut h, deed("togetherCopy"))
+    put_text(mut h, "$word of the same peak in every run, matched by lined-up time and order, without names. An empty cell means no peak was found there, not zero. A star marks a cell where a second peak lies as near.${if list.len() < peaks.len() { " ${list.len()} of ${peaks.len()} peaks are shown. The file holds them all." } else { "" }}")
+    let heads = bare("")
+    for p in list {
+        let one: Vec<J> = []
+        put_text(mut one, "Found in ${number_text(p.found)} of ${g.runs.len()} runs")
+        put_text(mut one, fixed(p.at, 2))
+        put(mut heads, fill("th scope=col title=$ ($)", one))
+    }
+    put_list(mut h, move heads)
+    let near = number_of_key(o, "peak_width_min")
+    let rows = bare("")
+    for i in g.order {
+        let r = g.runs[i]
+        let row: Vec<J> = []
+        let click = deed("togetherRow")
+        put(mut click, r.id.clone())
+        put_text(mut row, if r.notes.len() > 0 { "l tg-odd" } else { "l" })
+        put_text(mut row, tog_what(r))
+        put_list(mut row, move click)
+        put_text(mut row, r.name)
+        let cells = bare("")
+        for p in list {
+            let far = false
+            for n in r.notes { if n.kind == "peak" && std.f64.abs((n.at ?? 0.0) - p.at) <= near { far = true } }
+            let props: Vec<Pair> = []
+            say(mut props, "className", if far { "tg-far" } else { "" })
+            if tog_cell(o, p.place, i) is .Some(c) {
+                let doubtful = holds(c, "doubtful")
+                say(mut props, "title", "${fixed(number_of_key(c, "retention_min"), 3)} min in this run${if doubtful { ". Another peak lies as near, so this may be the wrong one" } else { "" }}")
+                let cell = element("td", move props)
+                let v = number_of_key(c, field)
+                put_text(mut cell, if l.measure == "time" { fixed(v, 3) } else { size(v) })
+                if doubtful { put(mut cell, worded_element("span", "care", " *")) }
+                put_list(mut cells, move cell)
+            } else {
+                say(mut props, "title", "No peak found here")
+                put_list(mut cells, element("td", move props))
+            }
+        }
+        put_list(mut row, move cells)
+        put(mut rows, fill("tr(td class=$ title=$ (button type=button onclick=$ ($)) $)", row))
+    }
+    put_list(mut h, move rows)
+    fill("div.tg-tools ($ $ button.btn type=button onclick=$ ('Save as CSV') button.btn.quiet type=button onclick=$ ('Copy')) p.soft.small($) div.tg-scroll(table.fit(thead(tr(th.l scope=col ('Run') $)) tbody($)))", h)
+}

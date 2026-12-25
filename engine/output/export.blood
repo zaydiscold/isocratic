@@ -1,0 +1,2103 @@
+// Port of export.rs: AIA/ANDI for chromatography software, a workbook with live formulas,
+// and one plain table.
+namespace iso.output
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+priv fn vfield(v: iso.json.Value, key: str) -> iso.json.Value {
+    match v {
+        .Object(o) => match o.get(key) {
+            .Some(x) => x.to_owned(),
+            .None => .Null,
+        },
+        _ => .Null,
+    }
+}
+
+priv fn lookup(v: iso.json.Value, key: str) -> Option<iso.json.Value> {
+    match v {
+        .Object(o) => match o.get(key) {
+            .Some(x) => .Some(x.to_owned()),
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn vidx(v: iso.json.Value, i: u64) -> iso.json.Value {
+    match v {
+        .Array(a) => if i < a.len() { a[i].clone() } else { .Null },
+        _ => .Null,
+    }
+}
+
+priv fn vlist(v: iso.json.Value) -> Vec<iso.json.Value> {
+    match v {
+        .Array(a) => {
+            let out: Vec<iso.json.Value> = []
+            for x in a { out.push(x.clone()) }
+            out
+        },
+        _ => [],
+    }
+}
+
+priv fn vstr(v: iso.json.Value) -> str {
+    match v.as_str() {
+        .Some(s) => s.to_owned(),
+        .None => "",
+    }
+}
+
+priv fn vnum(v: iso.json.Value) -> Option<f64> { v.as_f64() }
+
+priv fn is_true(v: iso.json.Value) -> bool {
+    match v {
+        .Bool(b) => b,
+        _ => false,
+    }
+}
+
+priv fn is_null(v: iso.json.Value) -> bool { v.is_null() }
+
+priv fn v_eq(a: iso.json.Value, b: iso.json.Value) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => match b { .Bool(y) => x == y, _ => false },
+        .Uint(x) => match b { .Uint(y) => x == y, _ => false },
+        .Int(x) => match b { .Int(y) => x == y, _ => false },
+        .Float(x) => match b { .Float(y) => x == y, _ => false },
+        .Str(x) => match b { .Str(y) => x == y, _ => false },
+        .Array(x) => match b {
+            .Array(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() { if !v_eq(x[i].clone(), y[i].clone()) { return false } }
+                true
+            },
+            _ => false,
+        },
+        .Object(x) => match b {
+            .Object(y) => {
+                if x.members.len() != y.members.len() { return false }
+                for i in 0..x.members.len() {
+                    if x.members[i].key != y.members[i].key { return false }
+                    if !v_eq(x.members[i].value.clone(), y.members[i].value.clone()) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+    }
+}
+
+priv fn set_field(v: iso.json.Value, key: str, value: iso.json.Value) -> iso.json.Value {
+    match v {
+        .Object(o) => {
+            let n = iso.json.Object.new()
+            for m in o.members { n.put(m.key.clone(), m.value.clone()) }
+            n.put(key.clone(), value.clone())
+            .Object(n)
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn opt_val(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => iso.json.float(v),
+        .None => .Null,
+    }
+}
+
+priv fn list_has_str(list: [iso.json.Value], s: str) -> bool {
+    for x in list { if vstr(x) == s { return true } }
+    false
+}
+
+priv fn range_has_str(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+priv fn join_str(list: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        if i > 0 { out.push(sep) }
+        out.push(list[i].clone())
+    }
+    out
+}
+
+priv fn push_u16(mut out: std.bytes.Bytes, v: u16) {
+    out.push_u16_be(v)
+}
+
+priv fn json_str(s: str) -> iso.json.Value { .Str(s.clone()) }
+
+/// Validate before process so an invalid kind or method cannot affect the engine.
+priv fn request(p: iso.json.Value) -> (str, iso.model.Method, iso.json.Value) fails { Error } {
+    let kind = vstr(vfield(p, "kind"))
+    if kind != "aia" && kind != "xlsx" && kind != "csv" {
+        fail Error { message: "there is no export called \"$kind\". Use aia, xlsx or csv" }
+    }
+    let (method, batch) = export_batch(p)?
+    (kind, method, batch)
+}
+
+priv fn export_batch(p: iso.json.Value) -> (iso.model.Method, iso.json.Value) fails { Error } {
+    let method_val: iso.json.Value = match lookup(p, "method") {
+        .Some(v) => v,
+        .None => .Object(iso.json.Object.new()),
+    }
+    let method: iso.model.Method = match (try iso.model.Method.from_json(method_val)) {
+        .Ok(m) => m,
+        .Err(e) => { fail Error { message: e.text() } }
+    }
+    let batch = iso.json.Object.new()
+    batch.put("method", method_val)
+    batch.put("runs", vfield(p, "runs"))
+    batch.put("saved", .Bool(is_true(vfield(p, "saved"))))
+    (method, .Object(move batch))
+}
+
+/// Run the same measurement as process, then write the requested files.
+pub fn export(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.engine.Refused } {
+    let (kind, method, batch) = request(p) catch { Error { message } => fail iso.engine.Refused { why: message } }
+    let out = e.call("process", batch, "")?
+    // With a blank taken off, the files hold the trace the peaks were measured on.
+    let asked = iso.engine.batch_of(batch)?
+    if iso.engine.takes_blanks(asked) {
+        let runs = e.worked(asked)?
+        return files(p, kind, method, runs, out) catch { Error { message } => fail iso.engine.Refused { why: message } }
+    }
+    files(p, kind, method, e.runs, out) catch { Error { message } => fail iso.engine.Refused { why: message } }
+}
+
+/// Reproduce a write with a previously measured batch.
+pub fn from_result(p: iso.json.Value, runs: [iso.model.Run], result: Result<iso.json.Value, Error>) -> iso.json.Value fails { Error } {
+    let (kind, method, _) = request(p)?
+    let out = match result { .Ok(v) => v, .Err(e) => { fail Error { message: e.message.clone() } } }
+    files(p, kind, method, runs, out)?
+}
+
+priv fn files(p: iso.json.Value, kind: str, method: iso.model.Method, runs: [iso.model.Run], out: iso.json.Value) -> iso.json.Value fails { Error } {
+    let asked = vlist(vfield(p, "runs"))
+    let results = vlist(vfield(out, "runs"))
+    if results.is_empty() {
+        fail Error { message: "there is no run to export" }
+    }
+    let notes: Vec<str> = []
+    let files: Vec<iso.json.Value> = []
+    if vfield(out, "blank").str_at("in_words") is .Some(taken) { notes.push("$taken. A trace in these files is the one the peaks were measured on") }
+    if kind == "aia" {
+        let want_run = vfield(p, "run")
+        let n = if results.len() < asked.len() { results.len() } else { asked.len() }
+        for i in 0..n {
+            let r = results[i]
+            let a = asked[i]
+            if want_run.is_null() || v_eq(vfield(r, "id"), want_run) {
+                let run_idx = run_index(runs, vfield(r, "id"))?
+                let run = runs[run_idx]
+                let sig = which_run(runs, run_idx, vfield(a, "signal"))?
+                let bytes = aia(run, sig, r, mut notes)?
+                let name = "${stem(run.file)}.cdf"
+                files.push(make_file(name, bytes))
+            }
+        }
+    } else if kind == "csv" {
+        let text = tidy(runs, method, results, asked)?
+        let bytes: Vec<u8> = []
+        bytes.push(0xef)
+        bytes.push(0xbb)
+        bytes.push(0xbf)
+        for b in std.bytes.of_str(text) { bytes.push(b) }
+        files.push(make_file("results.csv", bytes))
+    } else {
+        let list = sheets(runs, method, out, results, asked)?
+        let bytes = workbook(list)?
+        files.push(make_file("results.xlsx", bytes))
+    }
+    if files.is_empty() {
+        fail Error { message: "no such run" }
+    }
+    notes.sort()
+    let uniq: Vec<str> = []
+    for note in notes {
+        if uniq.is_empty() || uniq[uniq.len() - 1] != note { uniq.push(note.clone()) }
+    }
+    let files_val: Vec<iso.json.Value> = files
+    let notes_val: Vec<iso.json.Value> = []
+    for s in uniq { notes_val.push(.Str(s.clone())) }
+    let o = iso.json.Object.new()
+    o.put("files", .Array(files_val))
+    o.put("notes", .Array(notes_val))
+    .Object(o)
+}
+
+priv fn make_file(name: str, bytes: [u8]) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("name", .Str(name.clone()))
+    o.put("data", .Str(base64(bytes)))
+    .Object(o)
+}
+
+pub fn base64(b: [u8]) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let at: u64 = 0
+    while at < b.len() {
+        let clen = if b.len() - at < 3 { b.len() - at } else { 3 }
+        let c0 = b[at].to_u32()
+        let c1 = if clen > 1 { b[at + 1].to_u32() } else { 0 }
+        let c2 = if clen > 2 { b[at + 2].to_u32() } else { 0 }
+        let v = (c0 << 16) | (c1 << 8) | c2
+        let j: u64 = 0
+        while j < 4 {
+            if j <= clen {
+                let k = ((v >> (18 - 6 * j.to_u32())) & 63).to_u64()
+                out.push(letters[k..k + 1])
+            } else {
+                out.push("=")
+            }
+            j += 1
+        }
+        at += clen
+    }
+    out
+}
+
+/// A file name without its folder and ending. "Standard 2.5 mg per L" has a point and no ending.
+priv fn stem(name: str) -> str {
+    let start: u64 = 0
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '/' || c == '\\' { start = i + 1 }
+    }
+    let base = name[start..name.len()]
+    let dot: i64 = -1
+    for i in 0..base.len() {
+        if base.byte(i) == '.' { dot = i.to_i64() }
+    }
+    if dot < 0 { return base.clone() }
+    let e = base[dot.to_u64() + 1..base.len()]
+    let ok = e.len() >= 1 && e.len() <= 6
+    if ok {
+        for i in 0..e.len() {
+            let c = e.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return base.clone() }
+        }
+        return base[0..dot.to_u64()].clone()
+    }
+    base.clone()
+}
+
+// ---- AIA/ANDI ----
+
+priv fn parse_u32_rust(s: str) -> Option<u32> {
+    if s.is_empty() { return .None }
+    let i: u64 = 0
+    if s.byte(0) == '+' { i = 1 }
+    if i >= s.len() { return .None }
+    let v: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        v = v * 10 + (b - '0').to_u64()
+        if v > 4294967295 { return .None }
+        i += 1
+    }
+    .Some(v.to_u32())
+}
+
+priv fn part_u32(parts: [str], i: u64) -> Option<u32> {
+    if i >= parts.len() { return .None }
+    parse_u32_rust(parts[i])
+}
+
+priv fn word_of(parts: [str], i: u64) -> Option<u64> {
+    if i >= parts.len() { return .None }
+    let p = parts[i]
+    for k in 0..12 {
+        let mon = MONTHS[k]
+        if p.starts_with(mon) {
+            let all_alpha = true
+            for c in p.chars() {
+                if !std.text.is_alphabetic(c) { all_alpha = false; break }
+            }
+            if all_alpha { return .Some(k + 1) }
+        }
+    }
+    .None
+}
+
+priv fn whole_year(y: u64) -> u64 {
+    if y < 70 { return 2000 + y }
+    if y < 100 { return 1900 + y }
+    y
+}
+
+priv fn pad_num(n: u64, width: u64) -> str {
+    let t = std.text.show(n)
+    let s = ""
+    let k: u64 = 0
+    while k + t.len() < width { s.push("0"); k += 1 }
+    s.push(t)
+    s
+}
+
+/// The moment of injection as the format wants it. Nothing when the text could mean two dates.
+priv fn moment(text: str) -> Option<str> {
+    let count: u64 = 0
+    while count < text.len() {
+        let b = text.byte(count)
+        if b >= '0' && b <= '9' { count += 1 } else { break }
+    }
+    if count == 14 {
+        let digits = text[0..14].clone()
+        let zone = ""
+        let rest = text[14..text.len()]
+        for c in rest.chars() {
+            if (c >= '0' && c <= '9') || c == '+' || c == '-' { std.text.push_scalar(mut zone, c) } else { break }
+        }
+        let z = if zone.len() == 5 { zone } else { "+0000" }
+        let out = digits.clone()
+        out.push(z)
+        return .Some(out)
+    }
+    let lower = text.lower()
+    let parts: Vec<str> = []
+    let cur = ""
+    for c in lower.chars() {
+        if std.text.is_alphanumeric(c) {
+            std.text.push_scalar(mut cur, c)
+        } else if !cur.is_empty() {
+            parts.push(cur.clone())
+            cur = ""
+        }
+    }
+    if !cur.is_empty() { parts.push(cur.clone()) }
+    let y: u64 = 0
+    let m: u64 = 0
+    let d: u64 = 0
+    if parts.len() > 0 && parts[0].len() == 4 {
+        let a = part_u32(parts, 0)?
+        let b = part_u32(parts, 1)?
+        let c = part_u32(parts, 2)?
+        y = a.to_u64()
+        m = b.to_u64()
+        d = c.to_u64()
+    } else if word_of(parts, 1) is .Some(mo) {
+        let yy = part_u32(parts, 2)?
+        y = whole_year(yy.to_u64())
+        m = mo
+        d = part_u32(parts, 0)?.to_u64()
+    } else if word_of(parts, 0) is .Some(mo) {
+        let yy = part_u32(parts, 2)?
+        y = whole_year(yy.to_u64())
+        m = mo
+        d = part_u32(parts, 1)?.to_u64()
+    } else {
+        let a = part_u32(parts, 0)?
+        let b = part_u32(parts, 1)?
+        if a > 12 { m = b.to_u64(); d = a.to_u64() }
+        else if b > 12 || a == b { m = a.to_u64(); d = b.to_u64() }
+        else { return .None }
+        let yy = part_u32(parts, 2)?
+        y = whole_year(yy.to_u64())
+    }
+    if parts.len() <= 3 { return .None }
+    let ck = parts[3]
+    let at: u64 = 0
+    while at < ck.len() && ck.byte(at) == 't' { at += 1 }
+    let hour0 = parse_u32_rust(ck[at..ck.len()])?
+    let minute = part_u32(parts, 4)?
+    let second: u32 = match part_u32(parts, 5) { .Some(v) => v, .None => 0 }
+    let hour = hour0
+    if range_has_str(parts, "pm") && hour < 12 { hour += 12 }
+    else if range_has_str(parts, "am") && hour == 12 { hour = 0 }
+    let ok = y >= 1900 && y < 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31 && hour < 24 && minute < 60 && second < 60
+    if !ok { return .None }
+    let s = pad_num(y, 4)
+    s.push(pad_num(m, 2))
+    s.push(pad_num(d, 2))
+    s.push(pad_num(hour.to_u64(), 2))
+    s.push(pad_num(minute.to_u64(), 2))
+    s.push(pad_num(second.to_u64(), 2))
+    s.push("+0000")
+    .Some(s)
+}
+
+priv fn f32_bits(x: f64) -> u32 {
+    x.to_f32().to_bits()
+}
+
+priv fn padded(b: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for x in b { v.push(x) }
+    while v.len() % 4 != 0 { v.push(0) }
+    v
+}
+
+priv fn word(n: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    let x = n & 0xffffffff
+    b.push(((x >> 24) & 255).to_u8())
+    b.push(((x >> 16) & 255).to_u8())
+    b.push(((x >> 8) & 255).to_u8())
+    b.push((x & 255).to_u8())
+    b
+}
+
+priv fn push_vec(mut out: std.bytes.Bytes, v: [u8]) {
+    out.push_bytes(v)
+}
+
+priv fn named(s: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(word(s.len()))
+    let p = padded(std.bytes.of_str(s))
+    out.push_bytes(p.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn attributes(list: Vec<(str, str)>) -> Vec<u8> {
+    if list.is_empty() {
+        let z: Vec<u8> = []
+        for _ in 0..8 { z.push(0) }
+        return z
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(word(12))
+    out.push_bytes(word(list.len()))
+    for item in list {
+        let k = item.0
+        let v = item.1
+        out.push_bytes(named(k))
+        out.push_bytes(word(2))
+        out.push_bytes(word(v.len()))
+        let p = padded(std.bytes.of_str(v))
+        out.push_bytes(p.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Text cut to fit a fixed field, at a whole letter.
+priv fn field(s: str, len: u64) -> Vec<u8> {
+    let end = s.len()
+    if end > len - 1 { end = len - 1 }
+    while !s.is_char_boundary(end) { end -= 1 }
+    let b: Vec<u8> = []
+    for i in 0..end { b.push(s.byte(i)) }
+    while b.len() < len { b.push(0) }
+    b
+}
+
+/// The word on one compound of a sample. When only some of them failed, each gets its own.
+priv fn state_of(verdict: iso.json.Value, compound: iso.json.Value) -> iso.json.Value {
+    let state = vfield(verdict, "state")
+    let cname = vstr(compound)
+    if vstr(state) != "partly usable" || cname.is_empty() {
+        return state
+    }
+    let lost = match vfield(verdict, "not_usable") {
+        .Array(list) => {
+            let hit = false
+            for x in list { if v_eq(x, compound) { hit = true; break } }
+            hit
+        },
+        _ => false,
+    }
+    if lost { .Str("not usable") } else { vfield(verdict, "others") }
+}
+
+priv fn clean_text(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 0x20 || (c >= 0x7f && c <= 0x9f) { continue }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+priv fn floats_at(peaks: [iso.json.Value], key: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for p in peaks {
+        let v = vfield(p, key)
+        let x = match vnum(v) { .Some(a) => a * 60.0, .None => 0.0 }
+        out.push_u32_be(f32_bits(x))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn floats_key(peaks: [iso.json.Value], key: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for p in peaks {
+        let x = match vnum(vfield(p, key)) { .Some(a) => a, .None => 0.0 }
+        out.push_u32_be(f32_bits(x))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn floats_end(peaks: [iso.json.Value], which: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for p in peaks {
+        let base = vfield(p, "baseline")
+        let x = match vnum(vidx(base, which)) { .Some(a) => a, .None => 0.0 }
+        out.push_u32_be(f32_bits(x))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn floats_values(values: [f64]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for x in values { out.push_u32_be(f32_bits(x)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn floats_times(times: [f64]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for t in times { out.push_u32_be(f32_bits(t * 60.0)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv struct Var {
+    name: str,
+    dims: Vec<u64>,
+    attrs: Vec<(str, str)>,
+    kind: u64,
+    bytes: Vec<u8>,
+}
+
+priv fn peak_name(amounts: [iso.json.Value], k: u64) -> str {
+    for a in amounts {
+        if vfield(a, "peak").as_u64() is .Some(pk) && pk == k {
+            return vstr(vfield(a, "compound"))
+        }
+    }
+    ""
+}
+
+priv fn detection_code(peaks: [iso.json.Value], which: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in peaks {
+        let kind = vstr(vfield(p, "kind"))
+        let b: u8 = if kind.len() == 2 { kind.byte(which) } else { 0 }
+        out.push(b)
+        out.push(0)
+    }
+    out
+}
+
+/// One signal of a run with its peaks, as a classic netCDF file (ASTM E1947). Times are seconds and
+/// numbers have four bytes, which is what other programs read.
+priv fn aia(run: iso.model.Run, signal: u64, result: iso.json.Value, mut notes: Vec<str>) -> Vec<u8> fails { Error } {
+    let s = run.signals[signal]
+    match s.axis.clone() {
+        .Some(a) => if a != "min" {
+            fail Error { message: "${run.file} is measured along $a. An AIA file holds time only" }
+        },
+        .None => {}
+    }
+    for v in s.values {
+        if !v.to_f32().is_finite() {
+            fail Error { message: "${run.file}: a value is too large for an AIA file" }
+        }
+    }
+    let times: Vec<f64> = []
+    let values: Vec<f64> = []
+    let step = s.step_min
+    if s.measured is .Some(m) {
+        let count = std.num.min(m.time_min.len(), m.values.len())
+        times = m.time_min[0..count].to_vec()
+        values = m.values[0..count].to_vec()
+        if count > 1 { step = (times[count - 1] - times[0]) / (count - 1).to_f64() }
+    } else {
+        for i in 0..s.values.len() {
+            if !s.bridged(i) { times.push(s.time(i)); values.push(s.values[i]) }
+        }
+    }
+    let n = values.len()
+    let peaks = vlist(vfield(result, "peaks"))
+    let about: Vec<(str, str)> = []
+    about.push(("dataset_completeness", if peaks.is_empty() { "C1" } else { "C1+C2" }))
+    about.push(("aia_template_revision", "1.0"))
+    about.push(("netcdf_revision", "2.3.2"))
+    about.push(("languages", "English"))
+    about.push(("source_file_reference", clean_text(run.file)))
+    let sample_src = match vfield(result, "sample").as_str() {
+        .Some(x) => x.to_owned(),
+        .None => run.sample.clone(),
+    }
+    about.push(("sample_name", clean_text(sample_src)))
+    about.push(("detector_name", clean_text(s.name)))
+    about.push(("detector_unit", clean_text(s.units)))
+    about.push(("retention_unit", "seconds"))
+    about.push(("peak_processing_results_comments", "Isocratic ${iso.model.VERSION}"))
+    if !run.operator.is_empty() { about.push(("operator_name", clean_text(run.operator))) }
+    if !run.method.is_empty() { about.push(("detection_method_name", clean_text(run.method))) }
+    match moment(run.acquired) {
+        .Some(t) => {
+            if t.ends_with("+0000") && !run.acquired.contains("+0000") {
+                notes.push("The files name no time zone, so the injection times are written as they are, with +0000")
+            }
+            about.push(("injection_date_time_stamp", t))
+        },
+        .None => {
+            if run.acquired.is_empty() {
+                notes.push("The files do not say when they were injected, so the export does not either")
+            } else {
+                notes.push("${run.file} was injected \"${run.acquired}\". That can be read in more than one way, so the export leaves it out")
+            }
+        },
+    }
+    let low = std.f64.MAX
+    let high = std.f64.MIN
+    for v in values {
+        low = std.f64.min(low, v)
+        high = std.f64.max(high, v)
+    }
+    let amounts = vlist(vfield(result, "amounts"))
+    let dims: Vec<(str, u64)> = []
+    dims.push(("_2_byte_string", 2))
+    dims.push(("_32_byte_string", 32))
+    dims.push(("point_number", n))
+    let vars: Vec<Var> = []
+    vars.push(Var { name: "detector_maximum_value", dims: [], attrs: [], kind: 5, bytes: floats_values([high]) })
+    vars.push(Var { name: "detector_minimum_value", dims: [], attrs: [], kind: 5, bytes: floats_values([low]) })
+    vars.push(Var { name: "actual_run_time_length", dims: [], attrs: [], kind: 5, bytes: floats_values([s.step_min * 60.0 * (s.values.len() - 1).to_f64()]) })
+    vars.push(Var { name: "actual_sampling_interval", dims: [], attrs: [], kind: 5, bytes: floats_values([step * 60.0]) })
+    vars.push(Var { name: "actual_delay_time", dims: [], attrs: [], kind: 5, bytes: floats_values([s.start_min * 60.0]) })
+    let uniform = if n == s.values.len() && s.measured is .None { "Y" } else { "N" }
+    let ord_attrs: Vec<(str, str)> = [("uniform_sampling_flag", uniform), ("units", clean_text(s.units))]
+    if s.measured is .Some(m) {
+        notes.push("${run.file}: the ${m.values.len()} points of the file go out at their own times, which are not evenly spaced. The ${s.values.len()} points at even steps that this program works with are not in the file")
+    }
+    if !s.gaps.is_empty() {
+        let ranges: Vec<str> = []
+        let stretches: Vec<str> = []
+        for g in s.gaps {
+            ranges.push("${rust_display(g[0])} ${rust_display(g[1])}")
+            stretches.push("from ${iso.engine.fixed3(g[0])} to ${iso.engine.fixed3(g[1])} min")
+        }
+        ord_attrs.push((iso.model.NO_POINTS, join_str(ranges, "; ")))
+        notes.push("${run.file}: no points were measured ${iso.model.listed(stretches)}. The file leaves that stretch empty, lists the time of every point it holds, and names the stretch in ${iso.model.NO_POINTS}. A program that takes the points to be evenly spaced, against what the file says, will place the later ones too early")
+    }
+    vars.push(Var { name: "ordinate_values", dims: [2], attrs: ord_attrs, kind: 5, bytes: floats_values(values) })
+    vars.push(Var { name: "raw_data_retention", dims: [2], attrs: [], kind: 5, bytes: floats_times(times) })
+    if !peaks.is_empty() {
+        dims.push(("peak_number", peaks.len()))
+        vars.push(Var { name: "peak_retention_time", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "retention_min") })
+        let names_bytes: Vec<u8> = []
+        for k in 0..peaks.len() {
+            let f = field(peak_name(amounts, k), 32)
+            for b in f { names_bytes.push(b) }
+        }
+        vars.push(Var { name: "peak_name", dims: [3, 1], attrs: [], kind: 2, bytes: names_bytes })
+        vars.push(Var { name: "peak_start_time", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "start_min") })
+        vars.push(Var { name: "peak_end_time", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "end_min") })
+        vars.push(Var { name: "peak_width", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "width_half_min") })
+        vars.push(Var { name: "peak_area", dims: [3], attrs: [], kind: 5, bytes: floats_key(peaks, "area") })
+        vars.push(Var { name: "peak_area_percent", dims: [3], attrs: [], kind: 5, bytes: floats_key(peaks, "area_percent") })
+        vars.push(Var { name: "peak_height", dims: [3], attrs: [], kind: 5, bytes: floats_key(peaks, "height") })
+        vars.push(Var { name: "baseline_start_time", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "start_min") })
+        vars.push(Var { name: "baseline_start_value", dims: [3], attrs: [], kind: 5, bytes: floats_end(peaks, 0) })
+        vars.push(Var { name: "baseline_stop_time", dims: [3], attrs: [], kind: 5, bytes: floats_at(peaks, "end_min") })
+        vars.push(Var { name: "baseline_stop_value", dims: [3], attrs: [], kind: 5, bytes: floats_end(peaks, 1) })
+        vars.push(Var { name: "peak_start_detection_code", dims: [3, 0], attrs: [], kind: 2, bytes: detection_code(peaks, 0) })
+        vars.push(Var { name: "peak_stop_detection_code", dims: [3, 0], attrs: [], kind: 2, bytes: detection_code(peaks, 1) })
+        let curved = false
+        for p in peaks { if !is_null(vfield(p, "baseline_curve")) { curved = true; break } }
+        if curved {
+            notes.push("Some peaks stand on a curved baseline. An AIA file only holds straight ones, so another program that measures again will find other areas for those")
+        }
+    }
+    let about_val = attributes(about)
+    let zeros: Vec<u64> = []
+    for _ in 0..vars.len() { zeros.push(0) }
+    let first = aia_header(dims.view_of(), about_val.view_of(), vars.view_of(), zeros.view_of())
+    let starts: Vec<u64> = []
+    let at = first.len()
+    for i in 0..vars.len() {
+        let from = at
+        at += padded(vars[i].bytes.view_of()).len()
+        starts.push(from)
+    }
+    if at > 2147483647 {
+        fail Error { message: "${run.file} is too long for an AIA file" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(aia_header(dims.view_of(), about_val.view_of(), vars.view_of(), starts.view_of()))
+    for v in vars {
+        let p = padded(v.bytes.view_of())
+        out.push_bytes(p.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn aia_header(dims: [(str, u64)], about_val: [u8], vars: [Var], starts: [u64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([67, 68, 70, 1, 0, 0, 0, 0])
+    b.push_bytes(word(10))
+    b.push_bytes(word(dims.len()))
+    for d in dims {
+        b.push_bytes(named(d.0))
+        b.push_bytes(word(d.1))
+    }
+    b.push_bytes(about_val)
+    b.push_bytes(word(11))
+    b.push_bytes(word(vars.len()))
+    for i in 0..vars.len() {
+        let v = vars[i]
+        b.push_bytes(named(v.name))
+        b.push_bytes(word(v.dims.len()))
+        for d in v.dims { b.push_bytes(word(d)) }
+        b.push_bytes(attributes(v.attrs))
+        b.push_bytes(word(v.kind))
+        b.push_bytes(word(padded(v.bytes.view_of()).len()))
+        b.push_bytes(word(starts[i]))
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// ---- One plain table ----
+
+priv fn parses_f64(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i: u64 = 0
+    if s.byte(0) == '+' || s.byte(0) == '-' { i = 1 }
+    if i >= s.len() { return false }
+    let low = s[i..s.len()].lower()
+    if low == "inf" || low == "infinity" || low == "nan" { return true }
+    let d1: u64 = 0
+    while i < s.len() { let b = s.byte(i); if b >= '0' && b <= '9' { i += 1; d1 += 1 } else { break } }
+    let d2: u64 = 0
+    if i < s.len() && s.byte(i) == '.' {
+        i += 1
+        while i < s.len() { let b = s.byte(i); if b >= '0' && b <= '9' { i += 1; d2 += 1 } else { break } }
+    }
+    if d1 + d2 == 0 { return false }
+    if i < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+        let d3: u64 = 0
+        while i < s.len() { let b = s.byte(i); if b >= '0' && b <= '9' { i += 1; d3 += 1 } else { break } }
+        if d3 == 0 { return false }
+    }
+    i == s.len()
+}
+
+/// Keeps a spreadsheet from running text as a formula. Numbers stay as they are.
+priv fn quoted(v: iso.json.Value) -> str {
+    let s = ""
+    match v {
+        .Null => return "",
+        .Uint(_) => return iso.json.write(v),
+        .Int(_) => return iso.json.write(v),
+        .Float(_) => return iso.json.write(v),
+        .Bool(b) => return if b { "yes" } else { "no" },
+        .Str(x) => { s = x.clone() },
+        .Array(a) => {
+            let parts: Vec<str> = []
+            for x in a {
+                if x.as_str() is .Some(st) { parts.push(st.to_owned()) }
+            }
+            s = join_str(parts, "; ")
+        },
+        .Object(_) => { s = iso.json.write(v) },
+    }
+    let risky = false
+    if s.len() > 0 {
+        let first = s.byte(0)
+        risky = first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r'
+    }
+    if risky && !parses_f64(s) {
+        let t = "'"
+        t.push(s.clone())
+        s = t
+    }
+    let special = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ',' || b == '"' || b == '\n' || b == '\r' { special = true; break }
+    }
+    if special {
+        let q = "\""
+        q.push(s.replace("\"", "\"\""))
+        q.push("\"")
+        s = q
+    }
+    s
+}
+
+/// Every unit the runs are measured in, once.
+priv fn counted(runs: [iso.model.Run], results: [iso.json.Value], asked: [iso.json.Value]) -> Vec<str> fails { Error } {
+    let all: Vec<str> = []
+    let n = if results.len() < asked.len() { results.len() } else { asked.len() }
+    for i in 0..n {
+        let r = results[i]
+        let a = asked[i]
+        let run_idx = run_index(runs, vfield(r, "id"))?
+        let sig = which_run(runs, run_idx, vfield(a, "signal"))?
+        let u = runs[run_idx].signals[sig].along().clone()
+        if !range_has_str(all, u) { all.push(u) }
+    }
+    all
+}
+
+priv fn run_index(runs: [iso.model.Run], id: iso.json.Value) -> u64 fails { Error } {
+    match id.as_u64() {
+        .Some(x) => {
+            let n = iso.engine.as_id(x)
+            for i in 0..runs.len() {
+                if runs[i].id == n { return i }
+            }
+            fail Error { message: "no such run" }
+        },
+        .None => { fail Error { message: "no such run" } }
+    }
+}
+
+priv fn which_run(runs: [iso.model.Run], run_idx: u64, which: iso.json.Value) -> u64 fails { Error } {
+    iso.engine.signal_of(runs[run_idx], which) catch { iso.engine.Refused { why } => fail Error { message: why } }
+}
+
+priv fn tidy_one(i: u64, r: iso.json.Value, run: iso.model.Run, s: iso.model.Signal, m: iso.model.Method, compound: iso.json.Value, p: iso.json.Value, a: iso.json.Value, own: bool) -> str {
+    let row: Vec<iso.json.Value> = []
+    row.push(.Uint(i + 1))
+    row.push(vfield(r, "file"))
+    row.push(vfield(r, "sample"))
+    row.push(vfield(r, "role"))
+    row.push(.Str(s.name.clone()))
+    row.push(vfield(r, "sha256"))
+    row.push(.Str(run.acquired.clone()))
+    row.push(compound.clone())
+    row.push(vfield(p, "retention_min"))
+    row.push(if a.get("area").is_some() { vfield(a, "area") } else { vfield(p, "area") })
+    row.push(vfield(p, "height"))
+    row.push(.Str(s.units.clone()))
+    row.push(vfield(p, "area_percent"))
+    let has = !is_null(vfield(a, "amount"))
+    row.push(vfield(a, "amount"))
+    row.push(if has { .Str(m.calibration.unit.clone()) } else { .Null })
+    row.push(vfield(a, "error_percent"))
+    row.push(vfield(vfield(a, "prepared"), "content"))
+    row.push(vfield(vfield(a, "prepared"), "percent_of_label"))
+    row.push(vfield(a, "note"))
+    let flags = vfield(a, "flags")
+    row.push(match flags {
+        .Array(_) => flags,
+        _ => vfield(p, "warnings"),
+    })
+    row.push(if a.get("area").is_some() { vfield(a, "manual") } else { vfield(p, "manual") })
+    row.push(state_of(vfield(r, "verdict"), compound))
+    row.push(vfield(vfield(r, "verdict"), "reasons"))
+    if own { row.push(.Str(s.along().clone())) }
+    let cells: Vec<str> = []
+    for x in row { cells.push(quoted(x)) }
+    let out = join_str(cells, ",")
+    out.push("\r\n")
+    out
+}
+
+/// One row per run and compound, one column per fact. Without compounds, one row per peak.
+priv fn tidy(runs: [iso.model.Run], m: iso.model.Method, results: [iso.json.Value], asked: [iso.json.Value]) -> str fails { Error } {
+    let names: Vec<str> = ["run", "file", "sample", "role", "signal", "sha256", "acquired", "compound", "retention_min", "area", "height", "signal_unit", "area_percent", "amount", "amount_unit", "error_percent", "content", "percent_of_label", "note", "warnings", "by_hand", "verdict", "reasons"]
+    let units = counted(runs, results, asked)?
+    let mut_own = false
+    for u in units { if u != "min" { mut_own = true } }
+    let own = mut_own
+    let out = join_str(names, ",")
+    if own {
+        out = out.replace("retention_min", "retention")
+        out.push(",measured_in")
+    }
+    out.push("\r\n")
+    let n = if results.len() < asked.len() { results.len() } else { asked.len() }
+    for i in 0..n {
+        let r = results[i]
+        let a = asked[i]
+        let run_idx = run_index(runs, vfield(r, "id"))?
+        let run = runs[run_idx]
+        let sig_idx = which_run(runs, run_idx, vfield(a, "signal"))?
+        let s = run.signals[sig_idx]
+        let peaks = vlist(vfield(r, "peaks"))
+        if m.compounds.is_empty() {
+            for p in peaks {
+                out.push(tidy_one(i, r, run, s, m, .Null, p, .Null, own))
+            }
+        }
+        let amounts = vlist(vfield(r, "amounts"))
+        for am in amounts {
+            let compound = vfield(am, "compound")
+            let p: iso.json.Value = match vfield(am, "peak").as_u64() {
+                .Some(k) => if k < peaks.len() { peaks[k].clone() } else { .Null },
+                .None => .Null,
+            }
+            out.push(tidy_one(i, r, run, s, m, compound, p, am, own))
+        }
+    }
+    out
+}
+
+// ---- Workbook ----
+
+priv fn three(v: iso.json.Value) -> Cell {
+    match v.as_f64() { .Some(x) => .Number(x, .Three), .None => .Empty }
+}
+priv fn two(v: iso.json.Value) -> Cell {
+    match v.as_f64() { .Some(x) => .Number(x, .Two), .None => .Empty }
+}
+/// Every digit, for what the formulas count with.
+priv fn full(v: iso.json.Value) -> Cell {
+    match v.as_f64() { .Some(x) => .Number(x, .Plain), .None => .Empty }
+}
+priv fn words(v: iso.json.Value) -> Cell {
+    let s = ""
+    match v {
+        .Array(a) => {
+            let parts: Vec<str> = []
+            for x in a {
+                if x.as_str() is .Some(st) { parts.push(st.to_owned()) }
+            }
+            s = join_str(parts, ". ")
+        },
+        .Str(x) => { s = x.clone() },
+        _ => {}
+    }
+    if s.is_empty() { .Empty } else { .Text(s, .Plain) }
+}
+priv fn title(s: str) -> Cell { .Text(s.clone(), .Title) }
+
+/// Where the three terms of one curve stand on the Calibration sheet, as absolute cells.
+priv struct Terms { cells: [str; 3], power: bool }
+
+priv struct Point { file: str, p: iso.json.Value }
+
+priv fn powi(x: f64, n: i64) -> f64 {
+    let acc: f64 = 1.0
+    let base = x
+    let k = n
+    while k > 0 {
+        if k % 2 == 1 { acc = acc * base }
+        base = base * base
+        k = k / 2
+    }
+    acc
+}
+
+priv fn prep_factor_rust(p: iso.model.Prep) -> str {
+    let f = "1"
+    let flask: Option<f64> = .None
+    for s in p.volumes {
+        match s {
+            .Flask(v) => if flask is .None { flask = .Some(v) },
+            .Dilute(_) => {}
+        }
+    }
+    if flask is .Some(v) { f = exact(v) }
+    for s in p.volumes {
+        match s {
+            .Flask(_) => {},
+            .Dilute(pair) => {
+                let taken = pair[0]
+                let to = pair[1]
+                f.push("*")
+                f.push(exact(to))
+                f.push("/")
+                f.push(exact(taken))
+            },
+        }
+    }
+    if p.weight is .Some(w) {
+        let uw = match p.unit_weight { .Some(x) => x, .None => 1.0 }
+        f.push("*")
+        f.push(exact(uw))
+        f.push("/")
+        f.push(exact(w))
+    }
+    if p.recovery_percent is .Some(r) {
+        f.push("/")
+        f.push(exact(r))
+        f.push("*100")
+    }
+    f
+}
+
+priv fn fit_amount(f: iso.model.Fit, y: f64) -> Option<f64> {
+    let a = f.coefficients[0]
+    let b = f.coefficients[1]
+    let c = f.coefficients[2]
+    if c == 0.0 {
+        if b != 0.0 { return .Some((y - a) / b) }
+        return .None
+    }
+    let d = b * b - 4.0 * c * (a - y)
+    if d >= 0.0 {
+        if b > 0.0 { return .Some(2.0 * (y - a) / (b + d.sqrt())) }
+        return .Some((d.sqrt() - b) / (2.0 * c))
+    }
+    .None
+}
+
+priv fn curve_add(used: [Point], weigh: iso.model.Weight, greatest: f64, i: i64, j: i64) -> f64 {
+    let total: f64 = 0.0
+    for pt in used {
+        let p = pt.p.clone()
+        match (vfield(p, "amount").as_f64(), vfield(p, "response").as_f64()) {
+            (.Some(x), .Some(y)) => {
+                let factor = if weigh == iso.model.Weight.None { 1.0 }
+                    else if weigh == iso.model.Weight.X { 1.0 / x }
+                    else { 1.0 / (x * x) }
+                total += powi(x / greatest, i) * powi(y, j) * factor
+            },
+            _ => {}
+        }
+    }
+    total
+}
+
+priv fn curve_sum(wr: str, xr: str, yr: str, top: str, i: i64, j: i64) -> str {
+    let s = "SUMPRODUCT(${wr}*(${xr}/${top})^${i}"
+    if j == 1 { s.push("*${yr}") }
+    s.push(")")
+    s
+}
+
+priv fn quad_with(ssum: [str], tcol: [str], k: i64) -> Vec<Vec<str>> {
+    let mtx: Vec<Vec<str>> = []
+    for r in 0..3 {
+        let row: Vec<str> = []
+        for c in 0..3 {
+            if k >= 0 && c.to_i64() == k { row.push(tcol[r].clone()) }
+            else { row.push(ssum[r + c].clone()) }
+        }
+        mtx.push(row)
+    }
+    mtx
+}
+
+priv fn quad_det(mtx: Vec<Vec<str>>) -> str {
+    let a0 = mtx[0][0].clone()
+    let b1 = mtx[1][1].clone()
+    let c2 = mtx[2][2].clone()
+    let b2 = mtx[1][2].clone()
+    let c1 = mtx[2][1].clone()
+    let a1 = mtx[0][1].clone()
+    let b0 = mtx[1][0].clone()
+    let c0 = mtx[2][0].clone()
+    let a2 = mtx[0][2].clone()
+    "(${a0}*(${b1}*${c2}-${b2}*${c1})-${a1}*(${b0}*${c2}-${b2}*${c0})+${a2}*(${b0}*${c1}-${b1}*${c0}))"
+}
+
+/// Writes one curve with its points and formulas under what is already on the sheet.
+priv fn curve(mut rows: Vec<Vec<Cell>>, m: iso.model.Method, heading: str, fit: iso.json.Value, words: iso.json.Value, problem: iso.json.Value, points: Vec<Point>) -> Option<Terms> {
+    let used: Vec<Point> = []
+    let left: Vec<Point> = []
+    for pt in points {
+        let p = pt.p
+        if !is_true(vfield(p, "skipped")) && !is_true(vfield(p, "zero")) {
+            used.push(pt.clone())
+        } else {
+            left.push(pt.clone())
+        }
+    }
+    let line_title: Vec<Cell> = []
+    line_title.push(title(heading))
+    rows.push(line_title)
+    match problem.as_str() {
+        .Some(p) => {
+            let row: Vec<Cell> = []
+            row.push(.Text(p.to_owned(), .Plain))
+            rows.push(row)
+        },
+        .None => {}
+    }
+    rows.push(head(["File", "Amount", "Response", "Weight", "Back-calculated", "Error %", "On the curve"]))
+    let first = rows.len() + 1
+    let last = first + used.len() - if used.len() > 0 { 1 } else { 0 }
+    let coeffs: Vec<f64> = []
+    for x in vlist(vfield(fit, "coefficients")) {
+        if x.as_f64() is .Some(v) { coeffs.push(v) }
+    }
+    let kind = m.calibration.curve
+    // A cubic and a point to point curve are not solved in a cell, so their sheet holds values.
+    let solved = !m.calibration.options() && fit.get("origin").is_none() && kind != iso.model.Curve.Cubic && kind != iso.model.Curve.PointToPoint
+    let power = kind == iso.model.Curve.Power
+    let there = coeffs.len() == 3 && used.len() > 0 && solved
+    let base = last + left.len() + 1
+    let tc0 = "$"
+    tc0.push("B")
+    tc0.push("$")
+    tc0.push(std.text.show(base))
+    let tc1 = "$"
+    tc1.push("B")
+    tc1.push("$")
+    tc1.push(std.text.show(base + 1))
+    let tc2 = "$"
+    tc2.push("B")
+    tc2.push("$")
+    tc2.push(std.text.show(base + 2))
+    let terms = Terms { cells: [tc0, tc1, tc2], power }
+    let weigh = m.calibration.weight
+    let weighted = weigh != iso.model.Weight.None && iso.curves.takes_weight(kind)
+    let ordered: Vec<(bool, Point)> = []
+    for pt in used { ordered.push((true, pt.clone())) }
+    for pt in left { ordered.push((false, pt.clone())) }
+    for item in ordered {
+        let on = item.0
+        let pt = item.1
+        let r = rows.len() + 1
+        let p = pt.p
+        let x = match vfield(p, "amount").as_f64() { .Some(v) => v, .None => 0.0 }
+        let back = vfield(p, "back").as_f64()
+        let row: Vec<Cell> = []
+        row.push(text_cell(pt.file))
+        row.push(full(vfield(p, "amount")))
+        row.push(full(vfield(p, "response")))
+        let wcell: Cell = if !on || m.calibration.options() { .Empty }
+            else if weigh == iso.model.Weight.X && weighted { .Formula("1/B${r}", .Some(1.0 / x), .Plain) }
+            else if weigh == iso.model.Weight.X2 && weighted { .Formula("1/B${r}^2", .Some(1.0 / (x * x)), .Plain) }
+            else { .Number(1.0, .Plain) }
+        row.push(wcell)
+        if there && back is .Some(_) {
+            row.push(.Formula(amount_of("C${r}", terms, coeffs[2], ""), back, .Three))
+        } else {
+            row.push(three(vfield(p, "back")))
+        }
+        match vfield(p, "error_percent").as_f64() {
+            .Some(e) => row.push(.Formula("100*(E${r}/B${r}-1)", .Some(e), .Two)),
+            .None => row.push(.Empty),
+        }
+        if on { row.push(text_cell("yes")) }
+        else if is_true(vfield(p, "skipped")) { row.push(text_cell("no, left out by hand")) }
+        else { row.push(text_cell("no, the amount is 0")) }
+        rows.push(row)
+    }
+    if !there {
+        if !solved && words.as_str() is .Some(_) {
+            let row: Vec<Cell> = []
+            row.push(.Text("Curve", .Plain))
+            row.push(.Text(vstr(words), .Plain))
+            rows.push(row)
+            let note: Vec<Cell> = []
+            note.push(.Text("This curve is solved outside the workbook, so its amounts are values", .Plain))
+            rows.push(note)
+        }
+        rows.push([])
+        return .None
+    }
+    let xr = "B${first}:B${last}"
+    let yr = "C${first}:C${last}"
+    let wr = "D${first}:D${last}"
+    let top = "MAX(${xr})"
+    let greatest: f64 = 0.0
+    for i in 0..used.len() {
+        match vfield(used[i].p.clone(), "amount").as_f64() {
+            .Some(v) => if v > greatest { greatest = v },
+            .None => {}
+        }
+    }
+    let f0 = ""
+    let f1 = ""
+    let f2 = ""
+    match m.calibration.curve {
+        .OnePoint => { f0 = "0"; f1 = "SUMPRODUCT(${yr}/${xr})/COUNT(${xr})"; f2 = "0" },
+        .Average => { f0 = "0"; f1 = "SUMPRODUCT(${yr}/${xr})/COUNT(${xr})"; f2 = "0" },
+        .Power => {
+            let lx = "LN(${xr})"
+            let ly = "LN(${yr})"
+            let n = "COUNT(${xr})"
+            f1 = "(${n}*SUMPRODUCT(${lx}*${ly})-SUMPRODUCT(${lx})*SUMPRODUCT(${ly}))/(${n}*SUMPRODUCT(${lx}^2)-SUMPRODUCT(${lx})^2)"
+            f0 = "EXP((SUMPRODUCT(${ly})-${terms.cells[1]}*SUMPRODUCT(${lx}))/${n})"
+            f2 = "0"
+        },
+        .LinearZero => { f0 = "0"; f1 = "SUMPRODUCT(${wr}*${xr}*${yr})/SUMPRODUCT(${wr}*${xr}*${xr})"; f2 = "0" },
+        .Linear => {
+            if !weighted {
+                f0 = "INTERCEPT(${yr},${xr})"
+                f1 = "SLOPE(${yr},${xr})"
+                f2 = "0"
+            } else {
+                let slope = "(SUMPRODUCT(${wr})*SUMPRODUCT(${wr}*${xr}*${yr})-SUMPRODUCT(${wr}*${xr})*SUMPRODUCT(${wr}*${yr}))/(SUMPRODUCT(${wr})*SUMPRODUCT(${wr}*${xr}*${xr})-SUMPRODUCT(${wr}*${xr})^2)"
+                f0 = "(SUMPRODUCT(${wr}*${yr})-${terms.cells[1]}*SUMPRODUCT(${wr}*${xr}))/SUMPRODUCT(${wr})"
+                f1 = slope
+                f2 = "0"
+            }
+        },
+        .Quadratic => {
+            let ssum: Vec<str> = []
+            for off in 0..5 {
+                let e = "$"; e.push("E"); e.push("$"); e.push(std.text.show(base + off))
+                ssum.push(e)
+            }
+            let tcol: Vec<str> = []
+            for off in 0..3 {
+                let g = "$"; g.push("G"); g.push("$"); g.push(std.text.show(base + off))
+                tcol.push(g)
+            }
+            // Matrix rows 0..3 and columns 0..3 of the normal equations.
+            let whole = quad_det(quad_with(ssum.view_of(), tcol.view_of(), -1))
+            let s0 = quad_det(quad_with(ssum.view_of(), tcol.view_of(), 0))
+            let s1 = quad_det(quad_with(ssum.view_of(), tcol.view_of(), 1))
+            let s2 = quad_det(quad_with(ssum.view_of(), tcol.view_of(), 2))
+            f0 = "${s0}/${whole}"
+            f1 = "${s1}/${whole}/${top}"
+            f2 = "${s2}/${whole}/${top}^2"
+        },
+        // Neither is solved here, so neither reaches this.
+        .Cubic => {},
+        .PointToPoint => {},
+    }
+    let model = "(${terms.cells[0]}+${terms.cells[1]}*${xr}+${terms.cells[2]}*${xr}^2)"
+    let r2 = if power {
+        // The r2 of a power law is that of the line through the logarithms.
+        "1-SUMPRODUCT((LN(${yr})-LN(${terms.cells[0]})-${terms.cells[1]}*LN(${xr}))^2)/SUMPRODUCT((LN(${yr})-SUMPRODUCT(LN(${yr}))/COUNT(${yr}))^2)"
+    } else {
+        "1-SUMPRODUCT(${wr}*(${yr}-${model})^2)/SUMPRODUCT(${wr}*(${yr}-SUMPRODUCT(${wr}*${yr})/SUM(${wr}))^2)"
+    }
+    let r2v = vfield(fit, "r2").as_f64()
+    let line_names: Vec<str> = if power { ["Factor a", "Exponent b", "Not used", "r²"] } else { ["Intercept", "Slope", "Bend", "r²"] }
+    let line_f: Vec<str> = [f0, f1, f2, r2]
+    let line_v: Vec<Option<f64>> = [.Some(coeffs[0]), .Some(coeffs[1]), .Some(coeffs[2]), r2v]
+    for k in 0..4 {
+        let name = line_names[k].clone()
+        let f = line_f[k].clone()
+        let v = line_v[k]
+        let row: Vec<Cell> = []
+        row.push(.Text(name, .Plain))
+        match v {
+            .None => row.push(.Text(if kind == iso.model.Curve.Average { "not for an average factor" } else { "not for a single level" }, .Plain)),
+            .Some(x) => if f == "0" { row.push(.Number(x, .Plain)) } else { row.push(.Formula(f, .Some(x), .Plain)) },
+        }
+        if m.calibration.curve == iso.model.Curve.Quadratic {
+            row.push(.Empty)
+            let sk = "sum ${k}"
+            row.push(.Text(sk, .Plain))
+            row.push(.Formula(curve_sum(wr, xr, yr, top, k.to_i64(), 0), .Some(curve_add(used.view_of(), weigh, greatest, k.to_i64(), 0)), .Plain))
+            if k < 3 {
+                row.push(.Text("sum ${k} y", .Plain))
+                row.push(.Formula(curve_sum(wr, xr, yr, top, k.to_i64(), 1), .Some(curve_add(used.view_of(), weigh, greatest, k.to_i64(), 1)), .Plain))
+            }
+        }
+        rows.push(row)
+    }
+    if m.calibration.curve == iso.model.Curve.Quadratic {
+        let row: Vec<Cell> = []
+        row.push(.Empty)
+        row.push(.Empty)
+        row.push(.Empty)
+        row.push(.Text("sum 4", .Plain))
+        row.push(.Formula(curve_sum(wr, xr, yr, top, 4, 0), .Some(curve_add(used.view_of(), weigh, greatest, 4, 0)), .Plain))
+        rows.push(row)
+    }
+    if vfield(fit, "factor_rsd_percent").as_f64() is .Some(spread) {
+        let row: Vec<Cell> = []
+        row.push(.Text("RSD of factors %", .Plain))
+        row.push(.Formula("100*SQRT(SUMPRODUCT((${yr}/${xr}-${terms.cells[1]})^2)/(COUNT(${xr})-1))/${terms.cells[1]}", .Some(spread), .Plain))
+        rows.push(row)
+    }
+    rows.push([])
+    .Some(terms)
+}
+
+/// The formula that turns a response into an amount. `sheet` is put before every term.
+priv fn amount_of(y: str, t: Terms, bend: f64, sheet: str) -> str {
+    let a = sheet.clone(); a.push(t.cells[0].clone())
+    let b = sheet.clone(); b.push(t.cells[1].clone())
+    let c = sheet.clone(); c.push(t.cells[2].clone())
+    if t.power { return "((${y}/${a})^(1/${b}))" }
+    if bend == 0.0 {
+        return "(${y}-${a})/${b}"
+    }
+    "IF(${b}>0,2*(${y}-${a})/(${b}+SQRT(${b}^2-4*${c}*(${a}-${y}))),(SQRT(${b}^2-4*${c}*(${a}-${y}))-${b})/(2*${c}))"
+}
+
+priv fn place(id: iso.json.Value, results: [iso.json.Value]) -> u64 {
+    for i in 0..results.len() {
+        if v_eq(vfield(results[i], "id"), id) { return i }
+    }
+    0
+}
+
+priv fn of_run(id: iso.json.Value, results: [iso.json.Value]) -> str {
+    let p = place(id, results)
+    vstr(vfield(results[p], "file"))
+}
+
+priv fn val_is_str(v: iso.json.Value, s: str) -> bool {
+    match v.as_str() {
+        .Some(x) => x == s,
+        .None => false,
+    }
+}
+
+priv fn val_is_u64(v: iso.json.Value, k: u64) -> bool {
+    match v.as_u64() {
+        .Some(x) => x == k,
+        .None => false,
+    }
+}
+
+priv fn peak_size(p: iso.json.Value, height: bool) -> Option<f64> {
+    if height { return vfield(p, "height").as_f64() }
+    vfield(p, "area").as_f64()
+}
+
+/// Verdicts are for the saved numbers. About!B4 checks the live ranges.
+priv fn when_saved(v: iso.json.Value) -> Cell {
+    let cell = words(v)
+    if cell is .Text(t, _) {
+        if t.len() <= 100 {
+            let q = t.replace("\"", "\"\"")
+            let dollar = "$"
+            let watch = "About!${dollar}B${dollar}4"
+            return .Says("IF($watch=\"as saved\",\"$q\",\"When saved: $q. Numbers have changed since\")", t.clone())
+        }
+    }
+    cell
+}
+
+/// Whether the numbers of a range are still the saved ones, as a formula. Each number counts by its
+/// place: the row, and a hundredth of the column. A plain sum stays the same when one number goes up
+/// by what another goes down, or when two change places.
+priv fn watch_range(rows: [Vec<Cell>], first: u64, last: u64, range: str, near: str) -> str {
+    let sum = -0.0f64
+    for r in 0..rows.len() {
+        let row = rows[r]
+        for k in first..last + 1 {
+            if k >= row.len() { break }
+            // A text or empty cell contributes positive zero, including the header.
+            let value: f64 = match row[k] {
+                .Number(n, _) => n,
+                .Formula(_, .Some(n), _) => n,
+                _ => 0.0,
+            }
+            let place = (r + 1).to_f64() + (k + 1).to_f64() / 100.0
+            sum += (if value.is_finite() { value } else { 0.0 }) * place
+        }
+    }
+    let saved = exact(sum)
+    "ABS(SUMPRODUCT($range,ROW($range)+COLUMN($range)/100)-$saved)<=$near*ABS($saved)"
+}
+
+priv fn shown_percent(line: u64, places: u64) -> str {
+    "ROUND(F$line,IF(F$line<1,$places,1))"
+}
+
+/// The sheets of the workbook: results, every peak, calibration, repeats, related substances,
+/// content uniformity, and about.
+priv fn sheets(runs: [iso.model.Run], m: iso.model.Method, out: iso.json.Value, results: [iso.json.Value], asked: [iso.json.Value]) -> Vec<Sheet> fails { Error } {
+    let unit_suffix = if m.calibration.unit.is_empty() { "" } else { " (${m.calibration.unit})" }
+    let internal: Option<str> = match m.calibration.internal {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+    // ---- Calibration, first in the making because Results points at it ----
+    let cal: Vec<Vec<Cell>> = []
+    let terms: Vec<Vec<(iso.json.Value, Option<Terms>)>> = []
+    for q in vlist(vfield(out, "curves")) {
+        let points = vlist(vfield(q, "points"))
+        let mine: Vec<(iso.json.Value, Option<Terms>)> = []
+        if !points.is_empty() {
+            let name = vstr(vfield(q, "compound"))
+            let all_pts: Vec<Point> = []
+            for p in points {
+                all_pts.push(Point { file: if p.str_at("sequence") is .Some(s) { s.clone() } else { of_run(vfield(p, "run"), results) }, p: p.clone() })
+            }
+            match vfield(q, "brackets") {
+                .Array(brackets) => {
+                    for k in 0..brackets.len() {
+                        let b = brackets[k].clone()
+                        let ids: Vec<iso.json.Value> = []
+                        for s in [vfield(b, "before"), vfield(b, "after")] {
+                            for x in vlist(s) { ids.push(x.clone()) }
+                        }
+                        let bfit: Option<iso.model.Fit> = match (try iso.model.Fit.from_json(vfield(b, "fit"))) {
+                            .Ok(f) => .Some(f),
+                            .Err(_) => .None,
+                        }
+                        let some: Vec<Point> = []
+                        for p in points {
+                            let hit = false
+                            for id in ids {
+                                if v_eq(vfield(p, "run"), id) { hit = true; break }
+                            }
+                            if hit {
+                                let pval = p.clone()
+                                let back: Option<f64> = match (bfit.clone(), vfield(pval, "response").as_f64()) {
+                                    (.Some(f), .Some(y)) => fit_amount(f, y),
+                                    _ => .None,
+                                }
+                                let amount = vfield(pval, "amount").as_f64()
+                                let err: Option<f64> = match (back, amount) {
+                                    (.Some(bv), .Some(x)) => if x > 0.0 { .Some((bv / x - 1.0) * 100.0) } else { .None },
+                                    _ => .None,
+                                }
+                                let np = set_field(pval, "error_percent", opt_val(err))
+                                let np2 = set_field(np, "back", opt_val(back))
+                                some.push(Point { file: of_run(vfield(np2, "run"), results), p: np2 })
+                            }
+                        }
+                        let heading = "${name}, bracket ${k + 1}"
+                        let tr = curve(mut cal, m, heading, vfield(b, "fit"), vfield(b, "equation"), vfield(b, "problem"), some)
+                        let pair: Vec<iso.json.Value> = []
+                        pair.push(vfield(b, "before"))
+                        pair.push(vfield(b, "after"))
+                        mine.push((.Array(pair), tr))
+                    }
+                },
+                _ => {
+                    let tr = curve(mut cal, m, name, vfield(q, "fit"), vfield(q, "equation"), vfield(q, "problem"), all_pts)
+                    mine.push((.Null, tr))
+                },
+            }
+        }
+        terms.push(mine)
+    }
+
+    // ---- Results: one line per run and compound ----
+    let units = counted(runs, results, asked)?
+    let along = if units.len() == 1 { " (${units[0]})" } else { " (in the unit of the run)" }
+    let when = "Retention${along}"
+    let base_names: Vec<str> = ["Run", "File", "Sample", "Role", "Compound", when.clone()]
+    let measure = if m.calibration.height { "Height" } else { "Area" }
+    base_names.push(measure.clone())
+    if internal is .Some(_) {
+        base_names.push("Internal standard")
+        base_names.push("Its amount")
+    }
+    let dilution: u64 = base_names.len() + 1
+    let amount_head = "Amount${unit_suffix}"
+    base_names.push("Response")
+    base_names.push("Dilution")
+    base_names.push(amount_head.clone())
+    base_names.push("Content")
+    base_names.push("Label claim")
+    base_names.push("% of label")
+    base_names.push("Note")
+    base_names.push("Warnings")
+    base_names.push("Verdict")
+    let res: Vec<Vec<Cell>> = []
+    res.push(head(base_names.view_of()))
+    let cells: Vec<Vec<u64>> = []
+    let nres = if results.len() < asked.len() { results.len() } else { asked.len() }
+    for n in 0..nres {
+        let r = results[n]
+        let a = asked[n]
+        let mine: Vec<u64> = []
+        let amounts = vlist(vfield(r, "amounts"))
+        for c in 0..amounts.len() {
+            let v = amounts[c].clone()
+            let line = res.len() + 1
+            mine.push(line)
+            let peaks_r = vlist(vfield(r, "peaks"))
+            let p_opt: Option<iso.json.Value> = match vfield(v, "peak").as_u64() {
+                .Some(k) => if k < peaks_r.len() { .Some(peaks_r[k].clone()) } else { .None },
+                .None => .None,
+            }
+            let height = m.calibration.height
+            let y: Option<f64> = match p_opt.clone() {
+                .Some(p) => peak_size(p, height),
+                .None => vfield(v,"area").as_f64(),
+            }
+            let own = false
+            let beside: Option<f64> = .None
+            let put: Option<f64> = .None
+            match internal {
+                .Some(iname) => {
+                    own = val_is_str(vfield(v, "compound"), iname)
+                    if !own {
+                        for am2 in vlist(vfield(r, "amounts")) {
+                            if val_is_str(vfield(am2, "compound"), iname) {
+                                match vfield(am2, "peak").as_u64() {
+                                    .Some(k) => beside = peak_size(vidx(vfield(r, "peaks"), k), height),
+                                    .None => {}
+                                }
+                                break
+                            }
+                        }
+                        let stated = false
+                        for qa in asked {
+                            match vfield(vfield(qa, "amounts"), iname).as_f64() {
+                                .Some(x) => if x > 0.0 { stated = true; break },
+                                .None => {}
+                            }
+                        }
+                        if stated {
+                            match vfield(vfield(a, "amounts"), iname).as_f64() {
+                                .Some(x) => if x > 0.0 { put = .Some(x) },
+                                .None => {}
+                            }
+                        } else {
+                            put = .Some(1.0)
+                        }
+                    }
+                },
+                .None => {}
+            }
+            let response: Option<(str, f64)> = if internal is .Some(_) && !own {
+                match (y, beside, put) {
+                    (.Some(yv), .Some(bv), .Some(av)) => if bv > 0.0 { .Some(("G${line}/H${line}*I${line}", yv / bv * av)) } else { .None },
+                    _ => .None,
+                }
+            } else {
+                match y { .Some(yv) => .Some(("G${line}", yv)), .None => .None }
+            }
+            let yes = response is .Some(_)
+            let row: Vec<Cell> = []
+            row.push(.Number((n + 1).to_f64(), .Plain))
+            row.push(words(vfield(r, "file")))
+            row.push(words(vfield(r, "sample")))
+            row.push(words(vfield(r, "role")))
+            row.push(words(vfield(v, "compound")))
+            match p_opt.clone() {
+                .Some(p) => row.push(three(vfield(p, "retention_min"))),
+                .None => row.push(.Empty),
+            }
+            match y {
+                .Some(yv) => row.push(.Number(yv, .Plain)),
+                .None => row.push(.Empty),
+            }
+            match internal {
+                .Some(_) => {
+                    if !own && beside is .Some(_) {
+                        match beside { .Some(bv) => row.push(.Number(bv, .Plain)), .None => row.push(.Empty) }
+                    } else { row.push(.Empty) }
+                    if !own && put is .Some(_) {
+                        match put { .Some(pv) => row.push(.Number(pv, .Plain)), .None => row.push(.Empty) }
+                    } else { row.push(.Empty) }
+                },
+                .None => {}
+            }
+            if v.get("response").is_some() { row.push(full(vfield(v,"response"))) }
+            else { match response.clone() {
+                .Some(rp) => row.push(.Formula(rp.0, .Some(rp.1), .Plain)),
+                .None => row.push(.Empty),
+            } }
+            let at_y = "${column(dilution - 1)}${line}"
+            let at_d = "${column(dilution)}${line}"
+            let at_a = "${column(dilution + 1)}${line}"
+            let standard = val_is_str(vfield(r, "role"), "standard")
+            if standard {
+                row.push(.Empty)
+            } else {
+                let dv = match vfield(a, "dilution").as_f64() {
+                    .Some(x) => x,
+                    .None => match vfield(r, "dilution").as_f64() { .Some(x) => x, .None => 1.0 },
+                }
+                row.push(.Number(dv, .Plain))
+            }
+            let bracket: iso.json.Value = if is_null(vfield(v, "bracket")) || (terms.len() > c && terms[c].len() == 1 && is_null(terms[c][0].0.clone())) {
+                .Null
+            } else {
+                let arr: Vec<iso.json.Value> = [vfield(vfield(v, "bracket"), "before"), vfield(vfield(v, "bracket"), "after")]
+                .Array(arr)
+            }
+            let t: Option<Terms> = if v.get("response").is_none() && c < terms.len() {
+                let found: Option<Terms> = .None
+                for item in terms[c] {
+                    if v_eq(item.0, bracket) {
+                        found = item.1.clone()
+                        break
+                    }
+                }
+                found
+            } else { .None }
+            let bend = if m.calibration.curve == iso.model.Curve.Quadratic { 1.0 } else { 0.0 }
+            match (vfield(v, "amount").as_f64(), t.clone()) {
+                (.Some(x), .Some(tv)) => if yes {
+                    let f = amount_of(at_y, tv, bend, "Calibration!")
+                    if !standard { f.push("*${at_d}") }
+                    row.push(.Formula(f, .Some(x), .Three))
+                } else {
+                    row.push(opt_cell(vfield(v, "amount").as_f64()))
+                },
+                (x, _) => row.push(opt_cell(x)),
+            }
+            let done = vfield(v, "prepared")
+            let claim = "${column(dilution + 3)}${line}"
+            let content = "${column(dilution + 2)}${line}"
+            let prep: Option<iso.model.Prep> = match (try iso.model.Prep.from_json(vfield(a, "prep"))) {
+                .Ok(p) => .Some(p),
+                .Err(_) => .None,
+            }
+            let content_val = vfield(done, "content").as_f64()
+            match (content_val, prep) {
+                (.Some(cv), .Some(p)) => {
+                    let f = "${at_a}*"
+                    f.push(prep_factor_rust(p))
+                    row.push(.Formula(f, .Some(cv), .Three))
+                },
+                _ => row.push(.Empty),
+            }
+            row.push(full(vfield(done, "label_claim")))
+            match vfield(done, "percent_of_label").as_f64() {
+                .Some(pv) => row.push(.Formula("100*${content}/${claim}", .Some(pv), .Three)),
+                .None => row.push(.Empty),
+            }
+            row.push(words(vfield(v, "note")))
+            row.push(words(vfield(v, "flags")))
+            row.push(when_saved(state_of(vfield(r, "verdict"), vfield(v, "compound"))))
+            res.push(row)
+        }
+        cells.push(mine)
+    }
+
+    // ---- Every peak ----
+    let peaks0: Vec<str> = ["Run", "File", "Sample", "Peak", "Compound", when.clone(), "Start${along}", "End${along}", "Area", "Area %", "Height", "Width at half height${along}", "Plates", "Tailing", "Resolution", "Signal to noise", "Signal unit", "Baseline", "By hand", "Warnings"]
+    let peaks: Vec<Vec<Cell>> = []
+    peaks.push(head(peaks0.view_of()))
+    for n in 0..nres {
+        let r = results[n]
+        let a = asked[n]
+        let run_idx = run_index(runs, vfield(r, "id"))?
+        let sig_idx = which_run(runs, run_idx, vfield(a, "signal"))?
+        let signal_units = runs[run_idx].signals[sig_idx].units.clone()
+        let own_peaks = vlist(vfield(r, "peaks"))
+        let first = peaks.len() + 1
+        let last = peaks.len() + own_peaks.len()
+        for k in 0..own_peaks.len() {
+            let p = own_peaks[k].clone()
+            let line = peaks.len() + 1
+            let who: Cell = if true {
+                let found: Option<Cell> = .None
+                for am in vlist(vfield(r, "amounts")) {
+                    if val_is_u64(vfield(am, "peak"), k) {
+                        found = .Some(words(vfield(am, "compound")))
+                        break
+                    }
+                }
+                match found { .Some(x) => x, .None => .Empty }
+            } else { .Empty }
+            let area_pct = vfield(p, "area_percent").as_f64()
+            let f = "IF(I"
+            f.push(std.text.show(line))
+            f.push(">0,100*I")
+            f.push(std.text.show(line))
+            f.push("/SUMIF(I")
+            f.push("$")
+            f.push(std.text.show(first))
+            f.push(":I")
+            f.push("$")
+            f.push(std.text.show(last))
+            f.push(",\">0\"),0)")
+            let row: Vec<Cell> = []
+            row.push(.Number((n + 1).to_f64(), .Plain))
+            row.push(words(vfield(r, "file")))
+            row.push(words(vfield(r, "sample")))
+            row.push(.Number((k + 1).to_f64(), .Plain))
+            row.push(who)
+            row.push(three(vfield(p, "retention_min")))
+            row.push(three(vfield(p, "start_min")))
+            row.push(three(vfield(p, "end_min")))
+            row.push(full(vfield(p, "area")))
+            match area_pct {
+                .Some(v) => row.push(.Formula(f, .Some(v), .Three)),
+                .None => row.push(.Empty),
+            }
+            row.push(three(vfield(p, "height")))
+            row.push(three(vfield(p, "width_half_min")))
+            match vfield(p, "plates").as_f64() {
+                .Some(v) => row.push(.Number(v.round(), .Plain)),
+                .None => row.push(.Empty),
+            }
+            row.push(three(vfield(p, "tailing")))
+            row.push(three(vfield(p, "resolution")))
+            row.push(two(vfield(p, "signal_to_noise")))
+            row.push(text_cell(signal_units))
+            row.push(words(vfield(p, "kind")))
+            row.push(text_cell(if is_true(vfield(p, "manual")) { "yes" } else { "" }))
+            row.push(words(vfield(p, "warnings")))
+            peaks.push(row)
+        }
+    }
+
+    let all: Vec<Sheet> = []
+    let amount_col = column(dilution + 1)
+    let watched: Vec<str> = []
+    watched.push(watch_range(res, 6, 6, "Results!G2:G${res.len()}", "1E-12"))
+    watched.push(watch_range(res, dilution + 1, dilution + 1, "Results!${amount_col}2:$amount_col${res.len()}", "1E-6"))
+    all.push(Sheet { name: "Results", frozen: 1, rows: res })
+    all.push(Sheet { name: "Peaks", frozen: 1, rows: peaks })
+    if !cal.is_empty() {
+        all.push(Sheet { name: "Calibration", frozen: 0, rows: cal })
+    }
+
+    // ---- Repeats ----
+    let repeats = vlist(vfield(out, "repeats"))
+    if !repeats.is_empty() {
+        let rows: Vec<Vec<Cell>> = []
+        rows.push(head(["Compound", "Runs", "Of", "Counted", "Mean", "RSD %", "Note"]))
+        for q in repeats {
+            let c: u64 = 0
+            for ci in 0..m.compounds.len() {
+                if v_eq(vfield(q, "compound"), .Str(m.compounds[ci].name.clone())) { c = ci; break }
+            }
+            let amount = val_is_str(vfield(q, "of"), "amount")
+            let col_letter = column(if amount { dilution + 1 } else { dilution - 1 })
+            let runs_q = vlist(vfield(q, "runs"))
+            let refs: Vec<str> = []
+            for id in runs_q.clone() {
+                let pi = place(id, results)
+                if pi < cells.len() && c < cells[pi].len() {
+                    refs.push("Results!${col_letter}${cells[pi][c]}")
+                }
+            }
+            let live = refs.len() <= 200
+            let refs_s = join_str(refs, ",")
+            let line = rows.len() + 1
+            let run_nums: Vec<str> = []
+            for id in runs_q { run_nums.push(std.text.show(place(id, results) + 1)) }
+            let row: Vec<Cell> = []
+            row.push(words(vfield(q, "compound")))
+            row.push(text_cell(join_str(run_nums, ", ")))
+            row.push(words(vfield(q, "of")))
+            row.push(full(vfield(q, "count")))
+            match vfield(q, "mean").as_f64() {
+                .Some(v) => if live { row.push(.Formula("AVERAGE(${refs_s})", .Some(v), .Three)) } else { row.push(.Number(v, .Three)) },
+                .None => row.push(.Empty),
+            }
+            match vfield(q, "rsd_percent").as_f64() {
+                .Some(v) => if live { row.push(.Formula("100*STDEV(${refs_s})/E${line}", .Some(v), .Two)) } else { row.push(.Number(v, .Two)) },
+                .None => row.push(.Empty),
+            }
+            row.push(words(vfield(q, "notes")))
+            rows.push(row)
+        }
+        all.push(Sheet { name: "Repeats", frozen: 1, rows: rows })
+    }
+
+    // ---- Related substances ----
+    match m.related {
+        .Some(rq) => {
+            let rows: Vec<Vec<Cell>> = []
+            for n in 0..results.len() {
+                let r = results[n]
+                let rel = vfield(r, "related")
+                match rel {
+                    .Object(_) => {},
+                    _ => continue,
+                }
+                let row_title: Vec<Cell> = []
+                let sample_s = vstr(vfield(r, "sample"))
+                row_title.push(title("Run ${n + 1}, ${sample_s}"))
+                rows.push(row_title)
+                match vfield(rel, "problem").as_str() {
+                    .Some(p) => {
+                        let row: Vec<Cell> = []
+                        row.push(.Text(p.to_owned(), .Plain))
+                        rows.push(row)
+                        rows.push([])
+                        continue
+                    },
+                    .None => {}
+                }
+                let crow: Vec<Cell> = []
+                crow.push(text_cell("Compared with"))
+                crow.push(full(vfield(rel, "compared_with")))
+                crow.push(text_cell("which stands for %"))
+                crow.push(full(vfield(rel, "stands_for_percent")))
+                rows.push(crow)
+                let top = rows.len()
+                rows.push(head(["Compound", when.clone(), "Relative retention", measure.clone(), "Relative response", "%", "Rounded", "Reported", "Limit", "Note"]))
+                let first = rows.len() + 1
+                let places = vfield(rel, "places").as_u64() ?? 2
+                let counted_s: Vec<str> = []
+                let main_line: Option<u64> = .None
+                for p in vlist(vfield(rel, "peaks")) {
+                    let line = rows.len() + 1
+                    if is_null(vfield(p, "ignored")) { counted_s.push("D${line}/E${line}") }
+                    if is_true(vfield(p, "main")) { main_line = .Some(line) }
+                    let prow: Vec<Cell> = []
+                    prow.push(words(vfield(p, "compound")))
+                    prow.push(three(vfield(p, "retention_min")))
+                    prow.push(three(vfield(p, "relative_retention")))
+                    prow.push(full(vfield(p, "response")))
+                    prow.push(full(vfield(p, "relative_response")))
+                    match vfield(p, "percent").as_f64() {
+                        .Some(v) => {
+                            let f = "$"
+                            f.push("D")
+                            f.push("$")
+                            f.push(std.text.show(top))
+                            f.push("*D")
+                            f.push(std.text.show(line))
+                            f.push("/E")
+                            f.push(std.text.show(line))
+                            f.push("/")
+                            f.push("$")
+                            f.push("B")
+                            f.push("$")
+                            f.push(std.text.show(top))
+                            prow.push(.Formula(f, .Some(v), .Three))
+                        },
+                        .None => prow.push(.Empty),
+                    }
+                    let reported = is_true(vfield(p, "reported"))
+                    let main = is_true(vfield(p, "main"))
+                    if main || is_null(vfield(p, "percent")) {
+                        if reported { prow.push(full(vfield(p, "rounded"))) } else { prow.push(.Empty) }
+                        prow.push(text_cell(if main { "main peak" } else { "no" }))
+                    } else {
+                        let shown = shown_percent(line, places)
+                        let cached: Option<f64> = if reported { vfield(p, "rounded").as_f64() } else { .None }
+                        prow.push(.Formula("IF(H$line=\"yes\",$shown,\"\")", cached, .Plain))
+                        let threshold = exact(rq.threshold_percent)
+                        let test_at = if rq.round_first { "$shown>$threshold+1E-12" } else { "F$line>$threshold*(1+1E-12)" }
+                        prow.push(.Says("IF($test_at,\"yes\",\"no\")", if reported { "yes" } else { "no" }))
+                    }
+                    prow.push(full(vfield(p, "limit")))
+                    prow.push(words(vfield(p, "ignored")))
+                    rows.push(prow)
+                }
+                match vfield(rel, "compared_with").as_f64() {
+                    .Some(v) => {
+                        let newcell: Option<Cell> = match rq.against {
+                            .Reference => .None,
+                            .Main => match main_line {
+                                .Some(line) => .Some(.Formula("D${line}", .Some(v), .Plain)),
+                                .None => .None,
+                            },
+                            .Total => if !counted_s.is_empty() {
+                                .Some(.Formula(join_str(counted_s.clone(), "+"), .Some(v), .Plain))
+                            } else { .None },
+                        }
+                        match newcell {
+                            .Some(cell) => { rows[top - 1][1] = cell },
+                            .None => {}
+                        }
+                    },
+                    .None => {}
+                }
+                let last = rows.len()
+                let trow: Vec<Cell> = []
+                trow.push(text_cell("Total, of what is reported"))
+                trow.push(.Empty)
+                trow.push(.Empty)
+                trow.push(.Empty)
+                trow.push(.Empty)
+                match vfield(rel, "total").as_f64() {
+                    .Some(v) => {
+                        let f = "SUMIF(H${first}:H${last},\"yes\",F${first}:F${last})"
+                        trow.push(.Formula(f, .Some(v), .Three))
+                    },
+                    .None => trow.push(.Empty),
+                }
+                match vfield(rel, "total_rounded").as_f64() {
+                    .Some(v) => trow.push(.Formula(shown_percent(last + 1, places), .Some(v), .Plain)),
+                    .None => trow.push(.Empty),
+                }
+                trow.push(.Empty)
+                trow.push(full(vfield(rel, "total_limit")))
+                rows.push(trow)
+                let compared_s = if rq.round_first { "after rounding" } else { "before rounding" }
+                let note_text = "Reported above ${exact(rq.threshold_percent)}%, compared ${compared_s}"
+                let nrow: Vec<Cell> = []
+                nrow.push(.Text(note_text, .Plain))
+                rows.push(nrow)
+                let nrow2: Vec<Cell> = []
+                nrow2.push(.Text("Rounded, reported and the total follow the numbers in this sheet. Which peaks are left out, and why, was decided when this was saved", .Plain))
+                rows.push(nrow2)
+                for tnote in vlist(vfield(rel, "notes")) {
+                    let nrow3: Vec<Cell> = []
+                    nrow3.push(words(tnote))
+                    rows.push(nrow3)
+                }
+                rows.push([])
+            }
+            if !rows.is_empty() {
+                watched.push(watch_range(rows, 3, 4, "'Related substances'!D1:E${rows.len()}", "1E-12"))
+                all.push(Sheet { name: "Related substances", frozen: 0, rows: rows })
+            }
+        },
+        .None => {}
+    }
+
+    // ---- Content uniformity ----
+    let u = vfield(out, "uniformity")
+    let is_obj = match u.clone() { .Object(_) => true, _ => false }
+    if is_obj {
+        let rows: Vec<Vec<Cell>> = []
+        let u_compound = vstr(vfield(u, "compound"))
+        let trow: Vec<Cell> = []
+        trow.push(title("Content uniformity, ${u_compound}"))
+        rows.push(trow)
+        match vfield(u, "problem").as_str() {
+            .Some(p) => {
+                let prow: Vec<Cell> = []
+                prow.push(.Text(p.to_owned(), .Plain))
+                rows.push(prow)
+            },
+            .None => {
+                rows.push(head(["Run", "% of label"]))
+                let c: u64 = 0
+                for ci in 0..m.compounds.len() {
+                    if v_eq(vfield(u, "compound"), .Str(m.compounds[ci].name.clone())) { c = ci; break }
+                }
+                let at = column(dilution + 4)
+                let unit_runs = vlist(vfield(u, "runs"))
+                for ur in unit_runs.clone() {
+                    let run_id = vfield(ur, "run")
+                    let row: Vec<Cell> = []
+                    row.push(text_cell(of_run(run_id, results)))
+                    let pi = place(run_id, results)
+                    let cel = cells[pi][c]
+                    row.push(.Formula("Results!${at}${cel}", vfield(ur, "percent_of_label").as_f64(), .Three))
+                    rows.push(row)
+                }
+                let range = "B3:B${rows.len()}"
+                let base = rows.len() + 1
+                let target: f64 = match m.uniformity {
+                    .Some(uu) => uu.target_percent,
+                    .None => 100.0,
+                }
+                let names4: Vec<str> = ["Mean", "Standard deviation", "Reference value", "Acceptance value"]
+                let keys4: Vec<str> = ["mean", "deviation", "reference", "acceptance_value"]
+                let coeff = if unit_runs.len() == 30 { "2" } else { "2.4" }
+                for k in 0..4 {
+                    let f = ""
+                    if k == 0 { f = "AVERAGE(${range})" }
+                    else if k == 1 { f = "STDEV(${range})" }
+                    else if k == 2 { f = "MIN(MAX(B${base},98.5),${exact(std.f64.max(target, 101.5))})" }
+                    else {
+                        f = "ABS(B"
+                        f.push(std.text.show(base + 2))
+                        f.push("-B")
+                        f.push(std.text.show(base))
+                        f.push(")+")
+                        f.push(coeff)
+                        f.push("*B")
+                        f.push(std.text.show(base + 1))
+                    }
+                    let row: Vec<Cell> = []
+                    row.push(text_cell(names4[k].clone()))
+                    row.push(.Formula(f, vfield(u, keys4[k].clone()).as_f64(), .Two))
+                    rows.push(row)
+                }
+                let r1: Vec<Cell> = []
+                r1.push(text_cell("Limit"))
+                r1.push(full(vfield(u, "limit")))
+                rows.push(r1)
+                let r2: Vec<Cell> = []
+                r2.push(text_cell("Units outside 75 to 125% of the reference"))
+                r2.push(full(vfield(u, "outside")))
+                rows.push(r2)
+                let r3: Vec<Cell> = []
+                r3.push(text_cell("Outcome"))
+                r3.push(when_saved(vfield(u, "verdict")))
+                rows.push(r3)
+            },
+        }
+        all.push(Sheet { name: "Content uniformity", frozen: 0, rows: rows })
+    }
+
+    // ---- Where it all comes from ----
+    let about: Vec<Vec<Cell>> = []
+    let ar0: Vec<Cell> = []
+    ar0.push(title("About these numbers"))
+    about.push(ar0)
+    let ar1: Vec<Cell> = []
+    ar1.push(.Text("Made by Isocratic ${iso.model.VERSION}. The program's own results are stored beside every formula.", .Plain))
+    about.push(ar1)
+    let passed_s = iso.json.write(vfield(out, "passed"))
+    let failed_s = iso.json.write(vfield(out, "failed"))
+    let nt_s = iso.json.write(vfield(out, "not_tested"))
+    let ar2: Vec<Cell> = []
+    ar2.push(.Text("Tests passed ${passed_s}, failed ${failed_s}, not tested ${nt_s}.", .Plain))
+    about.push(ar2)
+    let same = join_str(watched, ",")
+    about.push([text_cell("The numbers in this workbook are"),
+        .Says("IF(AND($same),\"as saved\",\"changed since this was saved\")", "as saved"),
+        text_cell("Verdicts, outcomes and the tests above were given for the saved numbers. Open the project in Isocratic to judge changed ones")])
+    about.push([])
+    about.push(head(["Run", "File", "Fingerprint (SHA-256)", "Notes, problems and reasons"]))
+    for n in 0..results.len() {
+        let r = results[n]
+        let run_idx = run_index(runs, vfield(r, "id"))?
+        let run = runs[run_idx]
+        let said: Vec<iso.json.Value> = []
+        for note in run.notes { said.push(.Str(note.clone())) }
+        for x in vlist(vfield(r, "notes")) { said.push(x.clone()) }
+        for x in vlist(vfield(vfield(r, "verdict"), "reasons")) { said.push(x.clone()) }
+        for p in vlist(vfield(out, "problems")) {
+            if v_eq(vfield(p, "run"), vfield(r, "id")) {
+                said.push(vfield(p, "problem"))
+            }
+        }
+        let row: Vec<Cell> = []
+        row.push(.Number((n + 1).to_f64(), .Plain))
+        row.push(words(vfield(r, "file")))
+        row.push(words(vfield(r, "sha256")))
+        row.push(words(.Array(said)))
+        about.push(row)
+    }
+    about.push([])
+    about.push(head(["Compound", "What to know about its curve"]))
+    for q in vlist(vfield(out, "curves")) {
+        let said: Vec<iso.json.Value> = []
+        for x in vlist(vfield(q, "notes")) { said.push(x.clone()) }
+        match vfield(q, "detection_note").as_str() {
+            .Some(s) => said.push(.Str(s.to_owned())),
+            .None => {}
+        }
+        match vfield(q, "problem").as_str() {
+            .Some(s) => said.push(.Str(s.to_owned())),
+            .None => {}
+        }
+        let row: Vec<Cell> = []
+        row.push(words(vfield(q, "compound")))
+        row.push(words(.Array(said)))
+        about.push(row)
+    }
+    about.push([])
+    about.push(head(["Method"]))
+    let method_text = method_pretty(m)
+    for line in method_text.lines() {
+        let row: Vec<Cell> = []
+        row.push(text_cell(line))
+        about.push(row)
+    }
+    if !m.columns.is_empty() {
+        let labels: Vec<Cell> = [text_cell("Row"),text_cell("Sample")]
+        for col in m.columns {
+            let name = col.str_at("name") ?? ""
+            labels.push(text_cell(if col.str_at("unit") is .Some(u) { "$name ($u)" } else { name.clone() }))
+        }
+        let data: Vec<Vec<Cell>> = [labels]
+        for n in 0..results.len() {
+            let cols = vlist(vfield(results[n],"columns"))
+            if cols.is_empty() { continue }
+            let cells: Vec<Cell> = [.Number((n+1).to_f64(),.Plain),words(vfield(results[n],"sample"))]
+            for col in cols {
+                if col.get("value").is_some() { cells.push(full(vfield(col,"value"))) }
+                else { cells.push(words(vfield(col,"why"))) }
+            }
+            data.push(cells)
+        }
+        all.push(Sheet { name: "Columns", frozen: 1, rows: data })
+    }
+    if out.get("method_record") is .Some(record) {
+        let rows: Vec<Vec<Cell>> = [[words(vfield(record,"in_words"))],
+            [text_cell("Row"),text_cell("Compound"),text_cell("Check"),text_cell("Detail"),text_cell("Reason")]]
+        for d in vlist(vfield(record,"runs")) {
+            rows.push([full(vfield(d,"row")),words(vfield(d,"compound")),words(vfield(d,"check")),
+                text_cell(iso.json.write(vfield(d,"detail"))),words(vfield(d,"why"))])
+        }
+        all.push(Sheet { name: "Decisions", frozen: 2, rows })
+    }
+    all.push(Sheet { name: "About", frozen: 0, rows: about })
+    all
+}
+
+test "the saved sum of a column with only a heading is positive zero" {
+    let rows: Vec<Vec<Cell>> = [[text_cell("Amount")]]
+    assert watch_range(rows, 0, 0, "Results!J2:J1", "1E-6") == "ABS(SUMPRODUCT(Results!J2:J1,ROW(Results!J2:J1)+COLUMN(Results!J2:J1)/100)-0)<=1E-6*ABS(0)"
+}
+
+test "numbers that change places, or make up for each other, are not the saved ones" {
+    let saved = watch_range([[.Number(5.0, .Plain), .Number(2.0, .Plain)], [.Number(3.0, .Plain), .Number(4.0, .Plain)]], 0, 1, "A1:B2", "1E-12")
+    // By hand: 5 at 1.01, 2 at 1.02, 3 at 2.01 and 4 at 2.02 come to 21.2.
+    assert saved.contains("-21.2)<=")
+    assert saved != watch_range([[.Number(3.0, .Plain), .Number(2.0, .Plain)], [.Number(5.0, .Plain), .Number(4.0, .Plain)]], 0, 1, "A1:B2", "1E-12")
+    assert saved != watch_range([[.Number(4.0, .Plain), .Number(3.0, .Plain)], [.Number(3.0, .Plain), .Number(4.0, .Plain)]], 0, 1, "A1:B2", "1E-12")
+}

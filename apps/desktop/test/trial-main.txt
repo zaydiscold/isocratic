@@ -1,0 +1,42 @@
+// The same app with a way in for tests: it runs the JavaScript it finds in a file and writes down
+// the page's title, where the script leaves its answer. It takes the place of src/main.blood in
+// a copy of the package (pack/mac.sh with TRIAL=1), so nothing of this is in the app people get.
+namespace desktop
+
+extern service Peep { @c_symbol("desk_peep") fn peep() -> std.ffi.CFn<fn(u64) -> ()>; }
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls, Peep } {
+        Cocoa.later(Cocoa.from_now(0, 50000000), Cocoa.main_queue().raw(), 0, Peep.peep().raw())
+        start_mac(live_folder(), files_named())
+    }
+}
+
+@c_fn("desk_peep") @target(os: "macos")
+pub fn desk_peep(none: u64) { provide { std.sys.Host, std.os.Libc, std.Unsafe, Cocoa, Calls, Peep } {
+    let dir = std.os.env("ISOCRATIC_TRIAL") ?? ""
+    let us = Cocoa.send(Cocoa.send(class(c"NSApplication"), sel(c"sharedApplication")), sel(c"delegate"))
+    if dir != "" && us != NIL {
+        let v = std.hot.with_box(held(us), |a: App| a.view)
+        let script: Option<str> = try std.sys.Fs.read_text("$dir/in.js")
+        if v != NIL {
+            if script is .Some(js) { let _ = try std.sys.Fs.remove("$dir/in.js"); perform(us, [.Say(js)]) }
+            // A place as if picked in the save dialog, for a Mac where nobody can click.
+            let place: Option<str> = try std.sys.Fs.read_text("$dir/place")
+            if place is .Some(p) { let _ = try std.sys.Fs.remove("$dir/place"); with_shell(us, |mut s| s.picked(0, .Some(p.clone()))) }
+            // Presses a button of the system's own dialogs: "sheet" or "cancel".
+            let press: Option<str> = try std.sys.Fs.read_text("$dir/press")
+            if press is .Some(p) {
+                let _ = try std.sys.Fs.remove("$dir/press")
+                let app = Cocoa.send(class(c"NSApplication"), sel(c"sharedApplication"))
+                let sheet = Cocoa.send(std.hot.with_box(held(us), |a: App| a.window), sel(c"attachedSheet"))
+                let panel = Cocoa.send(app, sel(c"modalWindow"))
+                if p == "sheet" { let _ = Cocoa.send_o(Cocoa.send(sheet, sel(c"defaultButtonCell")), sel(c"performClick:"), NIL) }
+                else { let _ = Cocoa.send_o(if panel == NIL { sheet } else { panel }, sel(c"cancel:"), NIL) }
+            }
+            let title = text(Cocoa.send(v, sel(c"title")))
+            let _ = try std.sys.Fs.write("$dir/title", std.bytes.of_str(title))
+        }
+    }
+    Cocoa.later(Cocoa.from_now(0, 50000000), Cocoa.main_queue().raw(), 0, Peep.peep().raw())
+} }

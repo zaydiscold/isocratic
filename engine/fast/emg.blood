@@ -1,0 +1,404 @@
+namespace iso.fast.emg
+
+/// One peak: a Gaussian of width `sigma` around `centre`, smeared out by an exponential tail of length
+/// `tau`. Times in minutes, the area in signal units times minutes.
+@derive(Copy)
+pub struct Curve { area: f64, centre: f64, sigma: f64, tau: f64 }
+
+const ROOT2: f64 = 1.4142135623730951
+/// One over the root of two pi.
+const FLAT: f64 = 0.3989422804014327
+/// Middle of the change of variable below.
+const L: f64 = 3.75
+/// (L + x) exp(x²) erfc(x) as a polynomial in (L - x) / (L + x), good to 5e-15 for every x of zero or
+/// more. Worked out with 40 digits by tools/erfcx_numbers.py.
+const TAIL: [f64; 20] = [-1.9695524807054144e-08, -1.535359729860041e-08, 2.2422533950464433e-07, 2.585144478869577e-07, -1.6120897403814071e-06, -3.2662108960399388e-06, 8.87376511583961e-06, 3.7455966876686374e-05, -1.0581024360391716e-05, -0.00034864014366228687, -0.000794826515375663, 0.0009863363203015064, 0.012535880560624523, 0.0491187788821238, 0.13195540113823992, 0.2790620490131204, 0.4904702912088946, 0.7363189252223749, 0.9587415766529035, 1.091922909562786]
+/// The exponential as a power series, highest first. Enough for the last digit up to ln(2) / 2.
+const GROW: [f64; 14] = [1.6059043836821613e-10, 2.08767569878681e-09, 2.505210838544172e-08, 2.755731922398589e-07, 2.7557319223985893e-06, 2.48015873015873e-05, 0.0001984126984126984, 0.001388888888888889, 0.008333333333333333, 0.041666666666666664, 0.16666666666666666, 0.5, 1.0, 1.0]
+
+/// `p * x + c`, rounded once where the processor does that in one step. WebAssembly has no such step,
+/// and the routine that stands in for it there costs thirty times a multiplication and an addition:
+/// with it, a first question about a run cost four times as much in a browser. Which of the two it is
+/// is settled when the program is built.
+@inline(always)
+fn step(p: f64, x: f64, c: f64) -> f64 {
+    if std.os.target() is .Wasm { p * x + c } else { std.f64.fma(p, x, c) }
+}
+
+/// Four of them side by side.
+@inline(always)
+fn step4(a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>) -> simd<f64, 4> {
+    if std.os.target() is .Wasm { std.simd.f64x4.add(std.simd.f64x4.mul(a, b), c) } else { std.simd.f64x4.fma(a, b, c) }
+}
+
+/// exp(x) for x of zero or less, without a branch, so that a loop over it can run on vectors.
+@inline(always)
+@overflow(wrap)
+fn falling(x: f64) -> f64 {
+    let v = if x > -708.0 { x } else { -708.0 }
+    // Adding 1.5 * 2^52 rounds to a whole number and leaves that number in the lowest bits.
+    let t = v * 1.4426950408889634 + 6755399441055744.0
+    let k = t - 6755399441055744.0
+    let r = v - k * 0.6931471803691238 - k * 1.9082149292705877e-10
+    let p = GROW[0]
+    for j in 1..14u64 { p = step(p, r, GROW[j]) }
+    p * std.f64.from_bits((t.to_bits() + 1023) << 52)
+}
+
+/// exp(x²) erfc(x) for x of zero or more.
+@inline(always)
+fn erfcx(x: f64) -> f64 {
+    let z = (L - x) / (L + x)
+    let p = TAIL[0]
+    for j in 1..20u64 { p = step(p, z, TAIL[j]) }
+    p / (L + x)
+}
+
+/// The curve and its Gaussian at every time in `t`.
+@inline(never)
+pub fn along(t: [f64], q: Curve, mut f: [f64], mut g: [f64]) requires f.len() == t.len() && g.len() == t.len() {
+    let k = q.sigma / q.tau
+    let wide = 1.0 / q.sigma
+    let size = q.area / q.tau
+    let flat = q.area * FLAT / q.sigma
+    for i in 0..t.len() {
+        let z = (t[i] - q.centre) * wide
+        let bell = falling(-0.5 * z * z)
+        let x = (k - z) / ROOT2
+        let part = 0.5 * bell * erfcx(x.abs())
+        // Both forms are the same function. The second is for the side where erfcx itself would overflow.
+        let far = (0.5 * k - z) * k
+        let tail = falling(if far < 0.0 { far } else { 0.0 })
+        f[i] = size * (if x >= 0.0 { part } else { tail - part })
+        g[i] = flat * bell
+    }
+}
+
+pub fn at(q: Curve, t: f64) -> f64 {
+    let f = [0.0f64]
+    let g = [0.0f64]
+    along([t], q, mut f, mut g)
+    f[0]
+}
+
+/// How the curve changes with the logarithm of its area, its centre, the logarithm of sigma and that
+/// of tau over sigma. The curve is a Gaussian passed through a first-order lag, so tau f' + f = g, and
+/// a wider Gaussian is one that diffused longer: df/dsigma = sigma f''.
+@inline(never)
+fn slopes(t: [f64], q: Curve, f: [f64], g: [f64], mut a: [f64], mut b: [f64], mut c: [f64], mut d: [f64]) requires f.len() == t.len() && g.len() == t.len() && a.len() == t.len() && b.len() == t.len() && c.len() == t.len() && d.len() == t.len() {
+    let s2 = q.sigma * q.sigma
+    let lag = 1.0 / q.tau
+    let k2 = s2 * lag * lag
+    for i in 0..t.len() {
+        let u = t[i] - q.centre
+        let first = (g[i] - f[i]) * lag
+        let second = (-u / s2 * g[i] - first) * lag
+        let by_tau = f[i] * (u * lag - 1.0 - k2) + g[i] * k2
+        a[i] = f[i]
+        b[i] = -first
+        c[i] = s2 * second + by_tau
+        d[i] = by_tau
+    }
+}
+
+@inline
+fn dot(a: [f64], b: [f64]) -> f64 requires a.len() == b.len() {
+    let n = a.len()
+    let s = std.simd.f64x4.splat(0.0)
+    let r = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= n {
+        s = step4(std.simd.f64x4.load_slice(a, i), std.simd.f64x4.load_slice(b, i), s)
+        r = step4(std.simd.f64x4.load_slice(a, i + 4), std.simd.f64x4.load_slice(b, i + 4), r)
+        i += 8
+    }
+    let rest = 0.0f64
+    while i < n {
+        rest += a[i] * b[i]
+        i += 1
+    }
+    std.simd.f64x4.reduce_add(std.simd.f64x4.add(s, r)) + rest
+}
+
+/// First and one past the last of the sorted times between two limits.
+fn between(t: [f64], from: f64, to: f64) -> (u64, u64) {
+    let find = [from, to]
+    let out = [0u64, 0u64]
+    for k in 0..2u64 {
+        let lo: u64 = 0
+        let hi = t.len()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if t[mid] < find[k] { lo = mid + 1 } else { hi = mid }
+        }
+        out[k] = lo
+    }
+    (out[0], out[1])
+}
+
+fn curve_of(p: [f64], k: u64) -> Curve {
+    let sigma = std.f64.exp(p[4 * k + 2])
+    Curve { area: std.f64.exp(p[4 * k]), centre: p[4 * k + 1], sigma, tau: sigma * std.f64.exp(p[4 * k + 3]) }
+}
+
+/// `settled` says that the search came to rest at a best answer. Without it the curves are only
+/// where the search stopped, or where it started, and nothing may be read from them.
+pub struct Fit { curves: Vec<Curve>, left_over: f64, rounds: u64, settled: bool }
+
+/// How hard the level and tilt of the baseline are held at zero: the noise over the room they are
+/// given. No room at all holds them a hundred million times harder than one point of the trace,
+/// which is as good as fixed and still a number.
+fn hold(noise: f64, sway: f64) -> f64 {
+    let pin = noise / sway
+    if pin < 1e8 { pin } else { 1e8 }
+}
+
+/// Everything the curves come to at one set of numbers.
+struct Model { from: Vec<u64>, to: Vec<u64>, f: Vec<f64>, g: Vec<f64>, gap: Vec<f64>, cost: f64, misses: f64 }
+
+fn empty(n: u64, m: u64) -> Model {
+    Model { from: Vec.filled(m, 0u64), to: Vec.filled(m, 0u64), f: Vec.filled(n * m, 0.0f64), g: Vec.filled(n * m, 0.0f64), gap: Vec.filled(n, 0.0f64), cost: 0.0, misses: 0.0 }
+}
+
+/// Neighbours in one run are about as wide (within a quarter or so) and tail about alike.
+const ALIKE: [f64; 2] = [0.25, 1.0]
+
+fn work_out(t: [f64], y: [f64], p: [f64], noise: f64, sway: f64, mut out: Model) {
+    let n = t.len()
+    let m = out.from.len()
+    for i in 0..n { out.gap[i] = y[i] - p[4 * m] - p[4 * m + 1] * (t[i] - t[0]) }
+    for k in 0..m {
+        let q = curve_of(p, k)
+        let slow = q.sigma / q.tau
+        let (a, b) = between(t, q.centre - 9.0 * q.sigma, q.centre + q.sigma * std.num.max(9.0, 38.0 / slow + 0.5 * slow))
+        out.from[k] = a
+        out.to[k] = b
+        along(t[a..b], q, mut out.f.slice_mut(k * n + a, k * n + b), mut out.g.slice_mut(k * n + a, k * n + b))
+        let f: [f64] = out.f[k * n + a..k * n + b]
+        for i in 0..b - a { out.gap[a + i] = out.gap[a + i] - f[i] }
+    }
+    out.misses = dot(out.gap, out.gap)
+    let extra = 0.0f64
+    for k in 1..m {
+        for j in 0..2u64 {
+            let off = (p[4 * k + 2 + j] - p[4 * k - 2 + j]) * noise / ALIKE[j]
+            extra += off * off
+        }
+    }
+    let pin = hold(noise, sway)
+    let shift = p[4 * m] * pin
+    let tilt = p[4 * m + 1] * (t[n - 1] - t[0]) * pin
+    out.cost = out.misses + extra + shift * shift + tilt * tilt
+}
+
+/// Solves a x = b for a symmetric positive matrix (Cholesky). False when it is not positive.
+fn solve(mut a: [f64], mut b: [f64]) -> bool {
+    let n = b.len()
+    for j in 0..n {
+        let s = a[j * n + j]
+        for k in 0..j { s -= a[j * n + k] * a[j * n + k] }
+        if !(s > 0.0) { return false }
+        let r = s.sqrt()
+        a[j * n + j] = r
+        for i in j + 1..n {
+            let v = a[i * n + j]
+            for k in 0..j { v -= a[i * n + k] * a[j * n + k] }
+            a[i * n + j] = v / r
+        }
+    }
+    for i in 0..n {
+        let v = b[i]
+        for k in 0..i { v -= a[i * n + k] * b[k] }
+        b[i] = v / a[i * n + i]
+    }
+    for r in 0..n {
+        let i = n - 1 - r
+        let v = b[i]
+        for k in i + 1..n { v -= a[k * n + i] * b[k] }
+        b[i] = v / a[i * n + i]
+    }
+    true
+}
+
+/// The slopes of every curve, one after the other, and after them a level line and a tilted one.
+struct Slopes { a: Vec<f64>, b: Vec<f64>, c: Vec<f64>, d: Vec<f64>, line: Vec<f64> }
+
+@inline
+fn Slopes.column(s: Slopes, i: u64, m: u64, n: u64) -> [f64] {
+    if i >= 4 * m { return s.line[(i - 4 * m) * n..(i - 4 * m + 1) * n] }
+    let from = i / 4 * n
+    match i % 4 {
+        0 => s.a[from..from + n],
+        1 => s.b[from..from + n],
+        2 => s.c[from..from + n],
+        _ => s.d[from..from + n],
+    }
+}
+
+/// Fits all curves at once by least squares (Levenberg and Marquardt) to a trace without its baseline.
+/// `noise` is the deviation of one point, `sway` how far the baseline may still be off.
+pub fn separate(t: [f64], y: [f64], first: [Curve], noise: f64, sway: f64) -> Option<Fit> requires y.len() == t.len() {
+    let n = t.len()
+    let m = first.len()
+    let size = 4 * m + 2
+    if m == 0 || n < 3 * size { return .None }
+    // Nothing can be fitted to a reading that is not a number, and no answer may come out of one.
+    if !(noise >= 0.0 && sway >= 0.0 && noise.is_finite()) { return .None }
+    for i in 0..n { if !(t[i].is_finite() && y[i].is_finite()) { return .None } }
+    let p: Vec<f64> = Vec.with_capacity<f64>(size)
+    for c in first {
+        if !(c.area > 0.0 && c.sigma > 0.0 && c.tau > 0.0) { return .None }
+        if !(c.area.is_finite() && c.centre.is_finite() && c.sigma.is_finite() && c.tau.is_finite()) { return .None }
+        p.push(std.f64.ln(c.area))
+        p.push(c.centre)
+        p.push(std.f64.ln(c.sigma))
+        p.push(std.f64.ln(c.tau / c.sigma))
+    }
+    p.push(0.0)
+    p.push(0.0)
+    let now = empty(n, m)
+    let next = empty(n, m)
+    work_out(t, y, p, noise, sway, mut now)
+    let j = Slopes { a: Vec.filled(n * m, 0.0f64), b: Vec.filled(n * m, 0.0f64), c: Vec.filled(n * m, 0.0f64), d: Vec.filled(n * m, 0.0f64), line: Vec.filled(2 * n, 1.0f64) }
+    for i in 0..n { j.line[n + i] = t[i] - t[0] }
+    let grid: Vec<f64> = Vec.filled(size * size, 0.0f64)
+    let a: Vec<f64> = Vec.filled(size * size, 0.0f64)
+    let side: Vec<f64> = Vec.filled(size, 0.0f64)
+    let x: Vec<f64> = Vec.filled(size, 0.0f64)
+    let q: Vec<f64> = Vec.filled(size, 0.0f64)
+    let damp = 1e-3f64
+    let calm: u64 = 0
+    let rounds: u64 = 0
+    let moved = false
+    let settled = false
+    while rounds < 200 {
+        rounds += 1
+        for k in 0..m {
+            let from = now.from[k]
+            let to = now.to[k]
+            let (u, v) = (k * n + from, k * n + to)
+            slopes(t[from..to], curve_of(p, k), now.f[u..v], now.g[u..v], mut j.a.slice_mut(u, v), mut j.b.slice_mut(u, v), mut j.c.slice_mut(u, v), mut j.d.slice_mut(u, v))
+        }
+        for i in 0..size {
+            let (ia, ib) = if i < 4 * m { (now.from[i / 4], now.to[i / 4]) } else { (0u64, n) }
+            for k in 0..=i {
+                let (ka, kb) = if k < 4 * m { (now.from[k / 4], now.to[k / 4]) } else { (0u64, n) }
+                let from = std.num.max(ia, ka)
+                let to = std.num.min(ib, kb)
+                grid[i * size + k] = if from < to { dot(j.column(i, m, n)[from..to], j.column(k, m, n)[from..to]) } else { 0.0 }
+            }
+            side[i] = dot(j.column(i, m, n)[ia..ib], now.gap[ia..ib])
+        }
+        for k in 1..m {
+            for z in 0..2u64 {
+                let w = noise / ALIKE[z] * (noise / ALIKE[z])
+                let hi = 4 * k + 2 + z
+                let lo = hi - 4
+                grid[hi * size + hi] = grid[hi * size + hi] + w
+                grid[lo * size + lo] = grid[lo * size + lo] + w
+                grid[hi * size + lo] = grid[hi * size + lo] - w
+                side[lo] = side[lo] + w * (p[hi] - p[lo])
+                side[hi] = side[hi] - w * (p[hi] - p[lo])
+            }
+        }
+        let far = t[n - 1] - t[0]
+        let pin = hold(noise, sway)
+        for z in 0..2u64 {
+            let w = if z == 0 { pin } else { pin * far }
+            let i = 4 * m + z
+            grid[i * size + i] = grid[i * size + i] + w * w
+            side[i] = side[i] - w * w * p[i]
+        }
+        let better = false
+        while damp < 1e9 {
+            for i in 0..size * size { a[i] = grid[i] }
+            for i in 0..size {
+                a[i * size + i] = a[i * size + i] + damp * std.num.max(a[i * size + i], 1e-12)
+                x[i] = side[i]
+            }
+            if solve(mut a, mut x) {
+                for i in 0..size { q[i] = p[i] + x[i] }
+                for k in 0..m {
+                    // Short steps, so that one bad guess cannot throw a curve out of reach.
+                    let width = std.f64.exp(p[4 * k + 2])
+                    q[4 * k + 1] = std.num.clamp(q[4 * k + 1], p[4 * k + 1] - width, p[4 * k + 1] + width)
+                    for z in [0u64, 2, 3] { q[4 * k + z] = std.num.clamp(q[4 * k + z], p[4 * k + z] - 0.7, p[4 * k + z] + 0.7) }
+                    q[4 * k + 3] = std.num.clamp(q[4 * k + 3], -4.0, 2.1)
+                }
+                work_out(t, y, q, noise, sway, mut next)
+                if next.cost.is_finite() && next.cost < now.cost {
+                    calm = if now.cost - next.cost < 1e-7 * now.cost { calm + 1 } else { 0 }
+                    let old = move now
+                    now = move next
+                    next = move old
+                    for i in 0..size { p[i] = q[i] }
+                    damp = std.num.max(damp / 5.0, 1e-12)
+                    better = true
+                    moved = true
+                    break
+                }
+            }
+            damp *= 4.0
+        }
+        // At rest: three steps in a row gained next to nothing, or no step of any length gains anything
+        // after at least one did. A search that never left its starting guess has found nothing.
+        if !better || calm >= 3 {
+            settled = moved
+            break
+        }
+    }
+    let curves: Vec<Curve> = []
+    for k in 0..m {
+        let c = curve_of(p, k)
+        if !(c.centre > t[0] && c.centre < t[n - 1] && c.area.is_finite() && c.sigma < t[n - 1] - t[0]) { return .None }
+        curves.push(c)
+    }
+    let left_over = (now.misses / (n - size).to_f64()).sqrt()
+    if !left_over.is_finite() { return .None }
+    .Some(Fit { curves: move curves, left_over, rounds, settled })
+}
+
+test "the tail function agrees with SciPy" {
+    let want: [(f64, f64); 8] = [(0.0, 1.0), (0.5, 0.6156903441929259), (1.0, 0.427583576155807), (2.5, 0.2108063640611436), (3.0, 0.17900115118138998), (5.0, 0.11070463773306861), (8.0, 0.06998516620088094), (30.0, 0.018795888861416751)]
+    for w in want { assert (erfcx(w.0) / w.1 - 1.0).abs() < 1e-14 }
+}
+
+test "the quick exponential agrees with the library" {
+    for i in 0..7000u64 {
+        let x = 0.0 - i.to_f64() * 0.1003
+        assert (falling(x) / std.f64.exp(x) - 1.0).abs() < 1e-14
+    }
+}
+
+test "the area under a curve is its area" {
+    for tau in [0.004f64, 0.05, 0.3] {
+        let q = Curve { area: 3.0, centre: 2.0, sigma: 0.05, tau }
+        let sum = 0.0f64
+        for i in 0..20000u64 { sum += at(q, 1.0 + i.to_f64() * 0.0005) * 0.0005 }
+        assert (sum - 3.0).abs() < 1e-9
+    }
+}
+
+test "slopes match small steps" {
+    for tau in [0.004f64, 0.03, 0.2] {
+        let p = [std.f64.ln(3.0), 2.0, std.f64.ln(0.05), std.f64.ln(tau / 0.05)]
+        let q = curve_of(p, 0)
+        for i in 0..60u64 {
+            let t = [1.8 + i.to_f64() * 0.01]
+            let f = [0.0f64]
+            let g = [0.0f64]
+            along(t, q, mut f, mut g)
+            let (a, b, c, d) = ([0.0f64], [0.0f64], [0.0f64], [0.0f64])
+            slopes(t, q, f, g, mut a, mut b, mut c, mut d)
+            let got = [a[0], b[0], c[0], d[0]]
+            for z in 0..4u64 {
+                let lo = p
+                let hi = p
+                lo[z] = lo[z] - 1e-5
+                hi[z] = hi[z] + 1e-5
+                let want = (at(curve_of(hi, 0), t[0]) - at(curve_of(lo, 0), t[0])) / 2e-5
+                assert (got[z] - want).abs() < 2e-3
+            }
+        }
+    }
+}

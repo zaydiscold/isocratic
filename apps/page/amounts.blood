@@ -1,0 +1,495 @@
+// What a run is for, read from its name: a blank, a standard with its amount, a check or a sample.
+// From names.js of 1.0, where each rule was a pattern. Here each pattern is a function that walks
+// the characters, and it accepts and refuses the same texts, the odd ones too.
+namespace page
+
+/// `c` is the small letter `x` or its capital, as a pattern that knows Unicode and ignores case
+/// sees it: the Kelvin sign is a k and the long s is an s.
+priv fn like(c: u32, x: u32) -> bool { c == x || c + 32 == x || (x == 'k' && c == 0x212a) || (x == 's' && c == 0x17f) }
+
+/// Micro: its own sign, or the Greek letter, small or capital.
+priv fn micro(c: u32) -> bool { c == 0xb5 || c == 0x3bc || c == 0x39c }
+
+priv fn gap(c: u32) -> bool { space(c) || c == '_' || c == '-' }
+
+/// The slash, and the signs for division and fractions that look like it.
+priv fn slash(c: u32) -> bool { c == '/' || c == 0x2215 || c == 0x2044 || c == 0xff0f }
+
+priv fn past_spaces(cs: [u32], from: u64) -> u64 {
+    let i = from
+    while space(at(cs, i)) { i += 1 }
+    i
+}
+
+priv fn past_gaps(cs: [u32], from: u64) -> u64 {
+    let i = from
+    while gap(at(cs, i)) { i += 1 }
+    i
+}
+
+priv fn litre_or_gram(c: u32) -> bool { like(c, 'l') || like(c, 'g') }
+
+/// Where a volume or a weight that starts at `i` may end, the likeliest first: mL, dL, kg, g, litres.
+priv fn below_ends(cs: [u32], i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let c = at(cs, i)
+    if like(c, 'm') && like(at(cs, i + 1), 'c') && litre_or_gram(at(cs, i + 2)) { out.push(i + 3) }
+    if (like(c, 'p') || like(c, 'n') || like(c, 'u') || micro(c) || like(c, 'm') || like(c, 'd') || like(c, 'k')) && litre_or_gram(at(cs, i + 1)) { out.push(i + 2) }
+    if litre_or_gram(c) { out.push(i + 1) }
+    if like(c, 'l') && like(at(cs, i + 1), 'i') && like(at(cs, i + 2), 't') {
+        let er = like(at(cs, i + 3), 'e') && like(at(cs, i + 4), 'r')
+        let re = like(at(cs, i + 3), 'r') && like(at(cs, i + 4), 'e')
+        if er || re {
+            if like(at(cs, i + 5), 's') { out.push(i + 6) }
+            out.push(i + 5)
+        }
+    }
+    out
+}
+
+/// The unit that a volume or a weight found by `below_ends` says. 1.0 read litres, and whatever else it
+/// could not take apart, as L.
+priv fn below_unit(cs: [u32], from: u64, to: u64) -> str {
+    let n = to - from
+    if n >= 4 { return "L" }
+    let what = if like(cs[to - 1], 'l') { "L" } else { "g" }
+    if n == 1 { return what.clone() }
+    if n == 3 { return "µ$what" }
+    let p = cs[from]
+    if p == 0x212a { return "L" }
+    if like(p, 'u') || micro(p) { return "µ$what" }
+    let out = ""
+    std.text.push_scalar(mut out, if p >= 'A' && p <= 'Z' { p + 32 } else { p })
+    out.push(what)
+    out
+}
+
+priv fn per_word(cs: [u32], i: u64) -> bool {
+    like(at(cs, i), 'p') && ((like(at(cs, i + 1), 'e') || like(at(cs, i + 1), 'a') || like(at(cs, i + 1), 'o')) && like(at(cs, i + 2), 'r') || (like(at(cs, i + 1), 'r') && like(at(cs, i + 2), 'o')))
+}
+
+priv fn first_whole(cs: [u32], from: u64) -> Option<(u64, u64)> {
+    for e in below_ends(cs, from) { if !letter(at(cs, e)) { return .Some((from, e)) } }
+    .None
+}
+
+/// "/L", ": L", " per L": where the volume or weight starts and ends.
+priv fn per(cs: [u32], i: u64) -> Option<(u64, u64)> {
+    let j = past_spaces(cs, i)
+    if slash(at(cs, j)) || at(cs, j) == ':' {
+        if first_whole(cs, past_spaces(cs, j + 1)) is .Some(found) { return .Some(found) }
+    }
+    let g = past_gaps(cs, i)
+    if g > i && per_word(cs, g) {
+        let k = past_gaps(cs, g + 3)
+        if k > g + 3 { return first_whole(cs, k) }
+    }
+    .None
+}
+
+/// What may stand between a unit and the one below it: gaps, points, dots and crosses.
+priv fn times(c: u32) -> bool { space(c) || c == '_' || c == '.' || c == 0xb7 || c == 0x22c5 || c == 0x2022 || c == '*' || c == 0xd7 || c == '-' }
+
+/// The minus sign, the dashes that stand in for it, and the small raised one.
+priv fn minus(c: u32) -> bool { c == '-' || c == 0x2212 || c == 0x2013 || c == 0x2010 || c == 0x2011 || c == 0x207b }
+
+/// " L-1", "·L^-1", " mL⁻¹".
+priv fn power(cs: [u32], i: u64) -> Option<(u64, u64)> {
+    let from = i
+    while times(at(cs, from)) { from += 1 }
+    for e in below_ends(cs, from) {
+        let j = e
+        while space(at(cs, j)) || at(cs, j) == '_' { j += 1 }
+        if at(cs, j) == '^' { j += 1 }
+        while space(at(cs, j)) || at(cs, j) == '(' || at(cs, j) == '{' { j += 1 }
+        if !minus(at(cs, j)) { continue }
+        j = past_spaces(cs, j + 1)
+        if at(cs, j) != '1' && at(cs, j) != 0xb9 { continue }
+        j += 1
+        // "L-10" and "L-1.5" are no powers.
+        let more = false
+        while digit(at(cs, j)) || at(cs, j) == '.' || at(cs, j) == ',' {
+            if digit(at(cs, j)) { more = true }
+            j += 1
+        }
+        if !more { return .Some((from, e)) }
+    }
+    .None
+}
+
+/// A volume that only stands next to the weight: where the gap ends, and where the volume ends.
+priv fn beside(cs: [u32], i: u64) -> Option<(u64, u64)> {
+    let g = past_gaps(cs, i)
+    let c = at(cs, g)
+    let e = if like(c, 'm') && like(at(cs, g + 1), 'c') && like(at(cs, g + 2), 'l') {
+        g + 3
+    } else if (like(c, 'u') || micro(c) || like(c, 'm') || like(c, 'd')) && like(at(cs, g + 1), 'l') {
+        g + 2
+    } else if like(c, 'l') {
+        g + 1
+    } else {
+        return .None
+    }
+    if letter(at(cs, e)) { .None } else { .Some((g, e)) }
+}
+
+/// Something is divided by, and it is not a volume or a weight that could be read.
+priv fn open(cs: [u32], i: u64) -> bool {
+    let j = past_spaces(cs, i)
+    if slash(at(cs, j)) { return true }
+    if at(cs, j) == ':' && j + 1 < cs.len() && !space(cs[j + 1]) { return true }
+    let g = past_gaps(cs, i)
+    if g == i { return false }
+    let w = if per_word(cs, g) { g + 3 } else if like(at(cs, g), 'i') && like(at(cs, g + 1), 'n') { g + 2 } else { 0 }
+    if w > 0 {
+        let r = past_gaps(cs, w)
+        if r > w {
+            if r < cs.len() { return true }
+            for k in w + 1..r { if cs[k] == '_' || cs[k] == '-' { return true } }
+        }
+    }
+    let c = at(cs, g)
+    let e = if like(c, 'm') && like(at(cs, g + 1), 'c') && like(at(cs, g + 2), 'g') {
+        g + 3
+    } else if (like(c, 'p') || like(c, 'n') || like(c, 'u') || micro(c) || like(c, 'm') || like(c, 'k')) && like(at(cs, g + 1), 'g') {
+        g + 2
+    } else if like(c, 'g') {
+        g + 1
+    } else {
+        return false
+    }
+    !letter(at(cs, e))
+}
+
+/// What a text starts with: a unit, or one that could mean two things.
+priv enum Said { Unit(str), Doubt }
+
+priv fn known(u: str) -> Said { if unit_size(u) is .Some(_) { .Unit(u.clone()) } else { .Doubt } }
+
+/// The length of g or mol at a place, or 0.
+priv fn weight(cs: [u32], i: u64) -> u64 {
+    if like(at(cs, i), 'g') { 1 } else if like(at(cs, i), 'm') && like(at(cs, i + 1), 'o') && like(at(cs, i + 2), 'l') { 3 } else { 0 }
+}
+
+/// The unit a text starts with at `i`.
+priv fn unit_at(cs: [u32], i: u64, loud: bool) -> Option<Said> {
+    let c = at(cs, i)
+    if like(c, 'p') && like(at(cs, i + 1), 'p') && !letter(at(cs, i + 3)) {
+        let x = at(cs, i + 2)
+        if like(x, 'm') { return .Some(.Unit("ppm")) }
+        if like(x, 'b') { return .Some(.Unit("ppb")) }
+        if like(x, 't') { return .Some(.Unit("ppt")) }
+    }
+    if at(cs, i + 1) == 'M' && !letter(at(cs, i + 2)) {
+        if c == 'p' { return .Some(.Unit("pM")) }
+        if c == 'n' { return .Some(.Unit("nM")) }
+        if c == 'm' { return .Some(.Unit("mM")) }
+        if c == 'u' || c == 0xb5 || c == 0x3bc { return .Some(.Unit("µM")) }
+    }
+    // A prefix or none, then g or mol. The prefix of two letters is tried first.
+    let before: u64 = 0
+    let what: u64 = 0
+    if like(c, 'm') && like(at(cs, i + 1), 'c') && weight(cs, i + 2) > 0 {
+        before = 2
+        what = weight(cs, i + 2)
+    } else if (like(c, 'p') || like(c, 'n') || like(c, 'u') || micro(c) || like(c, 'm')) && weight(cs, i + 1) > 0 {
+        before = 1
+        what = weight(cs, i + 1)
+    } else {
+        what = weight(cs, i)
+    }
+    if what == 0 { return .None }
+    let top = ""
+    if before == 2 || (before == 1 && (like(c, 'u') || micro(c))) {
+        top.push("µ")
+    } else if before == 1 {
+        std.text.push_scalar(mut top, if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    top.push(if what == 1 { "g" } else { "mol" })
+    let rest = i + before + what
+    if per(cs, rest) is .Some(b) { return .Some(known("$top/${below_unit(cs, b.0, b.1)}")) }
+    if power(cs, rest) is .Some(b) { return .Some(known("$top/${below_unit(cs, b.0, b.1)}")) }
+    if beside(cs, rest) is .Some(b) {
+        let (g, e) = b
+        // "mg L5" may be lot 5, and "mg L-tyrosine" is a weight of tyrosine.
+        let spaced = false
+        for k in rest..g { if space(cs[k]) { spaced = true } }
+        let unsure = e - g == 1 && (digit(at(cs, e)) || (spaced && at(cs, e) == '-' && (letter(at(cs, e + 1)) || digit(at(cs, e + 1)))))
+        if unsure { return .Some(.Doubt) }
+        return .Some(known("$top/${below_unit(cs, g, e)}"))
+    }
+    if open(cs, rest) { return .Some(.Doubt) }
+    // "5 Mg" may be magnesium. A weight by itself has to be written like one.
+    let written = before > 0
+    for k in i..rest {
+        let x = cs[k]
+        if !((x >= 'a' && x <= 'z') || x == 0xb5 || x == 0x3bc) { written = false }
+    }
+    if letter(at(cs, rest)) || !(unit_size(top) is .Some(_)) || !(loud || written) { return .None }
+    .Some(.Unit(top))
+}
+
+/// An amount in a name: the number, its unit where that is clear, and the words as written.
+priv struct Amount { amount: f64, unit: Option<str>, text: str }
+
+priv fn three(cs: [u32], i: u64) -> bool { digit(at(cs, i)) && digit(at(cs, i + 1)) && digit(at(cs, i + 2)) }
+
+/// Where digits in groups of three end, such as "12 500": the groups parted by a narrow space, or
+/// thousands written with a plain one. 0 where there are none.
+priv fn groups_end(cs: [u32], i: u64, plain: bool) -> u64 {
+    let d: u64 = 3
+    while d >= 1 {
+        let all = true
+        for k in 0..d { if !digit(at(cs, i + k)) { all = false } }
+        if all {
+            let ends: Vec<u64> = []
+            let j = i + d
+            loop {
+                let c = at(cs, j)
+                let parts = if plain { c == ' ' && at(cs, j + 1) == '0' && at(cs, j + 2) == '0' && at(cs, j + 3) == '0' } else { (c == 0xa0 || c == 0x2009 || c == 0x202f) && three(cs, j + 1) }
+                if !parts { break }
+                j += 4
+                ends.push(j)
+            }
+            let k = ends.len()
+            while k > 0 {
+                if !digit(at(cs, ends[k - 1])) { return ends[k - 1] }
+                k -= 1
+            }
+        }
+        d -= 1
+    }
+    0
+}
+
+/// Where the number that starts at `i` ends, or 0 where none starts there.
+priv fn number_end(cs: [u32], i: u64) -> u64 {
+    // Digits after a single letter are a code, such as B12 or C18. "1/10 ppm" is not ten.
+    if i > 0 {
+        let p = cs[i - 1]
+        if digit(p) || p == '.' || p == ',' { return 0 }
+        if (p == '/' || p == ':') && i >= 2 && digit(cs[i - 2]) { return 0 }
+        if letter(p) && !(i >= 2 && letter(cs[i - 2])) { return 0 }
+    }
+    let e = groups_end(cs, i, false)
+    if e > 0 { return e }
+    e = groups_end(cs, i, true)
+    if e > 0 { return e }
+    let j = if (at(cs, i) == '.' || at(cs, i) == ',') && digit(at(cs, i + 1)) { i + 1 } else { i }
+    if !digit(at(cs, j)) { return 0 }
+    while digit(at(cs, j)) || at(cs, j) == '.' || at(cs, j) == ',' { j += 1 }
+    j
+}
+
+/// Every amount in a name, in order: a number and what follows it.
+priv fn amounts_in(cs: [u32]) -> Vec<Amount> {
+    let loud = true
+    for c in cs { if small(c) { loud = false } }
+    let out: Vec<Amount> = []
+    let i: u64 = 0
+    while i < cs.len() {
+        let end = number_end(cs, i)
+        if end == 0 {
+            i += 1
+            continue
+        }
+        let stop = end
+        while stop > i && (cs[stop - 1] == '.' || cs[stop - 1] == ',') { stop -= 1 }
+        let digits = spelled(cs[i..stop])
+        let u = past_gaps(cs, stop)
+        let said = unit_at(cs, u, loud)
+        let amount = read_number(if digits.starts_with(",") { "0$digits" } else { digits.clone() })
+        if said is .Some(s) {
+            if amount is .Some(a) {
+                // The words: up to the next space, and "per tablet" or "in water" with them.
+                let j = u
+                while j < cs.len() && !space(cs[j]) { j += 1 }
+                let k = past_spaces(cs, j)
+                let w = if exactly_at(cs, k, "per") { k + 3 } else if exactly_at(cs, k, "in") { k + 2 } else { 0 }
+                if k > j && w > 0 {
+                    let r = past_spaces(cs, w)
+                    if r > w && r < cs.len() {
+                        j = r
+                        while j < cs.len() && !space(cs[j]) { j += 1 }
+                    }
+                }
+                let unit: Option<str> = match s {
+                    .Unit(name) => .Some(name.clone()),
+                    .Doubt => .None,
+                }
+                out.push(Amount { amount: a, unit, text: "$digits ${spelled(cs[u..j])}" })
+            }
+        }
+        i = end
+    }
+    out
+}
+
+/// One of the words stands in the text as a word of its own, in small or capital letters.
+priv fn has(t: [u32], words: [str]) -> bool {
+    for p in 0..t.len() {
+        if p > 0 && plain_letter(t[p - 1]) { continue }
+        for w in words {
+            if word_at(t, p, w) && !plain_letter(at(t, p + w.len())) { return true }
+        }
+    }
+    false
+}
+
+/// The name without the ending of a file, such as ".cdf".
+priv fn without_ending(cs: [u32]) -> Vec<u32> {
+    let cut = cs.len()
+    let dot = last_dot(cs)
+    if dot >= 0 {
+        let d = dot.to_u64()
+        let n = cs.len() - d - 1
+        let all = n >= 1 && n <= 5
+        for k in d + 1..cs.len() { if !plain_letter(cs[k]) { all = false } }
+        if all { cut = d }
+    }
+    let out: Vec<u32> = Vec.with_capacity(cut)
+    for k in 0..cut { out.push(cs[k]) }
+    out
+}
+
+priv fn last_dot(cs: [u32]) -> i64 {
+    let i = cs.len()
+    while i > 0 {
+        if cs[i - 1] == '.' { return i.to_i64() - 1 }
+        i -= 1
+    }
+    -1
+}
+
+/// The name as words: a space between letters and the digit after them, and where an underscore or a
+/// hyphen parts two words. The hyphen in "5-10" stays.
+priv fn worded(name: [u32]) -> Vec<u32> {
+    let a: Vec<u32> = Vec.with_capacity(name.len() + 2)
+    for i in 0..name.len() {
+        let c = name[i]
+        if digit(c) && i >= 2 && plain_letter(name[i - 1]) && plain_letter(name[i - 2]) { a.push(' ') }
+        if c == '_' {
+            if !(i > 0 && name[i - 1] == '_') { a.push(' ') }
+        } else {
+            a.push(c)
+        }
+    }
+    let out: Vec<u32> = Vec.with_capacity(a.len() + 2)
+    out.push(' ')
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != '-' {
+            out.push(a[i])
+            i += 1
+            continue
+        }
+        let j = i
+        while j < a.len() && a[j] == '-' { j += 1 }
+        if j < a.len() && !digit(a[j]) {
+            out.push(' ')
+        } else if j - i >= 2 {
+            // Before a digit, or at the end: all but the last go as one, and the last goes after them.
+            out.push(' ')
+            out.push(' ')
+        } else if i > 0 && !digit(a[i - 1]) {
+            out.push(' ')
+        } else {
+            out.push('-')
+        }
+        i = j
+    }
+    out.push(' ')
+    out
+}
+
+/// Nothing but a solvent, with digits, points and spaces around it.
+priv fn only_solvent(t: [u32]) -> bool {
+    let i: u64 = 0
+    while space(at(t, i)) || digit(at(t, i)) || at(t, i) == '.' { i += 1 }
+    for w in ["solvent", "meoh", "methanol", "acetonitrile", "acn", "water", "h2o", "h2 o", "mobile phase", "buffer"] {
+        if !word_at(t, i, w) { continue }
+        let j = i + w.len()
+        while space(at(t, j)) || digit(at(t, j)) || at(t, j) == '.' { j += 1 }
+        if j == t.len() { return true }
+    }
+    false
+}
+
+/// What a name says a run is for.
+pub struct Guess { role: str, amount: Option<f64>, unit: Option<str>, doubt: Option<str> }
+
+priv fn role_only(role: str) -> Guess { Guess { role: role.clone(), amount: .None, unit: .None, doubt: .None } }
+
+priv fn unit_of(a: Amount) -> str { if a.unit is .Some(u) { u.clone() } else { "" } }
+
+/// A weight alone, such as mg or µmol.
+priv fn alone(u: str) -> bool { u == "pg" || u == "ng" || u == "µg" || u == "mg" || u == "pmol" || u == "nmol" || u == "µmol" || u == "mmol" }
+
+/// What a run is for, read from its name. It only says what the name says: a standard without a
+/// stated amount stays without one, and "Tablet 200 mg" is a sample.
+pub fn guess(name: str) -> Guess {
+    let bare = without_ending(points(name))
+    let t = worded(bare)
+    let spiked = has(t, ["spiked", "spike", "fortified", "recovery"])
+    if !spiked && (has(t, ["blank", "blk", "diluent"]) || only_solvent(t)) { return role_only("blank") }
+    let all = amounts_in(bare)
+    // Those with a unit, and of those the ones that are more than a weight alone.
+    let clear: Vec<u64> = []
+    let parts: Vec<u64> = []
+    for i in 0..all.len() {
+        if all[i].unit is .Some(u) {
+            clear.push(i)
+            if !alone(u) { parts.push(i) }
+        }
+    }
+    let check = has(t, ["qc", "qcs", "check", "ccv", "icv", "control", "lqc", "mqc", "hqc"])
+    let standard = has(t, ["std", "stds", "standard", "standards", "cal", "calib", "calibration", "calibrator", "level", "lvl"])
+    // A bare mass is an amount only where the name also says standard or check. Two different amounts are none.
+    let same = true
+    for k in parts {
+        let first = all[parts[0]].amount
+        if all[k].amount == first { continue }
+        let moved = converted(all[k].amount, unit_of(all[k]), unit_of(all[parts[0]])) ?? std.f64.NAN
+        if moved != first { same = false }
+    }
+    let dose: Option<u64> = if !same { .None } else if parts.len() > 0 { .Some(parts[0]) } else if (check || standard) && clear.len() > 0 { .Some(clear[0]) } else { .None }
+    let role = if spiked { "unknown" } else if check { "check" } else if standard || (parts.len() > 0 && !has(t, ["samples", "sample", "unknown", "unk"])) { "standard" } else { "unknown" }
+    if role == "unknown" { return role_only(role) }
+    if dose is .Some(d) {
+        if parts.len() > 0 || all.len() == clear.len() { return Guess { role: role.clone(), amount: .Some(all[d].amount), unit: all[d].unit.clone(), doubt: .None } }
+    }
+    let out = role_only(role)
+    if all.len() > 0 {
+        let which: u64 = 0
+        for i in 0..all.len() {
+            if all[i].unit is .None {
+                which = i
+                break
+            }
+        }
+        out.doubt = .Some(all[which].text.clone())
+    }
+    out
+}
+
+/// A guess as the page holds it.
+pub fn Guess.value(g: Guess) -> J {
+    let pairs: Vec<Pair> = []
+    pairs.push(Pair { key: "role", value: .Str(g.role.clone()) })
+    pairs.push(Pair { key: "amount", value: maybe(g.amount) })
+    pairs.push(Pair { key: "unit", value: if g.unit is .Some(u) { .Str(u.clone()) } else { .Null } })
+    if g.doubt is .Some(d) { pairs.push(Pair { key: "doubt", value: .Str(d.clone()) }) }
+    .Map(pairs)
+}
+
+priv fn says(name: str, role: str, amount: Option<f64>, unit: str) -> bool {
+    let g = guess(name)
+    g.role == role && g.amount == amount && (g.unit ?? "") == unit
+}
+
+test "names say what a run is for" {
+    assert says("Blank 1.cdf", "blank", .None, "") && says("water", "blank", .None, "") && says("Std 5 mg/L", "standard", .Some(5.0), "mg/L") && says("QC low 2,5 ppm", "check", .Some(2.5), "ppm")
+    assert says("Tablet 200 mg", "unknown", .None, "") && says("Std 5 mg LC", "standard", .Some(5.0), "mg") && says("Std 1 mg/L (1000 ng/mL)", "standard", .Some(1.0), "mg/L")
+    assert says("std_10ugml", "standard", .Some(10.0), "µg/mL") && says("Cal 0.5 mg L-1", "standard", .Some(0.5), "mg/L") && says("B12 5 mg tablet", "unknown", .None, "")
+    assert guess("Std 5 mg per tablet").doubt == .Some("5 mg per tablet") && guess("Std 5 mg L5").doubt is .Some(_) && guess("Std 3").doubt is .None
+}

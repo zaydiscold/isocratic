@@ -1,0 +1,5 @@
+Package {
+    name: "iso.traces"
+    version: "2.0.0"
+    deps: [Dep { name: "iso.json" }, Dep { name: "iso.maths" }, Dep { name: "iso.model" }, Dep { name: "iso.engine" }, Dep { name: "iso.numbers" }]
+}

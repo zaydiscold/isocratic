@@ -1,0 +1,34 @@
+namespace iso.io
+
+// Intermediate reader values. The dispatcher owns the run ID and file record.
+pub struct Read {
+    pub format: str = "", pub sample: str = "", pub acquired: str = "", pub operator: str = "", pub method: str = ""
+    pub signals: Vec<iso.model.Signal> = [], pub spectra: Option<iso.model.Spectra> = .None, pub marks: Vec<iso.model.Mark> = []
+    pub notes: Vec<str> = [], pub hints: iso.model.Hints = iso.model.Hints { role: .None, dilution: .None, weight: .None }
+}
+
+priv fn set_times(mut s: iso.model.Spectra, move times: Vec<f64>) {
+    s.times = times.len()
+    if times.is_empty() { return }
+    s.start_min = times[0]
+    s.step_min = (times[times.len()-1]-s.start_min)/(std.num.max(2u64,times.len())-1).to_f64()
+    for i in 0..times.len() {
+        if !((times[i]-s.start_min-s.step_min*i.to_f64()).abs() <= 0.05*s.step_min) {
+            s.at = move times
+            return
+        }
+    }
+}
+
+priv fn listed(names: [str]) -> str { iso.model.listed(names) }
+
+priv fn none_read(what: str, bad: [str], instead: str) -> ReadError {
+    let s = listed(bad)
+    let text = "$what: $s. $instead"
+    for b in bad {
+        for word in ["cut short","missing","not unpack","checksum","damaged","not numbers","runs out","do not close"] {
+            if b.contains(word) { return damaged(text) }
+        }
+    }
+    unsupported(move text)
+}

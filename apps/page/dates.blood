@@ -1,0 +1,132 @@
+// The clock on the instrument, read from what the file says and shown without moving it between
+// time zones. From names.js of 1.0.
+namespace page
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+/// Days from the first of January 1970 to the first of a month. Month 0 is January, and a month
+/// past the end of the year counts on into the next.
+priv fn days_to(year: i64, month: i64) -> i64 {
+    let over = floor_div(month, 12)
+    let m = month - over * 12
+    let y = if m < 2 { year + over - 1 } else { year + over }
+    let era = floor_div(y, 400)
+    let of_era = y - era * 400
+    let of_year = (153 * ((m + 10) % 12) + 2) / 5
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+/// `Date.UTC`: milliseconds since 1970. A year below 100 is one of the twentieth century.
+priv fn utc(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> f64 {
+    let y = if year >= 0 && year <= 99 { year + 1900 } else { year }
+    let days = days_to(y, month) + day - 1
+    (days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000).to_f64()
+}
+
+/// The digits from `from` up to `to` as a number.
+priv fn whole(t: [u32], from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    for i in from..to { n = n * 10 + (t[i] - '0').to_i64() }
+    n
+}
+
+priv fn digits(t: [u32], from: u64, n: u64) -> bool {
+    for i in from..from + n { if !digit(at(t, i)) { return false } }
+    true
+}
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+priv fn parts(c: u32) -> bool { c == '-' || c == '/' || c == '.' || c == ' ' }
+
+/// "11-Aug-05, 07:58:32", the whole text.
+priv fn worded_date(t: [u32]) -> Option<f64> {
+    let i: u64 = if digits(t, 0, 2) { 2 } else if digits(t, 0, 1) { 1 } else { return .None }
+    let day = whole(t, 0, i)
+    if !parts(at(t, i)) { return .None }
+    let name = i + 1
+    i = name
+    while plain_letter(at(t, i)) { i += 1 }
+    if i - name < 3 || !parts(at(t, i)) { return .None }
+    let year_at = i + 1
+    i = year_at
+    while digit(at(t, i)) { i += 1 }
+    if i - year_at != 4 && i - year_at != 2 { return .None }
+    let year = whole(t, year_at, i)
+    if i - year_at == 2 { year += if year < 70 { 2000 } else { 1900 } }
+    if at(t, i) == ',' { i += 1 }
+    if !space(at(t, i)) { return .None }
+    while space(at(t, i)) { i += 1 }
+    let hour_at = i
+    i += if digits(t, i, 2) { 2 } else if digits(t, i, 1) { 1 } else { return .None }
+    let hour = whole(t, hour_at, i)
+    if at(t, i) != ':' || !digits(t, i + 1, 2) { return .None }
+    let minute = whole(t, i + 1, i + 3)
+    i += 3
+    let second: i64 = 0
+    if at(t, i) == ':' && digits(t, i + 1, 2) {
+        second = whole(t, i + 1, i + 3)
+        i += 3
+    }
+    if i != t.len() { return .None }
+    for m in 0..12 {
+        if word_at(t, name, MONTHS[m]) { return .Some(utc(year, m.to_i64(), day, hour, minute, second)) }
+    }
+    .None
+}
+
+/// The clock on the instrument as a number to sort by: milliseconds, as if the time were UTC.
+pub fn clock(text: str) -> Option<f64> {
+    let t = trimmed(points(text))
+    // 20261222120000, with or without seconds, and whatever follows.
+    if digits(t, 0, 12) {
+        let second = if digits(t, 12, 2) { whole(t, 12, 14) } else { 0 }
+        return .Some(utc(whole(t, 0, 4), whole(t, 4, 6) - 1, whole(t, 6, 8), whole(t, 8, 10), whole(t, 10, 12), second))
+    }
+    // 2018-08-13T09:05:11
+    if digits(t, 0, 4) && at(t, 4) == '-' && digits(t, 5, 2) && at(t, 7) == '-' && digits(t, 8, 2) && (at(t, 10) == 'T' || at(t, 10) == ' ') && digits(t, 11, 2) && at(t, 13) == ':' && digits(t, 14, 2) {
+        let second = if at(t, 16) == ':' && digits(t, 17, 2) { whole(t, 17, 19) } else { 0 }
+        return .Some(utc(whole(t, 0, 4), whole(t, 5, 7) - 1, whole(t, 8, 10), whole(t, 11, 13), whole(t, 14, 16), second))
+    }
+    worded_date(t)
+}
+
+priv const SHOWN: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+
+/// Shows it as it was, the way British English writes a date: 22 Dec 2026, 12:00. Whatever is not a
+/// known pattern stays as written: 8/11 could be either month.
+pub fn when(text: str) -> str {
+    let .Some(ms) = clock(text) else { return trim(text) }
+    let all = ms.to_i64()
+    let days = floor_div(all, 86400000)
+    let rest = all - days * 86400000
+    // The day of a count of days, after Howard Hinnant.
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let of_era = z - era * 146097
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * y + y / 4 - y / 100)
+    let mp = (5 * of_year + 2) / 153
+    let day = of_year - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 2 } else { mp - 10 }
+    let year = y + era * 400 + (if month < 2 { 1 } else { 0 })
+    let out = "$day ${SHOWN[month.to_u64()]} $year, "
+    let hour = rest / 3600000
+    let minute = rest % 3600000 / 60000
+    if hour < 10 { out.push("0") }
+    out.push_i64(hour)
+    out.push(if minute < 10 { ":0" } else { ":" })
+    out.push_i64(minute)
+    out
+}
+
+test "dates read as dates" {
+    assert when("20261222120000-0800") == "22 Dec 2026, 12:00" && when("2018-08-13T09:05:11") == "13 Aug 2018, 09:05" && when("11-Aug-05, 07:58:32") == "11 Aug 2005, 07:58"
+    assert when("8/11/2005 7:58:32 AM") == "8/11/2005 7:58:32 AM" && when("") == "" && when(" soon ") == "soon"
+    assert clock("yesterday") is .None && clock("11-Aug-05, 07:58:32") == .Some(1123747112000.0) && clock("20050812000000") == .Some(1123804800000.0)
+    assert clock("1970-01-01 00:00") == .Some(0.0) && clock("2024-02-29T23:59:59") == .Some(1709251199000.0) && when("2024-02-29T23:59:59") == "29 Feb 2024, 23:59"
+    assert when("1-september-99 7:05") == "1 Sept 1999, 07:05" && when("000501010000") == "1 Jan 1905, 00:00" && clock("202600009999") == .Some(1764823140000.0)
+}

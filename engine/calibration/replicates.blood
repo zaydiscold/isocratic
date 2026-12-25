@@ -1,0 +1,151 @@
+namespace iso.calibration
+
+// The variance describes one injection. The variance of a mean is smaller by n.
+priv fn weighted(points: [Point], weight: str, average: bool) -> Vec<Point> fails { Refused } {
+    let out: Vec<Point> = []
+    let i: u64 = 0
+    while i < points.len() {
+        let j = i+1
+        let x = points[i].x
+        let base = points[i].y
+        let sum = 0.0
+        while j < points.len() && points[j].x == x {
+            sum += points[j].y-base
+            j += 1
+        }
+        let n = (j-i).to_f64()
+        let delta = sum/n
+        let mean = base+delta
+        let w = 1.0
+        if weight != "none" {
+            if n < 2.0 { fail no("Weighting needs at least two injections at amount $x.") }
+            let ss = 0.0
+            for k in i..j {
+                let diff = (points[k].y-base)-delta
+                ss += diff*diff
+            }
+            if ss == 0.0 { fail no("The replicates at amount $x have zero spread.") }
+            let variance = ss/(n-1.0)
+            if weight == "inverse_rsd" {
+                if mean <= 0.0 { fail no("A relative spread needs a positive mean response.") }
+                w = mean/variance.sqrt()
+            } else {
+                w = (if average { n } else { 1.0 })/variance
+            }
+            checked(w,"weight")?
+        }
+        if average {
+            // Keep even a fractional mean when the detector has a large offset.
+            out.push(Point { x, y: (base-points[0].y)+delta, weight: w })
+        }
+        else {
+            for k in i..j { out.push(Point { x, y: points[k].y, weight: w }) }
+        }
+        i = j
+    }
+    out
+}
+
+priv fn reading(v: iso.json.Value, basis: str) -> f64 fails { Refused } {
+    let a = number(v,"area")?
+    if a < 0.0 { fail no("An area cannot be negative.") }
+    if basis == "area" {
+        if v.get("total_area").is_some() { fail no("Use total_area only for relative area.") }
+        return a
+    }
+    let total = positive(v,"total_area")?
+    if a > total { fail no("The area exceeds the total area.") }
+    relative(a,total)?
+}
+
+pub fn calibration_options(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(p,["sequence","standards","samples","basis","weight","replicates"])?
+    let sequence = word(p,"sequence")?
+    let basis = option(p,"basis","area")?
+    if basis != "area" && basis != "relative_area" { fail no("Choose area or relative_area.") }
+    let weight = option(p,"weight","none")?
+    if weight != "none" && weight != "inverse_variance" && weight != "inverse_rsd" {
+        fail no("Choose none, inverse_variance or inverse_rsd for the weight.")
+    }
+    let mode = option(p,"replicates","injections")?
+    if mode != "injections" && mode != "means" { fail no("Choose injections or means for replicates.") }
+    let standards = list(p,"standards",10000)?
+    let points: Vec<Point> = []
+    for s in standards[0..standards.len()] {
+        keys(s,["amount","area","total_area"])?
+        let x = number(s,"amount")?
+        if x < 0.0 { fail no("A standard amount cannot be negative.") }
+        points.push(Point { x, y: reading(s,basis)? })
+    }
+    let fitted = fit_points(move points,weight,mode)?
+    let fit = fitted.fit
+    let samples = list(p,"samples",1024)?
+    if samples.is_empty() { fail no("Give at least one sample.") }
+    unique(samples[0..samples.len()])?
+    let rows: Vec<iso.json.Value> = []
+    for s in samples[0..samples.len()] {
+        keys(s,["name","area","total_area"])?
+        let o = iso.json.Object.new()
+        o.put("name",.Str(word(s,"name")?))
+        o.put("sequence",.Str(sequence.clone()))
+        amount(mut o,fit,reading(s,basis)?)?
+        rows.push(.Object(o))
+    }
+    let result = iso.json.Object.new()
+    result.put("amounts",.Array(rows))
+    result.put("weight",.Str(weight))
+    result.put("basis",.Str(basis))
+    result.put("replicates",.Str(mode))
+    result.put("slope",.Float(fit.slope))
+    result.put("intercept",.Float(checked((fit.base-fit.low*fit.slope)+fit.offset,"intercept")?))
+    result.put("df",.Uint(fitted.df))
+    result.put("df_injections",.Uint(fitted.df_injections))
+    result.put("df_means",.Uint(fitted.df_means))
+    .Object(result)
+}
+
+
+pub struct Fitted {
+    fit: Line
+    df: u64
+    df_means: u64
+    df_injections: u64
+    r2: f64
+}
+
+pub fn fit_points(move points: Vec<Point>, weight: str, mode: str) -> Fitted fails { Refused } {
+    for p in points {
+        if checked(p.x,"amount")? < 0.0 || checked(p.y,"response")? < 0.0 { fail no("Give nonnegative amounts and responses.") }
+    }
+    ordered(mut points)
+    let used = weighted(points,weight,mode == "means")?
+    let fit = line(used)?
+    let residual_offset = fit.offset
+    if mode == "means" {
+        fit.offset += fit.base
+        fit.base = points[0].y
+    }
+    checked((fit.base-fit.low*fit.slope)+fit.offset,"intercept")?
+    let levels: u64 = 1
+    for i in 1..points.len() { if points[i-1].x != points[i].x { levels += 1 } }
+    let sum = 0.0
+    let total = 0.0
+    let base = used[0].y
+    for p in used { total += p.weight; sum += p.weight*(p.y-base) }
+    let mean = sum/total
+    let ss = 0.0
+    let residual = 0.0
+    for p in used {
+        let d = (p.y-base)-mean
+        let error = ((p.y-base)-residual_offset)-fit.slope*(p.x-fit.low)
+        ss += p.weight*d*d
+        residual += p.weight*error*error
+    }
+    Fitted { fit, df: used.len()-2, df_means: levels-2, df_injections: points.len()-2,
+        r2: if ss == 0.0 { 1.0 } else { 1.0-residual/ss } }
+}
+
+pub fn relative(area: f64, total: f64) -> f64 fails { Refused } {
+    if area < 0.0 || total <= 0.0 || area > total { fail no("Check area and total_area.") }
+    checked(100.0*area/total,"relative area")?
+}

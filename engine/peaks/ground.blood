@@ -1,0 +1,168 @@
+// Curves fitted through the trace beside a peak: the ground it stands on. Ported from
+// integrate.rs of Isocratic 1.0.
+namespace iso.peaks
+
+/// A point to fit: where, how high, and how much it counts.
+@derive(Copy)
+struct Weighed {
+    x: f64,
+    y: f64,
+    w: f64,
+}
+
+/// Least squares: y as powers of x up to this degree.
+fn power_fit(points: [(f64, f64)], degree: u64) -> Option<[f64; 4]> {
+    let all: Vec<Weighed> = Vec.with_capacity<Weighed>(points.len())
+    for p in points { all.push(Weighed { x: p.0, y: p.1, w: 1.0 }) }
+    weighted_fit(all, degree)
+}
+
+/// The same with a weight for the distance of each point.
+fn weighted_fit(points: [Weighed], degree: u64) -> Option<[f64; 4]> {
+    let m = degree + 1
+    if points.len() < 2 * m { return .None }
+    // Four rows of five, one after the other.
+    let a: [f64; 20] = [0.0; 20]
+    for p in points {
+        let powers: [f64; 4] = [p.w, p.w * p.x, p.w * p.x * p.x, p.w * p.x * p.x * p.x]
+        for i in 0..m {
+            for j in 0..m { a[5 * i + j] += powers[i] * powers[j] }
+            a[5 * i + 4] += powers[i] * p.w * p.y
+        }
+    }
+    for i in 0..m {
+        // The last of the largest, as Rust's `max_by` picks it.
+        let top = i
+        for r in i + 1..m {
+            if !below(a[5 * r + i].abs(), a[5 * top + i].abs()) { top = r }
+        }
+        if top != i {
+            for j in 0..5u64 {
+                let t = a[5 * i + j]
+                a[5 * i + j] = a[5 * top + j]
+                a[5 * top + j] = t
+            }
+        }
+        if a[5 * i + i].abs() < 1e-12 { return .None }
+        for r in 0..m {
+            if r == i { continue }
+            let k = a[5 * r + i] / a[5 * i + i]
+            for j in 0..5u64 { a[5 * r + j] -= k * a[5 * i + j] }
+        }
+    }
+    let out: [f64; 4] = [0.0; 4]
+    for i in 0..m { out[i] = a[5 * i + 4] / a[5 * i + i] }
+    .Some(out)
+}
+
+/// Least squares: y as an exponential of powers of x up to this degree.
+fn decay_fit(points: [(f64, f64)], degree: u64) -> Option<[f64; 4]> {
+    let sum = NEG_ZERO
+    for p in points { sum += p.1 }
+    let usual = sum / points.len().to_f64()
+    let c: [f64; 4] = [iso.maths.log(iso.maths.max(usual, TINY)), 0.0, 0.0, 0.0]
+    if usual <= 0.0 { return .None }
+    let bent: Vec<Weighed> = Vec.with_capacity<Weighed>(points.len())
+    for _ in 0..12u64 {
+        // Straightened where the curve is now, each point weighted as the straightening asks.
+        bent.clear()
+        for p in points {
+            let at = c[0] + p.0 * (c[1] + p.0 * c[2])
+            let e = iso.maths.exp(at)
+            bent.push(Weighed { x: p.0, y: at + (p.1 - e) / e, w: e / usual })
+        }
+        let .Some(next) = weighted_fit(bent, degree) else { return .None }
+        let far = 0.0f64
+        for p in points { far = iso.maths.max(far, (next[0] - c[0] + p.0 * (next[1] - c[1] + p.0 * (next[2] - c[2]))).abs()) }
+        if !far.is_finite() { return .None }
+        // A long step is cut short: the curve is only straight nearby.
+        let part = iso.maths.min(1.0 / iso.maths.max(far, TINY), 1.0)
+        for i in 0..4u64 { c[i] += part * (next[i] - c[i]) }
+        if far < 1e-6 { break }
+    }
+    .Some(c)
+}
+
+/// A curve of powers at one place.
+@inline
+fn powers_at(c: [f64; 4], x: f64) -> f64 { c[0] + x * (c[1] + x * (c[2] + x * c[3])) }
+
+/// Every quarter of a row of points lies on the curve, give or take what its noise allows. `bent`
+/// says that the curve is an exponential of the powers.
+fn lies_on(beside: [(f64, f64)], first: u64, len: u64, c: [f64; 4], bent: bool, noise: f64, least: f64) -> bool {
+    let size = (len + 3) / 4
+    let from = first
+    while from < first + len {
+        let to = least_of_two(from + size, first + len)
+        let sum = NEG_ZERO
+        for k in from..to {
+            let v = powers_at(c, beside[k].0)
+            sum += beside[k].1 - if bent { iso.maths.exp(v) } else { v }
+        }
+        let count = (to - from).to_f64()
+        if !((sum / count).abs() < iso.maths.max(4.0 * noise / count.sqrt(), least)) { return false }
+        from = to
+    }
+    true
+}
+
+/// The ground under one peak: a smooth curve through the trace on both sides of it.
+struct Ground {
+    /// Its feet, as places in the trace.
+    from: u64,
+    to: u64,
+    /// Powers of the distance from the top, in widths.
+    curve: [f64; 4],
+    area: f64,
+}
+
+/// How far in front and behind the top the feet are tried, in widths.
+const FEET_FRONT: [f64; 7] = [1.3, 1.6, 1.6, 2.0, 2.0, 2.6, 2.6]
+const FEET_BACK: [f64; 7] = [1.3, 1.6, 2.2, 2.0, 3.0, 2.6, 4.0]
+
+/// Another peak stands within this stretch. `tops` are time, width and height of every peak, and
+/// `own` is the one in question.
+priv fn taboo(tops: [(f64, f64, f64)], own: u64, wide: f64, a: f64, b: f64) -> bool {
+    for j in 0..tops.len() {
+        let t = tops[j]
+        if j != own && t.0 + 1.3 * iso.maths.min(t.1, 3.0 * wide) > a && t.0 - 1.3 * iso.maths.min(t.1, 3.0 * wide) < b { return true }
+    }
+    false
+}
+
+/// The curve of the lowest degree that runs through the trace beside a peak as well as its noise
+/// allows, for the closest feet at which the area no longer hangs on where they stand.
+fn ground(sig: iso.model.Signal, p: iso.model.Peak, wide: f64, noise: f64, tops: [(f64, f64, f64)], own: u64) -> Option<Ground> {
+    let y = sig.values
+    let n = y.len()
+    let long = iso.maths.max(1.5 * wide, 10.0 * sig.step_min)
+    let last: Option<Ground> = .None
+    let beside: Vec<(f64, f64)> = Vec.new()
+    for turn in 0..7u64 {
+        let (from, to) = (p.retention_min - FEET_FRONT[turn] * wide, p.retention_min + FEET_BACK[turn] * wide)
+        if from - long < sig.start_min || to + long > sig.time(n - 1) || taboo(tops, own, wide, from - long, to + long) { continue }
+        let (a, b, far_a, far_b) = (index(sig, from), index(sig, to), index(sig, from - long), index(sig, to + long))
+        beside.clear()
+        for i in far_a..a + 1 { beside.push(((sig.time(i) - p.retention_min) / wide, y[i])) }
+        for i in b..far_b + 1 { beside.push(((sig.time(i) - p.retention_min) / wide, y[i])) }
+        for degree in 1..4u64 {
+            let .Some(curve) = power_fit(beside, degree) else { continue }
+            // Every quarter of either side has to lie on it.
+            let (front, back) = (a + 1 - far_a, far_b + 1 - b)
+            if !(lies_on(beside, 0, front, curve, false, noise, 0.001 * p.height) && lies_on(beside, front, back, curve, false, noise, 0.001 * p.height)) { continue }
+            let sum = NEG_ZERO
+            for i in a..b {
+                let here = y[i] - powers_at(curve, (sig.time(i) - p.retention_min) / wide)
+                let next = y[i + 1] - powers_at(curve, (sig.time(i + 1) - p.retention_min) / wide)
+                sum += (here + next) / 2.0
+            }
+            let area = sum * sig.step_min * sig.area_factor()
+            if last is .Some(g) {
+                if (g.area / area - 1.0).abs() < 0.02 { return last }
+            }
+            last = .Some(Ground { from: a, to: b, curve, area })
+            break
+        }
+    }
+    .None
+}

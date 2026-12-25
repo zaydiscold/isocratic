@@ -1,0 +1,94 @@
+// Writes results for other programs. Never replaces a file. Ported from export.rs.
+namespace iso.cli
+
+priv fn export_kind(to: str) -> str fails { Stop } {
+    let e = std.text.lower(extension(to) ?? "")
+    if e == "cdf" { return "aia" }
+    if e == "xlsx" { return "xlsx" }
+    if e == "csv" { return "csv" }
+    fail no("$to: the name of the new file says what it becomes. End it in .cdf, .xlsx or .csv")
+}
+
+priv fn all_null(v: iso.json.Value) -> bool {
+    match v {
+        .Object(o) => {
+            for m in o.members { if !(m.value is .Null) { return false } }
+            true
+        }
+        _ => true,
+    }
+}
+
+/// `from` is a project or a single run. `o` holds the options of `peaks`, which only a run takes.
+pub fn export_file(mut s: Session, from: str, to: str, o: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    // Everything that could go wrong with the new name is said before any work is done.
+    let _kind = export_kind(to)?
+    may_write(to, ["xlsx", "csv", "cdf"])?
+    if is_project(from) {
+        if !all_null(settings(o)) || has(o, "signal") || has(o, "void") { fail no("a project holds its own settings, so options do nothing here") }
+        let p = s.project(from)?
+        return export_project(mut s, p, folder_of(from), to)?
+    }
+    let run = j().s("file", from).k("path", match file_name(from) {
+        .Some(n) => iso.json.Value.Str(n),
+        .None => .Null,
+    }).k("signal", at(o, "signal")).done()
+    if !(s.time_unit is .Null) { set(mut run, "time_unit", s.time_unit.clone()) }
+    if !(s.injection is .Null) { set(mut run, "injection", s.injection.clone()) }
+    let p = j().k("method", j().k("integration", settings(o)).k("void_min", at(o, "void")).done()).k("runs", .Array(list_one(run))).done()
+    export_project(mut s, p, folder_of(from), to)?
+}
+
+/// The same name with another last part.
+priv fn with_file_name(path: str, name: str) -> str {
+    match parent(path) {
+        .Some(p) => joined(p, name),
+        .None => name.clone(),
+    }
+}
+
+pub fn export_project(mut s: Session, p: iso.json.Value, home: str, to: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let ask = s.ready(p, home)?
+    set(mut ask, "kind", .Str(export_kind(to)?))
+    let out = s.ask("export", ask, [])?
+    let made = list_at(out, "files")
+    // One AIA file holds one run, so several get a number and the name of their run.
+    let places = "${made.len()}".len()
+    let names: Vec<str> = Vec.new()
+    for i in 0..made.len() {
+        if made.len() == 1 {
+            names.push(to.clone())
+            continue
+        }
+        let number = "${i + 1}"
+        while number.len() < places { number = "0$number" }
+        names.push(with_file_name(to, "${file_stem(to) ?? ""}-$number-${made[i].str_at("name") ?? "run.cdf"}"))
+    }
+    for n in names { if exists(n) { fail no("$n already exists. Choose another name") } }
+    let done: Vec<str> = Vec.new()
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        let bytes: Option<Vec<u8>> = match made[i].str_at("data") {
+            .Some(d) => from_base64(d),
+            .None => .None,
+        }
+        let .Some(b) = bytes else { fail no("the export came out damaged") }
+        let opened = try std.sys.Fs.open(name, .CreateNew)
+        let trouble_was: Option<std.sys.IoError> = .None
+        match opened {
+            .Ok(fd) => {
+                done.push(name.clone())
+                let wrote = try std.sys.Fs.write_all(fd, b)
+                std.sys.Fs.close_quiet(fd)
+                if wrote is .Err(e) { trouble_was = .Some(e) }
+            }
+            .Err(e) => { trouble_was = .Some(e) }
+        }
+        if trouble_was is .Some(e) {
+            // Half a set is worse than none. Only files that were made just now go away again.
+            for n in done { let _gone = try std.sys.Fs.remove(n) }
+            fail no(if e.kind == std.sys.IoKind.Exists { "$name already exists. Choose another name" } else { "$name: ${trouble(e)}" })
+        }
+    }
+    j().k("saved", texts(names)).k("notes", at(out, "notes")).done()
+}

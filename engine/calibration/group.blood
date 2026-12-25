@@ -1,0 +1,99 @@
+namespace iso.calibration
+
+pub struct Group { windows: Vec<[f64;2]> = [], members: Vec<str> = [] }
+
+pub fn group_of(p: iso.json.Value) -> Group fails { Refused } {
+    let g = Group {}
+    if p.get("windows").is_some() {
+        let spans = list(p,"windows",256)?
+        for span in spans[0..spans.len()] {
+            keys(span,["start_min","end_min"])?
+            let a = number(span,"start_min")?
+            let b = number(span,"end_min")?
+            if a >= b { fail no("A window must start before it ends.") }
+            g.windows.push([a,b])
+        }
+    }
+    if p.get("members").is_some() {
+        let members = list(p,"members",256)?
+        for member in members[0..members.len()] {
+            let name = label(member,"member")?
+            if g.members.contains(name) { fail no("The group names '$name' twice.") }
+            g.members.push(name)
+        }
+    }
+    if g.windows.is_empty() && g.members.is_empty() { fail no("Give group members or time windows.") }
+    g
+}
+
+pub struct Sum { area: f64 = 0.0, ids: Vec<iso.json.Value> = [], overlaps: u64 = 0 }
+
+pub fn group_sum(g: Group, run: iso.json.Value) -> Sum fails { Refused } {
+    let rows = list(run,"peaks",1024)?
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let areas: Vec<f64> = []
+    let out = Sum {}
+    for row in rows[0..rows.len()] {
+        keys(row,["id","name","retention_min","area","failed"])?
+        let id = word(row,"id")?
+        if ids.contains(id) { fail no("Peak '$id' occurs twice.") }
+        ids.push(id.clone())
+        let name = option(row,"name","")?
+        if name != "" {
+            if names.contains(name) { fail no("Peak name '$name' occurs twice.") }
+            names.push(name.clone())
+        }
+        let t = number(row,"retention_min")?
+        let hits: u64 = if g.members.contains(name) { 1 } else { 0 }
+        for span in g.windows { if span[0] <= t && t <= span[1] { hits += 1 } }
+        if hits == 0 { continue }
+        if row.get("failed") is .Some(flag) && flag.as_bool() != .Some(false) {
+            fail no("Peak '$id' has no usable measurement.")
+        }
+        if hits > 1 { out.overlaps += 1 }
+        out.ids.push(.Str(id))
+        areas.push(positive(row,"area")?)
+    }
+    for name in g.members {
+        if !names.contains(name) { fail no("Group member '$name' is missing.") }
+    }
+    if areas.is_empty() { fail no("No peak belongs to this group.") }
+    areas.sort_by { a,b => iso.maths.total_cmp(a,b) }
+    out.area = checked(iso.maths.sum(areas),"group area")?
+    out
+}
+
+pub fn calibrate_group(p: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(p,["name","windows","members","peaks","curve","standards","factor"])?
+    let name = word(p,"name")?
+    let curve = option(p,"curve",name)?
+    let factor = if p.get("factor").is_some() { positive(p,"factor")? } else { 1.0 }
+    let g = group_of(p)?
+    let sample = group_sum(g,p)?
+    let standards = list(p,"standards",128)?
+    let points: Vec<Point> = []
+    for row in standards[0..standards.len()] {
+        let x = number(row,"amount")?
+        if x < 0.0 { fail no("A standard amount cannot be negative.") }
+        let y = if curve == name {
+            keys(row,["amount","peaks"])?
+            group_sum(g,row)?.area
+        } else {
+            keys(row,["amount","area"])?
+            positive(row,"area")?
+        }
+        points.push(Point { x,y })
+    }
+    ordered(mut points)
+    let o = iso.json.Object.new()
+    amount(mut o,line(points)?,checked(sample.area/factor,"corrected area")?)?
+    o.put("name",.Str(name))
+    o.put("curve",.Str(curve))
+    o.put("factor",.Float(factor))
+    o.put("area",.Float(sample.area))
+    o.put("peaks",.Array(sample.ids))
+    o.put("overlaps",.Uint(sample.overlaps))
+    o.put("rule",.Str("Each matching apex contributes its whole peak area once, including shared edges and overlaps."))
+    .Object(o)
+}

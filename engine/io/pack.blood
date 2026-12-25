@@ -1,0 +1,72 @@
+namespace iso.io
+
+// The desktop app hands over the chosen members concatenated in manifest order.
+// MassLynx uses stored ZIP entries with the same timestamp and flags every time.
+priv fn stored(files: [(str,u64)], data: [u8], flat: bool) -> Vec<u8> fails { ReadError } {
+    let out = std.bytes.Bytes.new()
+    let directory = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    for f in files {
+        let name = if flat { base_name(f.0) } else { f.0.clone() }
+        let n = f.1
+        if !fits(data,pos,n) { fail unsupported("the folder changed while it was read") }
+        if out.len() > 4294967295 || n > 4294967295 || name.len() > 65535 { fail unsupported("this would be too large for one file") }
+        let at = out.len().to_u32()
+        let common = std.bytes.Bytes.new()
+        common.push_bytes([20u8,0,0,0,0,0,0,0,33,0])
+        common.push_u32_le(std.hash.crc32(data[pos..pos+n]))
+        common.push_u32_le(n.to_u32())
+        common.push_u32_le(n.to_u32())
+        common.push_u16_le(name.len().to_u16())
+        common.push_u16_le(0)
+        out.push_bytes([80u8,75,3,4])
+        out.push_bytes(common)
+        out.push_bytes(name)
+        out.push_bytes(data[pos..pos+n])
+        pos += n
+        directory.push_bytes([80u8,75,1,2,20,0])
+        directory.push_bytes(common)
+        directory.push_bytes([0u8,0,0,0,0,0,0,0,0,0])
+        directory.push_u32_le(at)
+        directory.push_bytes(name)
+    }
+    if out.len() > 4294967295 || directory.len() > 4294967295 || files.len() > 65535 { fail unsupported("this would be too large for one file") }
+    let start = out.len().to_u32()
+    out.push_bytes(directory)
+    out.push_bytes([80u8,75,5,6,0,0,0,0])
+    out.push_u16_le(files.len().to_u16())
+    out.push_u16_le(files.len().to_u16())
+    out.push_u32_le(directory.len().to_u32())
+    out.push_u32_le(start)
+    out.push_u16_le(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn pack_waters(files: [(str,u64)], data: [u8]) -> Vec<u8> fails { ReadError } {
+    stored(files,data,true)?
+}
+
+test "MassLynx packs only the filename and checks each declared length" {
+    let files: Vec<(str,u64)> = [("a.raw/_HEADER.TXT",3),("a.raw/_CHRO001.DAT",2)]
+    let b = pack_waters(files,"abcde")?
+    let p = archive(b,false)?
+    assert p.len() == 2 && p[0].name == "_HEADER.TXT" && p[1].name == "_CHRO001.DAT"
+    let room: u64 = 5
+    assert unpack(b,p[0],mut room)? == std.bytes.of_str("abc")
+    assert unpack(b,p[1],mut room)? == std.bytes.of_str("de")
+    assert (try pack_waters(files,"abcd")).is_err()
+}
+
+test "an archive of too many runs says so" {
+    let data = Vec.from_fn(6000,{ _ => 120u8 })
+    for suffix in [".D/DAD1A.ch",".raw/_CHRO001.DAT",".dx"] {
+        let files: Vec<(str,u64)> = []
+        for i in 0u64..5001 { files.push(("r$i$suffix",1)) }
+        assert archive(stored(files[0..5000],data,false)?,false)?.len() == 5000
+        let .Err(e) = try archive(stored(files,data,false)?,false) else { assert false; return }
+        assert e.message.contains("5001 runs") && e.message.contains("open the folder")
+    }
+    let files: Vec<(str,u64)> = []
+    for i in 0u64..6000 { files.push(("a.D/$i.ch",1)) }
+    assert archive(stored(files,data,false)?,false)?.len() == 6000
+}

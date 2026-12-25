@@ -1,0 +1,156 @@
+namespace iso.io
+
+// A sequence can group injections by document or interleave their measurements.
+priv struct AsmRun { id: str, sample: str, doc: u64, rows: Vec<u64> = [] }
+
+priv fn asm_head(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() && i < 4096 && (b[i] == 32 || between(b[i],9,13)) { i += 1 }
+    if i >= b.len() || b[i] != 123 { return false }
+    let head = words(b[0..std.num.min(b.len(),4096u64)])
+    head.trim().starts_with("{") && head.contains("\"$$asm.manifest\"") && head.contains("liquid-chromatography")
+}
+
+priv fn asm_json(b: [u8]) -> iso.json.Value fails { ReadError } {
+    if b.len() > 33554432 { fail unsupported("this Allotrope document is larger than 32 MiB") }
+    let count: u64 = 0
+    for c in b {
+        if c == 44 || c == 91 || c == 123 { count += 1 }
+        if count > 2500000 { fail unsupported("too many entries in this Allotrope document") }
+    }
+    let .Ok(root) = try iso.json.read_exact(b) else { fail damaged("invalid Allotrope JSON") }
+    move root
+}
+
+priv fn asm_docs(root: iso.json.Value) -> Option<view Vec<iso.json.Value>> {
+    root.get("liquid chromatography aggregate document")?.get("liquid chromatography document")?.as_array()
+}
+
+priv fn asm_rows(doc: iso.json.Value) -> Option<view Vec<iso.json.Value>> {
+    doc.get("measurement aggregate document")?.get("measurement document")?.as_array()
+}
+
+priv fn asm_attr(v: iso.json.Value, key: str) -> str {
+    if v.get(key) is .Some(a) && a.as_str() is .Some(s) { return s.to_owned() }
+    ""
+}
+
+priv fn asm_list(root: iso.json.Value) -> Vec<AsmRun> fails { ReadError } {
+    let .Some(docs) = asm_docs(root) else { fail unsupported("no liquid chromatography documents in this Allotrope file") }
+    let runs: Vec<AsmRun> = []
+    let count: u64 = 0
+    for d in 0..docs.len() {
+        let .Some(rows) = asm_rows(docs[d]) else { continue }
+        let start = runs.len()
+        for i in 0..rows.len() {
+            let row: view iso.json.Value = rows[i]
+            if row.get("chromatogram data cube").is_none() { continue }
+            count += 1
+            if count > 10000 { fail unsupported("too many Allotrope chromatograms") }
+            let id = if row.get("injection document") is .Some(j) { asm_attr(j,"injection identifier") } else { "" }
+            let sample = if row.get("sample document") is .Some(s) { asm_attr(s,"sample identifier") } else { "" }
+            if id.len() > 512 || sample.len() > 2048 { fail damaged("overlong Allotrope sample or injection name") }
+            let k = start
+            while k < runs.len() && (runs[k].id != id || id.is_empty() && runs[k].sample != sample) { k += 1 }
+            if k == runs.len() {
+                if k >= 5000 { fail unsupported("more than 5000 Allotrope injections") }
+                runs.push(AsmRun { id: move id, sample: move sample, doc: d })
+            }
+            runs[k].rows.push(i)
+        }
+    }
+    if runs.is_empty() { fail unsupported("this Allotrope file has no chromatogram data cubes") }
+    move runs
+}
+
+priv fn asm_names(runs: [AsmRun]) -> Vec<(str,bool)> {
+    let out: Vec<(str,bool)> = []
+    for run in runs {
+        let name = if run.sample.is_empty() { run.id.clone() } else { run.sample.clone() }
+        out.push((move name,false))
+    }
+    move out
+}
+
+priv fn asm_vectors(v: iso.json.Value, key: str) -> Option<view Vec<iso.json.Value>> from { v } {
+    v.get(key)?.as_array()
+}
+
+priv fn asm_values(a: iso.json.Value) -> Option<Vec<f64>> {
+    let arr = a.as_array()?
+    if arr.len() < 2 || arr.len() > 1000000 { return .None }
+    let values = Vec.with_capacity<f64>(arr.len())
+    for j in 0..arr.len() {
+        let n = arr[j].as_f64()?
+        if !n.is_finite() || n.abs() > 1e300 { return .None }
+        values.push(n)
+    }
+    .Some(move values)
+}
+
+priv fn asm_cube(c: iso.json.Value, mut r: Read, mut room: u64) fails { ReadError } {
+    let bad = "invalid dimensions or measures in the Allotrope chromatogram"
+    let .Some(shape) = c.get("cube-structure") else { fail damaged(bad.clone()) }
+    let .Some(data) = c.get("data") else { fail damaged(bad.clone()) }
+    let .Some(x) = asm_vectors(shape,"dimensions") else { fail damaged(bad.clone()) }
+    let .Some(y) = asm_vectors(shape,"measures") else { fail damaged(bad.clone()) }
+    let .Some(t) = asm_vectors(data,"dimensions") else { fail damaged(bad.clone()) }
+    let .Some(z) = asm_vectors(data,"measures") else { fail damaged(bad.clone()) }
+    if x.len() != 1 || t.len() != 1 || y.len() != z.len() || y.is_empty() { fail damaged(bad.clone()) }
+    let .Some(times) = asm_values(t[0]) else { fail damaged(bad.clone()) }
+    let unit = asm_attr(x[0],"unit")
+    let concept = asm_attr(x[0],"concept")
+    let volume_axis = concept == "retention volume"
+    if !volume_axis && !one_of(concept,["retention time","time"]) { fail unsupported("this Allotrope axis is neither time nor volume") }
+    let per: f64 = if volume_axis && one_of(unit,["mL","ml"]) { 1.0 }
+        else if volume_axis { 0.0 }
+        else if one_of(unit,["s","second","seconds"]) { 60.0 }
+        else if one_of(unit,["min","minute","minutes"]) { 1.0 }
+        else if unit == "ms" { 60000.0 }
+        else if unit == "h" { 1.0/60.0 } else { 0.0 }
+    if per == 0.0 { fail unsupported("unrecognized Allotrope axis unit '$unit'") }
+    let label = asm_attr(c,"label")
+    for i in 0..y.len() {
+        if times.len() > room || r.signals.len() >= 1024 { fail unsupported("too many Allotrope readings") }
+        room -= times.len()
+        let .Some(values) = asm_values(z[i]) else { fail damaged(bad.clone()) }
+        if values.len() != times.len() { fail damaged(bad.clone()) }
+        let s = if volume_axis && times.len() >= 30 { along(times,move values)?.0 }
+            else if times.len() < 30 {
+                let (a, _) = even(times,move values)?
+                a.start_min /= per
+                a.step_min /= per
+                a
+            } else { drawn(times,values,per)? }
+        if !s.step_min.is_finite() || s.step_min <= 0.0 { fail damaged("invalid Allotrope sampling interval") }
+        for value in s.values { if !value.is_finite() { fail damaged("invalid Allotrope reading") } }
+        s.source_times = times.map({ v => v/per })
+        if volume_axis { s.axis = .Some("ml") }
+        s.name = if label.is_empty() || y.len() > 1 { asm_attr(y[i],"concept") } else { label.clone() }
+        s.units = asm_attr(y[i],"unit")
+        r.signals.push(move s)
+    }
+}
+
+priv fn read_asm(b: [u8], choice: Choice) -> Opened fails { ReadError } {
+    let root = asm_json(b)?
+    let runs = asm_list(root)?
+    let k = if runs.len() == 1 { 0u64 } else { select_run(asm_names(runs),choice)? }
+    let run = runs[k]
+    let .Some(docs) = asm_docs(root) else { fail damaged("missing Allotrope documents") }
+    let .Some(rows) = asm_rows(docs[run.doc]) else { fail damaged("missing Allotrope measurements") }
+    let r = Read { format: "Allotrope ASM", sample: run.sample.clone() }
+    let room: u64 = 1000000
+    for i in run.rows {
+        if rows[i].get("chromatogram data cube") is .Some(cube) { asm_cube(cube,mut r,mut room)? }
+    }
+    Opened { data: move r, injection: if runs.len() > 1 { .Some(k+1) } else { .None } }
+}
+
+
+test "Allotrope sequence lists follow the injection identifier, not row order" {
+    let .Ok(root) = try iso.json.read_exact("{\"liquid chromatography aggregate document\":{\"liquid chromatography document\":[{\"measurement aggregate document\":{\"measurement document\":[{\"injection document\":{\"injection identifier\":\"a\"},\"chromatogram data cube\":{}},{\"injection document\":{\"injection identifier\":\"b\"},\"chromatogram data cube\":{}},{\"injection document\":{\"injection identifier\":\"a\"},\"chromatogram data cube\":{}}]}}]}}") else { assert false; return }
+    let runs = asm_list(root)?
+    assert runs.len() == 2 && runs[0].rows.len() == 2 && runs[0].rows[1] == 2
+    assert select_run(asm_names(runs),Choice { name: .Some("b") })? == 1
+}

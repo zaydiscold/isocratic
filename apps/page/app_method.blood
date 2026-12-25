@@ -1,0 +1,212 @@
+// The page of the method (app.js of 1.0): how peaks are found, the limits for standards and checks, and the
+// compounds. The usual methods are in kits.blood, impurities and content uniformity in cards.blood.
+// Part: tools
+namespace page
+
+/// What a run is counted along in this method: minutes, or a volume.
+priv fn app_along(seen: Seen) -> str {
+    let axis = out_of(seen, "axis")
+    if axis is .Null { "min" } else { axis.text() }
+}
+
+/// A box for a number of the method, by the way to it from there.
+priv fn app_field(seen: Seen, text: str, group: str, key: str, placeholder: str, title: str) -> J {
+    let from = if group == "" { seen.method.clone() } else { under(seen.method, group) }
+    let change = deed("appField")
+    put_text(mut change, text)
+    put_text(mut change, group)
+    put_text(mut change, key)
+    field_element("field-method-$key", text, plain(under(from, key)), move change, title, placeholder)
+}
+
+/// A limit, which is not tested while it is empty.
+priv fn app_limit(seen: Seen, text: str, key: str, title: str) -> J { app_field(seen, text, "limits", key, "not tested", title) }
+
+/// What a setting is while nobody sets it: measured from the runs.
+priv fn app_automatic(v: J) -> str { if v.truthy() { "automatic, ${short(to_number(v), 3)}" } else { "automatic" } }
+
+/// A row of buttons under its name.
+priv fn app_stack(text: str, options: [Choice], on: str, does: str) -> J { fill("div.stack(span.soft($) $)", [J.Str(text.clone()), segments_element(text, options, on, does)]) }
+
+priv fn app_choice(value: str, text: str, title: str) -> Choice { Choice { value: value.clone(), text: text.clone(), title: title.clone(), off: false } }
+
+priv fn app_finding(seen: Seen) -> J {
+    let along = app_along(seen)
+    let widening = out_of(seen, "widening")
+    let settings = under(seen.method, "integration")
+    let card = classed("article", "card")
+    put(mut card, worded_element("h2", "", "Finding peaks"))
+    put(mut card, worded_element("p", "soft small", "Whatever is empty is measured from the runs. Leave it so unless a result looks wrong."))
+    put(mut card, app_field(seen, "Narrowest peak, width at half height ($along)", "integration", "peak_width_min", app_automatic(out_of(seen, "peak_width_min")), ""))
+    put(mut card, app_field(seen, "Widening per ${if along == "min" { "minute" } else { along }}", "integration", "widening", if widening is .Num(_) && !widening.truthy() { "automatic, none" } else { app_automatic(widening) }, "How much wider peaks get with time. 0 under a solvent gradient"))
+    put(mut card, app_field(seen, "Slope that starts a peak", "integration", "slope", "automatic", ""))
+    put(mut card, app_field(seen, "Smallest height", "integration", "min_height", "automatic", ""))
+    put(mut card, app_field(seen, "Start integrating at ($along)", "integration", "from_min", "start of run", ""))
+    put(mut card, app_field(seen, "Stop integrating at ($along)", "integration", "to_min", "end of run", ""))
+    put(mut card, app_field(seen, if along == "min" { "Void time (min)" } else { "Void volume ($along)" }, "", "void_min", "not set", "For retention factors"))
+    put(mut card, app_stack("Merged peaks", [app_choice("auto", "Automatic", "Fits a curve to each peak where a cut would misplace area, and cuts elsewhere"), app_choice("drop", "Drop line", "Always cuts at the lowest point between them, as most software does"), app_choice("fit", "Curve fit", "Fits wherever the curves describe the trace")], told(settings, "overlap"), "appOverlap"))
+    let dips = under(settings, "dips")
+    put(mut card, app_stack("Dips below the baseline", [app_choice("false", "Leave out", "They are named, not measured"), app_choice("true", "Count dips", "Measures them as peaks too, with positive heights and areas. For refractive index and indirect UV")], if dips is .Null { "false" } else { dips.text() }, "appDips"))
+    .List(card)
+}
+
+priv fn app_limits(seen: Seen) -> J {
+    let limits = under(seen.method, "limits")
+    let card = classed("article", "card")
+    put(mut card, worded_element("h2", "", "Limits for standards and checks"))
+    put(mut card, worded_element("p", "soft small", "Empty means not tested."))
+    for line in std.text.split("min_resolution=Resolution at least|min_tailing=Tailing at least|max_tailing=Tailing at most|min_plates=Plates at least|min_signal_to_noise=Signal to noise at least|min_r2=R² at least|max_error_percent=Error at most (%)|max_rsd_percent=Spread of repeats at most (%)", "|") {
+        let two = std.text.split(line, "=")
+        put(mut card, app_limit(seen, two[1], two[0], ""))
+    }
+    if out_of_k(seen, .drift).truthy() || !(under(limits, "max_drift_percent") is .Null) { put(mut card, app_limit(seen, "Drift between standards at most (%)", "max_drift_percent", "")) }
+    let blank = false
+    for r in seen.runs { if r.role == "blank" { blank = true } }
+    if blank { put(mut card, app_limit(seen, "Blank beside a sample at most (%)", "max_blank_percent", "How much of a compound a blank may hold, as a percentage of the sample")) }
+    if under(under_k(seen.method, .calibration), "internal").truthy() {
+        for i in 0..2 {
+            let word = if i == 0 { "at least" } else { "at most" }
+            let change = deed("appRange")
+            put(mut change, .Num(i.to_f64()))
+            put(mut card, field_element("field-method-internal-$i", "Internal standard $word (%)", plain(report_item(under(limits, "internal_range_percent"), i)), move change, "Its response in a sample, as a percentage of that in the standards", "not tested"))
+        }
+    }
+    .List(card)
+}
+
+priv fn app_compound_card(seen: Seen) -> J {
+    let along = app_along(seen)
+    let compounds = listed(seen.method, "compounds")
+    let card = classed("article", "card")
+    put(mut card, worded_element("h2", "", "Compounds"))
+    put(mut card, fill("div.field(label htmlFor=field-method-unit ('Unit of amount') input id=field-method-unit value=$ inputMode=text placeholder=mg/L autocomplete=off onchange=$)", [J.Str(under_k(under_k(seen.method, .calibration), .unit).said()), app_deed("appUnit", [])]))
+    if compounds.len() > 0 {
+        let body = bare("tbody")
+        for i in 0..compounds.len() {
+            let name = told(compounds[i], "name")
+            let at = J.Num(i.to_f64())
+            let tr = bare("tr")
+            put(mut tr, fill("td.l(input value=$ aria-label=$ autocomplete=off onchange=$)", [J.Str(name.clone()), .Str("Name of $name"), app_deed("appName", [at.clone()])]))
+            if under(compounds[i], "group").truthy() { put(mut tr, fixed_pattern("td.soft colSpan=2 ('several peaks')")) } else { for key in ["retention_min", "window_min"] {
+                put(mut tr, fill("td class='' (input value=$ aria-label=$ autocomplete=off onchange=$)", [J.Str(plain(under(compounds[i], key))), .Str("${if key == "window_min" { "Window" } else { "Retention" }} of $name"), app_deed("appWindow", [at.clone(), .Str(key.clone())])]))
+            } }
+            let more: Vec<Pair> = []
+            say(mut more, "aria-label", "Remove $name")
+            let last = bare("td")
+            put(mut last, app_more(app_button("Remove", "btn quiet", if method_mentions(seen, name) { "methodRemove" } else { "removeCompound" }, [at.clone()]), more))
+            put_list(mut tr, move last)
+            put_list(mut body, move tr)
+            let more_said = method_detail_row(compounds[i], i)
+            if !(more_said is .Null) { put(mut body, more_said) }
+        }
+        let unit = if along == "min" { "" } else { " ($along)" }
+        let props: Vec<Pair> = []
+        say(mut props, "className", "grid")
+        say(mut props, "style", "margin-top:8px")
+        let table = element("table", move props)
+        put(mut table, fill("thead(tr(th.l scope=col ('Name') th scope=col ($) th scope=col ($) th scope=col))", [J.Str("Retention$unit"), .Str("Window ±$unit")]))
+        put_list(mut table, move body)
+        put_list(mut card, move table)
+    }
+    put(mut card, fixed_pattern("p.soft.small style='margin:8px 0' ('To add one, select its peak in Review and choose Name this peak.')"))
+    if compounds.len() > 1 {
+        put(mut card, app_stack("When a run comes early or late", [app_choice("false", "Windows follow", "When several compounds agree that a run moved, their time windows move along, and the run says so"), app_choice("true", "Windows stay", "Always looks where the method says")], told(seen.method, "fixed_windows"), "appWindows"))
+    }
+    .List(card)
+}
+
+/// The whole page.
+priv fn app_method(seen: Seen) -> J {
+    let bar = fill("div.bar(h1('Method') div.grow $ $)", [app_button("Load method", "btn", "chooseFiles", []), app_button("Save method", "btn", "saveMethod", [])])
+    let cards = classed("div", "cards")
+    put(mut cards, kits_templates(seen.method))
+    put(mut cards, app_finding(seen))
+    put(mut cards, app_limits(seen))
+    put(mut cards, app_compound_card(seen))
+    put(mut cards, cards_of(seen, true))
+    let further = method_more(seen)
+    if !(further is .Null) { put(mut cards, further) }
+    let page = classed("div", "page")
+    put_list(mut page, move cards)
+    let out = bare("")
+    put(mut out, move bar)
+    put_list(mut out, move page)
+    .List(out)
+}
+
+// What is typed and chosen ------------------------------------------------------
+
+/// One setting of the method with a word for the audit trail, or nothing where it stands so already.
+priv fn app_setting(seen: Seen, way: [str], value: J, now: J, detail: str) -> J {
+    if alike(now, value) { return no_acts() }
+    let patches: Vec<J> = []
+    put_at(mut patches, in_method(way), value.clone())
+    changed("Change method", detail, move patches)
+}
+
+/// A number as the audit trail has it, and a word where there is none.
+priv fn app_word(v: Option<f64>, none: str) -> str { if v is .Some(x) { plain(.Num(x)) } else { none.clone() } }
+
+/// What using one of the elements of the method does.
+priv fn app_method_do(seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    let patches: Vec<J> = []
+    if name == "appField" {
+        let v = typed_number(said_at(args, 0), given)?
+        let group = said_at(args, 1)
+        put_at(mut patches, if group == "" { in_method([said_at(args, 2)]) } else { in_method([group, said_at(args, 2)]) }, maybe(v))
+        return .Some(changed("Change method", "${said_at(args, 0)}: ${app_word(v, "automatic")}", move patches))
+    }
+    if name == "appRange" {
+        let high = said_at(args, 0) == "1"
+        let text = "Internal standard ${if high { "at most" } else { "at least" }}"
+        let v = typed_number("$text (%)", given)?
+        let old = under(under(seen.method, "limits"), "internal_range_percent")
+        let value: J = .Null
+        if v is .Some(x) {
+            let low = if old is .Null { J.Num(0.0) } else { report_item(old, 0) }
+            let top = if old is .Null { J.Num(1000.0) } else { report_item(old, 1) }
+            value = if high { .List([low, J.Num(x)]) } else { .List([J.Num(x), top]) }
+        }
+        put_at(mut patches, in_method(["limits", "internal_range_percent"]), value)
+        return .Some(changed("Change method", "$text: ${app_word(v, "not tested")}", move patches))
+    }
+    let settings = under(seen.method, "integration")
+    if name == "appOverlap" { return .Some(app_setting(seen, ["integration", "overlap"], .Str(said_at(args, 0)), under(settings, "overlap"), "Merged peaks: ${said_at(args, 1)}")) }
+    if name == "appDips" {
+        let dips = under(settings, "dips")
+        return .Some(app_setting(seen, ["integration", "dips"], .Bool(said_at(args, 0) == "true"), if dips is .Null { .Bool(false) } else { dips }, "Dips below the baseline: ${said_at(args, 1)}"))
+    }
+    if name == "appWindows" { return .Some(app_setting(seen, ["fixed_windows"], .Bool(said_at(args, 0) == "true"), under(seen.method, "fixed_windows"), "When a run comes early or late: ${said_at(args, 1)}")) }
+    if name == "appUnit" {
+        let unit = trim(given.said())
+        put_at(mut patches, in_method(["calibration", "unit"]), .Str(unit.clone()))
+        return .Some(changed("Change unit", if unit == "" { "none" } else { unit }, move patches))
+    }
+    if name != "appName" && name != "appWindow" { return .None }
+    let .Some(i) = place_at(args, 0) else { fail Refused { why: "That is not a compound of the method" } }
+    let text = trim(given.said())
+    if name == "appName" {
+        // The page itself follows a name to the places that 1.0 knew, and Blood to all of them where there are others.
+        let names = app_compounds(seen)
+        if i < names.len() && text != "" && text != names[i] && (method_mentions(seen, names[i]) || method_wants_short(seen)) { return .Some(method_renamed(seen, i, text)?) }
+        return .Some(app_act("rename", [J.Num(i.to_f64()), .Str(text)]))
+    }
+    let v = above_zero(read_number(text))?
+    let names = app_compounds(seen)
+    if i >= names.len() { fail Refused { why: "That is not a compound of the method" } }
+    let key = said_at(args, 1)
+    let way = in_method(["compounds"])
+    put(mut way, .Num(i.to_f64()))
+    put_text(mut way, key)
+    put_at(mut patches, move way, .Num(v))
+    .Some(changed("Change compound", "${names[i]}, ${if key == "window_min" { "window" } else { "retention" }}: ${app_plain(v)} ${app_along(seen)}", move patches))
+}
+
+test "a range for the internal standard is made from one end" {
+    let seen = Seen.none()
+    let args: Vec<J> = [J.Str("1")]
+    let does = app_method_do(seen, "appRange", args, .Str("150")) catch { Refused { .. } => .None }
+    assert does is .Some(acts) && write(acts).contains("\"internal_range_percent\"],[0,150]")
+    let gone = app_method_do(seen, "appRange", args, .Str("")) catch { Refused { .. } => .None }
+    assert gone is .Some(none) && write(none).contains("\"internal_range_percent\"],null]")
+}

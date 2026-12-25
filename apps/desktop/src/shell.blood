@@ -1,0 +1,293 @@
+// What the shell does with each thing the page or the person asks, apart from any system. It
+// answers with acts, and the part for this system carries them out. The page reaches the calls
+// in `Shell.take` and nothing else.
+namespace desktop
+
+/// Something for the system part to do. `id` is the call of the page that waits for the outcome.
+pub enum Act {
+    /// JavaScript for the page.
+    Say { js: str }
+    /// The save dialog, with a name to start from.
+    AskPlace { id: u64, name: str }
+    /// A question with one to three buttons. The last of several is the one that changes nothing.
+    AskPerson { id: u64, title: str, text: str, buttons: Vec<str> }
+    Print { id: u64 }
+    /// Move the window with the mouse, and make it large or small again.
+    Drag
+    Zoom
+    /// Close the window, after the page had its say.
+    Destroy
+    /// The page wants the window to stay.
+    Stay
+    /// Say whether the window fills the screen.
+    Full { id: u64 }
+    Keep { id: u64, from: str, key: str }
+    Kept { id: u64, from: str }
+    Forget { id: u64, from: str }
+    /// Watch the listening socket of the door, or stop doing so.
+    Listen { fd: i32 }
+    Unlisten { fd: i32 }
+}
+
+pub struct Shell {
+    /// Files the person picked in a save dialog or opened from the system. The page only ever holds
+    /// a number into this list, so it cannot write anywhere else.
+    places: Vec<str>
+    /// Projects opened from outside that the page has not shown yet.
+    waiting: Vec<str>
+    /// The page wants to be asked before the window closes.
+    minds: bool
+    door: Door
+    /// Where the sockets of all windows lie. Empty where agents cannot be let in.
+    live: str
+    /// This system has a keychain for us.
+    keychain: bool
+}
+
+/// What the shell needs from the system to do its work.
+pub bundle Ground = { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process, std.os.Libc }
+
+pub fn Shell.new(live: str, keychain: bool) -> Shell {
+    Shell { places: [], waiting: [], minds: false, door: Door.none(), live: live.clone(), keychain }
+}
+
+// JSON for the page ----------------------------------------------------
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut out, s)
+    out.to_str() ?? "\"\""
+}
+pub fn good(id: u64, json: str) -> Act { .Say("__shell.tell($id,true,$json)") }
+pub fn bad(id: u64, why: str) -> Act { .Say("__shell.tell($id,false,${quoted(why)})") }
+pub fn hear(event: str, json: str) -> Act { .Say("__shell.hear(${quoted(event)},$json)") }
+
+priv fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+priv fn number_of(v: std.json.Value, key: str) -> Option<u64> {
+    if v.get_view(key) is .Some(x) { x.as_u64() } else { .None }
+}
+
+// Files -----------------------------------------------------------------
+
+/// Where the name of a file starts. A drive or a backslash counts on Windows only.
+priv fn leaf_at(path: str) -> u64 {
+    let at: u64 = 0
+    let windows = std.os.target() is .Windows
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' || windows && (c == '\\' || c == ':') { at = i + 1 }
+    }
+    at
+}
+
+/// The name without its folder and its last ending: `a/run.1.isocratic` is `run.1`.
+pub fn stem(path: str) -> str {
+    let from = leaf_at(path)
+    let to = path.len()
+    let i = path.len()
+    while i > from + 1 {
+        i -= 1
+        if path.byte(i) == '.' { to = i; break }
+    }
+    path[from..to].clone()
+}
+
+/// Remembers a file and gives the page its number and name.
+priv fn Shell.place(mut s: Shell, path: str) -> str {
+    let name = quoted(stem(path))
+    s.places.push(path.clone())
+    "{\"id\":${s.places.len() - 1},\"name\":$name}"
+}
+
+/// Writes beside the file first, so a full disk cannot destroy the previous version.
+priv fn Shell.write(s: Shell, at: Option<u64>, body: Vec<u8>) needs { std.sys.Fs } fails { Refused } {
+    let .Some(i) = at else { fail Refused { why: "no place to save was chosen" } }
+    if i >= s.places.len() { fail Refused { why: "no place to save was chosen" } }
+    let path = s.places[i].clone()
+    let part = "$path.part"
+    try {
+        write_out(part, body)?
+        std.sys.Fs.rename(part, path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _gone = try std.sys.Fs.remove(part)
+            fail Refused { why: "$path: ${kind.message()}" }
+        }
+    }
+}
+
+/// A file like any other program's, which others may read if the person's own settings let them.
+/// The short way to write one keeps it to this user, which would shut colleagues out of a shared drive.
+priv fn write_out(path: str, body: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    if (try std.sys.Fs.write_all(fd, body)) is .Err(e) { std.sys.Fs.close_quiet(move fd); fail e }
+    std.sys.Fs.close(move fd)?
+}
+
+pub struct Refused { why: str }
+
+/// The next project waiting to be shown: where it lives, and its text.
+priv fn Shell.next_waiting(mut s: Shell, path: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "$path: ${kind.message()}" }
+        std.Malformed { .. } => fail Refused { why: "$path: this is not text, so it is no project" }
+    }
+    if out.len() > 1 { out.push_byte(',') }
+    out.push_byte('[')
+    out.push_str(s.place(path))
+    out.push_byte(',')
+    std.json.push_str(mut out, text)
+    out.push_byte(']')
+}
+
+/// Files handed over by the system. The page fetches them when it is ready.
+pub fn Shell.opened(mut s: Shell, paths: Vec<str>) -> Vec<Act> {
+    for p in paths { s.waiting.push(p.clone()) }
+    [hear("projects-waiting", "null")]
+}
+
+/// The outcome of the save dialog.
+pub fn Shell.picked(mut s: Shell, id: u64, path: Option<str>) -> Vec<Act> {
+    if path is .Some(p) { [good(id, s.place(p))] } else { [good(id, "null")] }
+}
+
+/// The person wants to close the window. The page is asked first, if it wants to be.
+pub fn Shell.closing(s: Shell) -> Vec<Act> {
+    if s.minds { [hear("close-requested", "null")] } else { [.Destroy] }
+}
+
+/// A command from the menu, by its name.
+pub fn chosen(name: str) -> Act { hear("menu", quoted(name)) }
+
+// Keys ------------------------------------------------------------------
+
+/// The page may only name these three, so it cannot ask for anything else the Keychain holds.
+pub fn known(from: str) -> bool { from == "anthropic" || from == "openai" || from == "openrouter" }
+
+priv fn Shell.key(s: Shell, id: u64, call: str, args: std.json.Value) -> Act {
+    let from = text_of(args, "from")
+    let key = text_of(args, "key")
+    if call == "remember_key" && (key.len() == 0 || key.len() > 1000) { return bad(id, "that is not a key") }
+    if !known(from) { return bad(id, "there is no such provider") }
+    if !s.keychain {
+        return if call == "remember_key" { bad(id, "keys can be remembered only on a Mac so far") } else { good(id, "null") }
+    }
+    if call == "remember_key" { .Keep { id, from, key } } else if call == "remembered_key" { .Kept { id, from } } else { .Forget { id, from } }
+}
+
+// The page's calls ------------------------------------------------------
+
+/// Takes one message of the page: `{"id", "call", "args"}`.
+pub fn Shell.take(mut s: Shell, message: str) -> Vec<Act> needs { Ground } {
+    let v = try { std.json.Value.parse(message)? } catch { _ => return [] }
+    let .Some(id) = number_of(v, "id") else { return [] }
+    let call = text_of(v, "call")
+    let none: std.json.Value = .Null
+    let args: view std.json.Value = if v.get_view("args") is .Some(a) { a } else { none }
+    if call == "save_text" {
+        let body: view str = if args.get_view("body") is .Some(b) { b.as_str_view() ?? "" } else { "" }
+        return [done(id, try s.write(number_of(args, "id"), std.bytes.of_str(body)))]
+    }
+    // Pictures come over as base64, because messages from the page are text.
+    if call == "save_bytes" {
+        let data: view str = if args.get_view("data") is .Some(b) { b.as_str_view() ?? "" } else { "" }
+        let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { std.Malformed { .. } => return [bad(id, "that is not base64")] }
+        return [done(id, try s.write(number_of(args, "id"), bytes))]
+    }
+    match call {
+        // A page that was loaded again starts afresh, whatever was open before.
+        "hello" => { s.minds = false; s.shut_door() }
+        "mind_closing" => { s.minds = true; [good(id, "null")] }
+        "destroy" => [.Destroy]
+        "stay" => [.Stay]
+        "drag" => [.Drag]
+        "zoom" => [.Zoom]
+        "is_fullscreen" => [.Full(id)]
+        "message" => {
+            let buttons: Vec<str> = []
+            if args.get_view("buttons") is .Some(b) {
+                for i in 0..b.len() { if b.at_view(i) is .Some(t) && buttons.len() < 3 { buttons.push(t.as_str() ?? "") } }
+            }
+            if buttons.len() == 0 { buttons.push("OK") }
+            [.AskPerson { id, title: text_of(args, "title"), text: text_of(args, "text"), buttons }]
+        }
+        "choose_place" => [.AskPlace { id, name: text_of(args, "name") }]
+        "print_page" => [.Print(id)]
+        "waiting_projects" => s.hand_over(id)
+        "let_agents_in" => {
+            let on = if args.get_view("on") is .Some(b) { b.as_bool() ?? false } else { false }
+            s.agents(id, on)
+        }
+        "agent_reply" => {
+            s.replied(args)
+            [good(id, "null")]
+        }
+        "remember_key" | "remembered_key" | "forget_key" => [s.key(id, call, args)]
+        _ => [bad(id, "there is no such call")]
+    }
+}
+
+priv fn done(id: u64, r: Result<(), Refused>) -> Act {
+    match r { .Ok(_) => good(id, "null"), .Err(e) => bad(id, e.why) }
+}
+
+/// Every project that waits. One that cannot be read is refused by name, and those behind it are
+/// offered again.
+priv fn Shell.hand_over(mut s: Shell, id: u64) -> Vec<Act> needs { std.sys.Fs } {
+    let paths = std.mem.take(mut s.waiting)
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..paths.len() {
+        let read = try s.next_waiting(paths[i], mut out)
+        if read is .Err(e) {
+            // What was read before it is lost with this answer, so it goes back too.
+            for k in 0..paths.len() { if k != i { s.waiting.push(paths[k].clone()) } }
+            let acts: Vec<Act> = [bad(id, e.why)]
+            if s.waiting.len() > 0 { acts.push(hear("projects-waiting", "null")) }
+            return acts
+        }
+    }
+    out.push_byte(']')
+    [good(id, out.to_str() ?? "[]")]
+}
+
+// Agents ------------------------------------------------------------------
+
+/// Lets agents in or shuts them out. Only the page calls this, when the person says so.
+priv fn Shell.agents(mut s: Shell, id: u64, on: bool) -> Vec<Act> needs { Ground } {
+    // Shut the old one first, so two can never be open.
+    let acts = s.shut_door()
+    if !on { acts.push(good(id, "null")); return acts }
+    if s.live == "" {
+        acts.push(bad(id, if std.os.target() is .Windows { "agents can see a window only on a Mac so far" } else { "there is no home folder to put the socket in" }))
+        return acts
+    }
+    let live = s.live.clone()
+    match try s.door.open(live) {
+        .Ok(_) => {
+            acts.push(.Listen(s.door.fd))
+            acts.push(good(id, "null"))
+        }
+        .Err(e) => acts.push(bad(id, "agents could not be let in: ${e.why}"))
+    }
+    acts
+}
+
+/// Shuts the door. The name of the socket goes at once, the socket itself when nobody watches it.
+pub fn Shell.shut_door(mut s: Shell) -> Vec<Act> needs { std.sys.Fs } {
+    let fd = s.door.shut()
+    if fd < 0 { [] } else { [.Unlisten(fd)] }
+}
+
+/// The page's answer to one question.
+priv fn Shell.replied(mut s: Shell, args: std.json.Value) {
+    let .Some(id) = number_of(args, "id") else { return }
+    let refused: Option<str> = if args.get_view("error") is .Some(e) { e.as_str() } else { .None }
+    let line = match refused {
+        .Some(why) => said_no(why)
+        .None => "{\"ok\":${if args.get_view("ok") is .Some(ok) { ok.encode() } else { "null" }}}\n"
+    }
+    s.door.answer(id, line)
+}

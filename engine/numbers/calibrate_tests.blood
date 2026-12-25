@@ -1,0 +1,95 @@
+// Tests for calibrate.blood, ported from the 1.0 engine and sequence tests.
+namespace iso.numbers.calibrate
+
+priv fn close(a: f64, b: f64, tol: f64) {
+    assert (a - b).abs() <= tol
+}
+
+// tests/engine.rs of 1.0, under its Rust name.
+test "engine.curves_recover_known_coefficients" {
+    let x: [f64; 6] = [1.0, 2.0, 5.0, 10.0, 50.0, 100.0]
+    let line: Vec<[f64; 2]> = Vec.new()
+    for v in x { line.push([v, 3.0 + 7.0 * v]) }
+    for w in [iso.model.Weight.None, iso.model.Weight.X, iso.model.Weight.X2] {
+        let f = fit(line, iso.model.Curve.Linear, w)?
+        close(f.coefficients[0], 3.0, 1e-8)
+        close(f.coefficients[1], 7.0, 1e-8)
+        let back = amount(f, 73.0)
+        let .Some(v) = back else { assert false
+            return
+        }
+        close(v, 10.0, 1e-8)
+    }
+    let bend_line: Vec<[f64; 2]> = Vec.new()
+    for v in x { bend_line.push([v, 1.0 + 9.0 * v - 0.01 * v * v]) }
+    let f = fit(bend_line, iso.model.Curve.Quadratic, iso.model.Weight.X)?
+    let back = amount(f, response(f, 42.0))
+    let .Some(v1) = back else { assert false
+        return
+    }
+    close(v1, 42.0, 1e-6)
+    let two: [[f64; 2]; 2] = [line[0], line[1]]
+    let bad_two = try { let _ = fit(two, iso.model.Curve.Linear, iso.model.Weight.None)?; "" } catch { b => b.text }
+    assert bad_two.len() > 0
+}
+
+test "response above the top and a curve that turns down" {
+    let pts: [[f64; 2]; 4] = [[1.0, 9.0], [2.0, 16.0], [3.0, 21.0], [4.0, 24.0]]
+    let f = fit(pts, iso.model.Curve.Quadratic, iso.model.Weight.None)?
+    let three = amount(f, 21.0)
+    let .Some(a) = three else { assert false
+        return
+    }
+    assert (a - 3.0).abs() < 1e-9 && !turns(f)
+    let top = match amount(f, 30.0) { .Some(_) => true, .None => false }
+    assert !top
+    // Falling at first, so the usual form of the root would give the wrong one.
+    let pts2: [[f64; 2]; 4] = [[1.0, 1.0], [2.0, 2.0], [3.0, 5.0], [4.0, 10.0]]
+    let f2 = fit(pts2, iso.model.Curve.Quadratic, iso.model.Weight.None)?
+    let five = amount(f2, 5.0)
+    let .Some(b) = five else { assert false
+        return
+    }
+    assert (b - 3.0).abs() < 1e-9
+    let pts3: [[f64; 2]; 3] = [[1.0, 9.0], [2.0, 5.0], [3.0, 1.0]]
+    let rise = try { let _ = fit(pts3, iso.model.Curve.Linear, iso.model.Weight.None)?; "" } catch { b => b.text }
+    assert rise == "The response does not rise with the amount"
+    // y = 40x - 0.5x^2 has its top at 40, below the highest standard of 50.
+    let pts4: [[f64; 2]; 5] = [[5.0, 187.5], [10.0, 350.0], [20.0, 600.0], [30.0, 750.0], [50.0, 750.0]]
+    let f4 = fit(pts4, iso.model.Curve.Quadratic, iso.model.Weight.X)?
+    assert f4.lod is .None && f4.loq is .None
+    let .Some(msg) = bend(f4) else { assert false
+        return
+    }
+    assert msg.contains("turns down again")
+}
+
+test "one point and refusals" {
+    let pts: [[f64; 2]; 3] = [[0.0, 1.0], [2.0, 30.0], [4.0, 60.0]]
+    let f = fit(pts, iso.model.Curve.OnePoint, iso.model.Weight.X)?
+    close(f.coefficients[1], 15.0, 1e-12)
+    assert f.r2 is .None && f.lod is .None && f.low == 2.0 && f.high == 4.0
+    let zero: [[f64; 2]; 1] = [[0.0, 1.0]]
+    let e1 = try { let _ = fit(zero, iso.model.Curve.OnePoint, iso.model.Weight.X)?; "" } catch { b => b.text }
+    assert e1 == "This needs a standard with an amount above zero"
+    let one: [[f64; 2]; 1] = [[1.0, 2.0]]
+    let e2 = try { let _ = fit(one, iso.model.Curve.Linear, iso.model.Weight.X)?; "" } catch { b => b.text }
+    assert e2.contains("choose one point")
+    let neg: [[f64; 2]; 2] = [[-1.0, 2.0], [2.0, 4.0]]
+    let e3 = try { let _ = fit(neg, iso.model.Curve.Linear, iso.model.Weight.X)?; "" } catch { b => b.text }
+    assert e3 == "Weighting needs every amount to be above zero"
+}
+
+test "text formatting follows Rust" {
+    assert iso.numbers.support.shortest(1.0) == "1"
+    assert iso.numbers.support.shortest(1e-10) == "0.0000000001"
+    assert iso.numbers.support.shortest(1e16) == "10000000000000000"
+    assert iso.numbers.support.shortest(0.1) == "0.1"
+    assert iso.numbers.support.fixed(2.25, 1) == "2.2"
+    assert iso.numbers.support.fixed(2.35, 1) == "2.4"
+    assert iso.numbers.support.sci(1e8, 5) == "1.00000e8"
+    assert iso.numbers.support.sci(1.23456e-7, 5) == "1.23456e-7"
+    assert iso.numbers.support.sci_short(1.0) == "1e0"
+    assert iso.numbers.support.sci_short(1.23456789e8) == "1.23456789e8"
+}
+

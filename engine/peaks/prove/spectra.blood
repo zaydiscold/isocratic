@@ -1,0 +1,126 @@
+// The stages of spectra.blood, played from their records.
+namespace iso.peaks.prove
+
+/// Spectra as `stage_spectra` writes them.
+fn spectra(data: [u8], mut r: At) -> iso.model.Spectra {
+    let out = iso.model.Spectra.default()
+    out.units = s(data, mut r)
+    let steps = fs(data, mut r)
+    let sizes = us(data, mut r)
+    if steps.len() != 4 || sizes.len() != 2 {
+        r.bad = true
+        return out
+    }
+    out.start_min = steps[0]
+    out.step_min = steps[1]
+    out.start_nm = steps[2]
+    out.step_nm = steps[3]
+    out.times = sizes[0]
+    out.wavelengths = sizes[1]
+    out.values = gs(data, mut r)
+    out.at = fs(data, mut r)
+    out.nms = fs(data, mut r)
+    out
+}
+
+fn singles_differ(what: str, got: [f32], want: [f32]) -> str {
+    if got.len() != want.len() { return "$what: ${got.len()} values against ${want.len()}" }
+    for i in 0..got.len() {
+        if got[i].to_bits() != want[i].to_bits() { return "$what: value $i differs" }
+    }
+    ""
+}
+
+fn spectra_differ(got: iso.model.Spectra, want: iso.model.Spectra) -> str {
+    let all: [str; 6] = [
+        texts_differ("units", got.units, want.units),
+        lists_differ("steps", [got.start_min, got.step_min, got.start_nm, got.step_nm], [want.start_min, want.step_min, want.start_nm, want.step_nm]),
+        wholes_differ("sizes", [got.times, got.wavelengths], [want.times, want.wavelengths]),
+        singles_differ("spectra", got.values, want.values),
+        lists_differ("times", got.at, want.at),
+        lists_differ("wavelengths", got.nms, want.nms),
+    ]
+    for one in all {
+        if one.len() > 0 { return one.clone() }
+    }
+    ""
+}
+
+/// A run as `stage_run` writes it: its text, and the spectra beside it.
+fn run(data: [u8], mut r: At) -> iso.model.Run fails { iso.json.Bad } {
+    let text = s(data, mut r)
+    let has = u(data, mut r)
+    let beside = spectra(data, mut r)
+    let out = iso.model.Run.from_json(iso.json.read_exact(text)?)?
+    out.spectra = if has != 0 { .Some(beside) } else { .None }
+    out
+}
+
+fn spectra_stages(name: str, data: [u8], mut r: At) -> Verdict fails { iso.json.Bad } {
+    if name == "settle" {
+        let before = run(data, mut r)?
+        let want_text = s(data, mut r)
+        let has = u(data, mut r)
+        let want = spectra(data, mut r)
+        iso.peaks.settle(mut before)
+        let text = texts_differ("run", iso.json.write(before.to_json()), want_text)
+        if text.len() > 0 { return .Differs(text) }
+        return match before.spectra {
+            .Some(got) => if has == 0 { .Differs("spectra where the original has none") } else { first_of([spectra_differ(got, want)]) },
+            .None => if has == 0 { .Same } else { .Differs("no spectra where the original has them") },
+        }
+    }
+    if name == "band" {
+        let from = spectra(data, mut r)
+        let asked = fs(data, mut r)
+        let auto = u(data, mut r)
+        let ok = u(data, mut r)
+        if asked.len() != 2 { return .Differs("not one band") }
+        let got = iso.peaks.band(from, iso.model.Band { nm: asked[0], width: asked[1], auto: auto != 0 })
+        if ok == 0 {
+            let want = s(data, mut r)
+            return match got {
+                .Ok(_) => .Differs("a trace where the original refuses"),
+                .Err(e) => first_of([texts_differ("refusal", e, want)]),
+            }
+        }
+        let (name_want, units) = (s(data, mut r), s(data, mut r))
+        let (start, step) = (f(data, mut r), f(data, mut r))
+        let (values, gaps) = (fs(data, mut r), fs(data, mut r))
+        let has_band = u(data, mut r)
+        let band_want = fs(data, mut r)
+        let band_auto = u(data, mut r)
+        return match got {
+            .Err(e) => .Differs("refused where the original gives a trace: $e"),
+            .Ok(sig) => {
+                let flat: Vec<f64> = Vec.new()
+                for g in sig.gaps {
+                    flat.push(g[0])
+                    flat.push(g[1])
+                }
+                let b = sig.band ?? iso.model.Band.default()
+                first_of([texts_differ("name", sig.name, name_want), texts_differ("units", sig.units, units), lists_differ("start and step", [sig.start_min, sig.step_min], [start, step]), lists_differ("values", sig.values, values), lists_differ("gaps", flat, gaps), flags_differ("band", [sig.band is .Some(_), b.auto], [has_band != 0, band_auto != 0]), lists_differ("band", [b.nm, b.width], band_want)])
+            }
+        }
+    }
+    if name == "asked" {
+        let op = s(data, mut r)
+        let from = spectra(data, mut r)
+        let has_blank = u(data, mut r)
+        let run = iso.model.Run.default()
+        if has_blank != 0 {
+            run.file = s(data, mut r)
+            let has = u(data, mut r)
+            let theirs = spectra(data, mut r)
+            if has != 0 { run.spectra = .Some(theirs) }
+        }
+        let params = iso.json.read_exact(s(data, mut r))?
+        let ok = u(data, mut r)
+        let want = s(data, mut r)
+        return match iso.peaks.asked(op, from, has_blank != 0, run, params) {
+            .Ok(v) => if ok != 0 { first_of([texts_differ(op, iso.json.write(v), want)]) } else { .Differs("$op: an answer where the original refuses with: $want") },
+            .Err(e) => if ok == 0 { first_of([texts_differ(op, e, want)]) } else { .Differs("$op: refused where the original answers: $e") },
+        }
+    }
+    .Unknown
+}

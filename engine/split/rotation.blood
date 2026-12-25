@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+/// Early fraction of the integrated group. The late fraction is its complement.
+@derive(Copy)
+pub struct Share {
+    pub low: f64
+    pub high: f64
+}
+
+// The two columns are the wavelength mean and a signed spectral contrast.
+// The contrast has zero integral. Each rotated profile therefore has the
+// same integral, and only the two scaling coefficients determine the shares.
+priv struct Plane {
+    mean: Vec<f64>
+    contrast: Vec<f64>
+    spectrum: Vec<f64>
+    axis: Vec<f64>
+    total: f64
+    pad: u64
+    noise: f64
+    contamination: f64
+    rank_error: f64
+    strength: f64
+}
+
+priv fn plane(y: [f64], n: u64, m: u64, pad: u64) -> Option<Plane> {
+    let cut = straighten(y, n, m, pad)
+    let a = iso.matrix.Matrix { rows: n, cols: m, data: cut.residual }
+    let sv = iso.matrix.svd(a)?
+    let noise = cut.noise_rms * (n.to_f64().sqrt() + m.to_f64().sqrt())
+    if sv.s[0] <= 1.0e-25 || sv.s[1] <= std.num.max(1.2 * noise, 0.006 * sv.s[0]) { return .None }
+    let mean = iso.matrix.zeros(n)
+    let spectrum = iso.matrix.zeros(m)
+    let total = 0.0f64
+    let top = 0.0f64
+    for i in 0..n {
+        for w in 0..m {
+            mean[i] += a.data[i * m + w] / m.to_f64()
+            spectrum[w] += a.data[i * m + w]
+        }
+        top = std.num.max(top, mean[i])
+        total += mean[i]
+    }
+    if total < 1.5 * top || top <= 1.0e-25 { return .None }
+    for v in mut spectrum { v /= total }
+    let dc = 0.0f64
+    for w in 0..m { dc += sv.vt.data[m + w] / m.to_f64() }
+    let axis = Vec.from_fn(m) { w => sv.vt.data[m + w] - dc * spectrum[w] }
+    let scale = norm(axis)
+    if scale < 1.0e-12 { return .None }
+    for v in mut axis { v /= scale }
+    let contrast = iso.matrix.zeros(n)
+    let moment = 0.0f64
+    for i in 0..n {
+        for w in 0..m { contrast[i] += (a.data[i * m + w] - mean[i] * spectrum[w]) * axis[w] }
+        moment += i.to_f64() * contrast[i]
+    }
+    if moment < 0.0 {
+        for v in mut contrast { v = -v }
+        for v in mut axis { v = -v }
+    }
+    let err = std.num.max(0.0, sv.s[2] - noise) / sv.s[1]
+    .Some(Plane { mean, contrast, spectrum, axis, total, pad, noise: cut.noise_rms, contamination: sv.s[2] / sv.s[1], rank_error: err, strength: sv.s[1] / sv.s[0] })
+}
+
+@derive(Copy)
+priv struct Rotation {
+    low: f64
+    high: f64
+    centre: f64
+    mode: u64
+    sigma: f64
+    scatter: f64
+    loss: f64
+}
+
+priv fn temporal(p: Plane, amount: f64) -> Vec<f64> {
+    Vec.from_fn(p.mean.len()) { i => p.mean[i] - amount * p.contrast[i] }
+}
+
+// A positive dip between two higher observations is the correction needed
+// to restore unimodality. Check several scales to retain broad shoulders.
+// Weak log concavity on the decay permits a gradual exponential tail.
+priv fn violations(mut x: Vec<f64>, pad: u64, stride: u64) -> (f64, f64, u64) {
+    let n = x.len()
+    let top = 0u64
+    for i in 0..n { if x[i] > x[top] { top = i } }
+    let peak = x[top]
+    if top < pad || top >= n - pad || peak <= 0.0 { return (1.0e10, 0.0, top) }
+    let ss = 0.0f64
+    for i in 0..n {
+        x[i] /= peak
+        if i < pad || i >= n - pad { ss += x[i] * x[i] }
+    }
+    let noise = (ss / (2 * pad - 2).to_f64()).sqrt()
+    let cost = 0.0f64
+    let shoulder = 0.0f64
+    for j in 0..n {
+        let i = if j <= top { j } else { n - (j - top) }
+        if j == top + 1 { shoulder = 0.0 }
+        if i < pad || i >= n - pad { continue }
+        let v = x[i]
+        shoulder = std.num.max(shoulder, v)
+        let dip = shoulder - v
+        cost += dip * dip
+        for k in 1..=4u64 {
+            let h = k * stride
+            if h > i || i + h >= n { continue }
+            let a = std.num.max(0.0, x[i - h])
+            let b = std.num.max(0.0, x[i + h])
+            let log_dip = std.num.max(0.0, (a * b).sqrt() - v) * (if i < top { 1.0 } else { 0.35 })
+            let bulge = if i + h < top || i > top + h {
+                std.num.max(0.0, v - (a + b) * 0.5) * std.num.max(0.0, 1.0 - 3.0 * v.abs())
+            } else { 0.0 }
+            cost += 0.25 * (log_dip * log_dip + bulge * bulge)
+        }
+    }
+    (cost.sqrt(), noise, top)
+}
+
+priv fn rotation(p: Plane, sign: f64) -> Option<Rotation> {
+    let n = p.mean.len()
+    let top = 0.0f64
+    for v in p.mean { top = std.num.max(top, v) }
+    let edge = 0.0f64
+    let span = 0u64
+    for i in p.pad..n - p.pad {
+        if p.mean[i] > 0.04 * top {
+            edge = std.num.max(edge, sign * p.contrast[i] / p.mean[i])
+        }
+        if p.mean[i] > 0.5 * top { span += 1 }
+    }
+    if edge <= 1.0e-12 { return .None }
+    let bound = 0.0f64
+    let margin = std.num.max(0.02, 4.0 * p.noise * n.to_f64().sqrt() / p.total)
+    for w in 0..p.axis.len() {
+        let b = p.spectrum[w] + margin
+        if b > 0.0 { bound = std.num.max(bound, -sign * p.axis[w] / b) }
+    }
+    let step = 1.4 / (280.0 * edge)
+    let stride = std.num.max(1u64, span / 10)
+    let scores = iso.matrix.zeros(281)
+    let best = 1.0e10f64
+    let centre = 0.0f64
+    let mode = 0u64
+    let scatter = 0.0f64
+    for j in 1..=280u64 {
+        let amount = j.to_f64() * step
+        let x = temporal(p, sign * amount)
+        let (raw, sd, index) = violations(mut x, p.pad, stride)
+        let value = raw + 0.3 * edge * std.num.max(0.0, bound - amount)
+        scores[j] = value
+        if value < best {
+            best = value
+            centre = amount
+            mode = index
+            scatter = sd
+        }
+    }
+    if centre <= 0.0 { return .None }
+    let low = centre
+    let high = centre
+    for j in 1..=280u64 {
+        if scores[j] > best + 1.1 * (0.0007 + scatter) { continue }
+        low = std.num.min(low, (j - 1).to_f64() * step)
+        high = std.num.max(high, (j + 1).to_f64() * step)
+    }
+    let curve = temporal(p, sign * centre)
+    let width = 0u64
+    for v in curve { if v > 0.5 * curve[mode] { width += 1 } }
+    .Some(Rotation { low, high, centre, mode, sigma: width.to_f64() / 2.35482, scatter, loss: best })
+}
+
+priv fn rotated_peak(w: Window, p: Plane, q: Rotation, slope: f64, share: f64, low: f64, high: f64) -> Peak {
+    let spectrum = Vec.from_fn(w.m) { j => std.num.max(0.0, p.spectrum[j] + p.axis[j] * slope) }
+    let mean = 0.0f64
+    for v in spectrum { mean += v / w.m.to_f64() }
+    for v in mut spectrum { v /= mean }
+    let total = p.total * w.step
+    Peak { area: share * total, lower: low * total, upper: high * total, spectrum,
+           apex: w.origin + w.step * w.t[q.mode], sigma: w.step * q.sigma, tau: 0.0 }
+}
+
+priv fn band(w: Window, p: Plane) -> Option<Report> {
+    let a = rotation(p, 1.0)?
+    let b = rotation(p, -1.0)?
+    let point = b.centre / (a.centre + b.centre)
+    let small = std.num.min(point, 1.0 - point)
+    if a.mode >= b.mode { return .None }
+    let separated = b.mode.to_f64() - a.mode.to_f64()
+    let spacing = separated / (a.sigma + b.sigma)
+    let uncertain = p.contamination > 0.02 || p.strength < 0.06 || a.scatter + b.scatter > 0.006 || spacing < 1.05 || a.loss + b.loss > 0.2
+    let slack = if uncertain { 0.05 } else { std.num.max(0.035, 2.0 * p.contamination) * small }
+    let low = std.num.max(0.0, b.low / (a.high + b.low) - slack)
+    let high = std.num.min(1.0, b.high / (a.low + b.high) + slack)
+    let message = ""
+    let mid = (low + high) * 0.5
+    if uncertain || high - low > 0.2 * std.num.min(low, 1.0 - high) {
+        low = std.num.max(0.0, low - 0.05)
+        high = std.num.min(1.0, high + 0.05)
+        message = "Several splits explain this signal. Measure a standard or lengthen the gradient. The share range is a rough guide and can miss the true value."
+    }
+    let share = if message.is_empty() { mid } else { point }
+    // Pick coefficients for the midpoint from the diagonal joining the
+    // most extreme feasible corners, so the spectra match the printed share.
+    let u = a.centre
+    let v = b.centre
+    if message.is_empty() {
+        let da = a.high - a.low
+        let db = b.high - b.low
+        let denom = share * da + (1.0 - share) * db
+        if denom > 0.0 {
+            let pos = std.num.clamp((share * a.high - (1.0 - share) * b.low) / denom, 0.0, 1.0)
+            u = a.high - pos * da
+            v = b.low + pos * db
+        }
+    }
+    let peaks: Vec<Peak> = [
+        rotated_peak(w, p, a, -1.0 / v, share, low, high),
+        rotated_peak(w, p, b, 1.0 / u, 1.0 - share, 1.0 - high, 1.0 - low)
+    ]
+    .Some(Report { peaks, share: .Some(Share { low, high }), warning: message })
+}

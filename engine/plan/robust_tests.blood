@@ -1,0 +1,67 @@
+// Robustness (docs/inside/methods.md, pass marks).
+namespace iso.plan
+
+test "six settings make 729 points, and when only the high flow fails flow is first with 243" {
+    let points: Vec<Tried> = []
+    // Setting 4 is the flow.
+    for i in 0..729 {
+        let bad = level_at(i, 4) == 2
+        points.push(Tried { valid: true, pass: !bad, inside: true, resolution: if bad { 1.0 } else { 2.0 }, first: 0, second: 1 })
+    }
+    let t = tally(points, 6)
+    assert t.valid == 729
+    assert t.failures == 243
+    let shift: Vec<f64> = [0.5, 0.4, 0.3, 0.2, 0.1, 0.0]
+    let order = ranked(t.swing, shift)
+    assert order[0] == 4
+    assert t.swing[4] == 1.0
+    assert t.swing[0] == 0.0
+    assert t.levels[4][2] is .Some(high) && high == 1.0
+    assert t.levels[4][0] is .Some(low) && low == 0.0
+}
+
+test "the counts are those of asking for each point on its own" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    study.put("goal", .Float(2.0))
+    let out = asked("plan_robust", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":20,\"start\":6},\"tolerances\":{\"temp_c\":8,\"gradient_min\":6,\"start\":3}}")?)?
+    assert number(out, "points") == 27.0
+    let failures: f64 = 0.0
+    let lowest: f64 = 1000.0
+    let minutes: [f64; 3] = [14.0, 20.0, 26.0]
+    let starts: [f64; 3] = [3.0, 6.0, 9.0]
+    let temps: [f64; 3] = [32.0, 40.0, 48.0]
+    for m in minutes {
+        for a in starts {
+            for t in temps {
+                let one = asked("plan_at", with_study(study, "{\"at\":{\"gradient_min\":$m,\"start\":$a,\"temp_c\":$t}}")?)?
+                let r = number(one, "resolution")
+                if r < 2.0 { failures += 1.0 }
+                lowest = iso.maths.min(lowest, r)
+            }
+        }
+    }
+    assert number(out, "failures") == failures
+    assert number(out, "worst.resolution") == lowest
+    // The case is only worth something when some points pass and some fail.
+    assert failures > 0.0 && failures < 27.0
+    assert said(out, "verdict") == "not robust" || said(out, "verdict") == "fails as set"
+    assert list(out, "factors").len() == 3
+}
+
+test "six settings of a real study are 729 points and a wide margin is robust" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    study.put("goal", .Float(0.2))
+    let out = asked("plan_robust", with_study(study, "{\"at\":{\"temp_c\":40,\"gradient_min\":15},\"tolerances\":{\"temp_c\":2,\"gradient_min\":1,\"flow_ml_min\":0.1,\"start\":1,\"end\":2,\"dwell_min\":0.1}}")?)?
+    assert number(out, "points") == 729.0
+    assert number(out, "failures") == 0.0
+    assert number(out, "outside") == 0.0
+    assert said(out, "verdict") == "robust"
+    assert shown(out, "notes").contains("not the chance of a failure")
+}
+
+test "a tolerance that cannot be made or a setting that was not run is refused" {
+    let study = made_study(truths(1.3), [30.0, 50.0], [10.0, 30.0])
+    assert why("plan_robust", with_study(study, "{\"tolerances\":{\"start\":6}}")?).contains("cannot be made")
+    assert why("plan_robust", with_study(study, "{\"tolerances\":{\"ph\":0.2}}")?).contains("do not give ph")
+    assert why("plan_robust", with_study(study, "{\"tolerances\":{}}")?).contains("at least one")
+}

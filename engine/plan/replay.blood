@@ -1,0 +1,97 @@
+// Replays the recorded calls of 1.0 and says whether every reply comes out byte for byte.
+//
+//   blood build engine/plan -o bin/plan-replay && bin/plan-replay <folder of the tape>
+//
+// Exit status 1 when a reply differs or no call was found. See tools/prove_plan.sh.
+namespace replay
+
+@derive(Copy)
+priv struct Count {
+    calls: u64,
+    refusals: u64,
+    different: u64,
+    cut: u64,
+}
+
+priv fn ours(op: str) -> bool { op == "plan" || op == "plan_match" || op == "plan_demo" }
+
+/// The recorded line again, with our answer where the recorded one stood.
+priv fn again(line: iso.json.Value, key: str, move answer: iso.json.Value) -> str {
+    let o = iso.json.Object.new()
+    if line is .Object(was) {
+        for m in was.members {
+            if m.key != "ok" && m.key != "error" { o.put(m.key.clone(), m.value.clone()) }
+        }
+    }
+    o.put(key.clone(), answer)
+    iso.json.write(.Object(o))
+}
+
+priv fn one(file: str, line: str, mut n: Count) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let value = try { iso.json.read_exact(line)? } catch { b => {
+        std.sys.Stdio.write_out("cut off, skipped: $file\n")?
+        n.cut += 1
+        return
+    } }
+    let op = match value.get("op") {
+        .Some(.Str(s)) => s.clone(),
+        _ => "",
+    }
+    if !ours(op) { return }
+    n.calls += 1
+    let params = iso.json.Value.Null
+    if value.get("params") is .Some(p) { params = p.to_owned() }
+    let mine = try {
+        match iso.plan.call(op, params)? {
+            .Some(v) => again(value, "ok", v.clone()),
+            .None => "",
+        }
+    } catch {
+        r => {
+            n.refusals += 1
+            again(value, "error", .Str(r.why.clone()))
+        }
+    }
+    if mine != line {
+        n.different += 1
+        let at: u64 = 0
+        while at < mine.len() && at < line.len() && mine.byte(at) == line.byte(at) { at += 1 }
+        std.sys.Stdio.write_out("differs: $file ($op) at byte $at of ${line.len()}\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run()?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write: $path")
+            2
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("a file of the tape is not text")
+            2
+        }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let folder = match std.sys.Env.arg(0) {
+        .Some(a) => a,
+        .None => {
+            std.sys.Stdio.eprintln("give the folder of the tape")
+            return 2
+        },
+    }
+    let n = Count { calls: 0, refusals: 0, different: 0, cut: 0 }
+    for entry in std.sys.Fs.list(folder)? {
+        if !entry.name.ends_with(".jsonl") { continue }
+        let all = std.sys.Fs.read_text(std.path.join(folder, entry.name))?
+        for line in all.split("\n") {
+            if !line.contains("\"op\":\"plan") { continue }
+            one(entry.name, line, mut n)?
+        }
+    }
+    std.sys.Stdio.write_out("${n.calls} calls (${n.refusals} refusals), ${n.different} different, ${n.cut} cut off\n")?
+    if n.different > 0 || n.calls == 0 { 1 } else { 0 }
+}

@@ -1,0 +1,292 @@
+namespace iso.windows
+
+priv fn mix(a: f64, b: f64, w: f64) -> f64 {
+    if w == 0.0 { return a }
+    if w == 1.0 { return b }
+    a + (b-a)*w
+}
+
+// All callers have checked the time against the recorded interval.
+priv fn signal(r: Trace, t: f64) -> f64 {
+    let k = iso.maths.first_not_below(r.t,t)
+    if r.t[k] == t { return r.y[k] }
+    mix(r.y[k-1],r.y[k],(t-r.t[k-1])/(r.t[k]-r.t[k-1]))
+}
+
+// Area above zero. A crossing leaves a triangle ending between samples.
+priv fn positive(a: f64, b: f64, dt: f64) -> f64 {
+    if a <= 0.0 && b <= 0.0 { return 0.0 }
+    if a < 0.0 { return dt * 0.5 * b * (b/(b-a)) }
+    if b < 0.0 { return dt * 0.5 * a * (a/(a-b)) }
+    dt * 0.5 * (a+b)
+}
+
+@derive(Copy)
+priv struct Line { interval: Span, left: f64, right: f64 }
+
+priv fn level(l: Line, t: f64) -> f64 {
+    mix(l.left,l.right,(t-l.interval.a)/(l.interval.b-l.interval.a))
+}
+
+priv fn integral(r: Trace, s: Span, line: Line, shift: f64) -> f64 {
+    let t = s.a
+    let y = (signal(r,t)-level(line,t))-shift
+    let sum = 0.0
+    let i = iso.maths.first_above(r.t,t)
+    while t < s.b {
+        let at = iso.maths.min(r.t[i],s.b)
+        let value = if at == r.t[i] { r.y[i] } else { signal(r,at) }
+        let next = (value-level(line,at))-shift
+        sum += positive(y,next,at-t)
+        t = at
+        y = next
+        i += 1
+    }
+    sum * 60.0
+}
+
+@derive(Copy)
+priv struct Event { at: f64, mask: bool, step: i64 }
+
+priv struct Parts {
+    all: Vec<Span> = []
+    covered: Vec<Span> = []
+    selected: Vec<iso.json.Value> = []
+    crossings: Vec<iso.json.Value> = []
+    dips: Vec<iso.json.Value> = []
+    negative: Vec<iso.json.Value> = []
+    excluded: Vec<iso.json.Value> = []
+    sum: f64 = 0.0
+}
+
+priv fn append_span(mut spans: Vec<Span>, a: f64, b: f64) {
+    let n = spans.len()
+    if n > 0 && spans[n-1].b == a { spans[n-1].b = b }
+    else { spans.push(Span { a,b }) }
+}
+
+// Sweep once. Excluded spans take precedence even where two peaks overlap.
+priv fn parts(r: Trace, s: Span, v: iso.json.Value) -> Parts fails { Refused } {
+    let skip: Vec<bool> = [false for p in r.peaks]
+    if v.get("exclude").is_some() {
+        let ids = list(v,"exclude",50000)?
+        for id in ids[0..ids.len()] {
+            let i = if id.as_str() is .Some(name) { marker_id(r,name)? } else { id.as_u64() ?? skip.len() }
+            if i >= skip.len() || skip[i] { fail no("Give each excluded peak once, by marker or peak number") }
+            skip[i] = true
+        }
+    }
+    let events: Vec<Event> = [Event { at: s.b, mask: false, step: 0 }]
+    let result = Parts {}
+    for i in 0..r.peaks.len() {
+        let p = r.peaks[i]
+        if skip[i] { result.excluded.push(.Uint(i)) }
+        if !skip[i] && inside(s,p.retention_min) {
+            result.selected.push(.Uint(i))
+            result.sum += p.area
+            if p.dip { result.dips.push(.Uint(i)) }
+            if p.area < 0.0 { result.negative.push(.Uint(i)) }
+        }
+        let a = iso.maths.max(s.a,p.start_min)
+        let b = iso.maths.min(s.b,p.end_min)
+        if a >= b { continue }
+        if p.start_min < s.a || p.end_min > s.b {
+            let edge = iso.json.Object.new()
+            edge.put("peak",.Uint(i))
+            edge.put("left",.Bool(p.start_min < s.a))
+            edge.put("right",.Bool(p.end_min > s.b))
+            result.crossings.push(.Object(edge))
+        }
+        events.push(Event { at: a, mask: skip[i], step: 1 })
+        events.push(Event { at: b, mask: skip[i], step: -1 })
+    }
+    iso.maths.stable(mut events) { l,h => iso.maths.total_cmp(l.at,h.at) }
+    let at = s.a
+    let masked: i64 = 0
+    let count: i64 = 0
+    for event in events {
+        if event.at > at && masked == 0 {
+            append_span(mut result.all,at,event.at)
+            if count > 0 { append_span(mut result.covered,at,event.at) }
+        }
+        if event.mask { masked += event.step } else { count += event.step }
+        at = event.at
+    }
+    result
+}
+
+priv fn total_area(r: Trace, spans: [Span], line: Line, shift: f64) -> f64 {
+    let area = 0.0
+    for s in spans { area += integral(r,s,line,shift) }
+    area
+}
+
+@derive(Copy)
+priv struct Noise { mean: f64, sd: f64, n: u64, quiet: bool }
+
+priv fn noise(r: Trace, v: iso.json.Value, s: Span) -> Noise fails { Refused } {
+    if v.get("quiet").is_some() {
+        let q = list(v,"quiet",2)?
+        if q.len() != 2 { fail no("Give the start and end of the quiet stretch") }
+        let quiet = span(locate(r,edge(q[0])?)?,locate(r,edge(q[1])?)?)?
+        let a = iso.maths.first_not_below(r.t,quiet.a)
+        let b = iso.maths.first_above(r.t,quiet.b)
+        if b-a < 3 { fail no("Give at least three readings in the quiet stretch") }
+        let mean = 0.0
+        let squares = 0.0
+        for i in a..b {
+            let d = r.y[i]-mean
+            mean += d / (i-a+1).to_f64()
+            squares += d * (r.y[i]-mean)
+        }
+        return Noise { mean, sd: (squares/(b-a-1).to_f64()).sqrt(), n: b-a, quiet: true }
+    }
+    // Interpolate between neighbours to cancel a slope. Normalise for unequal gaps.
+    let residuals: Vec<f64> = []
+    let a = iso.maths.first_not_below(r.t,s.a)
+    let b = iso.maths.first_above(r.t,s.b)
+    if b > a+2 {
+        for i in a+1..b-1 {
+            let w = (r.t[i]-r.t[i-1])/(r.t[i+1]-r.t[i-1])
+            let delta = r.y[i]-mix(r.y[i-1],r.y[i+1],w)
+            residuals.push(delta.abs()/(1.0+w*w+(1.0-w)*(1.0-w)).sqrt())
+        }
+    }
+    iso.maths.stable(mut residuals) { x,y => iso.maths.total_cmp(x,y) }
+    let n = residuals.len()
+    let sd = if n > 0 { (residuals[(n-1)/2]+residuals[n/2])*0.5/0.6744897501960817 } else { 0.0 }
+    Noise { mean: 0.0, sd, n, quiet: false }
+}
+
+priv fn sensitivity(r: Trace, spans: [Span], base: Line, n: Noise, blank: f64) -> iso.json.Value {
+    let out = iso.json.Object.new()
+    out.put("source",.Str(if n.quiet { "quiet" } else { "local_residuals" }))
+    out.put("count",.Uint(n.n))
+    if n.n == 0 {
+        out.put("warning",.Str("Too few samples to estimate noise. Give a quiet stretch"))
+    } else {
+        out.put("sd",.Float(n.sd))
+        out.put("raised",.Float(total_area(r,spans,base,n.sd)-blank))
+        out.put("lowered",.Float(total_area(r,spans,base,-n.sd)-blank))
+        if !n.quiet { out.put("warning",.Str("Curvature can look like noise. Check against a quiet stretch")) }
+    }
+    .Object(out)
+}
+
+priv fn interval(r: Trace, w: iso.json.Value) -> Span fails { Refused } {
+    if w.get("peak") is .Some(id) {
+        if w.get("start_min").is_some() || w.get("end_min").is_some() { fail no("Give a peak or a pair of edges") }
+        let i = id.as_u64() ?? r.peaks.len()
+        if i >= r.peaks.len() { fail no("Give a peak number starting at zero") }
+        return span(r.peaks[i].start_min,r.peaks[i].end_min)?
+    }
+    span(locate(r,edge(field(w,"start_min")?)?)?,locate(r,edge(field(w,"end_min")?)?)?)?
+}
+
+// Compare the finder baseline on the same raw trace and the same masked domain.
+// Break at every knot, including those that lie between detector readings.
+priv fn recorded(r: Trace, p: iso.model.Peak, spans: [Span]) -> f64 {
+    let line = Line { interval: Span { a: p.start_min,b: p.end_min }, left: p.baseline[0],right: p.baseline[1] }
+    let .Some(c) = p.baseline_curve else { return total_area(r,spans,line,0.0) }
+    let area = 0.0
+    let k: u64 = 0
+    for s in spans {
+        let start = s.a
+        while start < s.b {
+            while k < c.len() && c[k][0] <= start { k += 1 }
+            let end = if k < c.len() { iso.maths.min(c[k][0],s.b) } else { s.b }
+            let interval = Span { a: start,b: end }
+            let piece = if k == 0 { Line { interval,left: c[0][1],right: c[0][1] } }
+                        else if k == c.len() { Line { interval,left: c[k-1][1],right: c[k-1][1] } }
+                        else { Line { interval: Span { a: c[k-1][0],b: c[k][0] },left: c[k-1][1],right: c[k][1] } }
+            area += integral(r,interval,piece,0.0)
+            start = end
+        }
+    }
+    area
+}
+
+priv fn measure(r: Trace, w: iso.json.Value) -> iso.json.Value fails { Refused } {
+    measured(r,w,[])?
+}
+
+priv fn measured(r: Trace, w: iso.json.Value, fits: [Background]) -> iso.json.Value fails { Refused } {
+    keys(w,["name","peak","start_min","end_min","baseline","quiet","exclude","blank"],"window")?
+    let name = word(w,"name")?
+    let s = interval(r,w)?
+    let method = word(w,"baseline")?
+    let n = noise(r,w,s)?
+    let chord = Line { interval: s, left: signal(r,s.a), right: signal(r,s.b) }
+    let flat = Line { interval: s, left: n.mean, right: n.mean }
+    if method != "straight" && method != "level" { fail no("Choose a straight or level baseline") }
+    if method == "level" && !n.quiet { fail no("A level baseline needs a quiet stretch") }
+    let base = if method == "level" { flat } else { chord }
+    let peak_blank = 0.0
+    let area_blank = 0.0
+    if w.get("blank") is .Some(blank) {
+        keys(blank,["peak_sum","whole_area"],"blank")?
+        peak_blank = number(field(blank,"peak_sum")?,"blank peak sum")?
+        area_blank = number(field(blank,"whole_area")?,"blank whole area")?
+    }
+    let p = parts(r,s,w)?
+    let whole = total_area(r,p.all,base,0.0)
+    let under = total_area(r,p.covered,base,0.0)
+    let cases = iso.json.Object.new()
+    let low = whole-area_blank
+    let high = low
+    for kind in ["straight","level","left_level","right_level"] {
+        if kind == "level" && !n.quiet { continue }
+        let l = if kind == "straight" { chord } else if kind == "level" { flat } else {
+            let h = if kind == "left_level" { chord.left } else { chord.right }
+            Line { interval: s, left: h, right: h }
+        }
+        let area = total_area(r,p.all,l,0.0)-area_blank
+        low = iso.maths.min(low,area)
+        high = iso.maths.max(high,area)
+        cases.put(kind.clone(),.Float(area))
+    }
+    if w.u64_at("peak") is .Some(id) {
+        let area = recorded(r,r.peaks[id],p.all)-area_blank
+        low = iso.maths.min(low,area)
+        high = iso.maths.max(high,area)
+        cases.put("recorded",.Float(area))
+    }
+    let out = iso.json.Object.new()
+    out.put("name",.Str(name))
+    out.put("span_min",pair(s))
+    out.put("baseline",.Str(method))
+    out.put("levels",iso.json.floats([base.left,base.right]))
+    out.put("peak_sum",.Float(p.sum-peak_blank))
+    out.put("whole_area",.Float(whole-area_blank))
+    out.put("gross_peak_sum",.Float(p.sum))
+    out.put("gross_whole_area",.Float(whole))
+    out.put("under_peaks",.Float(under))
+    out.put("fraction_under_peaks",if whole > 0.0 { .Float(iso.maths.min(1.0,under/whole)) } else { .Null })
+    if fits.len() > 0 {
+        out.put("published",compare_areas(fits,p.all,base,area_blank,whole-area_blank,mut cases,mut low,mut high))
+    }
+    out.put("by_baseline",.Object(cases))
+    out.put("range",iso.json.floats([low,high]))
+    out.put("noise",sensitivity(r,p.all,base,n,area_blank))
+    out.put("peaks",.Array(p.selected))
+    out.put("excluded",.Array(p.excluded))
+    out.put("dips",.Array(p.dips))
+    out.put("negative_areas",.Array(p.negative))
+    out.put("crossings",.Array(p.crossings))
+    .Object(out)
+}
+
+priv fn windows(v: iso.json.Value) -> iso.json.Value fails { Refused } {
+    keys(v,["times","values","peaks","markers","windows","published"],"window request")?
+    let r = trace(v,true)?
+    let specs = list(v,"windows",256)?
+    if specs.len() == 0 { fail no("Give at least one named window") }
+    if specs.len()*(r.t.len()+r.peaks.len()) > 30000000 { fail no("Measure fewer windows at once") }
+    let rows: Vec<iso.json.Value> = []
+    let fits: Vec<Background> = []
+    if v.get("published") is .Some(settings) { fits = backgrounds(r,settings)? }
+    for w in specs[0..specs.len()] { rows.push(measured(r,w,fits)?) }
+    let out = iso.json.Object.new()
+    out.put("windows",.Array(rows))
+    .Object(out)
+}

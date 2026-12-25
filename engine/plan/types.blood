@@ -1,0 +1,144 @@
+// Written by tools/serde_gen.py from the Rust types of Isocratic 1.0. Do not edit by hand:
+// change the script that calls it and run that again.
+//
+// The map that "plan" is asked for, and one peak given to "plan_match", from plan.rs.
+namespace iso.plan
+
+/// The gradients to compare: every length with every start, up to one end. What is left out follows
+/// from the runs.
+pub struct Field {
+    minutes: Option<[f64; 2]>,
+    start: Option<[f64; 2]>,
+    end: Option<f64>,
+    columns: u64,
+    rows: u64,
+}
+
+priv const FIELD_FIELDS: [str; 5] = ["minutes", "start", "end", "columns", "rows"]
+
+pub fn Field.from_json(v: iso.json.Value) -> Field fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_minutes: Option<Option<[f64; 2]>> = .None
+            let got_start: Option<Option<[f64; 2]>> = .None
+            let got_end: Option<Option<f64>> = .None
+            let got_columns: Option<u64> = .None
+            let got_rows: Option<u64> = .None
+            for m in o.members {
+                if m.key == "minutes" { got_minutes = .Some(read_opt_arr2_f64(m.value)?) }
+                else if m.key == "start" { got_start = .Some(read_opt_arr2_f64(m.value)?) }
+                else if m.key == "end" { got_end = .Some(read_opt_f64(m.value)?) }
+                else if m.key == "columns" { got_columns = .Some(iso.json.to_usize(m.value)?) }
+                else if m.key == "rows" { got_rows = .Some(iso.json.to_usize(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, FIELD_FIELDS) }
+            }
+            Field {
+                minutes: match got_minutes {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                start: match got_start {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                end: match got_end {
+                    .Some(x) => x,
+                    .None => { .None }
+                },
+                columns: match got_columns {
+                    .Some(x) => x,
+                    .None => { 31 }
+                },
+                rows: match got_rows {
+                    .Some(x) => x,
+                    .None => { 15 }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_minutes: Option<[f64; 2]> = if items.len() > 0 { read_opt_arr2_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Field with 5 elements") }
+            let got_start: Option<[f64; 2]> = if items.len() > 1 { read_opt_arr2_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Field with 5 elements") }
+            let got_end: Option<f64> = if items.len() > 2 { read_opt_f64(items[2])? } else { fail iso.json.wrong_length(2, "struct Field with 5 elements") }
+            let got_columns: u64 = if items.len() > 3 { iso.json.to_usize(items[3])? } else { 31 }
+            let got_rows: u64 = if items.len() > 4 { iso.json.to_usize(items[4])? } else { 15 }
+            if items.len() > 5 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Field {
+                minutes: got_minutes,
+                start: got_start,
+                end: got_end,
+                columns: got_columns,
+                rows: got_rows,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Field"),
+    }
+}
+
+
+@derive(Copy)
+pub struct Spot {
+    at_min: f64,
+    area: f64,
+}
+
+priv const SPOT_FIELDS: [str; 2] = ["at_min", "area"]
+
+pub fn Spot.from_json(v: iso.json.Value) -> Spot fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            let got_at_min: Option<f64> = .None
+            let got_area: Option<f64> = .None
+            for m in o.members {
+                if m.key == "at_min" { got_at_min = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "area" { got_area = .Some(iso.json.to_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, SPOT_FIELDS) }
+            }
+            Spot {
+                at_min: match got_at_min {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("at_min") }
+                },
+                area: match got_area {
+                    .Some(x) => x,
+                    .None => { fail iso.json.missing("area") }
+                },
+            }
+        }
+        .Array(items) => {
+            let got_at_min: f64 = if items.len() > 0 { iso.json.to_f64(items[0])? } else { fail iso.json.wrong_length(0, "struct Spot with 2 elements") }
+            let got_area: f64 = if items.len() > 1 { iso.json.to_f64(items[1])? } else { fail iso.json.wrong_length(1, "struct Spot with 2 elements") }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            Spot {
+                at_min: got_at_min,
+                area: got_area,
+            }
+        }
+        _ => fail iso.json.wrong_type(v, "struct Spot"),
+    }
+}
+
+
+priv fn read_arr2_f64(v: iso.json.Value) -> [f64; 2] fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            let out: [f64; 2] = [0.0, 0.0]
+            for i in 0..2 {
+                if i >= items.len() { fail iso.json.wrong_length(i, "an array of length 2") }
+                out[i] = iso.json.to_f64(items[i])?
+            }
+            if items.len() > 2 { fail iso.json.wrong_length(items.len(), "fewer elements in array") }
+            out
+        }
+        _ => fail iso.json.wrong_type(v, "an array of length 2"),
+    }
+}
+
+priv fn read_opt_arr2_f64(v: iso.json.Value) -> Option<[f64; 2]> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(read_arr2_f64(v)?)
+}
+
+priv fn read_opt_f64(v: iso.json.Value) -> Option<f64> fails { iso.json.Bad } {
+    if v is .Null { return .None }
+    .Some(iso.json.to_f64(v)?)
+}

@@ -1,0 +1,121 @@
+// The order of names, and settings read from a file laid over the usual ones. From names.js of 1.0.
+namespace page
+
+/// A name in pieces: text in small letters at the even places, the numbers between them at the odd ones.
+priv struct Piece { text: Vec<u32>, number: f64 }
+
+priv fn cut(s: str) -> Vec<Piece> {
+    let cs = points(s)
+    let out: Vec<Piece> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < cs.len() {
+        if !digit(cs[i]) {
+            i += 1
+            continue
+        }
+        out.push(Piece { text: lowered(cs[from..i]), number: 0.0 })
+        let j = i
+        while digit(at(cs, j)) || at(cs, j) == '.' || at(cs, j) == ',' { j += 1 }
+        let stop = j
+        while cs[stop - 1] == '.' || cs[stop - 1] == ',' { stop -= 1 }
+        out.push(Piece { text: [], number: read_number(spelled(cs[i..stop])) ?? 0.0 })
+        from = j
+        i = j
+    }
+    out.push(Piece { text: lowered(cs[from..]), number: 0.0 })
+    out
+}
+
+/// Orders names as a person would: 5 before 10. Below zero where the first comes first.
+pub fn in_order(a: str, b: str) -> f64 {
+    let p = cut(a)
+    let q = cut(b)
+    let n = if p.len() < q.len() { p.len() } else { q.len() }
+    for i in 0..n {
+        if i % 2 == 0 {
+            let o = order(p[i].text, q[i].text)
+            if o != 0 { return if o < 0 { -1.0 } else { 1.0 } }
+        } else if p[i].number != q[i].number {
+            return if p[i].number < q[i].number { -1.0 } else { 1.0 }
+        }
+    }
+    p.len().to_f64() - q.len().to_f64()
+}
+
+/// The keys and values of what a file gave as settings: of an object, and of a list or a text by place.
+priv fn entries(over: J) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    match over {
+        .Map(pairs) => { for p in pairs { out.push(Pair { key: p.key.clone(), value: p.value.clone() }) } }
+        .List(items) => { for i in 0..items.len() { out.push(Pair { key: "$i", value: items[i].clone() }) } }
+        .Str(s) => {
+            let cs = points(s)
+            for i in 0..cs.len() { out.push(Pair { key: "$i", value: .Str(std.text.from_scalar(cs[i])) }) }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Settings from a file on top of the usual ones. 1.0 left out the names that would reach into
+/// JavaScript itself, and so does this, so that a file reads the same in both.
+pub fn merge(base: J, over: J) -> J {
+    let mine: Vec<Pair> = []
+    if base is .Map(pairs) {
+        for p in pairs { mine.push(Pair { key: p.key.clone(), value: p.value.clone() }) }
+    } else {
+        return base.clone()
+    }
+    for e in entries(over) {
+        if e.key == "__proto__" || e.key == "constructor" || e.key == "prototype" { continue }
+        let found = mine.len()
+        for i in 0..mine.len() {
+            if mine[i].key == e.key {
+                found = i
+                break
+            }
+        }
+        if found == mine.len() {
+            mine.push(Pair { key: e.key.clone(), value: e.value.clone() })
+        } else if e.value is .Map(_) && mine[found].value is .Map(_) {
+            let both = merge(mine[found].value, e.value)
+            mine[found].value = both
+        } else {
+            mine[found].value = e.value.clone()
+        }
+    }
+    .Map(mine)
+}
+
+test "nothing in a table can run as a formula" {
+    assert to_csv(read("[[\"=1+1\",\"+cmd\",\"@x\",\"-2+3\",\"\\tq\",\"\\rq\",\"a\\\"b,c\",-5,\"-5\",\"−\"]]")?) == "'=1+1,'+cmd,'@x,'-2+3,'\tq,\"'\rq\",\"a\"\"b,c\",-5,-5,−"
+    assert to_tabs(read("[[\"a\\tb\",1],[\"=x\",null]]")?) == "a b\t1\n'=x\t"
+    assert to_csv(read("[[1.5,true,null],[]]")?) == "1.5,true,\r\n"
+}
+
+test "cells paste with their quotes, tabs and line ends" {
+    let rows = read_cells("a\t\"b \"\"x\"\"\nc\"\r\n1,5\t\r\n")
+    assert rows.len() == 2 && rows[0].len() == 2 && rows[0][0] == "a" && rows[0][1] == "b \"x\"\nc" && rows[1][0] == "1,5" && rows[1][1] == ""
+    assert read_role("Std") == .Some("standard") && read_role("QC low") == .Some("check") && read_role(" blank") == .Some("blank") && read_role("Unknown") == .Some("unknown") && read_role("whatever") is .None
+}
+
+test "files sort the way a person counts" {
+    assert in_order("Std 2", "Std 10") < 0.0 && in_order("Std 10", "Std 1,000") < 0.0 && in_order("Blank", "Std 2") < 0.0 && in_order("Std 2", "std 2.5") < 0.0 && in_order("a", "a") == 0.0
+    assert in_order("a1", "a") > 0.0 && in_order("ΟΔΟΣ 2", "οδος 1") > 0.0
+}
+
+test "a file cannot reach into the language through its settings" {
+    let m = merge(read("{\"a\":{\"b\":1,\"c\":2},\"l\":[1]}")?, read("{\"__proto__\":{\"evil\":1},\"constructor\":{\"x\":1},\"a\":{\"b\":3},\"l\":[2],\"new\":true}")?)
+    assert write(m) == "{\"a\":{\"b\":3,\"c\":2},\"l\":[2],\"new\":true}"
+}
+
+/// What a pasted word means as a sample type.
+pub fn read_role(text: str) -> Option<str> {
+    let t = lower(trim(text))
+    for w in ["standard", "std", "cal"] { if t.starts_with(w) { return .Some("standard") } }
+    for w in ["check", "qc", "quality", "control", "ccv"] { if t.starts_with(w) { return .Some("check") } }
+    for w in ["blank", "blk", "solvent"] { if t.starts_with(w) { return .Some("blank") } }
+    for w in ["sample", "unknown", "unk", "test"] { if t.starts_with(w) { return .Some("unknown") } }
+    .None
+}

@@ -1,0 +1,251 @@
+// The blank and the trace steps through the whole engine (docs/inside/traces.md).
+namespace iso.all
+
+priv fn part(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+priv fn item(v: iso.json.Value, i: u64) -> iso.json.Value { iso.numbers.support.jidx(v, i) }
+
+/// A text file of a run: a rise of 2 mAU for every minute, with a triangle of height `peak` on it
+/// from minute 1 to 2.
+priv fn made(peak: f64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    for i in 0..601 {
+        let t = i.to_f64() / 200.0
+        let up = if t > 1.0 && t < 2.0 { peak * (1.0 - (t - 1.5).abs() * 2.0) } else { 0.0 }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(2.0 * t + up))
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+priv fn asked(mut e: iso.engine.Engine, op: str, params: str, data: [u8]) -> iso.json.Value {
+    let v = iso.json.read(params) catch { iso.json.Bad { .. } => iso.json.Value.Null }
+    match try call(mut e, op, v, data) {
+        .Ok(r) => r,
+        .Err(r) => iso.engine.one("error", .Str(r.why)),
+    }
+}
+
+test "traces: a blank taken off before the search, the run kept as measured" {
+    let e = engine()
+    let blank = asked(mut e, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", made(0.0))
+    let sample = asked(mut e, "open", "{\"name\":\"sample.csv\",\"time_unit\":\"min\"}", made(30.0))
+    assert part(blank, "id").as_u64() == .Some(1) && part(sample, "id").as_u64() == .Some(2)
+    let batch = "{\"method\":{\"blank\":\"latest\",\"integration\":{\"peak_width_min\":0.3,\"widening\":0}},\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2}]}"
+    let got = asked(mut e, "process", batch, "")
+    let row = item(part(got, "runs"), 1)
+    let peak = item(part(row, "peaks"), 0)
+    // A triangle a minute wide and 30 high holds 15 mAU min, which is 900 mAU s.
+    let area = iso.numbers.support.jnum(part(peak, "area")) ?? 0.0
+    if !((area - 900.0).abs() < 1.0) { std.test.fail_msg("area $area") }
+    assert iso.json.write(part(row, "notes")).contains("Blank taken off before the search: blank.csv (signal), point for point. The readings of the run are kept as measured")
+    let record = part(got, "blank")
+    assert iso.json.write(part(record, "in_words")) == "\"The blank was taken off 1 trace before the search\""
+    let line = item(part(record, "runs"), 0)
+    assert part(line, "run").as_u64() == .Some(2) && part(line, "blank").as_u64() == .Some(1) && iso.json.write(part(line, "blank_file")) == "\"blank.csv\""
+    // The open run still holds what was measured.
+    assert e.runs[1].signals[0].values[300] == 33.0
+
+    // Without the field nothing is taken off and nothing is said.
+    let plain = asked(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0}},\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2}]}", "")
+    assert part(plain, "blank") is .Null && part(plain, "error") is .Null
+    // The kept search of a subtracted trace is not taken for one of the run's own, and back again.
+    let again = asked(mut e, "process", batch, "")
+    assert iso.json.write(again) == iso.json.write(got)
+
+    // A run may name its blank, or take none with 0. One before any blank says that it had none.
+    let named = asked(mut e, "process", "{\"runs\":[{\"id\":2,\"blank\":1}]}", "")
+    assert part(part(named, "blank"), "in_words").as_str() == .Some("The blank was taken off 1 trace before the search")
+    let none = asked(mut e, "process", "{\"method\":{\"blank\":\"latest\"},\"runs\":[{\"id\":2,\"blank\":0},{\"id\":1,\"role\":\"blank\"}]}", "")
+    assert part(part(none, "blank"), "in_words").as_str() == .Some("The blank was taken off 0 traces before the search, and 1 run has none")
+    let early = asked(mut e, "process", "{\"method\":{\"blank\":\"latest\"},\"runs\":[{\"id\":2},{\"id\":1,\"role\":\"blank\"}]}", "")
+    assert iso.json.write(part(item(part(early, "runs"), 0), "notes")).contains("No blank stands before this run in the sequence, so nothing was taken off its trace")
+
+    for (request, why) in [
+        ("{\"method\":{\"blank\":\"first\"},\"runs\":[{\"id\":2}]}", "There is no way of choosing a blank called \"first\". Use latest, or name the blank on the run"),
+        ("{\"runs\":[{\"id\":2,\"blank\":2}]}", "sample.csv: a run cannot be its own blank"),
+        ("{\"runs\":[{\"id\":2,\"blank\":9}]}", "sample.csv: its blank, run 9, is not open"),
+    ] {
+        assert part(asked(mut e, "process", request, ""), "error").as_str() == .Some(why)
+    }
+}
+
+test "traces: the demo keeps its numbers with its blank taken off, and explains them" {
+    let e = engine()
+    let d = asked(mut e, "demo", "null", "")
+    let items: Vec<iso.json.Value> = Vec.new()
+    for r in iso.numbers.support.jvals(part(d, "runs")) {
+        let o = iso.json.Object.new()
+        o.put("id", part(part(r, "run"), "id"))
+        o.put("role", part(r, "role"))
+        if !(part(r, "amount") is .Null) { o.put("amount", part(r, "amount")) }
+        items.push(.Object(move o))
+    }
+    let params = iso.json.Object.new()
+    params.put("method", part(d, "method"))
+    params.put("runs", .Array(move items))
+    let plain = call(mut e, "process", .Object(params.clone()), "")?
+    let method = iso.numbers.support.jset(part(d, "method"), "blank", .Str("latest"))
+    params.put("method", move method)
+    let taken = call(mut e, "process", .Object(params.clone()), "")?
+    let (a, b) = (part(plain, "runs"), part(taken, "runs"))
+    let compared: u64 = 0
+    for i in 1..iso.numbers.support.jlen(a) {
+        for k in 0..iso.numbers.support.jlen(part(item(a, i), "amounts")) {
+            let one = iso.numbers.support.jnum(part(item(part(item(a, i), "amounts"), k), "amount"))
+            let two = iso.numbers.support.jnum(part(item(part(item(b, i), "amounts"), k), "amount"))
+            if one is .Some(x) && two is .Some(y) && x > 1.0 {
+                compared += 1
+                if !((x - y).abs() < 0.03 * x) { std.test.fail_msg("run $i compound $k: $x without and $y with the blank taken off") }
+            }
+        }
+    }
+    assert compared > 20
+    // The other operations that work a sequence see the same traces.
+    let sample = part(item(iso.numbers.support.jget(.Object(params.clone()), "runs"), 6), "id")
+    params.put("run", sample)
+    params.put("compound", .Str("Caffeine"))
+    let why = call(mut e, "explain", .Object(params.clone()), "")?
+    let _ = why
+}
+
+test "traces: steps on a run, and the new signal searched like any other" {
+    let e = engine()
+    let _ = asked(mut e, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", made(0.0))
+    let _ = asked(mut e, "open", "{\"name\":\"sample.csv\",\"time_unit\":\"min\"}", made(30.0))
+    let got = asked(mut e, "trace", "{\"run\":2,\"steps\":[{\"do\":\"subtract\",\"run\":1},{\"do\":\"scale\",\"by\":2}],\"keep\":\"twice, blank off\"}", "")
+    assert part(got, "signal").as_u64() == .Some(1) && iso.numbers.support.jnum(item(part(got, "values"), 300)) == .Some(60.0)
+    assert iso.json.write(part(got, "said")) == "[\"Subtracted signal, point for point\",\"Multiplied by 2, and 0 added\"]"
+    let found = asked(mut e, "process", "{\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0}},\"runs\":[{\"id\":2,\"signal\":\"twice, blank off\"}]}", "")
+    let area = iso.numbers.support.jnum(part(item(part(item(part(found, "runs"), 0), "peaks"), 0), "area")) ?? 0.0
+    if !((area - 1800.0).abs() < 2.0) { std.test.fail_msg("area $area") }
+    assert part(asked(mut e, "trace", "{\"run\":2,\"steps\":[],\"keep\":\"twice, blank off\"}", ""), "error").as_str() == .Some("sample.csv already has a signal called twice, blank off")
+
+    // The example of docs/inside/traces.md.
+    let example = asked(mut e, "trace", "{\"trace\":{\"step_min\":0.5,\"values\":[1,4,9,16,25],\"units\":\"mAU\"},\"steps\":[{\"do\":\"derivative\"}]}", "")
+    assert iso.json.write(part(example, "values")) == "[6.0,8.0,12.0,16.0,18.0]" && part(example, "units").as_str() == .Some("mAU/min")
+    for (request, why) in [
+        ("{\"trace\":{\"step_min\":1,\"values\":[]},\"steps\":[]}", "Give at least one value"),
+        ("{\"trace\":{\"step_min\":0,\"values\":[1]},\"steps\":[]}", "Give step_min above zero"),
+        ("{\"trace\":{\"step_min\":1,\"values\":[1]},\"steps\":[{\"do\":\"median\",\"points\":4}]}", "Give points as an odd number, so that a window has a middle"),
+        ("{\"trace\":{\"step_min\":1,\"values\":[1]},\"steps\":[{\"do\":\"sharpen\"}]}", "There is no step called \"sharpen\". Use add, subtract, scale, moving_average, savitzky_golay, median or derivative"),
+        ("{\"trace\":{\"step_min\":1,\"values\":[1,2,3]},\"steps\":[{\"do\":\"savitzky_golay\",\"points\":3,\"order\":3}]}", "A polynomial of degree 3 needs more than 3 points"),
+        ("{\"trace\":{\"step_min\":1,\"values\":[1e200]},\"steps\":[{\"do\":\"scale\",\"by\":1e30},{\"do\":\"scale\",\"by\":1e30},{\"do\":\"scale\",\"by\":1e30},{\"do\":\"scale\",\"by\":1e30}]}", "The steps give a reading that is not a number"),
+        ("{\"run\":2,\"steps\":[{\"do\":\"add\",\"run\":7}]}", "no such run"),
+    ] {
+        assert part(asked(mut e, "trace", request, ""), "error").as_str() == .Some(why)
+    }
+}
+
+/// A rough trace with one narrow and one wide bell. Its roughness and the narrow bell are the blank's too.
+priv fn rough(bells: [[f64; 3]]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("time (min),signal (mAU)\n")
+    let seed: u64 = 12345
+    for i in 0..1601u64 {
+        let t = i.to_f64() / 200.0
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let y = 0.5 * (seed.to_f64() / 2147483648.0 - 0.5)
+        for b in bells {
+            let z = (t - b[0]) / b[1]
+            y += b[2] * iso.maths.exp(-0.5 * z * z)
+        }
+        out.push_str(iso.numbers.support.shortest(t))
+        out.push_byte(',')
+        out.push_str(iso.numbers.support.shortest(y))
+        out.push_byte('\n')
+    }
+    out.into_vec()
+}
+
+test "traces: what is kept of a run's own trace is never used for the trace with its blank taken off" {
+    // The blank carries the roughness and the narrow bell, so the noise and the widths both change with it.
+    let common: [f64; 3] = [2.0, 0.02, 40.0]
+    let blank = rough([common])
+    let sample = rough([common, [5.0, 0.2, 60.0]])
+    let plain = "{\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2}]}"
+    let less = "{\"method\":{\"blank\":\"latest\"},\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2}]}"
+    let ruled = "{\"method\":{\"blank\":\"latest\",\"rules\":[{\"kind\":\"flat\"},{\"kind\":\"smallest_share\",\"percent\":1}]},\"runs\":[{\"id\":1,\"role\":\"blank\"},{\"id\":2}]}"
+    for asks in [[less.clone(), plain.clone(), less.clone()], [plain.clone(), less.clone(), plain.clone()], [ruled.clone(), plain.clone(), ruled.clone()]] {
+        let warm = engine()
+        let _ = asked(mut warm, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", blank)
+        let _ = asked(mut warm, "open", "{\"name\":\"sample.csv\",\"time_unit\":\"min\"}", sample)
+        for ask in asks {
+            // An engine that shares no scan at all measures every trace anew.
+            let fresh = engine()
+            fresh.parts.scan = .None
+            let _ = asked(mut fresh, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", blank)
+            let _ = asked(mut fresh, "open", "{\"name\":\"sample.csv\",\"time_unit\":\"min\"}", sample)
+            let got = asked(mut warm, "process", ask, "")
+            assert part(got, "error") is .Null
+            assert iso.json.write(got) == iso.json.write(asked(mut fresh, "process", ask, ""))
+        }
+    }
+    // And the two do differ, or the test above would show nothing.
+    let e = engine()
+    let _ = asked(mut e, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", blank)
+    let _ = asked(mut e, "open", "{\"name\":\"sample.csv\",\"time_unit\":\"min\"}", sample)
+    let raw = item(part(asked(mut e, "process", plain, ""), "runs"), 1)
+    let bare = item(part(asked(mut e, "process", less, ""), "runs"), 1)
+    let (loud, quiet) = (iso.numbers.support.jnum(part(raw, "noise")) ?? 0.0, iso.numbers.support.jnum(part(bare, "noise")) ?? 0.0)
+    assert loud > 0.05 && quiet < loud / 10.0
+}
+
+test "the blank can be in another group and a later ordinary search sees the original" {
+    provide { std.tasks.PoolTasks } {
+        let a = engine()
+        let b = engine()
+        let common: [f64; 3] = [2.0, 0.02, 40.0]
+        let blank = rough([common])
+        let sample = rough([common, [5.0, 0.2, 60.0]])
+        let runs = "{\"id\":1,\"role\":\"blank\"}"
+        let _ = asked(mut a, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", blank)
+        let _ = asked(mut b, "open", "{\"name\":\"blank.csv\",\"time_unit\":\"min\"}", blank)
+        for i in 2..11 {
+            let name = "{\"name\":\"sample$i.csv\",\"time_unit\":\"min\"}"
+            let _ = asked(mut a, "open", name, sample)
+            let _ = asked(mut b, "open", name, sample)
+            if i < 10 { runs.push(",{\"id\":$i}") }
+        }
+        for how in ["{\"blank\":\"latest\"}", "{}", "{\"blank\":\"latest\",\"rules\":[{\"kind\":\"flat\"}]}"] {
+            let params = iso.json.read("{\"method\":$how,\"runs\":[$runs,{\"id\":10,\"blank\":1}]}")?
+            let want = call(mut a, "process", params, [])?
+            let got = process_parallel(mut b, params)?
+            assert iso.json.write(got) == iso.json.write(want)
+        }
+    }
+}
+
+test "repeated signal with different blanks keeps its own search per row" {
+    provide { std.tasks.PoolTasks } {
+        let e = engine()
+        let _blank = asked(mut e, "open", "{\"name\":\"blank.csv\"}", made(30.0))
+        let _sample = asked(mut e, "open", "{\"name\":\"sample.csv\"}", made(30.0))
+        let raw = "{\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0}},\"runs\":[{\"id\":2},{\"id\":2,\"blank\":1}]}"
+        let p = iso.json.read(raw)?
+        let first = call(mut e, "process", p, [])?
+        let rows = part(first, "runs")
+        assert (part(item(rows, 0), "peaks") is .Array(a)) && a.len() == 1
+        assert (part(item(rows, 1), "peaks") is .Array(b)) && b.is_empty()
+        assert iso.json.write(process_parallel(mut e, p)?) == iso.json.write(first)
+        let reversed = iso.json.read("{\"method\":{\"integration\":{\"peak_width_min\":0.3,\"widening\":0}},\"runs\":[{\"id\":2,\"blank\":1},{\"id\":2}]}")?
+        let cold = engine()
+        let _b = asked(mut cold, "open", "{\"name\":\"blank.csv\"}", made(30.0))
+        let _s = asked(mut cold, "open", "{\"name\":\"sample.csv\"}", made(30.0))
+        let other = part(process_parallel(mut cold, reversed)?, "runs")
+        assert iso.json.write(process_parallel(mut cold, p)?) == iso.json.write(first)
+        assert iso.json.write(part(item(other, 0), "peaks")) == "[]"
+        assert iso.json.write(part(item(other, 1), "peaks")) == iso.json.write(part(item(rows, 0), "peaks"))
+        assert e.close(1) && e.found.len() == 1
+    }
+}
+
+test "export refuses two different traces for one signal" {
+    let e = engine()
+    let _blank = asked(mut e, "open", "{\"name\":\"blank.csv\"}", made(30.0))
+    let _sample = asked(mut e, "open", "{\"name\":\"sample.csv\"}", made(30.0))
+    let out = asked(mut e, "export", "{\"kind\":\"aia\",\"runs\":[{\"id\":2},{\"id\":2,\"blank\":1}]}", "")
+    assert iso.json.write(part(out, "error")).contains("different blanks")
+}

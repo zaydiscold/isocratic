@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+pub struct Calibration {
+    pub name: str
+    pub internal_standard: str
+    pub n: u64
+    pub slope: f64
+    pub intercept: f64
+    pub min: f64
+    pub max: f64
+    pub centre: f64
+    pub spread: f64
+    pub residual_sd: f64
+    pub measurement_limited: bool
+}
+
+@derive(Copy)
+pub struct Standard { pub concentration: f64, pub response: f64, pub sd: f64 = 0.0 }
+
+priv fn critical(df: u64) -> f64 {
+    let t = [12.7062f64, 4.3027, 3.1825, 2.7765, 2.5706, 2.4469, 2.3647, 2.3061, 2.2622, 2.2282, 2.2010, 2.1789, 2.1604, 2.1448, 2.1315, 2.1199, 2.1099, 2.1010, 2.0931, 2.0860]
+    if df <= 20 { t[df - 1] } else if df < 30 { 2.0860 } else if df < 60 { 2.0423 } else { 2.0003 }
+}
+
+/// Unweighted response against concentration. Do not anchor a line at zero.
+pub fn fit(name: str, internal: str, standards: Vec<Standard>) -> Option<Calibration> {
+    let n = standards.len()
+    if n < 3 || name.is_empty() || name == internal { return .None }
+    let lo = standards[0].concentration
+    let hi = lo
+    let x = 0.0f64
+    let y = 0.0f64
+    for p in standards {
+        if !p.concentration.is_finite() || p.concentration < 0.0 || !p.response.is_finite() || !p.sd.is_finite() || p.sd < 0.0 { return .None }
+        lo = std.num.min(lo, p.concentration)
+        hi = std.num.max(hi, p.concentration)
+        x += p.concentration / n.to_f64()
+        y += p.response / n.to_f64()
+    }
+    let xx = 0.0f64
+    let xy = 0.0f64
+    let interior = false
+    for p in standards {
+        let dx = p.concentration - x
+        xx += dx * dx
+        xy += dx * (p.response - y)
+        if p.concentration > lo && p.concentration < hi { interior = true }
+    }
+    if !interior || xx <= 0.0 || xy <= 0.0 || !xx.is_finite() || !xy.is_finite() { return .None }
+    let slope = xy / xx
+    let intercept = y - slope * x
+    let rss = 0.0f64
+    let floor = 0.0f64
+    for p in standards {
+        let e = p.response - intercept - slope * p.concentration
+        rss += e * e
+        floor += p.sd * p.sd
+    }
+    let sd = std.num.max(rss / (n - 2).to_f64(), floor / n.to_f64()).sqrt()
+    if !sd.is_finite() || !intercept.is_finite() || slope <= critical(n - 2) * sd / xx.sqrt() { return .None }
+    .Some(Calibration { name: name.clone(), internal_standard: internal.clone(), n, slope, intercept, min: lo, max: hi, centre: x, spread: xx, residual_sd: sd, measurement_limited: floor > 0.0 && rss / (n - 2).to_f64() <= floor / n.to_f64() })
+}
+
+/// Invert the two-sided prediction band. The endpoints solve a quadratic
+/// in concentration minus the calibration mean. None means no bounded result.
+pub fn predict(line: Calibration, response: f64, sd: f64) -> Option<Amount> {
+    if line.n < 3 || line.spread <= 0.0 || !response.is_finite() || !sd.is_finite() || sd < 0.0 { return .None }
+    let b = line.slope
+    let value = (response - line.intercept) / b
+    if !value.is_finite() || value < line.min || value > line.max { return .None }
+    let t = if line.measurement_limited { 1.96f64 } else { critical(line.n - 2) }
+    let v = line.residual_sd * line.residual_sd
+    let delta = response - (line.intercept + b * line.centre)
+    let a = b * b - t * t * v / line.spread
+    let c = delta * delta - t * t * (std.num.max(v, sd * sd) + v / line.n.to_f64())
+    let d = b * b * delta * delta - a * c
+    if a <= 0.0 || d < 0.0 || !d.is_finite() { return .None }
+    let lo = line.centre + (b * delta - d.sqrt()) / a
+    let hi = line.centre + (b * delta + d.sqrt()) / a
+    if !lo.is_finite() || !hi.is_finite() || lo > value || hi < value { return .None }
+    .Some(Amount { value, lower: std.num.max(0.0, lo), upper: hi })
+}
+
+pub fn response(a: Analysis, name: str, internal: str) -> Option<(f64, f64)> {
+    if name.is_empty() || name == internal { return .None }
+    let y = 0.0f64
+    let sd = 0.0f64
+    let ratio = 1.0f64
+    let relative = 0.0f64
+    let have = internal.is_empty()
+    for c in a.components {
+        if !usable(c) || c.peak.area <= 0.0 || !c.identity_warning.is_empty() { continue }
+        if c.identity == name {
+            if y != 0.0 { return .None }
+            y = c.peak.area
+            sd = (c.peak.upper - c.peak.lower) / 3.92
+        }
+        if !internal.is_empty() && c.identity == internal {
+            if have || a.istd <= 0.0 { return .None }
+            ratio = a.istd / c.peak.area
+            relative = (c.peak.upper - c.peak.lower) / (3.92 * c.peak.area)
+            have = true
+        }
+    }
+    if !have || y <= 0.0 || !ratio.is_finite() { return .None }
+    .Some((y * ratio, sd.hypot(y * relative) * ratio))
+}
+
+pub fn calibrate(mut s: Series, opt: Settings) {
+    let curves: Vec<Calibration> = []
+    for ref in s.compounds {
+        if ref.name == opt.internal_standard || ref.learned { continue }
+        let points: Vec<Standard> = []
+        for a in s.runs {
+            for level in a.standards {
+                if level.name != ref.name { continue }
+                if response(a, ref.name, opt.internal_standard) is .Some(obs) {
+                    points.push(Standard { concentration: level.concentration, response: obs.0, sd: obs.1 })
+                }
+            }
+        }
+        if fit(ref.name, opt.internal_standard, points) is .Some(line) { curves.push(move line) }
+    }
+    for i in 0..s.runs.len() {
+        for j in 0..s.runs[i].components.len() {
+            let name = s.runs[i].components[j].identity.clone()
+            s.runs[i].components[j].amount = .None
+            s.runs[i].components[j].calibration_warning = ""
+            if name.is_empty() || name == opt.internal_standard { continue }
+            let note = "No stable calibration. Supply at least three distinct named concentrations."
+            for line in curves {
+                if name != line.name { continue }
+                note = "Check the peak warning and the internal standard area and concentration."
+                if response(s.runs[i], name, opt.internal_standard) is .Some(obs) {
+                    let estimate = predict(line, obs.0, obs.1)
+                    note = if estimate.is_none() { "Outside the calibrated range or no bounded interval. Extend the calibration." } else { "" }
+                    s.runs[i].components[j].amount = move estimate
+                }
+            }
+            s.runs[i].components[j].calibration_warning = move note
+        }
+    }
+    s.curves = move curves
+}

@@ -1,0 +1,271 @@
+// The two cards of the Method page that say what a sample is tested for besides its amounts:
+// impurities beside a main compound, and content uniformity. Off, they are one line each. What is
+// typed or chosen in them comes back here as a deed, and the change to the method is decided here.
+// They stand on a page that nobody sees first, so they arrive with the tools. From testCards in
+// sums.js of 1.0.
+// Part: tools
+namespace page
+
+/// Whether the name of a sample reads like a diluted reference solution: "ref", "dil", or "0.1 %".
+priv fn looks_like_reference(name: str) -> bool {
+    let cs = lowered_plain(points(name))
+    let n = cs.len()
+    for i in 0..n {
+        if i + 3 <= n {
+            if (cs[i] == 'r' && cs[i + 1] == 'e' && cs[i + 2] == 'f') || (cs[i] == 'd' && cs[i + 1] == 'i' && cs[i + 2] == 'l') { return true }
+        }
+        if cs[i] == '0' && i + 2 < n && (cs[i + 1] == '.' || cs[i + 1] == ',') && digit(cs[i + 2]) {
+            let k = i + 3
+            while k < n && digit(cs[k]) { k += 1 }
+            while k < n && space(cs[k]) { k += 1 }
+            if k < n && cs[k] == '%' { return true }
+        }
+    }
+    false
+}
+
+/// Capitals of the plain alphabet made small, as a pattern without regard to case reads them.
+priv fn lowered_plain(cs: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..cs.len() { out.push(if cs[i] >= 'A' && cs[i] <= 'Z' { cs[i] + 32 } else { cs[i] }) }
+    out
+}
+
+/// The names of the samples, each once, in the order of the sequence.
+priv fn sample_names(seen: Seen) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..seen.runs.len() {
+        if seen.runs[i].role != "unknown" { continue }
+        let known = false
+        for k in 0..out.len() { if out[k] == seen.runs[i].name { known = true } }
+        if !known { out.push(seen.runs[i].name.clone()) }
+    }
+    out
+}
+
+priv fn holds_name(list: [str], name: str) -> bool {
+    for i in 0..list.len() { if list[i] == name { return true } }
+    false
+}
+
+/// Whether any run has a preparation.
+priv fn any_prepared(seen: Seen) -> bool {
+    for r in listed(seen.shown, "runs") { if under(r, "prep").truthy() { return true } }
+    false
+}
+
+/// A compound to choose, or none.
+priv fn which_compound(text: str, names: [str], value: J, move change: Vec<J>) -> J {
+    let options: Vec<Choice> = []
+    options.push(choice("", "Not used"))
+    for i in 0..names.len() { options.push(choice(names[i], names[i])) }
+    let e = classed("div", "field")
+    put(mut e, worded_element("span", "soft", text))
+    put(mut e, select_element(text, options, value.said(), move change))
+    .List(e)
+}
+
+/// A number of the impurity test to type.
+priv fn related_field(q: J, key: str, text: str, title: str, placeholder: str) -> J {
+    let change = deed("cardField")
+    put_text(mut change, key)
+    put_text(mut change, text)
+    field_element("field-related-$key", text, plain(under(q, key)), move change, title, placeholder)
+}
+
+/// The cards for impurities and content uniformity, or nothing while the method names no compound.
+pub fn test_cards(seen: Seen) -> J { cards_of(seen, false) }
+
+/// The same for the Method page, which has the settings that 1.0 had no place for as well.
+priv fn cards_of(seen: Seen, more: bool) -> J {
+    let all = bare("")
+    let compounds = listed(seen.method, "compounds")
+    let names: Vec<str> = []
+    for i in 0..compounds.len() { names.push(told(compounds[i], "name")) }
+    if names.len() == 0 { return .List(all) }
+    let q = under(seen.method, "related")
+    let u = under(seen.method, "uniformity")
+    let card = classed("article", "card")
+    put(mut card, worded_element("h2", "", "Impurities"))
+    put(mut card, worded_element("p", "soft small", "Every other peak of a sample as a percentage of the main one."))
+    let why = if q.truthy() { "" } else { method_why_not(seen, "related") }
+    if why == "" { put(mut card, which_compound("Main compound", names, under(q, "main"), deed("cardMain"))) } else { put(mut card, worded_element("p", "soft small", why)) }
+    if q.truthy() {
+        let against = under(q, "against").said()
+        let ways: Vec<Choice> = []
+        ways.push(Choice { value: "total", text: "All peaks", title: "Area percent", off: false })
+        ways.push(choice("main", "Main peak"))
+        ways.push(Choice { value: "reference", text: "A dilution", title: "A solution of the main compound, diluted to a known percentage", off: false })
+        let stack = classed("div", "stack")
+        put(mut stack, worded_element("span", "soft", "Compared with"))
+        put(mut stack, segments_element("Compared with", ways, against, "cardAgainst"))
+        put_list(mut card, move stack)
+        if against == "reference" {
+            let reference = under(q, "reference")
+            let solutions: Vec<Choice> = []
+            let known: Vec<str> = []
+            if reference.truthy() { known.push(told(reference, "sample")) } else { solutions.push(choice("", "Choose a solution")) }
+            for n in sample_names(seen) { if !holds_name(known, n) { known.push(n.clone()) } }
+            for i in 0..known.len() { solutions.push(choice(known[i], known[i])) }
+            let one = classed("div", "field")
+            put(mut one, worded_element("span", "soft", "Which solution"))
+            put(mut one, select_element("Which solution", solutions, under(reference, "sample").said(), deed("cardSolution")))
+            put_list(mut card, move one)
+            if reference.truthy() { put(mut card, field_element("field-related-stands", "It stands for (%)", plain(under(reference, "percent")), deed("cardStands"), "", "")) }
+        }
+        let axis = out_of(seen, "axis")
+        put(mut card, related_field(q, "threshold_percent", "Report above (%)", "Peaks at or below this are left out of the total", ""))
+        put(mut card, related_field(q, "ignore_before_min", "Ignore peaks before (${if axis is .Null { "min" } else { axis.text() }})", "Solvent and salts", "none"))
+        put(mut card, related_field(q, "limit_percent", "Each at most (%)", "", "not tested"))
+        put(mut card, related_field(q, "limit_total_percent", "Total at most (%)", "", "not tested"))
+        if more { put(mut card, method_rounding(q)) }
+        if names.len() > 1 {
+            let rows = bare("")
+            let main = told(q, "main")
+            for i in 0..compounds.len() {
+                if names[i] == main { continue }
+                let h: Vec<J> = []
+                put_text(mut h, names[i])
+                for k in ["relative_response", "limit_percent"] {
+                    let change = deed("cardCompound")
+                    put(mut change, .Num(i.to_f64()))
+                    put_text(mut change, k)
+                    put(mut h, .Str(plain(under(compounds[i], k))))
+                    put(mut h, .Str(if k == "limit_percent" { plain(under(q, "limit_percent")) } else { "1" }))
+                    put_text(mut h, "${if k == "limit_percent" { "Limit" } else { "Response" }} of ${names[i]}")
+                    put_list(mut h, move change)
+                }
+                put(mut rows, fill("tr(td.l($) td(input value=$ placeholder=$ aria-label=$ autocomplete=off inputMode=decimal onchange=$) td(input value=$ placeholder=$ aria-label=$ autocomplete=off inputMode=decimal onchange=$))", h))
+            }
+            let h: Vec<J> = []
+            put_list(mut h, move rows)
+            put(mut card, fill("table.grid style='margin-top:8px' (thead(tr(th.l scope=col ('Known impurity') th className='' title='Relative response factor: how strongly it answers beside the main compound. The area is divided by it' scope=col ('Response') th scope=col ('Limit (%)'))) tbody($))", h))
+        }
+    }
+    put_list(mut all, move card)
+    if any_prepared(seen) || u.truthy() {
+        let card = classed("article", "card")
+        put(mut card, worded_element("h2", "", "Content uniformity"))
+        put(mut card, worded_element("p", "soft small", "For 10 or 30 single units, each with a volume and a label claim under Sequence."))
+        put(mut card, which_compound("Compound to judge", names, under(u, "compound"), deed("cardJudge")))
+        if u.truthy() { put(mut card, field_element("field-uniformity-aimed", "Aimed at (% of label)", plain(under(u, "target_percent")), deed("cardAimed"), "", "")) }
+        put_list(mut all, move card)
+    }
+    .List(all)
+}
+
+/// A reference solution and the percentage it stands for.
+priv fn pointed_at(sample: str, percent: J) -> J {
+    let pairs: Vec<Pair> = []
+    pairs.push(Pair { key: "sample", value: .Str(sample.clone()) })
+    pairs.push(Pair { key: "percent", value: percent.clone() })
+    .Map(pairs)
+}
+
+priv fn or_word(text: str, word: str) -> str { if text == "" { word.clone() } else { text.clone() } }
+
+/// What using one of the cards does, or nothing where the deed is not one of theirs.
+pub fn card_deed(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    let q = under(seen.method, "related")
+    let u = under(seen.method, "uniformity")
+    let reference = under(q, "reference")
+    let patches: Vec<J> = []
+    if name == "cardMain" {
+        let v = given.said()
+        if v == "" {
+            drop_at(mut patches, in_method(["related"]))
+        } else {
+            let pairs: Vec<Pair> = []
+            if q is .Map(have) {
+                for i in 0..have.len() { pairs.push(Pair { key: have[i].key.clone(), value: have[i].value.clone() }) }
+            } else {
+                pairs.push(Pair { key: "against", value: .Str("total") })
+                pairs.push(Pair { key: "threshold_percent", value: .Num(0.05) })
+            }
+            let at = pairs.len()
+            for i in 0..pairs.len() { if pairs[i].key == "main" { at = i } }
+            if at < pairs.len() { pairs[at].value = .Str(v.clone()) } else { pairs.push(Pair { key: "main", value: .Str(v.clone()) }) }
+            put_at(mut patches, in_method(["related"]), .Map(pairs))
+        }
+        return .Some(changed("Change method", "Impurities beside: ${or_word(v, "not used")}", move patches))
+    }
+    if name == "cardAgainst" {
+        let v = text_at(args, 0)
+        if v == under(q, "against").said() { return .Some(no_acts()) }
+        // The last reference solution chosen is kept out of the method while another comparison is on, so switching back can restore it.
+        if told(q, "against") == "reference" && reference.truthy() { remember(mut seen, "keptReference", reference.clone()) }
+        put_at(mut patches, in_method(["related", "against"]), .Str(v.clone()))
+        if v == "reference" {
+            if !reference.truthy() {
+                let samples = sample_names(seen)
+                let back = recall(seen, "keptReference")
+                if back.truthy() && holds_name(samples, told(back, "sample")) {
+                    put_at(mut patches, in_method(["related", "reference"]), back.clone())
+                } else {
+                    for i in 0..samples.len() {
+                        if looks_like_reference(samples[i]) {
+                            put_at(mut patches, in_method(["related", "reference"]), pointed_at(samples[i], .Num(0.1)))
+                            break
+                        }
+                    }
+                }
+            }
+        } else {
+            drop_at(mut patches, in_method(["related", "reference"]))
+        }
+        return .Some(changed("Change method", "Impurities compared with: ${text_at(args, 1)}", move patches))
+    }
+    if name == "cardSolution" {
+        let v = given.said()
+        let percent = under(reference, "percent")
+        if v == "" { drop_at(mut patches, in_method(["related", "reference"])) } else { put_at(mut patches, in_method(["related", "reference"]), pointed_at(v, if percent is .Null { .Num(0.1) } else { percent.clone() })) }
+        return .Some(changed("Change method", "Reference solution: ${or_word(v, "none")}", move patches))
+    }
+    if name == "cardStands" {
+        let v = above_zero(typed_number("It stands for (%)", given)?)?
+        put_at(mut patches, in_method(["related", "reference"]), pointed_at(told(reference, "sample"), .Num(v)))
+        return .Some(changed("Change method", "Reference solution stands for ${plain(.Num(v))}%", move patches))
+    }
+    if name == "cardField" {
+        let key = text_at(args, 0)
+        let text = text_at(args, 1)
+        let v = typed_number(text, given)?
+        put_at(mut patches, in_method(["related", key.clone()]), if v is .Some(x) { .Num(x) } else if key == "threshold_percent" { .Num(0.0) } else { .Null })
+        return .Some(changed("Change method", "$text: ${or_word(plain(maybe(v)), "none")}", move patches))
+    }
+    if name == "cardCompound" {
+        let .Some(i) = place_at(args, 0) else { fail Refused { why: "That is not a compound of the method" } }
+        let compounds = listed(seen.method, "compounds")
+        if i >= compounds.len() { fail Refused { why: "That is not a compound of the method" } }
+        let k = text_at(args, 1)
+        let t = trim(given.said())
+        let way = in_method(["compounds"])
+        way.push(.Num(i.to_f64()))
+        way.push(.Str(k.clone()))
+        if t == "" { drop_at(mut patches, move way) } else { put_at(mut patches, move way, .Num(above_zero(read_number(t))?)) }
+        return .Some(changed("Change compound", "${told(compounds[i], "name")}, ${if k == "limit_percent" { "limit" } else { "relative response" }}: ${or_word(t, "none")}", move patches))
+    }
+    if name == "cardJudge" {
+        let v = given.said()
+        if v == "" {
+            drop_at(mut patches, in_method(["uniformity"]))
+        } else {
+            let target = under(u, "target_percent")
+            let pairs: Vec<Pair> = []
+            pairs.push(Pair { key: "target_percent", value: if target is .Null { .Num(100.0) } else { target.clone() } })
+            pairs.push(Pair { key: "compound", value: .Str(v.clone()) })
+            put_at(mut patches, in_method(["uniformity"]), .Map(pairs))
+        }
+        return .Some(changed("Change method", "Content uniformity: ${or_word(v, "not used")}", move patches))
+    }
+    if name == "cardAimed" {
+        let v = above_zero(typed_number("Aimed at (% of label)", given)?)?
+        put_at(mut patches, in_method(["uniformity", "target_percent"]), .Num(v))
+        return .Some(changed("Change method", "Aimed at ${plain(.Num(v))}% of label", move patches))
+    }
+    .None
+}
+
+test "a sample that reads like a dilution is taken for the reference solution" {
+    assert looks_like_reference("Ref 0.1") && looks_like_reference("DILUTED") && looks_like_reference("Lot 0,10 %") && !looks_like_reference("Lot 7 0.1") && looks_like_reference("10.5%") && !looks_like_reference("15%") && !looks_like_reference("")
+}

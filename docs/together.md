@@ -73,7 +73,7 @@ alone caught 20 of 21 other oils and flagged 2 of 20 good ones. The share of sig
 are used.
 
 The oils have no named licence and are not in this repository. The wasp runs and the simulated lots are, cut
-down, in `crates/core/tests/fixtures`. Even stretching made no difference on the wasps (0.0176 against 0.0177).
+down. Even stretching made no difference on the wasps (0.0176 against 0.0177).
 It is there for sequences whose flow or temperature drifts.
 
 ## What it cannot do

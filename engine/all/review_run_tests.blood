@@ -1,0 +1,11 @@
+namespace iso.all
+
+test "review: import and comparison cannot substitute a different run" {
+    let e = engine()
+    let _ = asked(mut e,"open",r#"{"name":"sample.csv","time_unit":"min"}"#,made(30.0))
+    let p = r#"{"run":4294967297,"peaks":[{"time":1.5}]}"#
+    let link = r#"{"source":{"sequence":[{"name":"A","type":"Unknown"}]},"links":[{"run":4294967297}]}"#
+    let a = asked(mut e,"vendor_beside",p,"")
+    let b = asked(mut e,"propose_import",link,"")
+    assert !a.null_at("error") && !b.null_at("error")
+}

@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.series
+
+pub struct Background {
+    pub values: Vec<f64>
+    pub signal: Vec<f64>
+    pub noise: Vec<f64>
+    pub mean_noise: f64
+    pub cycles: f64
+    pub degree: u64
+}
+
+// Banded Cholesky of W + lambda D'D for the second difference operator D.
+priv struct Smoother { diag: Vec<f64>, sub: Vec<f64>, far: Vec<f64> }
+
+priv fn factor(weights: [f64], lambda: f64) -> Smoother {
+    let n = weights.len()
+    let diag = iso.matrix.zeros(n)
+    let sub = iso.matrix.zeros(n)
+    let far = iso.matrix.zeros(n)
+    for i in 0..n {
+        let d = if i == 0 || i + 1 == n { 1.0f64 } else if i == 1 || i + 2 == n { 5.0f64 } else { 6.0f64 }
+        if i >= 2 { far[i] = lambda / diag[i - 2] }
+        if i > 0 {
+            let v = if i == 1 || i + 1 == n { -2.0f64 } else { -4.0f64 }
+            sub[i] = (lambda * v - far[i] * sub[i - 1]) / diag[i - 1]
+        }
+        diag[i] = (weights[i] + lambda * d - sub[i] * sub[i] - far[i] * far[i]).sqrt()
+    }
+    Smoother { diag, sub, far }
+}
+
+priv fn smooth(f: Smoother, w: [f64], y: [f64]) -> Vec<f64> {
+    let n = w.len()
+    let x = iso.matrix.zeros(n)
+    for i in 0..n {
+        let z = w[i] * y[i]
+        if i > 0 { z -= x[i - 1] * f.sub[i] }
+        if i > 1 { z -= x[i - 2] * f.far[i] }
+        x[i] = z / f.diag[i]
+    }
+    for j in 0..n {
+        let i = n - j - 1
+        let z = x[i]
+        if j > 0 { z -= x[i + 1] * f.sub[i + 1] }
+        if j > 1 { z -= x[i + 2] * f.far[i + 2] }
+        x[i] = z / f.diag[i]
+    }
+    move x
+}
+
+// Residualize a sinusoid against a quadratic on the quiet scans. Concentrating
+// the three polynomial and two sinusoidal amplitudes leaves a scalar search.
+priv fn orthogonal(mut col: Vec<f64>, basis: Vec<Vec<f64>>) -> bool {
+    for b in basis {
+        let s = iso.matrix.dot(col, b)
+        for i in 0..col.len() { col[i] -= s * b[i] }
+    }
+    let length = iso.matrix.dot(col, col).sqrt()
+    if length < 1.0e-5 { return false }
+    for v in mut col { v /= length }
+    true
+}
+
+priv fn power(x: [f64], y: [f64], basis: Vec<Vec<f64>>, cycles: f64) -> f64 {
+    let phase = 3.141592653589793 * cycles
+    let a = Vec.from_fn(x.len()) { i => (phase * x[i]).sin() }
+    let b = Vec.from_fn(x.len()) { i => (phase * x[i]).cos() }
+    if !orthogonal(mut a, basis) || !orthogonal(mut b, basis) { return 0.0 }
+    let c = iso.matrix.dot(a, b)
+    let u = iso.matrix.dot(a, y)
+    let v = iso.matrix.dot(b, y)
+    if c.abs() > 0.99999 { return 0.0 }
+    (u * u + v * v - 2.0 * c * u * v) / (1.0 - c * c)
+}
+
+priv fn drift(t: [f64], y: [f64], quiet: Vec<bool>, noise: f64) -> (u64, f64) {
+    let x: Vec<f64> = []
+    let z: Vec<f64> = []
+    for i in 0..t.len() {
+        if quiet[i] {
+            x.push(2.0 * (t[i] - t[0]) / (t[t.len() - 1] - t[0]) - 1.0)
+            z.push(y[i])
+        }
+    }
+    let n = x.len()
+    if n < 24 || n * 6 < t.len() || x[0] > -0.35 || x[n - 1] < 0.35 { return (1, 0.0) }
+    let basis: Vec<Vec<f64>> = []
+    let quadratic = 0.0f64
+    for d in 0..3u64 {
+        let col = Vec.from_fn(n) { i => if d == 0 { 1.0f64 } else if d == 1 { x[i] } else { x[i] * x[i] } }
+        if !orthogonal(mut col, basis) { return (1, 0.0) }
+        let c = iso.matrix.dot(col, z)
+        if d == 2 { quadratic = c.abs() }
+        for i in 0..n { z[i] -= c * col[i] }
+        basis.push(move col)
+    }
+    let degree = if quadratic > 7.0 * noise { 2u64 } else { 1u64 }
+    let energy = iso.matrix.dot(z, z)
+    if energy < 1.7 * n.to_f64() * noise * noise { return (degree, 0.0) }
+    let best = 0.0f64
+    let freq = 0.0f64
+    let step = 0.125f64
+    for level in 0..4u64 {
+        let centre = freq
+        let count = if level == 0 { std.num.min(96u64, t.len() / 5) } else { 16u64 }
+        for i in 0..=count {
+            let value = if level == 0 { 0.75 + step * i.to_f64() } else { centre + step * (i.to_f64() - 8.0) }
+            if value < 0.65 { continue }
+            let score = power(x, z, basis, value)
+            if score > best {
+                freq = value
+                best = score
+            }
+        }
+        step /= 8.0
+    }
+    if best > 0.62 * energy && best > 80.0 * noise * noise { (2, freq) } else { (degree, 0.0) }
+}
+
+/// Pilot background for detection. Fits share a time mask, never an absorbance scale.
+pub fn background(r: Run, opt: Settings) -> Option<Background> {
+    if !valid(r, opt) { return .None }
+    let n = r.times.len()
+    let m = r.wavelengths.len()
+    let mean = iso.matrix.zeros(n)
+    let noise = iso.matrix.zeros(m)
+    let scale = 0.0f64
+    let sum = 0.0f64
+    for j in 0..m {
+        let diffs: Vec<f64> = []
+        for i in 0..n {
+            let idx = i * m + j
+            let v = r.data[idx]
+            mean[i] += v / m.to_f64()
+            scale = std.num.max(scale, v.abs())
+            if i >= 2 { diffs.push((v - 2.0 * r.data[idx - m] + r.data[idx - 2 * m]).abs()) }
+        }
+        noise[j] = median(move diffs) / 1.6521557
+        sum += noise[j] / m.to_f64()
+    }
+    let total = 0.0f64
+    for v in mut noise {
+        v = std.num.max(1.0e-15 + scale * 1.0e-11, 0.7 * v + 0.3 * sum)
+        total += v * v
+    }
+    let sd = dependent_noise(r, mean, mut noise, total.sqrt() / m.to_f64())
+    let w = Vec.from_fn(n) { _ => 1.0f64 }
+    let span = 1.7 * opt.width_scans
+    let lambda = span * span * span * span
+    for _ in 0..9u64 {
+        let base = smooth(factor(w, lambda), w, mean)
+        for i in 0..n {
+            let e = (mean[i] - base[i]) / sd
+            w[i] = if e > 3.0 { std.num.max(0.000001, 1.0 / (e * e)) } else { 1.0 }
+        }
+    }
+    let f = factor(w, lambda)
+    let values = iso.matrix.zeros(r.data.len())
+    let signal = mean.clone()
+    for j in 0..m {
+        let col = Vec.from_fn(n) { i => r.data[i * m + j] }
+        let b = smooth(f, w, col)
+        for i in 0..n {
+            values[i * m + j] = b[i]
+            signal[i] -= b[i] / m.to_f64()
+        }
+    }
+    let quiet = anchors(mean, sd, opt.width_scans)
+    let degree = 1u64
+    let cycles = 0.0f64
+    // A tail can extend well beyond the last high-curvature scan. Protect
+    // the first few decay lengths too, then trim residuals on the wings.
+    for pass in 0..3u64 {
+        let (order, hz) = drift(r.times, mean, quiet, sd)
+        degree = order
+        if hz == 0.0 { break }
+        let .Some(resid) = periodic(r.times, mean, quiet, hz) else { break }
+        let err = 0.0f64
+        let count = 0u64
+        for i in 0..n {
+            if quiet[i] {
+                err += resid[i] * resid[i]
+                count += 1
+            }
+        }
+        let rms = (err / count.to_f64()).sqrt()
+        if rms <= 1.45 * sd || (pass == 2 && rms < 2.5 * sd) {
+            cycles = hz
+            signal = move resid
+            values = band_trend(r, quiet, cycles) ?? values
+            break
+        }
+        for i in 0..n {
+            if resid[i] > std.num.max(3.0 * sd, 1.5 * rms) { quiet[i] = false }
+        }
+    }
+    .Some(Background { values, signal, noise, mean_noise: sd, cycles, degree })
+}
+
+// A fourth difference rejects a smooth bend but changes sign on a peak.
+// Expand the mask to protect the wings before measuring slower oscillations.
+priv fn anchors(y: [f64], sd: f64, width: f64) -> Vec<bool> {
+    let n = y.len()
+    let quiet = Vec.from_fn(n) { _ => true }
+    let h = std.num.max(1u64, (0.6 * width).to_u64())
+    let guard = (2.7 * width).to_u64()
+    if n <= 4 * h { return move quiet }
+    for i in 2 * h..n - 2 * h {
+        let d = y[i - 2 * h] - 4.0 * y[i - h] + 6.0 * y[i] - 4.0 * y[i + h] + y[i + 2 * h]
+        if d.abs() > 43.0 * sd {
+            let begin = if i > guard { i - guard } else { 0u64 }
+            for j in begin..std.num.min(n, i + guard * 3 + 1) { quiet[j] = false }
+        }
+    }
+    move quiet
+}
+
+// Suppress smooth false windows only if the anchors independently support
+// a single slow oscillation plus a trend at approximately detector noise.
+priv fn periodic(t: [f64], mean: [f64], quiet: Vec<bool>, cycles: f64) -> Option<Vec<f64>> {
+    let n = t.len()
+    let (design, a, rows) = trend_design(t, quiet, cycles)?
+    let y = Vec.from_fn(rows.len()) { k => mean[rows[k]] }
+    let coef = iso.matrix.least_squares(a, y)?
+    let signal = iso.matrix.zeros(n)
+    for i in 0..n {
+        signal[i] = mean[i] - iso.matrix.dot(design.data[5 * i..5 * i + 5], coef)
+    }
+    .Some(move signal)
+}
+
+
+priv fn trend_design(t: [f64], quiet: Vec<bool>, cycles: f64) -> Option<(iso.matrix.Matrix, iso.matrix.Matrix, Vec<u64>)> {
+    let n = t.len()
+    let rows: Vec<u64> = []
+    for i in 0..n { if quiet[i] { rows.push(i) } }
+    if rows.len() < 24 { return .None }
+    let a = iso.matrix.dense(rows.len(), 5)
+    let design = iso.matrix.dense(n, 5)
+    for i in 0..n {
+        let x = (t[i] - t[0]) / (t[n - 1] - t[0])
+        let phase = x * 6.283185307179586 * cycles
+        design.data[5 * i] = 1.0
+        design.data[5 * i + 1] = x
+        design.data[5 * i + 2] = x * x
+        design.data[5 * i + 3] = phase.sin()
+        design.data[5 * i + 4] = phase.cos()
+    }
+    for k in 0..rows.len() {
+        for j in 0..5u64 { a.data[5 * k + j] = design.data[5 * rows[k] + j] }
+    }
+    .Some((move design, move a, move rows))
+}
+
+priv fn band_trend(r: Run, quiet: Vec<bool>, cycles: f64) -> Option<Vec<f64>> {
+    let (design, a, rows) = trend_design(r.times, quiet, cycles)?
+    let m = r.wavelengths.len()
+    let obs = iso.matrix.dense(rows.len(), m)
+    for k in 0..rows.len() {
+        for j in 0..m { obs.data[k * m + j] = r.data[rows[k] * m + j] }
+    }
+    let f = iso.matrix.qr(a)?
+    let c = iso.matrix.multiply(iso.matrix.transpose(f.q), obs)
+    for k in 0..5u64 {
+        let i = 4 - k
+        let d = f.r.data[i * 5 + i]
+        if d.abs() < 1.0e-8 { return .None }
+        for j in 0..m {
+            let v = c.data[i * m + j]
+            for h in i + 1..5u64 { v -= c.data[h * m + j] * f.r.data[i * 5 + h] }
+            c.data[i * m + j] = v / d
+        }
+    }
+    .Some(iso.matrix.multiply(design, c).data)
+}

@@ -1,0 +1,390 @@
+// What a study says about one condition ("plan_at").
+//
+// Temperature: at a fixed mixture ln k = a + b/T, T in kelvin (Zhu et al. 1996, equation 5). With one
+// bend for every node that is the same as moving ln kw and the steepness along 1/T, so the exact
+// gradient solver still applies. Between two levels the two nearest are used, and outside them the
+// same line, which the reply says in words.
+namespace iso.plan
+
+priv const AT_KEYS: [str; 9] = ["gradient_min", "start", "end", "program", "temp_c", "blend_pct", "ph", "flow_ml_min", "dwell_min"]
+
+/// A condition as it was asked: what is not given takes the study's default.
+pub struct Wanted {
+    minutes: Option<f64>,
+    start: Option<f64>,
+    end: Option<f64>,
+    program: Option<Vec<[f64; 2]>>,
+    factor: [Option<f64>; 3],
+    flow: Option<f64>,
+    dwell: Option<f64>,
+}
+
+pub fn Wanted.copied(w: Wanted) -> Wanted {
+    let program: Option<Vec<[f64; 2]>> = .None
+    if w.program is .Some(p) { program = .Some(p.clone()) }
+    Wanted { minutes: w.minutes, start: w.start, end: w.end, program, factor: w.factor, flow: w.flow, dwell: w.dwell }
+}
+
+priv fn read_wanted(v: iso.json.Value) -> Wanted fails { Refused } {
+    let o = if v is .Null { iso.json.Object.new() } else { object_of(v, "the condition", AT_KEYS)? }
+    let program: Option<Vec<[f64; 2]>> = .None
+    let given = part_of(o, "program")
+    if !(given is .Null) { program = .Some(program_of(given, "the gradient")?) }
+    let factor: [Option<f64>; 3] = [.None, .None, .None]
+    for k in 0..3 { factor[k] = maybe_number(o, FACTORS[k], "the condition")? }
+    let w = Wanted {
+        minutes: maybe_number(o, "gradient_min", "the condition")?,
+        start: maybe_number(o, "start", "the condition")?,
+        end: maybe_number(o, "end", "the condition")?,
+        program,
+        factor,
+        flow: maybe_number(o, "flow_ml_min", "the condition")?,
+        dwell: maybe_number(o, "dwell_min", "the condition")?,
+    }
+    if w.program is .Some(_) && (w.minutes is .Some(_) || w.start is .Some(_) || w.end is .Some(_)) {
+        fail no("The condition gives both a program and gradient_min, start or end. Give one of the two")
+    }
+    w
+}
+
+/// A condition with everything filled in.
+priv struct Condition {
+    /// Minutes and percent.
+    percent: Vec<[f64; 2]>,
+    minutes: f64,
+    start: f64,
+    end: f64,
+    ramped: bool,
+    factor: [f64; 3],
+    flow: Option<f64>,
+    dead: f64,
+    dwell: f64,
+}
+
+priv fn condition(s: Study, w: Wanted) -> Condition fails { Refused } {
+    let factor: [f64; 3] = [0.0, 0.0, 0.0]
+    for k in 0..3 {
+        let levels = s.levels[k].view_of()
+        match w.factor[k] {
+            .Some(v) => {
+                if !s.has[k] { fail no("The runs do not give ${FACTORS[k]}, so it cannot be varied. Give it in every run, with two levels or more") }
+                let v = factor_value(k, v)?
+                if levels.len() < 2 && v != levels[0] {
+                    let only = setting_words(k, levels[0])
+                    let other = setting_words(k, v)
+                    fail no("Every run was made at $only. To say anything about $other, add ${two_gradients(s.short, s.long, s.start, s.end)} at $other")
+                }
+                factor[k] = v
+            },
+            .None => {
+                factor[k] = if k == 2 { levels[levels.len() / 2] } else { (levels[0] + levels[levels.len() - 1]) / 2.0 }
+            },
+        }
+    }
+    let dead = s.dead
+    let dwell = s.dwell
+    if w.dwell is .Some(d) { dwell = not_below_nought(d, 1000.0, "dwell_min")? }
+    let flow = s.flow
+    if w.flow is .Some(f) {
+        let f = above_nought(f, 1000.0, "flow_ml_min")?
+        if s.flow is .Some(was) {
+            dead = dead * was / f
+            dwell = dwell * was / f
+        } else {
+            fail no("To change the flow, the study must give the flow_ml_min its runs were made at")
+        }
+        flow = .Some(f)
+    }
+
+    if s.fixed {
+        let same = s.runs[0].percent.view_of()
+        let changed = w.minutes is .Some(_) || w.start is .Some(_) || w.end is .Some(_) || w.flow is .Some(_) || w.dwell is .Some(_)
+        if w.program is .Some(p) && !same_program(p, same) { changed = true }
+        if changed {
+            let temps: Vec<str> = []
+            for t in s.levels[0] { temps.push(setting_words(0, t)) }
+            let all = std.text.join(temps, " and ")
+            fail no("Only one gradient was run, so only that one can be predicted. Add a second gradient at $all")
+        }
+        return Condition { percent: s.runs[0].percent.clone(), minutes: lasts(same), start: same[0][1], end: same[same.len() - 1][1], ramped: false, factor, flow, dead, dwell }
+    }
+
+    if w.program is .Some(p) {
+        return Condition { percent: p.clone(), minutes: lasts(p), start: p[0][1], end: p[p.len() - 1][1], ramped: false, factor, flow, dead, dwell }
+    }
+    let start = w.start ?? s.start
+    let end = w.end ?? s.end
+    let minutes = w.minutes ?? (s.short * s.long).sqrt()
+    above_nought(minutes, 10000.0, "gradient_min")?
+    if !(start >= 0.0 && end <= 100.0 && end > start) { fail no("The gradient must rise from start to end, both between 0 and 100%") }
+    Condition { percent: ramp(minutes, start, end), minutes, start, end, ramped: true, factor, flow, dead, dwell }
+}
+
+/// The levels that count at a value, and what each is worth. A place not used weighs nought.
+@derive(Copy)
+priv struct Share {
+    i: [u64; 3],
+    w: [f64; 3],
+}
+
+/// Along which scale a factor is a straight line.
+priv fn scale(factor: u64, v: f64) -> f64 {
+    if factor == 0 { 1.0 / (v + 273.15) } else { v }
+}
+
+/// The two levels around `v`, on a straight line. With `curve`, the three levels whose middle one is
+/// nearest, on the curve through them.
+priv fn shares(levels: [f64], factor: u64, v: f64, curve: bool) -> Share {
+    if levels.len() < 2 { return Share { i: [0, 0, 0], w: [1.0, 0.0, 0.0] } }
+    let x = scale(factor, v)
+    if curve && levels.len() > 2 {
+        let m: u64 = 1
+        for n in 2..levels.len() - 1 {
+            if (levels[n] - v).abs() < (levels[m] - v).abs() { m = n }
+        }
+        let a = scale(factor, levels[m - 1])
+        let b = scale(factor, levels[m])
+        let c = scale(factor, levels[m + 1])
+        return Share {
+            i: [m - 1, m, m + 1],
+            w: [(x - b) * (x - c) / ((a - b) * (a - c)), (x - a) * (x - c) / ((b - a) * (b - c)), (x - a) * (x - b) / ((c - a) * (c - b))],
+        }
+    }
+    let i: u64 = 0
+    while i + 2 < levels.len() && v > levels[i + 1] { i += 1 }
+    let low = scale(factor, levels[i])
+    let high = scale(factor, levels[i + 1])
+    let part = (x - low) / (high - low)
+    Share { i: [i, i + 1, 0], w: [1.0 - part, part, 0.0] }
+}
+
+/// How compound `c` is held at a temperature and blend and at pH number `p` of those run.
+priv fn held_at(s: Study, c: u64, model: u64, factor: [f64; 3], p: u64) -> Hold {
+    let t = shares(s.levels[0], 0, factor[0], false)
+    let x = shares(s.levels[1], 1, factor[1], s.curve)
+    let a = s.levels[0].len()
+    let b = s.levels[1].len()
+    let holds = s.kept[c].holds.view_of()
+    let ln_kw = 0.0
+    let steep = 0.0
+    let bend = 0.0
+    for u in 0..3 {
+        for v in 0..3 {
+            let w = t.w[u] * x.w[v]
+            if w == 0.0 { continue }
+            let h = holds[2 * (t.i[u] + a * (x.i[v] + b * p)) + model]
+            ln_kw += w * h.ln_kw
+            steep += w * h.steep
+            bend = h.bend
+        }
+    }
+    // Far outside the runs the line can cross nought. A compound the solvent does not move at all is
+    // as far as it can go.
+    Hold { ln_kw, steep: iso.maths.max(steep, 1e-6), bend }
+}
+
+/// The same at any pH: how compound `c` is held at each pH run, and its pKa when one can be told.
+priv fn curve_at(s: Study, c: u64, model: u64, factor: [f64; 3]) -> Curve {
+    let levels = s.levels[2].clone()
+    let holds: Vec<Hold> = []
+    for p in 0..levels.len() { holds.push(held_at(s, c, model, factor, p)) }
+    let k: Vec<f64> = []
+    for h in holds { k.push(h.k(s.kept[c].part)) }
+    let pka: Option<f64> = match s.kept[c].pka {
+        .Some(v) => .Some(v),
+        .None => pka_of(levels, k),
+    }
+    Curve { levels, holds, ph: factor[2], pka }
+}
+
+/// Where compound `c` leaves a gradient, and the standard deviation of its band there.
+priv fn band_of(s: Study, c: u64, model: u64, factor: [f64; 3], program: [[f64; 2]], dead: f64, dwell: f64) -> Option<[f64; 2]> {
+    let plates = s.kept[c].plates[model]
+    if s.levels[2].len() > 1 {
+        let curve = curve_at(s, c, model, factor)
+        let e = creeps(program, dead, dwell, curve)?
+        return .Some([e.at, curve_sigma(e, dead, plates, curve)])
+    }
+    let h = held_at(s, c, model, factor, 0)
+    let e = leaves(program, dead, dwell, h)?
+    .Some([e.at, sigma(e, dead, plates, h)])
+}
+
+/// Where every compound leaves, in order of time. Nothing when one would not come out.
+priv fn foretold(s: Study, c: Condition, model: u64, program: [[f64; 2]]) -> Option<Vec<Out>> {
+    // The tubing and detector hold a volume, so what they add in minutes goes as one over the flow.
+    let slower = 1.0
+    if s.flow is .Some(was) && c.flow is .Some(now) { slower = was / now }
+    let out: Vec<Out> = Vec.with_capacity(s.kept.len())
+    for who in 0..s.kept.len() {
+        if s.fixed {
+            out.push(fixed_at(s, c, who)?)
+        } else {
+            let band = band_of(s, who, model, c.factor, program, c.dead, c.dwell)?
+            let wide = (band[1] * band[1] + s.kept[who].extra[model] * slower * slower).sqrt()
+            out.push(Out { at: band[0], sigma: wide, who })
+        }
+    }
+    iso.maths.stable(mut out) { a, b => total(a.at, b.at) }
+    .Some(out)
+}
+
+/// One gradient at several temperatures: ln(t - t0) and ln(width) each move along 1/T.
+priv fn fixed_at(s: Study, c: Condition, who: u64) -> Option<Out> {
+    let t = shares(s.levels[0], 0, c.factor[0], false)
+    let kept_at = s.kept[who].at.view_of()
+    let width = s.kept[who].width.view_of()
+    let time = 0.0
+    let wide = 0.0
+    let known = true
+    for u in 0..2 {
+        let node = t.i[u]
+        let w = t.w[u]
+        for r in 0..s.runs.len() {
+            if s.runs[r].node != node { continue }
+            let at = kept_at[r] ?? 0.0
+            time += w * iso.maths.log(at - s.dead)
+            if r < width.len() && width[r] is .Some(v) && v > 0.0 {
+                wide += w * iso.maths.log(v)
+            } else {
+                known = false
+            }
+        }
+    }
+    let at = s.dead + iso.maths.exp(time)
+    if !at.is_finite() { return .None }
+    // Without widths the column is assumed to have 10000 plates.
+    let sd = if known { iso.maths.exp(wide) / HALF } else { at / PLATES.sqrt() }
+    .Some(Out { at, sigma: sd, who })
+}
+
+/// Where the condition goes beyond what was run, in words.
+priv fn beyond(s: Study, c: Condition) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..3 {
+        let levels = s.levels[k].view_of()
+        if !s.has[k] { continue }
+        let low = levels[0]
+        let high = levels[levels.len() - 1]
+        if c.factor[k] < low || c.factor[k] > high {
+            let here = setting_words(k, c.factor[k])
+            out.push("$here is outside the ${in_words(low)} to ${in_words(high)}${unit_of(k)} that was run, so this is a guess")
+        }
+    }
+    if !s.fixed {
+        let steep = rise(c.percent)
+        if !(steep <= s.steepest * BEYOND && steep >= s.gentle / BEYOND) {
+            out.push("A gradient of ${in_words(steep)}% a minute is outside what the runs support (${in_words(s.gentle)} to ${in_words(s.steepest)}% a minute were run), so this is a guess")
+        }
+    }
+    let q = parts(c.percent)
+    for who in 0..s.kept.len() {
+        if s.kept[who].unmoved is .Some(from) {
+            let first = match band_of(s, who, s.lead, c.factor, q, c.dead, c.dwell) {
+                .Some(band) => band[0] - c.dead <= still(q) + c.dwell && q[0][1] == from,
+                .None => false,
+            }
+            if !first {
+                let name = s.kept[who].name.clone()
+                out.push("$name left before the gradient reached it in every run, and would not here, so its time is a guess")
+            }
+        }
+    }
+    out
+}
+
+/// What is in the tubing: A the weak solvent, B and C the two strong ones. `percent` is B and C
+/// together, `blend` the part of that which is C.
+priv fn tubing(percent: f64, blend: f64) -> iso.json.Value {
+    let strong = percent / 100.0
+    let second = blend / 100.0
+    let o = iso.json.Object.new()
+    o.put("A", num(1.0 - strong))
+    o.put("B", num(strong * (1.0 - second)))
+    o.put("C", num(strong * second))
+    .Object(o)
+}
+
+priv fn condition_value(s: Study, c: Condition) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    if s.has[0] { o.put("temp_c", num(c.factor[0])) }
+    if s.has[1] { o.put("blend_pct", num(c.factor[1])) }
+    if s.has[2] { o.put("ph", num(c.factor[2])) }
+    if c.flow is .Some(f) { o.put("flow_ml_min", num(f)) }
+    if s.has[1] {
+        let mix = iso.json.Object.new()
+        mix.put("at_end", tubing(c.percent[c.percent.len() - 1][1], c.factor[1]))
+        mix.put("at_start", tubing(c.percent[0][1], c.factor[1]))
+        o.put("mix", .Object(mix))
+    }
+    if c.ramped {
+        o.put("end", num(c.end))
+        o.put("gradient_min", num(c.minutes))
+        o.put("start", num(c.start))
+    }
+    o.put("program", iso.json.pairs(c.percent))
+    .Object(o)
+}
+
+/// Everything one condition would do, by both models. Nothing when a compound would not come out.
+priv fn study_look(s: Study, c: Condition) -> Option<iso.json.Value> {
+    let q = parts(c.percent)
+    let first = foretold(s, c, s.lead, q)
+    let second = foretold(s, c, 1 - s.lead, q)
+    let a = match move first {
+        .Some(v) => v,
+        .None => { return .None },
+    }
+    let b = match move second {
+        .Some(v) => v,
+        .None => { return .None },
+    }
+    let wa = worst(a)?
+    let wb = worst(b)?
+    let low = if wa.resolution <= wb.resolution { wa } else { wb }
+    let peaks: Vec<iso.json.Value> = Vec.with_capacity(a.len())
+    for x in a {
+        let p = iso.json.Object.new()
+        p.put("at_min", num(x.at))
+        p.put("name", text(s.kept[x.who].name))
+        p.put("other_model_min", num_or_null(at_of(b, x.who)))
+        p.put("width_half_min", num(x.sigma * HALF))
+        peaks.push(.Object(p))
+    }
+    let out = beyond(s, c)
+    let o = iso.json.Object.new()
+    o.put("condition", condition_value(s, c))
+    o.put("inside", flag(out.len() == 0))
+    o.put("last_min", num(iso.maths.max(a[a.len() - 1].at, b[b.len() - 1].at)))
+    o.put("other_model_resolution", num(iso.maths.max(wa.resolution, wb.resolution)))
+    o.put("outside", word_list(out))
+    o.put("pair", .Array([text(s.kept[low.first].name), text(s.kept[low.second].name)]))
+    o.put("peaks", .Array(peaks))
+    o.put("resolution", num(low.resolution))
+    .Some(.Object(o))
+}
+
+priv const AT_TOP_KEYS: [str; 2] = ["study", "at"]
+
+priv fn predict(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the question", AT_TOP_KEYS)?
+    let s = read_study(part_of(top, "study"))?
+    let c = condition(s, read_wanted(part_of(top, "at"))?)?
+    let seen = match study_look(s, c) {
+        .Some(v) => v,
+        .None => { fail no("Something would not come out at all under this condition") },
+    }
+    let o = match seen {
+        .Object(o) => o.clone(),
+        _ => iso.json.Object.new(),
+    }
+    o.put("compounds", .Array(s.said.clone()))
+    o.put("goal", num(s.goal))
+    o.put("model", text(model_name(s)))
+    o.put("notes", word_list(s.notes))
+    .Object(o)
+}
+
+priv fn model_name(s: Study) -> str {
+    if s.fixed { "one gradient" } else if s.lead == 0 { "straight" } else { "bent" }
+}

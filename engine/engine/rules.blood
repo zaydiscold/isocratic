@@ -1,0 +1,79 @@
+// The rules a method holds for every run: read before the runs are searched, and written down
+// after, rule by rule and run by run (docs/inside/rules.md).
+namespace iso.engine
+
+priv const MOST_RULES: u64 = 128
+
+priv fn cuts_of(method: iso.model.Method) -> Vec<iso.model.Cut> fails { Refused } {
+    if method.rules.len() > MOST_RULES { fail Refused { why: "A method takes at most $MOST_RULES rules" } }
+    let out: Vec<iso.model.Cut> = Vec.with_capacity(method.rules.len())
+    for i in 0..method.rules.len() {
+        match iso.model.Cut.read(method.rules[i]) {
+            .Ok(c) => out.push(c),
+            .Err(why) => fail Refused { why: "rule ${i + 1} of the method: $why" },
+        }
+    }
+    out
+}
+
+priv fn counted(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// For every run, every rule with the peaks it took out, held flat or left alone because a hand
+/// made them.
+priv fn rules_record(e: Engine, batch: iso.model.Batch, rows: [Row]) -> iso.json.Value {
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let out_in_all: u64 = 0
+    let held_in_all: u64 = 0
+    let touched: u64 = 0
+    for row in rows {
+        let rules: Vec<iso.json.Value> = Vec.new()
+        let any = false
+        for i in 0..batch.method.rules.len() {
+            let removed: Vec<iso.json.Value> = Vec.new()
+            let flattened: Vec<iso.json.Value> = Vec.new()
+            let by_hand: Vec<iso.json.Value> = Vec.new()
+            for t in row.trims {
+                if t.rule != i { continue }
+                if t.by_hand {
+                    by_hand.push(iso.json.float(t.retention_min))
+                    continue
+                }
+                any = true
+                let o = iso.json.Object.new()
+                o.put("retention_min", iso.json.float(t.retention_min))
+                match (t.after, t.level) {
+                    (.Some(after), .Some(level)) => {
+                        o.put("area_before", iso.json.float(t.area))
+                        o.put("area_after", iso.json.float(after))
+                        o.put("level", iso.json.float(level))
+                        flattened.push(.Object(move o))
+                        held_in_all += 1
+                    }
+                    _ => {
+                        o.put("area", iso.json.float(t.area))
+                        removed.push(.Object(move o))
+                        out_in_all += 1
+                    }
+                }
+            }
+            let rule = iso.json.Object.new()
+            rule.put("rule", .Uint(i + 1))
+            rule.put("kind", .Str(batch.method.rules[i].str_at("kind") ?? ""))
+            rule.put("removed", .Array(move removed))
+            rule.put("flattened", .Array(move flattened))
+            rule.put("kept_by_hand", .Array(move by_hand))
+            rules.push(.Object(move rule))
+        }
+        if any { touched += 1 }
+        let o = iso.json.Object.new()
+        o.put("run", .Uint(batch.runs[row.item].id.to_u64()))
+        o.put("file", .Str(e.runs[row.run].file.clone()))
+        o.put("rules", .Array(move rules))
+        runs.push(.Object(move o))
+    }
+    let words = "${counted(batch.method.rules.len(), "rule")} of the method left out ${counted(out_in_all, "peak")} and held the baseline of $held_in_all flat, in $touched of ${counted(rows.len(), "run")}"
+    let out = iso.json.Object.new()
+    out.put("in_words", .Str(words))
+    out.put("runs", .Array(move runs))
+    .Object(move out)
+}

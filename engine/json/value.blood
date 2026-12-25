@@ -1,0 +1,273 @@
+// A JSON value as serde_json 1.0.157 holds one.
+//
+// Three things here decide what the text looks like, and all three follow the reference:
+// - A number is one of three kinds, and the kind is kept. 1 and 1.0 are different values: the first
+//   writes as 1, the second as 1.0.
+// - A whole number below zero is `Int`, any other whole number is `Uint`. There is never an `Int`
+//   that is zero or more.
+// - An object keeps its keys sorted by their bytes, and a key put twice keeps the later value.
+namespace iso.json
+
+pub enum Value {
+    Null,
+    Bool(bool),
+    /// A whole number, zero or more.
+    Uint(u64),
+    /// A whole number below zero.
+    Int(i64),
+    /// A number with a point or an exponent. Always finite.
+    Float(f64),
+    Str(str),
+    Array(Vec<Value>),
+    Object(Object),
+}
+
+pub struct Member { key: str, value: Value }
+
+/// The members of an object, sorted by key.
+pub struct Object { members: Vec<Member> }
+
+pub fn Object.new() -> Object { Object { members: Vec.new() } }
+
+pub fn Object.len(o: Object) -> u64 { o.members.len() }
+
+/// Where `key` is, or where it would go.
+priv fn Object.find(o: Object, key: [u8]) -> (bool, u64) {
+    let lo: u64 = 0
+    let hi = o.members.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match std.bytes.cmp(o.members[mid].key, key) {
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+            .Equal => { return (true, mid) }
+        }
+    }
+    (false, lo)
+}
+
+/// Sets `key` to `value`. A key already there gets the new value and keeps its place.
+pub fn Object.put(mut o: Object, move key: str, move value: Value) {
+    let n = o.members.len()
+    // Keys mostly arrive in order, so try the end first.
+    if n == 0 || std.bytes.cmp(o.members[n - 1].key, key) is .Less {
+        o.members.push(Member { key, value })
+        return
+    }
+    let (found, at) = o.find(key)
+    if found {
+        o.members[at].value = value
+    } else {
+        // Add it at the end, then walk it down to its place.
+        o.members.push(Member { key, value })
+        let i = n
+        while i > at {
+            o.members.swap(i, i - 1)
+            i -= 1
+        }
+    }
+}
+
+/// `put` for a reader that adds many members and looks at none until `settle`. Putting every key in
+/// its place on arrival takes time with the square of their number: 400,000 names out of order kept a
+/// 4 MB file busy for minutes. See tools/hostile.py.
+fn Object.add(mut o: Object, move key: str, move value: Value) {
+    if o.members.len() < 64 { o.put(move key, move value) } else { o.members.push(Member { key, value }) }
+}
+
+/// Puts what `add` left at the end in its place. Of a key added twice the later value stays.
+fn Object.settle(mut o: Object) {
+    let n = o.members.len()
+    if n <= 64 { return }
+    let i: u64 = 64
+    while i < n && std.bytes.cmp(o.members[i - 1].key, o.members[i].key) is .Less { i += 1 }
+    if i == n { return }
+    iso.maths.stable(mut o.members) { a, b => std.bytes.cmp(a.key, b.key) }
+    let last: u64 = 0
+    for k in 1..n {
+        if !(std.bytes.cmp(o.members[last].key, o.members[k].key) is .Equal) { last += 1 }
+        if last != k { o.members.swap(last, k) }
+    }
+    o.members.truncate(last + 1)
+}
+
+test "an object read all at once is the object put one by one" {
+    for n in [0u64, 1, 63, 64, 65, 66, 200, 1000] {
+        for step in [1u64, 7, 389] {
+            let one = Object.new()
+            let all = Object.new()
+            for i in 0..n {
+                // Fewer names than members, so names repeat, near each other and far apart.
+                let key = "k${i * step % (n * 3 / 4 + 1)}"
+                one.put(key.clone(), .Uint(i))
+                all.add(key, .Uint(i))
+            }
+            all.settle()
+            assert all.len() == one.len()
+            assert write(.Object(all)) == write(.Object(one))
+        }
+    }
+}
+
+/// The value under `key`, if there is one.
+pub fn Object.get(o: Object, key: str) -> Option<view Value> {
+    let (found, at) = o.find(key)
+    if found { .Some(o.members[at].value) } else { .None }
+}
+
+pub fn Object.has(o: Object, key: str) -> bool { o.find(key).0 }
+
+/// Takes `key` out. Says whether it was there.
+pub fn Object.remove(mut o: Object, key: str) -> bool {
+    let (found, at) = o.find(key)
+    if !found { return false }
+    let n = o.members.len()
+    // Walk it up to the end, then drop it, so the rest stays in order.
+    let i = at
+    while i + 1 < n {
+        o.members.swap(i, i + 1)
+        i += 1
+    }
+    o.members.truncate(n - 1)
+    true
+}
+
+/// A number as a value: null when it is not finite, as serde_json has it.
+pub fn float(x: f64) -> Value {
+    if x.is_finite() { .Float(x) } else { .Null }
+}
+
+/// A whole number as a value: `Int` below zero, `Uint` from zero up.
+pub fn int(x: i64) -> Value {
+    if x < 0 { .Int(x) } else { .Uint(x.to_u64()) }
+}
+
+pub fn Value.is_null(v: Value) -> bool { v is .Null }
+
+/// The value under `key` when this is an object that has it.
+pub fn Value.get(v: Value, key: str) -> Option<view Value> {
+    match v {
+        .Object(o) => {
+            let (found, at) = o.find(key)
+            if found { .Some(o.members[at].value) } else { .None }
+        }
+        _ => .None,
+    }
+}
+
+/// Any number as a double, the way serde_json's as_f64 does it. Not a number: nothing.
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .Uint(n) => .Some(n.to_f64()),
+        .Int(n) => .Some(n.to_f64()),
+        .Float(x) => .Some(x),
+        _ => .None,
+    }
+}
+
+/// A whole number that fits a u64. A number written with a point never counts, even 1.0.
+pub fn Value.as_u64(v: Value) -> Option<u64> {
+    match v {
+        .Uint(n) => .Some(n),
+        _ => .None,
+    }
+}
+
+/// A whole number that fits an i64. A number written with a point never counts, even 1.0.
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Uint(n) => if n <= 0x7fffffffffffffff { .Some(n.to_i64()) } else { .None },
+        .Int(n) => .Some(n),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_str(v: Value) -> Option<view str> {
+    match v {
+        .Str(s) => .Some(s),
+        _ => .None,
+    }
+}
+
+/// The text under `key`, when this is an object that has a string there: Rust's `v["key"].as_str()`.
+pub fn Value.str_at(v: Value, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Str(s) => .Some(s.clone()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+/// The whole number under `key`, when there is one: Rust's `v["key"].as_u64()`.
+pub fn Value.u64_at(v: Value, key: str) -> Option<u64> {
+    match v.get(key) {
+        .Some(x) => x.as_u64(),
+        .None => .None,
+    }
+}
+
+/// Whether there is nothing under `key`: no such key, a null there, or no object at all.
+/// Rust's `v["key"].is_null()`.
+pub fn Value.null_at(v: Value, key: str) -> bool {
+    match v.get(key) {
+        .Some(x) => x is .Null,
+        .None => true,
+    }
+}
+
+pub fn Value.as_array(v: Value) -> Option<view Vec<Value>> {
+    match v {
+        .Array(a) => .Some(a),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_object(v: Value) -> Option<view Object> {
+    match v {
+        .Object(o) => .Some(o),
+        _ => .None,
+    }
+}
+
+test "a key taken out leaves the rest in order" {
+    let o = Object.new()
+    o.put("b", .Uint(1))
+    o.put("a", .Uint(2))
+    o.put("c", .Uint(3))
+    assert o.remove("b") && !o.remove("b") && o.len() == 2
+    assert o.members[0].key == "a" && o.members[1].key == "c"
+    let v = Value.Object(move o)
+    assert v.u64_at("a") is .Some(2) && v.u64_at("b") is .None && v.null_at("b") && !v.null_at("c")
+    assert v.str_at("a") is .None && Value.Null.null_at("a")
+}
+
+test "an object sorts its keys and the later value wins" {
+    let o = Object.new()
+    o.put("b", .Uint(1))
+    o.put("a", .Uint(2))
+    o.put("c", .Null)
+    o.put("b", .Bool(true))
+    assert o.len() == 3
+    assert o.members[0].key == "a" && o.members[1].key == "b" && o.members[2].key == "c"
+    assert o.get("b") is .Some(.Bool(true))
+    assert o.get("d") is .None
+    assert o.has("c") && !o.has("")
+}
+
+test "whole numbers below zero are the only Int" {
+    assert int(0) is .Uint(0)
+    assert int(-1) is .Int(-1)
+    assert float(1.0) is .Float(_)
+    assert float(std.f64.from_bits(0x7ff0000000000000)) is .Null
+    assert Value.Float(1.0).as_u64() is .None
+    assert Value.Uint(7).as_f64() is .Some(_)
+}

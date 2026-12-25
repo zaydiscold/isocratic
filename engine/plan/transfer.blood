@@ -1,0 +1,146 @@
+// Carrying a method to another column, flow or instrument ("plan_transfer").
+//
+// The volume of a column goes with its porosity, bore squared and length. All times scale by s, the
+// ratio of the dead times, when every stretch of the gradient holds the same number of column
+// volumes and the solvent reaches the column at the matching moment. The second is done with the
+// hold before the gradient, or, when that would have to be negative, by injecting late.
+//
+// Flow and injection volume follow Hanson et al. 2024, equations 5 and 3.
+namespace iso.plan
+
+priv const SIDE_KEYS: [str; 5] = ["length_mm", "id_mm", "particle_um", "porosity", "dwell_ml"]
+priv const METHOD_KEYS: [str; 4] = ["flow_ml_min", "program", "injection_ul", "dead_min"]
+priv const TRANSFER_KEYS: [str; 5] = ["method", "from", "to", "flow_ml_min", "peaks"]
+
+@derive(Copy)
+priv struct Side {
+    length_mm: f64,
+    id_mm: f64,
+    particle_um: Option<f64>,
+    porosity: Option<f64>,
+    dwell_ml: f64,
+}
+
+priv fn side_of(v: iso.json.Value, what: str) -> Side fails { Refused } {
+    let o = object_of(v, what, SIDE_KEYS)?
+    let length_mm = above_nought(number_of(o, "length_mm", what)?, 5000.0, "$what: length_mm")?
+    let id_mm = above_nought(number_of(o, "id_mm", what)?, 500.0, "$what: id_mm")?
+    let dwell_ml = not_below_nought(number_of(o, "dwell_ml", what)?, 1000.0, "$what: dwell_ml")?
+    let particle_um = maybe_number(o, "particle_um", what)?
+    if particle_um is .Some(p) { above_nought(p, 1000.0, "$what: particle_um")? }
+    let porosity = maybe_number(o, "porosity", what)?
+    if porosity is .Some(e) { above_nought(e, 1.0, "$what: porosity")? }
+    Side { length_mm, id_mm, particle_um, porosity, dwell_ml }
+}
+
+/// The liquid in a column, in mL: porosity, times pi d^2 L / 4 with d and L in cm.
+priv fn column_ml(length_mm: f64, id_mm: f64, porosity: f64) -> f64 {
+    let d = id_mm / 10.0
+    porosity * 3.141592653589793 * d * d * (length_mm / 10.0) / 4.0
+}
+
+priv fn transfer(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let top = object_of(params, "the transfer", TRANSFER_KEYS)?
+    let method = object_of(part_of(top, "method"), "method", METHOD_KEYS)?
+    let from = side_of(part_of(top, "from"), "from")?
+    let to = side_of(part_of(top, "to"), "to")?
+    let flow_1 = above_nought(number_of(method, "flow_ml_min", "method")?, 1000.0, "method: flow_ml_min")?
+    let program = program_of(part_of(method, "program"), "method: program")?
+
+    // Equal porosity unless both are given.
+    let porosity_ratio = match from.porosity {
+        .Some(a) => match to.porosity {
+            .Some(b) => b / a,
+            .None => 1.0,
+        },
+        .None => 1.0,
+    }
+    let bore = (to.id_mm / from.id_mm) * (to.id_mm / from.id_mm)
+    let length = to.length_mm / from.length_mm
+    let volume_ratio = bore * length * porosity_ratio
+    let same_speed = flow_1 * bore * porosity_ratio
+    let flow_2 = match maybe_number(top, "flow_ml_min", "the transfer")? {
+        .Some(f) => above_nought(f, 1000.0, "flow_ml_min")?,
+        .None => same_speed,
+    }
+    let s = volume_ratio * (flow_1 / flow_2)
+    let dwell_1 = from.dwell_ml / flow_1
+    let dwell_2 = to.dwell_ml / flow_2
+
+    // The initial hold ends at `held`; what follows keeps its column volumes.
+    let held = still(program)
+    let hold_2 = s * (held + dwell_1) - dwell_2
+    let start = program[0][1]
+    let next: Vec<[f64; 2]> = []
+    let offset = if hold_2 > 0.0 { hold_2 } else { 0.0 }
+    next.push([0.0, start])
+    if offset > 0.0 { next.push([offset, start]) }
+    for p in program {
+        if p[0] > held { next.push([offset + s * (p[0] - held), p[1]]) }
+    }
+    let late = if hold_2 < 0.0 { -hold_2 } else { 0.0 }
+
+    let notes: Vec<str> = []
+    if late > 0.0 {
+        notes.push("The new instrument delays the gradient too much to be made up by shortening the hold. Inject ${in_words(late)} min after the gradient starts. Without that delay every compound meets the solvent late and the separation changes")
+    }
+    notes.push("Peaks spread by tubing and detector outside the column are not scaled: they need their own measurement")
+    notes.push("No pressure is predicted: that takes the permeability of the packed bed and the viscosity of the solvent")
+    let same_particle = match from.particle_um {
+        .Some(a) => match to.particle_um {
+            .Some(b) => a == b,
+            .None => false,
+        },
+        .None => false,
+    }
+    let widths: Option<f64> = .None
+    if !same_particle {
+        notes.push("The particle size is not the same, or not given. The flow here keeps the speed of the solvent, which is not then the flow of equal efficiency, and peak widths on the new column have to be measured")
+    } else if (flow_2 - same_speed).abs() <= 1e-9 * same_speed {
+        widths = .Some(length.sqrt())
+    } else {
+        notes.push("The flow asked for does not keep the speed of the solvent, so how much the resolution changes is not known from these numbers")
+    }
+
+    let out_method = iso.json.Object.new()
+    out_method.put("flow_ml_min", num(flow_2))
+    out_method.put("inject_after_min", num(late))
+    out_method.put("program", iso.json.pairs(next))
+    if maybe_number(method, "injection_ul", "method")? is .Some(v) {
+        let v = above_nought(v, 1e7, "method: injection_ul")?
+        out_method.put("injection_ul", num(v * bore * length))
+    }
+
+    let out = iso.json.Object.new()
+    let dead_1: Option<f64> = maybe_number(method, "dead_min", "method")?
+    if dead_1 is .None && from.porosity is .Some(e) {
+        dead_1 = .Some(column_ml(from.length_mm, from.id_mm, e) / flow_1)
+    }
+    if dead_1 is .Some(t) {
+        let t = above_nought(t, 1000.0, "method: dead_min")?
+        out.put("dead_min_old", num(t))
+        out_method.put("dead_min", num(t * s))
+    }
+    let peaks = list_of(top, "peaks", "the transfer")?
+    if peaks.len() > 0 {
+        let moved: Vec<iso.json.Value> = []
+        for p in peaks {
+            let peak = object_of(p, "a peak", ["name", "at_min"])?
+            let name = name_of(peak, "name", "a peak")?
+            let at = above_nought(number_of(peak, "at_min", "a peak")?, 100000.0, "a peak: at_min")?
+            let q = iso.json.Object.new()
+            q.put("at_min", num(at * s))
+            q.put("name", .Str(name))
+            moved.push(.Object(q))
+        }
+        out.put("peaks", .Array(moved))
+    }
+    out.put("dwell_min_new", num(dwell_2))
+    out.put("dwell_min_old", num(dwell_1))
+    out.put("method", .Object(out_method))
+    out.put("notes", word_list(notes))
+    out.put("resolution_factor", num_or_null(widths))
+    out.put("time_factor", num(s))
+    out.put("volume_ratio", num(volume_ratio))
+    .Object(out)
+}

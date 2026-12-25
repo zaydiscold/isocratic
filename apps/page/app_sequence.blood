@@ -1,0 +1,470 @@
+// The sequence (app.js of 1.0): what each run is and what the standards hold, in cells that are typed
+// into like a spreadsheet.
+//
+// Asked with one object, `facts`: the runs with what their files say (the file, the time and the sample
+// written in it, and the names of the signals), which rows are marked, whether the columns for an amount
+// of every compound and for weights stand there, and whether there is something to undo or to do again.
+// One change, one key press and one paste are taken by the table as a whole: the cell says which it is
+// with `data-cell` (app.js).
+// Part: tools
+namespace page
+
+/// A column that is typed into. `part` is what `key` holds an entry of: a compound, or a piece of the preparation.
+priv struct AppColumn { head: str, key: str, part: str, title: Option<str>, wide: bool, worded: bool, chosen: bool }
+
+priv fn app_column(head: str, key: str, part: str, title: str) -> AppColumn {
+    AppColumn { head: head.clone(), key: key.clone(), part: part.clone(), title: if title == "" { .None } else { .Some(title.clone()) }, wide: false, worded: false, chosen: false }
+}
+
+/// Whether two runs or more were joined by their name alone and then failed their limit, or somebody named a group.
+priv fn app_grouped(seen: Seen, shown: [J]) -> bool {
+    for r in shown { if !(under(r, "repeat_group") is .Null) { return true } }
+    for g in app_out(seen, "repeats") { if told(g, "by") == "name" && app_failed(g) { return true } }
+    false
+}
+
+priv fn app_blocked(seen: Seen, shown: [J]) -> bool {
+    for r in shown { if !(under(r, "block") is .Null) { return true } }
+    for ri in 0..seen.runs.len() {
+        if !seen.runs[ri].judged { continue }
+        for t in listed(run_part_k(seen, ri, .verdict), "reasons") { if t.text().contains("a block of its own") { return true } }
+    }
+    false
+}
+
+/// Whether a run names the blank that is taken off it, or that none is.
+priv fn app_blanked(shown: [J]) -> bool {
+    for r in shown { if !(under(r, "blank") is .Null) { return true } }
+    false
+}
+
+/// The blank a run names for itself as a cell has it: the name of that run, its row where two share the name, or none.
+priv fn app_blank_said(shown: [J], own: J) -> str {
+    let .Num(id) = own else { return "" }
+    if id == 0.0 { return "none" }
+    for i in 0..shown.len() {
+        if number_under(shown[i], "id") != id { continue }
+        let name = told(shown[i], "name")
+        for k in 0..shown.len() { if k != i && lower(told(shown[k], "name")) == lower(name) { return "${i + 1}" } }
+        return name
+    }
+    ""
+}
+
+/// The run that a typed text means as the blank of the run at a place: its number for the page, 0 for none at all,
+/// nothing where the method says, or a sentence that says why it can be none.
+priv fn app_blank_meant(shown: [J], ri: u64, text: str) -> J {
+    if text == "" { return .Null }
+    let wanted = lower(trim(text))
+    let found: Vec<u64> = []
+    for i in 0..shown.len() { if lower(told(shown[i], "name")) == wanted { found.push(i) } }
+    if found.len() == 0 && wanted == "none" { return .Num(0.0) }
+    if found.len() > 1 { return .Str("${found.len()} runs are called “$text”. Type the number of its row") }
+    if found.len() == 0 {
+        let row = read_number(text) ?? 0.0
+        for i in 0..shown.len() { if (i + 1).to_f64() == row { found.push(i) } }
+    }
+    if found.len() == 0 { return .Str("No run is called “$text”. Type its name, the number of its row, or none") }
+    if found[0] == ri { return .Str("A run cannot be its own blank") }
+    .Num(number_under(shown[found[0]], "id"))
+}
+
+/// The columns in their order. Pasting walks along them.
+priv fn app_columns(seen: Seen, shown: [J], facts: J, prep: J) -> Vec<AppColumn> {
+    let unit = report_bracketed(trim(report_amounts_in(seen)))
+    let out: Vec<AppColumn> = []
+    let sample = app_column("Sample", "sample", "", "")
+    sample.wide = true
+    out.push(sample)
+    let kind = app_column("Type", "role", "", "")
+    kind.chosen = true
+    out.push(kind)
+    out.push(app_column("Amount$unit", "amount", "", "What a standard or check holds of every compound"))
+    if under(facts, "each").truthy() { for c in app_compounds(seen) { out.push(app_column(c, "amounts", c, "What a standard or check holds of $c, where that is not the amount on the left")) } }
+    out.push(app_column("Dilution", "dilution", "", "Times the sample was diluted. Its amounts are multiplied by it"))
+    if report_item(prep, 0) is .List(all) {
+        for c in all {
+            let one = app_column(report_item(c, 0).said(), "prep", report_item(c, 1).said(), report_item(c, 2).said())
+            one.worded = report_item(c, 3).truthy()
+            out.push(one)
+        }
+    }
+    // Only where the project has spoken, or where a name alone joined runs that then failed their limit.
+    if app_grouped(seen, shown) {
+        let group = app_column("Repeat group", "repeat_group", "", "Runs with the same word here measure one sample again, whatever their names. Empty: samples of one name count as repeats")
+        group.worded = true
+        out.push(group)
+    }
+    if app_blocked(seen, shown) {
+        let block = app_column("Block", "block", "", "For checks. Checks that stand together count as one group for the samples on both sides. Checks with different words here are judged apart, as after a restart")
+        block.worded = true
+        out.push(block)
+    }
+    if app_blanked(shown) {
+        let blank = app_column("Own blank", "blank", "", "The run taken off this one, by its name or the number of its row. none: nothing is taken off. Empty: as the method says")
+        blank.worded = true
+        out.push(blank)
+    }
+    let names: Vec<str> = []
+    for r in listed(facts, "runs") { if report_item(r, 3) is .List(all) { for n in all { if place_of(names, n.text()) == names.len() { names.push(n.text()) } } } }
+    if names.len() > 1 {
+        let signal = app_column("Signal", "trace", "", "")
+        signal.chosen = true
+        out.push(signal)
+    }
+    out
+}
+
+const APP_MORE: str = "=Set more|repeat_group=Repeat group|block=Block of checks|blank=Blank of its own|recovery_percent=Recovery"
+
+/// The names of the signals of a run, by their places.
+priv fn app_signals(names: J) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if names is .List(all) { for i in 0..all.len() { out.push(choice("$i", all[i].said())) } }
+    out
+}
+
+/// What stands in a cell, and what it says in grey while it is empty. `made` is the amount a preparation comes to.
+priv fn app_value(shown: [J], c: AppColumn, run: J, name: str, made: J, weighed: J, at: u64) -> (str, str) {
+    if c.key == "sample" { return (name.clone(), "") }
+    if c.key == "amount" { return (if made.truthy() { "" } else { plain(under(run, "amount")) }, short(number_under_k(made, .amount), 4)) }
+    if c.key == "amounts" { return (plain(under(under(run, "amounts"), c.part)), if made.truthy() { short(number_under_k(made, .amount), 4) } else { plain(under(run, "amount")) }) }
+    if c.key == "dilution" { return (plain(under(run, "dilution")), "1") }
+    if c.key == "prep" { return (report_item(weighed, at).said(), "") }
+    if c.key == "blank" { return (app_blank_said(shown, under(run, "blank")), "") }
+    (under(run, c.key).said(), "")
+}
+
+/// The options of a cell with a list, without the one that is chosen.
+priv fn app_options(options: [Choice]) -> J {
+    let out = bare("")
+    for o in options { put(mut out, fill("option value=$ ($)", [J.Str(o.value.clone()), .Str(o.text.clone())])) }
+    .List(out)
+}
+
+/// The shape of a cell to type into, or of one with a list to choose from. What goes in stands in the row from `next` on:
+/// what is in the cell, and then what it says while it is empty, or for the signals the list itself.
+priv fn app_cell_shape(c: AppColumn, j: u64, next: u64) -> J {
+    let td = classed("td", if c.wide { "l" } else { "" })
+    let props: Vec<Pair> = []
+    props.push(Pair { key: "aria-label", value: app_counted(1.0, "${c.head}, row ", "") })
+    props.push(Pair { key: "data-cell", value: app_counted(0.0, "", ":$j") })
+    props.push(Pair { key: "value", value: app_hole(next) })
+    if c.chosen {
+        let e = element("select", move props)
+        if c.key == "role" {
+            for o in app_choices(APP_ROLES) { put(mut e, fill("option value=$ ($)", [J.Str(o.value.clone()), .Str(o.text.clone())])) }
+        } else { put(mut e, app_hole(next + 1)) }
+        put_list(mut td, move e)
+        return .List(td)
+    }
+    props.push(Pair { key: "placeholder", value: app_hole(next + 1) })
+    say(mut props, "autocomplete", "off")
+    say(mut props, "inputMode", if c.wide || c.worded { "text" } else { "decimal" })
+    put_list(mut td, element("input", move props))
+    .List(td)
+}
+
+/// What stands above the table while rows are marked, and otherwise.
+priv fn app_sequence_bar(seen: Seen, facts: J, marked: [u64], each: bool, own: bool, weighed: bool, prepared: bool) -> J {
+    let bar = classed("div", "bar")
+    put(mut bar, worded_element("h1", "", "Sequence"))
+
+    if marked.len() > 0 {
+        let files = listed(facts, "runs")
+        let names: Vec<str> = []
+        let places: Vec<J> = []
+        for i in marked {
+            names.push(report_item(given(files, i), 0).said())
+            places.push(.Num(i.to_f64()))
+        }
+        let with: Vec<J> = [J.List(places), .Str(joined_texts(names, ", "))]
+        put(mut bar, worded_element("span", "soft", "${marked.len()} selected"))
+        let kinds: Vec<Choice> = [choice("", "Set type")]
+        for o in app_choices(APP_ROLES) { kinds.push(Choice { value: o.value.clone(), text: o.text.clone(), title: "", off: false }) }
+        let set = deed("appType")
+        for x in with { put(mut set, x.clone()) }
+        put(mut bar, app_select("Set type of selected runs", kinds, "", move set, ""))
+        put(mut bar, app_button("Set amount", "btn", "appAskAmount", with))
+        // Columns that only few need, begun here. Each stands in the table as soon as a run holds something of it.
+        let begin = deed("appMore")
+        for x in with { put(mut begin, x.clone()) }
+        let since: Vec<Pair> = [Pair { key: "data-more", value: .Str("") }]
+        put(mut bar, app_more(app_select("Set more of selected runs", app_choices(APP_MORE), "", move begin, ""), since))
+        if marked.len() > 1 { put(mut bar, app_button("Compare", "btn", "compare", [])) }
+        put(mut bar, app_button("Remove", "btn", "removeMarked", []))
+        put(mut bar, app_button("Clear selection", "btn quiet", "clearMarked", []))
+    } else {
+        put(mut bar, app_button("Add files", "btn", "chooseFiles", []))
+        put(mut bar, app_select("Sort runs", app_choices("=Sort by|name=Name|time=Time acquired|type=Type"), "", deed("appSort"), ""))
+        if app_compounds(seen).len() > 1 {
+            let more: Vec<Pair> = []
+            say(mut more, "aria-pressed", if each { "true" } else { "false" })
+            put(mut bar, app_more(app_button("Amount per compound", "btn", "appEach", [J.Bool(each), .Bool(own)]), more))
+        }
+        let more: Vec<Pair> = []
+        say(mut more, "aria-pressed", if weighed || prepared { "true" } else { "false" })
+        say(mut more, "title", "Work out amounts from what was weighed, dissolved and diluted")
+        put(mut bar, app_more(app_button("Weights and volumes", "btn", "appWeighed", [J.Bool(weighed), .Bool(prepared)]), more))
+    }
+    put(mut bar, fixed_pattern("div.grow"))
+    for w in ["Undo", "Redo"] {
+        let more: Vec<Pair> = []
+        more.push(Pair { key: "disabled", value: .Bool(!under(facts, lower(w)).truthy()) })
+        put(mut bar, app_more(app_button(w, "btn quiet", lower(w), []), more))
+    }
+    .List(bar)
+}
+
+/// The columns, each with its head, its key and its part, for what is typed and pasted; the whole page; and the rows of its table.
+priv fn app_sequence(seen: Seen, facts: J) -> J {
+    let shown = listed(seen.shown, "runs")
+    let files = listed(facts, "runs")
+    let marked: Vec<u64> = []
+    for x in listed(facts, "marked") { if x is .Num(n) { marked.push(n.to_u64()) } }
+    let own = false
+    let prepared = false
+    let dated = false
+    for i in 0..shown.len() {
+        if under(shown[i], "amounts") is .Map(all) { if all.len() > 0 { own = true } }
+        if under(shown[i], "prep").truthy() { prepared = true }
+        if report_item(given(files, i), 1).truthy() { dated = true }
+    }
+    let weighed = under(facts, "weighed").truthy()
+    let prep: J = if weighed || prepared { prep_cells(seen) } else { .Null }
+    let columns = app_columns(seen, shown, facts, prep)
+    let first_prep: u64 = 0
+    while first_prep < columns.len() && columns[first_prep].key != "prep" { first_prep += 1 }
+    let head = bare("tr")
+    put(mut head, fill("th scope=col (input type=checkbox aria-label='Select every run' checked=$ indeterminate=$ onchange=$)", [J.Bool(marked.len() == seen.runs.len()), .Bool(marked.len() > 0 && marked.len() < seen.runs.len()), app_deed("markAll", [])]))
+    put(mut head, fixed_pattern("th scope=col"))
+    for c in columns { put(mut head, head_cell(c.head, .Some(if c.wide || c.chosen { "l" } else { "" }), c.title ?? "")) }
+    if prepared { put(mut head, head_cell("Comes to", .Some("l"), "")) }
+    put(mut head, head_cell("File", .Some("l"), ""))
+    if dated { put(mut head, head_cell("Acquired", .Some("l"), "")) }
+    put(mut head, fixed_pattern("th scope=col"))
+    let weights = report_item(prep, 1)
+    // The shape of a row. What a row holds: whether it is marked, two things for every cell, and what stands behind them.
+    let shape = element("tr", [Pair { key: "aria-selected", value: app_hole(0) }])
+    put(mut shape, fill("td(input type=checkbox aria-label=$ checked=$)", [app_counted(1.0, "Select row ", ""), app_hole(1)]))
+    put(mut shape, fill("td(button type=button class=link title='Open in Review' ($))", [app_counted(1.0, "", "")]))
+    for j in 0..columns.len() { put(mut shape, app_cell_shape(columns[j], j, 2 + 2 * j)) }
+    let behind = 2 + 2 * columns.len()
+    if prepared { put(mut shape, fill("td class='l soft' title=$ ($)", [app_hole(behind + 2), app_hole(behind + 3)])) }
+    put(mut shape, fill("td class='l soft file' title=$ ($)", [app_hole(behind), app_hole(behind)]))
+    if dated { put(mut shape, fill("td class='l soft' ($)", [app_hole(behind + 1)])) }
+    put(mut shape, fill("td(button type=button class='btn quiet' aria-label=$ ('Remove'))", [app_counted(1.0, "Remove row ", "")]))
+    let rows: Vec<J> = []
+    let next: u64 = 0
+    for i in 0..seen.runs.len() {
+        let on = next < marked.len() && marked[next] == i
+        if on { next += 1 }
+        let file = given(files, i)
+        let run = given(shown, i)
+        let row: Vec<J> = [J.Str(if on { "true" } else { "false" }), .Bool(on)]
+        let made = run_part_k(seen, i, .prepared)
+        let own_weights = report_item(weights, i)
+        for j in 0..columns.len() {
+            let (value, hint) = app_value(shown, columns[j], run, seen.runs[i].name, made, own_weights, if j >= first_prep { j - first_prep } else { 0 })
+            row.push(.Str(value))
+            row.push(if columns[j].key == "trace" { app_options(app_signals(report_item(file, 3))) } else { .Str(hint) })
+        }
+        row.push(report_item(file, 0))
+        row.push(.Str(if dated { when(report_item(file, 1).said()) } else { "" }))
+        if prepared {
+            row.push(.Str(if under(run, "prep").truthy() { sum_of(seen, i) } else { "" }))
+            row.push(.Str(comes_to(seen, i)))
+        }
+        rows.push(.List(row))
+    }
+    let thead = bare("thead")
+    put_list(mut thead, move head)
+    let page = classed("div", "page")
+    put(mut page, fixed_pattern("p.lead('What each run is, and what the standards hold. Copy cells in a spreadsheet and paste them into any cell here: they fill to the right and down.')"))
+    put(mut page, report_box("table", "grid snug", .List(thead), app_waiting(0)))
+    let tree = bare("")
+    put(mut tree, app_sequence_bar(seen, facts, marked, own || under(facts, "each").truthy(), own, weighed, prepared))
+    put_list(mut tree, move page)
+    let keys: Vec<J> = []
+    for c in columns { keys.push(.List([J.Str(c.head.clone()), .Str(c.key.clone()), .Str(c.part.clone())])) }
+    .List([J.List(keys), .List(tree), .List([J.List([J.List(shape), .List(rows)])])])
+}
+
+// What is typed ---------------------------------------------------------------
+
+/// A number that may be left out, or the sentence that says why the text is none.
+priv fn app_typed(what: str, text: str, above: bool) -> J {
+    if text == "" { return .Null }
+    let v = read_number(text) ?? std.f64.NAN
+    if v >= 0.0 && !(above && v == 0.0) { return .Num(v) }
+    .Str("$what needs a number${if above { " above 0" } else { "" }}, not “$text”")
+}
+
+/// What a text does to the run at a place: a sentence where it cannot be read, or else the action and its detail for
+/// the audit trail and what changes. Asked with the column, the place, the sort and the preparation of the run as they
+/// stand now, what its file says of it as `app_sequence` has it, and the text.
+priv fn app_cell(seen: Seen, args: [J]) -> J fails { Refused } {
+    let column = given(args, 0)
+    let .Some(ri) = place_at(args, 1) else { fail Refused { why: "That is not a place in the sequence" } }
+    let role = said_at(args, 2)
+    let file = given(args, 4)
+    let text = said_at(args, 5)
+    let head = report_item(column, 0).said()
+    let key = report_item(column, 1).said()
+    let part = report_item(column, 2).said()
+    let word = if text == "" { "none" } else { text.clone() }
+    let patches: Vec<J> = []
+    if key == "sample" {
+        put_at(mut patches, app_way(ri, "sample"), if text != "" && text != report_item(file, 2).said() { .Str(text.clone()) } else { .Null })
+    } else if key == "role" {
+        let kind = text.clone()
+        let known = false
+        for o in app_choices(APP_ROLES) { if o.value == text { known = true } }
+        if !known {
+            let .Some(meant) = read_role(text) else { return .Str("“$text” is no sample type") }
+            kind = meant.clone()
+        }
+        if known { word = report_role(kind) }
+        put_at(mut patches, app_way(ri, "role"), .Str(kind))
+    } else if key == "amount" {
+        if text != "" && run_part_k(seen, ri, .prepared).truthy() { return .Str("This amount comes from the weight and the volume. Empty those to type one") }
+        let v = app_typed("Amount", text, false)
+        if v is .Str(_) { return v }
+        put_at(mut patches, app_way(ri, "amount"), v)
+    } else if key == "amounts" {
+        let v = app_typed(head, text, false)
+        if v is .Str(_) { return v }
+        let way = app_way(ri, "amounts")
+        put_text(mut way, part)
+        if v is .Null { drop_at(mut patches, move way) } else { put_at(mut patches, move way, v) }
+    } else if key == "dilution" {
+        let v = app_typed("Dilution", text, true)
+        if v is .Str(_) { return v }
+        put_at(mut patches, app_way(ri, "dilution"), v)
+    } else if key == "prep" {
+        let set = prep_set(given(args, 3), role, head, part, text)
+        if set is .Str(_) { return set }
+        put_at(mut patches, app_way(ri, "prep"), report_item(set, 0))
+        if report_item(set, 1).truthy() { put_at(mut patches, app_way(ri, "amount"), .Null) }
+    } else if key == "trace" {
+        for o in app_signals(report_item(file, 3)) { if o.value == text { word = o.text.clone() } }
+        put_at(mut patches, app_way(ri, "trace"), .Str(text.clone()))
+    } else if key == "blank" {
+        let meant = app_blank_meant(listed(seen.shown, "runs"), ri, text)
+        if meant is .Str(_) { return meant }
+        put_at(mut patches, app_way(ri, "blank"), meant)
+    } else {
+        put_at(mut patches, app_way(ri, key), if text == "" { .Null } else { .Str(text.clone()) })
+    }
+    let cut = std.text.find(head, " (") catch { std.NotFound { .. } => { head.len() } }
+    .List([J.Str("Change ${lower(head[..cut])}"), .Str("${report_item(file, 0).said()}: $word"), .List(patches)])
+}
+
+/// The same for every run that is marked.
+priv fn app_marked(places: J, key: str, value: J) -> Vec<J> {
+    let patches: Vec<J> = []
+    if places is .List(all) { for x in all { if x is .Num(n) { put_at(mut patches, app_way(n.to_u64(), key), value.clone()) } } }
+    patches
+}
+
+priv fn given_run(shown: [J], i: u64) -> J { if i < shown.len() { shown[i].clone() } else { .Null } }
+
+/// What using one of the elements above the sequence does.
+priv fn app_sequence_do(seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name == "appType" {
+        let v = given.said()
+        if v == "" { return .Some(no_acts()) }
+        return .Some(changed("Change sample type to ${report_role(v)}", said_at(args, 1), app_marked(app_with(args, 0), "role", .Str(v.clone()))))
+    }
+    if name == "appAskAmount" {
+        let act = deed("ask")
+        put_text(mut act, "Amount for every selected run")
+        put(mut act, .Null)
+        put(mut act, app_deed("appAmount", args))
+        return .Some(.List([J.List(act)]))
+    }
+    if name == "appAmount" {
+        let t = given.said()
+        // Only an empty box empties the amounts. 1.0 did so for a word, too.
+        let v: J = .Null
+        if t != "" {
+            let .Some(x) = read_number(t) else { return .Some(app_toast("Amount needs a number")) }
+            if !(x >= 0.0) { return .Some(app_toast("Amount needs a number")) }
+            v = .Num(x)
+        }
+        return .Some(changed("Change amount to ${if t == "" { "none" } else { t }}", said_at(args, 1), app_marked(app_with(args, 0), "amount", v)))
+    }
+    if name == "appMore" {
+        let key = given.said()
+        let title = if key == "repeat_group" { "Repeat group: one word for the selected runs, which measure one sample again" } else if key == "block" { "Block: one word for the selected checks, which then count as one group" } else if key == "blank" { "Blank of the selected runs: the name of a run or the number of its row, or none to take nothing off" } else if key == "recovery_percent" { "Recovery of the selected runs in %. Their results are divided by it" } else { return .Some(no_acts()) }
+        let act = deed("ask")
+        put_text(mut act, title)
+        put(mut act, .Null)
+        put(mut act, app_deed("appMoreTo", [app_with(args, 0), app_with(args, 1), .Str(key)]))
+        return .Some(.List([J.List(act)]))
+    }
+    if name == "appMoreTo" {
+        let t = trim(given.said())
+        let key = said_at(args, 2)
+        let word = if t == "" { "none" } else { t.clone() }
+        if key == "blank" {
+            let shown = listed(seen.shown, "runs")
+            let patches: Vec<J> = []
+            for x in listed(.Map([Pair { key: "at", value: app_with(args, 0) }]), "at") {
+                let .Num(n) = x else { continue }
+                let meant = app_blank_meant(shown, n.to_u64(), t)
+                if meant is .Str(why) { return .Some(app_toast(why)) }
+                put_at(mut patches, app_way(n.to_u64(), key), meant)
+            }
+            return .Some(changed("Change own blank", "${said_at(args, 1)}: $word", patches))
+        }
+        if key != "recovery_percent" { return .Some(changed("Change ${if key == "block" { "block" } else { "repeat group" }}", "${said_at(args, 1)}: $word", app_marked(app_with(args, 0), key, if t == "" { .Null } else { .Str(t.clone()) }))) }
+        let patches: Vec<J> = []
+        let shown = listed(seen.shown, "runs")
+        if app_with(args, 0) is .List(all) {
+            for x in all {
+                let .Num(n) = x else { continue }
+                let set = prep_set(under(given_run(shown, n.to_u64()), "prep"), "", "Recovery", key, t)
+                if set is .Str(why) { return .Some(app_toast(why)) }
+                put_at(mut patches, app_way(n.to_u64(), "prep"), report_item(set, 0))
+            }
+        }
+        return .Some(changed("Change recovery", "${said_at(args, 1)}: $word", patches))
+    }
+    if name == "appSort" { return .Some(app_act("sort", [J.Str(given.said())])) }
+    if name == "appEach" || name == "appWeighed" {
+        let each = name == "appEach"
+        let on = text_at(args, 0) == "true"
+        // Columns that hold something stay where they are.
+        if text_at(args, 1) == "true" && (on || !each) { return .Some(app_toast(if each { "Some runs have amounts of their own. Empty those cells first" } else { "Some runs have a preparation. Empty those cells first" })) }
+        let patches: Vec<J> = []
+        put_at(mut patches, deed(if each { "each" } else { "weighed" }), .Bool(!on))
+        let act = deed("set")
+        put_list(mut act, move patches)
+        return .Some(.List([J.List(act)]))
+    }
+    .None
+}
+
+priv fn app_toast(text: str) -> J { .List([J.List([J.Str("toast"), .Str(text.clone())])]) }
+
+/// One cell typed into, for the tests: what is said of it.
+priv fn app_try(seen: Seen, key: str, part: str, text: str) -> str {
+    let file: J = .List([J.Str("a.cdf"), .Null, .Str("Tea"), .Null])
+    let args: Vec<J> = [J.List([J.Str("Amount (mg/L)"), J.Str(key.clone()), J.Str(part.clone())]), .Num(0.0), .Str("unknown"), .Null, file, .Str(text.clone())]
+    let said = app_cell(seen, args) catch { Refused { why } => .Str(why) }
+    write(said)
+}
+
+test "a cell says what is typed into it, and what cannot be read" {
+    let seen = Seen.none()
+    assert app_try(seen, "amount", "", "1,5") == "[\"Change amount\",\"a.cdf: 1,5\",[[[\"runs\",0,\"amount\"],1.5]]]"
+    assert app_try(seen, "amount", "", "") == "[\"Change amount\",\"a.cdf: none\",[[[\"runs\",0,\"amount\"],null]]]"
+    assert app_try(seen, "amount", "", "-1") == "\"Amount needs a number, not “-1”\""
+    assert app_try(seen, "dilution", "", "0") == "\"Dilution needs a number above 0, not “0”\""
+    // A compound's own amount is taken away when it is emptied. The sample's own name is not kept beside the file's.
+    assert app_try(seen, "amounts", "Caffeine", "").contains("[[[\"runs\",0,\"amounts\",\"Caffeine\"]]]")
+    assert app_try(seen, "sample", "", "Tea").contains("[[[\"runs\",0,\"sample\"],null]]")
+    assert app_try(seen, "role", "", "QC").contains("[[[\"runs\",0,\"role\"],\"check\"]]")
+    assert app_try(seen, "role", "", "toString") == "\"“toString” is no sample type\""
+}

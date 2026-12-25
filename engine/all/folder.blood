@@ -1,0 +1,40 @@
+// A run of Waters MassLynx is a folder. First which of its files are needed, then those packed
+// into one, with the bytes given one after the other.
+namespace iso.all
+
+/// The files of a folder as `[["name", size], ...]`, read as serde reads a `Vec<(String, usize)>`.
+priv fn listed_files(v: iso.json.Value) -> Vec<(str, u64)> fails { iso.json.Bad } {
+    let .Array(items) = v else { fail iso.json.wrong_type(v, "a sequence") }
+    let out: Vec<(str, u64)> = Vec.with_capacity(items.len())
+    for item in items {
+        let .Array(two) = item else { fail iso.json.wrong_type(item, "a tuple of size 2") }
+        if two.len() == 0 { fail iso.json.wrong_length(0, "a tuple of size 2") }
+        let .Str(name) = two[0] else { fail iso.json.wrong_type(two[0], "a string") }
+        if two.len() == 1 { fail iso.json.wrong_length(1, "a tuple of size 2") }
+        let size = iso.json.to_usize(two[1])?
+        if two.len() > 2 { fail iso.json.wrong_length(two.len(), "fewer elements in array") }
+        out.push((name.clone(), size))
+    }
+    out
+}
+
+priv fn files_of(params: iso.json.Value) -> Vec<(str, u64)> fails { iso.engine.Refused } {
+    let none: iso.json.Value = .Null
+    let v = params.get("files") ?? none
+    listed_files(v) catch { b => fail iso.engine.Refused { why: b.text() } }
+}
+
+/// `raw_files`: the places of the files that are needed, given what is in _FUNCTNS.INF.
+priv fn raw_files(params: iso.json.Value, data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let take = iso.io.wanted(files_of(params)?, data)
+    let out: Vec<iso.json.Value> = Vec.with_capacity(take.len())
+    for i in take { out.push(.Uint(i)) }
+    iso.engine.one("take", .Array(move out))
+}
+
+/// `raw_pack`: those files as one, which is what a project keeps and what gets a fingerprint.
+priv fn raw_pack(params: iso.json.Value, data: [u8]) -> iso.json.Value fails { iso.engine.Refused } {
+    let files = files_of(params)?
+    let packed = iso.io.pack_waters(files, data) catch { iso.io.ReadError { message } => fail iso.engine.Refused { why: message } }
+    iso.engine.one("data", .Str(iso.output.base64(packed)))
+}

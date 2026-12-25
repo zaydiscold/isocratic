@@ -1,0 +1,108 @@
+// The stages of noise.blood and smooth.blood, played from their records.
+namespace iso.peaks.prove
+
+fn noise_stages(name: str, data: [u8], mut r: At, lists: Lists) -> Verdict {
+    if name == "noise" || name == "jitter" || name == "grain" || name == "least_noise" || name == "rough_of" {
+        let y = fs(data, mut r)
+        let want = f(data, mut r)
+        let got = if name == "noise" { iso.peaks.noise(y) }
+            else if name == "jitter" { iso.peaks.jitter(y) }
+            else if name == "grain" { iso.peaks.grain(y) }
+            else if name == "least_noise" { iso.peaks.least_noise(y) }
+            else { iso.peaks.rough_of(y) }
+        return first_of([lists_differ("result", [got], [want])])
+    }
+    .Unknown
+}
+
+fn spans_of(flat: [u64]) -> Vec<iso.peaks.Span> {
+    let out: Vec<iso.peaks.Span> = Vec.new()
+    for i in 0..flat.len() / 3 { out.push(iso.peaks.Span { start: flat[3 * i], apex: flat[3 * i + 1], end: flat[3 * i + 2] }) }
+    out
+}
+
+fn flat_spans(all: [iso.peaks.Span]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for p in all {
+        out.push(p.start)
+        out.push(p.apex)
+        out.push(p.end)
+    }
+    out
+}
+
+fn flat_pairs(all: [(f64, f64)]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    for p in all {
+        out.push(p.0)
+        out.push(p.1)
+    }
+    out
+}
+
+fn base_stages(name: str, data: [u8], mut r: At) -> Verdict {
+    if name == "smooth" {
+        let y = fs(data, mut r)
+        let half = u(data, mut r)
+        let (s, d) = (fs(data, mut r), fs(data, mut r))
+        let got = iso.peaks.smooth(y, half)
+        return first_of([lists_differ("smoothed", got.0, s), lists_differ("slope", got.1, d)])
+    }
+    if name == "faithful" {
+        let (y, wide) = (fs(data, mut r), fs(data, mut r))
+        let half = u(data, mut r)
+        let sigma = f(data, mut r)
+        let calm = bs(data, mut r)
+        let want = fs(data, mut r)
+        return first_of([lists_differ("result", iso.peaks.faithful(y, wide, half, sigma, calm), want)])
+    }
+    if name == "walk" {
+        let d = fs(data, mut r)
+        let (up, low) = (f(data, mut r), f(data, mut r))
+        let quiet = u(data, mut r)
+        let want = us(data, mut r)
+        return first_of([wholes_differ("spans", flat_spans(iso.peaks.walk(d, up, low, quiet)), want)])
+    }
+    if name == "learn" {
+        let (y, s, d) = (fs(data, mut r), fs(data, mut r), fs(data, mut r))
+        let half = u(data, mut r)
+        let floor = f(data, mut r)
+        let limits = fs(data, mut r)
+        let calm = bs(data, mut r)
+        let full = u(data, mut r)
+        let base = fs(data, mut r)
+        let got = iso.peaks.learn(y, s, d, half, floor)
+        let l = got.limits
+        return first_of([lists_differ("limits", [l.sigma, l.sway, l.up, l.clear], limits), flags_differ("calm", got.calm, calm), flags_differ("full", [got.full], [full != 0]), lists_differ("base", got.base, base)])
+    }
+    if name == "course" {
+        let s = fs(data, mut r)
+        let calm = bs(data, mut r)
+        let half = u(data, mut r)
+        let (sway, clear) = (f(data, mut r), f(data, mut r))
+        let want = fs(data, mut r)
+        let after = bs(data, mut r)
+        let got = iso.peaks.course(s, mut calm, half, sway, clear)
+        return first_of([lists_differ("course", got, want), flags_differ("calm", calm, after)])
+    }
+    if name == "opened" {
+        let knots = pairs(data, mut r)
+        let (reach, clear) = (f(data, mut r), f(data, mut r))
+        let want = fs(data, mut r)
+        return first_of([lists_differ("result", iso.peaks.opened(knots, reach, clear), want)])
+    }
+    if name == "knots" {
+        let s = fs(data, mut r)
+        let calm = bs(data, mut r)
+        let (len, least) = (u(data, mut r), u(data, mut r))
+        let want = fs(data, mut r)
+        return first_of([lists_differ("knots", flat_pairs(iso.peaks.knots(s, calm, len, least)), want)])
+    }
+    if name == "curve" {
+        let knots = pairs(data, mut r)
+        let n = u(data, mut r)
+        let want = fs(data, mut r)
+        return first_of([lists_differ("curve", iso.peaks.curve(knots, n), want)])
+    }
+    .Unknown
+}

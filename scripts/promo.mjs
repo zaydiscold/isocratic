@@ -99,7 +99,7 @@ const SCENES = {
     for (const n of ['Checks', 'Sequence', 'Method']) { await t.press(t.tab(n), 0.3); await t.glide(W * 0.45, H * 0.45, 0.45); }
   } },
   agent: { label: '', async go(t, page) {
-    const cmd = 'isocratic process demo', text = spawnSync(at('target/release/isocratic'), ['process', 'demo'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }).stdout.split('\n').slice(0, 23);
+    const cmd = 'isocratic process demo', text = spawnSync(at('target/bin/isocratic'), ['process', 'demo'], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } }).stdout.split('\n').slice(0, 23);
     await page.setContent(`<style>*{margin:0;box-sizing:border-box}body{background:#0d1012;color:#cfd8dc;font:20px/1.38 ui-monospace,Menlo,monospace;padding:22px 34px;height:100vh;overflow:hidden}pre{font:inherit}b{color:#7fd4b0;font-weight:400}i{color:#fff;font-style:normal}</style><pre><b>$ </b><i id="c"></i><span id="o"></span></pre>`);
     t.say('Or script it: a command line and 23 tools for agents.');
     for (let i = 1; i <= cmd.length; i += 2) { await page.evaluate((s) => { document.querySelector('#c').textContent = s; }, cmd.slice(0, i + 1)); await t.frame(); }

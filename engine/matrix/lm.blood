@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.matrix
+
+/// Lower triangular Cholesky factor. Only the lower triangle of a is read.
+pub fn cholesky(a: Matrix) -> Option<Matrix> {
+    if !a.valid() || a.rows != a.cols { return .None }
+    let n = a.cols
+    let l = dense(n, n)
+    for i in 0..n {
+        for j in 0..=i {
+            let v = a.data[i * n + j]
+            for k in 0..j { v -= l.data[i * n + k] * l.data[j * n + k] }
+            if i == j {
+                if v <= 0.0 || !v.is_finite() { return .None }
+                l.data[i * n + i] = v.sqrt()
+            } else { l.data[i * n + j] = v / l.data[j * n + j] }
+        }
+    }
+    .Some(move l)
+}
+
+/// Solve L L' x = b given the factor from cholesky.
+pub fn solve_factor(l: Matrix, b: [f64]) -> Option<Vec<f64>> {
+    let n = l.cols
+    if !l.valid() || l.rows != n || b.len() != n { return .None }
+    let x = zeros(n)
+    for i in 0..n {
+        let v = b[i]
+        for j in 0..i { v -= x[j] * l.data[i * n + j] }
+        x[i] = v / l.data[i * n + i]
+    }
+    for k in 0..n {
+        let i = n - 1 - k
+        let v = x[i]
+        for j in i + 1..n { v -= x[j] * l.data[j * n + i] }
+        x[i] = v / l.data[i * n + i]
+        if !x[i].is_finite() { return .None }
+    }
+    .Some(move x)
+}
+
+/// Solve (H + lambda diag(H)) step = rhs for accumulated normal equations.
+pub fn damped_step(h: Matrix, rhs: [f64], lambda: f64) -> Option<Vec<f64>> {
+    if !h.valid() || h.rows != h.cols || lambda < 0.0 { return .None }
+    let n = h.rows
+    if rhs.len() != n || !lambda.is_finite() { return .None }
+    let a = dense(n, n)
+    let diagonal = zeros(n)
+    let b = zeros(n)
+    for i in 0..n {
+        let d = h.data[i * n + i]
+        if d <= 0.0 { return .None }
+        diagonal[i] = d.sqrt()
+        b[i] = rhs[i] / diagonal[i]
+        a.data[i * n + i] = 1.0 + lambda
+        for j in 0..i { a.data[i * n + j] = h.data[i * n + j] / diagonal[i] / diagonal[j] }
+    }
+    let x = solve_factor(cholesky(a)?, b)?
+    for i in 0..n {
+        x[i] /= diagonal[i]
+        if !x[i].is_finite() { return .None }
+    }
+    .Some(move x)
+}
+
+pub struct Evaluation {
+    pub residual: Vec<f64>
+    pub jacobian: Matrix
+}
+
+pub struct Solution {
+    pub parameters: Vec<f64>
+    pub sum_squares: f64
+    pub iterations: u64
+    pub converged: bool
+}
+
+priv fn cost(e: Evaluation, n: u64) -> Option<f64> {
+    if e.jacobian.cols != n || e.jacobian.rows != e.residual.len() || !e.jacobian.valid() { return .None }
+    let s = 0.0f64
+    for v in e.residual { s = s.hypot(v) }
+    if !s.is_finite() { return .None }
+    .Some(s)
+}
+
+/// Levenberg-Marquardt with analytic residual derivatives and augmented QR.
+pub fn levenberg_marquardt(initial: [f64], limit: u64, evaluate: [f64] -> Evaluation) -> Option<Solution> {
+    let n = initial.len()
+    let x = zeros(n)
+    for i in 0..n {
+        if !initial[i].is_finite() { return .None }
+        x[i] = initial[i]
+    }
+    let e = evaluate(x)
+    let s = cost(e, n)?
+    let m = e.residual.len()
+    let lambda = 0.001f64
+    let count = 0u64
+    let done = s == 0.0
+    while count < limit && !done && lambda < 1.0e15 {
+        count += 1
+        let a = dense(m + n, n)
+        let b = zeros(m + n)
+        for i in 0..m {
+            b[i] = -e.residual[i]
+            for j in 0..n { a.data[i * n + j] = e.jacobian.data[i * n + j] }
+        }
+        let g = 0.0f64
+        for j in 0..n {
+            let norm = 0.0f64
+            let d = 0.0f64
+            for i in 0..m {
+                let v = a.data[i * n + j]
+                norm = norm.hypot(v)
+                d += v * (b[i] / s)
+            }
+            if norm == 0.0 { norm = 1.0 }
+            g = std.num.max(g, d.abs() / norm)
+            a.data[(m + j) * n + j] = lambda.sqrt() * norm
+        }
+        if g <= 1.0e-11 {
+            done = true
+            break
+        }
+        let step = least_squares(a, b)?
+        let trial = x.clone()
+        for j in 0..n { trial[j] += step[j] }
+        let next = evaluate(trial)
+        if next.residual.len() != m { return .None }
+        let y = cost(next, n) ?? std.f64.INFINITY
+        if y < s {
+            done = s - y <= 1.0e-14 * s || y == 0.0
+            s = y
+            e = move next
+            x = move trial
+            lambda = std.num.max(1.0e-15, lambda * 0.25)
+        } else { lambda *= 8.0 }
+    }
+    .Some(Solution { parameters: x, sum_squares: s * s, iterations: count, converged: done })
+}

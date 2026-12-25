@@ -1,0 +1,179 @@
+// The tests of tests/peaks.rs of Isocratic 1.0, with the same expected values: the third eleven.
+// What they share is in peaks_a_tests.blood.
+namespace iso.peaks
+
+fn first_word(notes: [str], start: str) -> bool {
+    for n in notes {
+        if n.starts_with(start) { return true }
+    }
+    false
+}
+
+fn same_words(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+test "whole numbers are a kind of noise" {
+    // Less than one step of real noise, so most neighbours are equal.
+    let sig = made(20.0, 0.35) { t => bell(t, 4.0, 300.0, 0.05) + bell(t, 12.0, 40.0, 0.05) }
+    for i in 0..sig.values.len() { sig.values[i] = sig.values[i].round() }
+    let f = auto(sig)
+    assert f.peaks.len() == 2
+    assert near(at_time(f, 4.0), bell_area(300.0, 0.05), 0.02)
+    // With no noise at all the peaks are stairs, and that is worth a word.
+    let sig = made(20.0, 0.0) { t => bell(t, 4.0, 300.0, 0.05) + bell(t, 12.0, 10.0, 0.05) }
+    for i in 0..sig.values.len() { sig.values[i] = sig.values[i].round() }
+    assert noted(auto(sig), "in steps of 1")
+}
+
+test "a peak without a top of its own is measured or named" {
+    // Resolution 0.7 to 0.8. The trace has one top and a bend.
+    let pairs: [(f64, f64); 5] = [(0.16, 0.1), (0.16, 0.2), (-0.16, 0.2), (0.18, 0.05), (-0.18, 0.05)]
+    for pair in pairs {
+        let (gap, share) = (pair.0, pair.1)
+        let a = Curve { area: 20.0, centre: 5.0, sigma: 0.05, tau: 0.02 }
+        let b = Curve { area: 20.0 * share, centre: 5.0 + gap, sigma: 0.05, tau: 0.02 }
+        let f = auto(made(12.0, 0.02) { t => a.at(t) + b.at(t) })
+        if f.peaks.len() == 1 {
+            assert says(f.peaks[0], "shoulder")
+        } else {
+            assert f.peaks.len() == 2
+            let first: u64 = if gap < 0.0 { 1 } else { 0 }
+            assert near(f.peaks[first], a.area * 60.0, 0.02)
+            assert near(f.peaks[1 - first], b.area * 60.0, 0.15)
+        }
+    }
+}
+
+test "a slow tail is not a second peak" {
+    let tails: [(f64, f64); 4] = [(0.05, 0.1), (0.1, 0.2), (0.2, 0.2), (0.2, 0.4)]
+    for one in tails {
+        let (part, tau) = (one.0, one.1)
+        let a = Curve { area: 20.0 * (1.0 - part), centre: 5.0, sigma: 0.05, tau: 0.02 }
+        let b = Curve { area: 20.0 * part, centre: 5.0, sigma: 0.05, tau }
+        let f = auto(made(14.0, 0.02) { t => a.at(t) + b.at(t) })
+        assert f.peaks.len() == 1
+        assert near(f.peaks[0], 1200.0, 0.02)
+    }
+}
+
+/// A peak that starts slowly and ends fast.
+fn lean(t: f64, c: f64, h: f64) -> f64 { bell(t, c, h, if t < c { 0.07 } else { 0.05 }) }
+
+test "curves that do not suit the peaks are doubted" {
+    // Both peaks start slowly and end fast. The curves can only do the reverse.
+    let f = auto(made(12.0, 0.02) { t => lean(t, 5.0, 100.0) + lean(t, 5.17, 60.0) })
+    for p in f.peaks { assert p.warnings.len() > 0 }
+}
+
+test "a late hump thirty times wider is a peak or gets a note" {
+    let f = auto(made(40.0, 0.02) { t =>
+        let sum = NEG_ZERO
+        for k in 1..12u64 { sum += bell(t, k.to_f64() * 1.5, 40.0, 0.04) }
+        sum + bell(t, 31.0, 30.0, 1.2)
+    })
+    let seen = noted(f, "not in any peak")
+    for p in f.peaks {
+        if (p.retention_min - 31.0).abs() < 1.0 { seen = true }
+    }
+    assert seen
+}
+
+test "a run in millilitres is never told about minutes" {
+    // A shoulder, hand edits that work and one that does not.
+    let values: Vec<f64> = Vec.with_capacity(4000)
+    for i in 0..4000u64 {
+        let x = i.to_f64() * 0.005
+        values.push(bell(x, 8.0, 100.0, 0.1) + bell(x, 8.27, 12.0, 0.1) + bell(x, 14.0, 60.0, 0.1) + 0.02 * ((i * 7919 % 101).to_f64() / 101.0 - 0.5))
+    }
+    let sig = iso.model.Signal.default()
+    sig.values = values
+    sig.step_min = 0.005
+    sig.axis = .Some("ml")
+    let set = iso.model.Settings.default()
+    set.overlap = .Drop
+    let edits: [iso.model.Edit; 3] = [.Set { start_min: 13.95, end_min: 14.6 }, .Split { at_min: 8.1 }, .Remove { start_min: 1.0, end_min: 2.0 }]
+    let found = complete(sig, set, find(sig, set), edits, .None)
+    let words: Vec<str> = []
+    for n in found.notes { words.push(n.clone()) }
+    for d in found.done { words.push(d.text.clone()) }
+    for p in found.peaks {
+        for w in p.warnings { words.push(w.clone()) }
+    }
+    let (ml, min) = (false, false)
+    for w in words {
+        if w.contains(" ml") { ml = true }
+        if w.contains(" min ") || w.ends_with(" min") { min = true }
+    }
+    assert ml && !min
+}
+
+test "one absurd point changes no result" {
+    let clean = made(10.0, 0.02) { t => bell(t, 4.0, 100.0, 0.05) + bell(t, 6.0, 30.0, 0.05) }
+    let set = iso.model.Settings.default()
+    let none: Vec<iso.model.Edit> = []
+    let want = analyse(clean, set, none, .None)
+    assert want.len() == 2
+    // On quiet ground, below it, on top of a peak, on its side, at both ends.
+    let points: [(u64, f64); 7] = [(2250, 1e308), (2250, 1000.0), (2250, -1000.0), (1200, 1e6), (1190, 1e4), (0, 1e308), (2999, 1e9)]
+    for one in points {
+        let (at, value) = (one.0, one.1)
+        let sig = clean.clone()
+        sig.values[at] = value
+        let found = with_set(sig, set)
+        assert found.peaks.len() == 2
+        for i in 0..2u64 {
+            let p = found.peaks[i]
+            let q = want[i]
+            assert (p.area / q.area - 1.0).abs() < 1e-3 && (p.area_percent - q.area_percent).abs() < 0.1 && same_words(p.warnings, q.warnings)
+        }
+        assert noted(found, "One reading at")
+        // The trace is left as it was read.
+        assert sig.values[at] == value
+    }
+}
+
+test "a peak of two points is no stray" {
+    // Hardly two points wide at half height, and tall.
+    let sig = made(10.0, 0.02) { t => bell(t, 5.0, 500.0, 0.003) + bell(t, 2.0, 100.0, 0.05) }
+    assert !noted(find(sig, iso.model.Settings.default()), "One reading at")
+}
+
+// The main peak tails so badly that it is far wider than the small one riding on it.
+test "a rider on a bad tail gets its own area" {
+    let big = Curve { area: 1000.0, centre: 5.0, sigma: 0.06, tau: 0.15 }
+    let small = Curve { area: 8.0, centre: 5.55, sigma: 0.05, tau: 0.003 }
+    let f = auto(made(12.0, 0.05) { t => big.at(t) + small.at(t) })
+    assert near(at_time(f, 5.55), small.area * 60.0, 0.05)
+    assert near(at_time(f, big.top().0), big.area * 60.0, 0.001)
+    // Alone, the same tail is one peak.
+    assert auto(made(12.0, 0.05) { t => big.at(t) }).peaks.len() == 1
+}
+
+test "one stray reading changes nothing and is named" {
+    let clean = made(8.0, 0.2) { t => bell(t, 4.0, 1000.0, 0.05) }
+    let points: [(u64, f64); 5] = [(600, 1e308), (600, 5000.0), (600, -5000.0), (1206, 9000.0), (1206, -1000.0)]
+    for one in points {
+        let sig = clean.clone()
+        sig.values[one.0] = one.1
+        let f = auto(sig)
+        assert f.peaks.len() == 1
+        assert near(f.peaks[0], bell_area(1000.0, 0.05), 0.005)
+        assert first_word(f.notes, "One reading at")
+    }
+    assert auto(clean).notes.len() == 0
+}
+
+// Four points across at half height is little, but it is a peak.
+test "a very sharp peak is not a stray reading" {
+    for points in [0.6f64, 0.8, 1.2, 1.7] {
+        let sig = made(8.0, 0.2) { t => bell(t, 4.0, 1000.0, points / 300.0) + bell(t, 6.0, 500.0, 0.05) }
+        let f = auto(sig)
+        assert !first_word(f.notes, "One reading")
+        assert place_of(f, 4.0) < f.peaks.len()
+    }
+}

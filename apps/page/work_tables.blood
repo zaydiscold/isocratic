@@ -1,0 +1,191 @@
+// The tables that are saved and copied: every amount, and every peak that was found (work.js).
+// A cell that has nothing to say is empty. Numbers go out as the engine gave them, never rounded.
+// Part: tools
+namespace page
+
+priv fn work_role(role: J) -> J {
+    let r = role.text()
+    if r == "standard" { .Str("Standard") } else if r == "unknown" { .Str("Sample") } else if r == "check" { .Str("Check") } else if r == "blank" { .Str("Blank") } else { .Null }
+}
+
+@inline(never)
+priv fn work_row(mut row: Vec<J>, of: J, keys: str) { for k in std.text.split(keys, " ") { put(mut row, under(of, k)) } }
+
+@inline(never)
+priv fn work_heads_of(mut row: Vec<J>, heads: str) { for h in std.text.split(heads, "|") { put_text(mut row, h) } }
+
+/// What is said of an amount or a peak, as sentences in one cell.
+priv fn work_warned(list: [J], move all: Vec<J>) -> J {
+    for t in list { if t.truthy() { put(mut all, t.clone()) } }
+    .Str(work_joined(all, ". "))
+}
+
+priv fn work_steady(words: J, peak: J) -> J {
+    if words is .List(all) { if peak.number() is .Some(k) { if k >= 0.0 && k < all.len().to_f64() {
+        let w = (if all[k.to_u64()] is .List(w) { said_at(w, 0) } else { "" })
+        return .Str(if w == "steady" { "Steady" } else if w == "moves" { "Moves a little" } else if w == "hangs" { "Depends on choices made" } else { "" })
+    } } }
+    .Str("")
+}
+
+priv fn work_judged(seen: Seen) -> bool {
+    for i in 0..seen.runs.len() { if run_part(seen, i, "verdict").truthy() { return true } }
+    false
+}
+
+/// A verdict as two cells: the state, with the compounds that cannot be used, and why.
+priv fn work_verdict(mut row: Vec<J>, v: J) {
+    if !v.truthy() {
+        put(mut row, .Null)
+        put(mut row, .Null)
+        return
+    }
+    let not = under(v, "not_usable")
+    if not is .List(who) { put(mut row, .Str(work_says("#: not #", [under(v, "state"), .Str(work_joined(who, " and not "))]))) } else { put(mut row, under(v, "state")) }
+    put(mut row, .Str(work_joined(listed(v, "reasons"), ". ")))
+}
+
+/// The unit amounts are given in, as a heading ends with it.
+priv fn work_amounts_in(seen: Seen) -> J {
+    let unit = under(under(seen.method, "calibration"), "unit")
+    if unit.truthy() { .Str(work_says(" (#)", [.Str(trim(unit.text()))])) } else { .Str("") }
+}
+
+/// Every amount, one row for each run. `runs` holds `[name, file, how steady each peak is and by how much it spreads]`.
+priv fn work_amount_rows(seen: Seen, runs: [J]) -> J {
+    let compounds = listed(seen.method, "compounds")
+    let amounts: Vec<Vec<J>> = []
+    for i in 0..runs.len() { amounts.push(listed_part(seen, i, "amounts")) }
+    let claimed: Vec<bool> = []
+    for c in 0..compounds.len() {
+        let some = false
+        for a in amounts { if under(given(a, c), "prepared").truthy() { some = true } }
+        claimed.push(some)
+    }
+    let judged = work_judged(seen)
+    let unit = work_amounts_in(seen)
+    let head: Vec<J> = []
+    work_heads_of(mut head, "Sample|Type")
+    for c in 0..compounds.len() {
+        let name = under(compounds[c], "name")
+        for t in ["##", "# notes", "# steadiness"] { put(mut head, .Str(work_says(t, [name.clone(), unit.clone()]))) }
+        if claimed[c] { for t in ["# content", "#, % of label"] { put(mut head, .Str(work_says(t, [name.clone()]))) } }
+    }
+    let own = listed(seen.method, "columns")
+    for c in own { put_text(mut head, app_own_head(c)) }
+    if judged { work_heads_of(mut head, "Verdict|Why") }
+    put_text(mut head, "File")
+    let rows: Vec<J> = [.List(head)]
+    let shown = listed(seen.shown, "runs")
+    for i in 0..runs.len() {
+        let .List(r) = runs[i] else { continue }
+        let row: Vec<J> = [given(r, 0), work_role(under(given(shown, i), "role"))]
+        for c in 0..amounts[i].len() {
+            let a = amounts[i][c].clone()
+            put(mut row, under(a, "amount"))
+            let notes = listed(a, "flags")
+            if under(a, "manual").truthy() { put_text(mut notes, "set by hand") }
+            let first: Vec<J> = []
+            if under(a, "note").truthy() { put(mut first, under(a, "note")) }
+            put(mut row, work_warned(notes, move first))
+            put(mut row, work_steady(given(r, 2), under(a, "peak")))
+            if c < claimed.len() && claimed[c] { work_row(mut row, under(a, "prepared"), "content percent_of_label") }
+        }
+        // A result column of the method's own: its number, or why there is none.
+        let had = listed_part(seen, i, "columns")
+        for k in 0..own.len() { let o = given(had, k); put(mut row, if under(o, "value") is .Null { under(o, "why") } else { under(o, "value") }) }
+        if judged { work_verdict(mut row, run_part(seen, i, "verdict")) }
+        put(mut row, given(r, 1))
+        put(mut rows, .List(row))
+    }
+    .List(rows)
+}
+
+/// A list the engine gave for a run, empty where it gave none.
+priv fn listed_part(seen: Seen, i: u64, key: str) -> Vec<J> {
+    match run_part(seen, i, key) {
+        .List(all) => all
+        _ => []
+    }
+}
+
+/// A heading that names the unit where all runs share it.
+priv fn work_shared(units: [str]) -> str {
+    for u in units { if u != units[0] { return "" } }
+    if units.len() > 0 { units[0].clone() } else { "" }
+}
+
+/// Every peak of every run. `runs` holds `[name, file, how steady each peak is, name of the signal, axis, units of the signal, injection, SHA-256]`.
+priv fn work_peak_rows(seen: Seen, runs: [J]) -> J {
+    // Runs counted in different units say so in a column of their own.
+    let axes: Vec<str> = []
+    let areas: Vec<str> = []
+    let heights: Vec<str> = []
+    let wholes: Vec<str> = []
+    let own = false
+    for r in runs {
+        if r is .List(p) { if work_heads(given(p, 4), given(p, 5)) is .List(h) {
+            if said_at(h, 0) != "min" { own = true }
+            axes.push(said_at(h, 0))
+            areas.push(said_at(h, 1))
+            heights.push(said_at(h, 2))
+            wholes.push(said_at(h, 3))
+        } }
+    }
+    let one = work_shared(axes)
+    let along: J = .Str(if one == "" { "" } else { " ($one)" })
+    let judged = work_judged(seen)
+    let head: Vec<J> = []
+    work_heads_of(mut head, "Run|Sample|File|Signal|Type|Compound")
+    let unit = work_amounts_in(seen)
+    for (t, u) in [("Retention", along.clone()), ("Area", J.Str(work_shared(areas))), ("Height", J.Str(work_shared(heights))), ("Area %", J.Null), ("Amount", unit)] { put(mut head, .Str(work_says("##", [.Str(t.clone()), u.clone()]))) }
+    work_heads_of(mut head, "Stated amount|Dilution|Note|Warnings|Set by hand")
+    if judged { work_heads_of(mut head, "Verdict|Why") }
+    for t in ["Start", "End", "Width at half height"] { put(mut head, .Str(work_says("##", [.Str(t.clone()), along.clone()]))) }
+    work_heads_of(mut head, "Tailing|Plates|Resolution|S/N|Baseline|Steadiness|Spread with other peak widths (%)|SHA-256")
+    if own { work_heads_of(mut head, "Injection|Counted in|Unit of area") }
+    let rows: Vec<J> = [.List(head)]
+    let shown = listed(seen.shown, "runs")
+    for i in 0..runs.len() {
+        let .List(r) = runs[i] else { continue }
+        let words = given(r, 2)
+        let run = given(shown, i)
+        let .List(peaks) = run_part(seen, i, "peaks") else { continue }
+        let amounts = listed_part(seen, i, "amounts")
+        let verdict = run_part(seen, i, "verdict")
+        for k in 0..peaks.len() {
+            let p = peaks[k]
+            let a: J = .Null
+            for x in amounts { if a is .Null && alike(under(x, "peak"), work_num(k)) { a = x.clone() } }
+            let row: Vec<J> = [work_num(i + 1), given(r, 0), given(r, 1), given(r, 3), work_role(under(run, "role")), under(a, "compound")]
+            work_row(mut row, p, "retention_min area height area_percent")
+            work_row(mut row, a, "amount stated")
+            put(mut row, under(run, "dilution"))
+            put(mut row, under(a, "note"))
+            let flags = if under(a, "flags") is .Null { listed(p, "warnings") } else { listed(a, "flags") }
+            put(mut row, .Str(work_joined(flags, ". ")))
+            put_text(mut row, if under(p, "manual").truthy() { "yes" } else { "no" })
+            if judged { work_verdict(mut row, verdict) }
+            work_row(mut row, p, "start_min end_min width_half_min tailing plates resolution signal_to_noise kind")
+            put(mut row, work_steady(words, work_num(k)))
+            put(mut row, if words is .List(all) { (if given(all, k) is .List(w) { given(w, 1) } else { J.Null }) } else { .Null })
+            put(mut row, given(r, 7))
+            if own {
+                put(mut row, given(r, 6))
+                put_text(mut row, axes[i])
+                let whole = wholes[i].clone()
+                put_text(mut row, if whole == "" { work_says("# × s", [given(r, 5)]) } else { whole[2..whole.len() - 1].clone() })
+            }
+            put(mut rows, .List(row))
+        }
+    }
+    .List(rows)
+}
+
+/// A table as a file, or without a name for one as text to paste. The mark in front tells Excel that µ and é are written in UTF-8.
+priv fn work_table(rows: J, name: J, what: J) -> J {
+    if name is .Null { return .Str(to_tabs(rows)) }
+    let text = std.text.from_scalar(65279)
+    text.push(to_csv(rows))
+    .List([.Str(work_says("#, #.csv", [name.clone(), what.clone()])), .Str(text), .Str("text/csv")])
+}

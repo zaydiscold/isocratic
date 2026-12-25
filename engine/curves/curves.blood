@@ -1,0 +1,243 @@
+// The calibration curves 1.0 did not have: power law, point to point and average response factor,
+// and reading an amount back off a cubic. A cubic is fitted with the other polynomials, in
+// iso.numbers.calibrate.
+namespace iso.curves
+
+/// Whether a weight changes this curve. The others count every standard alike, or pass through them.
+pub fn takes_weight(curve: iso.model.Curve) -> bool {
+    !(curve is .OnePoint || curve is .Power || curve is .PointToPoint || curve is .Average)
+}
+
+/// Whether fitting divides by the amount or takes its logarithm, so that a standard of amount 0
+/// has to be left out.
+pub fn leaves_zero(curve: iso.model.Curve, weight: iso.model.Weight) -> bool {
+    if curve is .OnePoint || curve is .Power || curve is .Average { return true }
+    !(curve is .PointToPoint || weight is .None)
+}
+
+/// Why the weight of a method is not used, said beside the curve.
+pub fn no_weight(curve: iso.model.Curve) -> Option<str> {
+    match curve {
+        .Power => .Some("A power law is fitted on logarithms, which already counts each standard by its relative error, so the weight of the method is not used"),
+        .PointToPoint => .Some("Point to point passes through the mean response of each level, so the weight of the method is not used"),
+        .Average => .Some("The mean of the response factors counts every standard alike, so the weight of the method is not used. It is the line through zero weighted by 1/x2"),
+        _ => .None,
+    }
+}
+
+priv fn fit_of(curve: iso.model.Curve, coefficients: [f64; 3], low: f64, high: f64) -> iso.model.Fit {
+    iso.model.Fit { coefficients, r2: .None, lod: .None, loq: .None, low, high, curve: .Some(curve), cubic: .None, levels: Vec.new(), factor_rsd_percent: .None }
+}
+
+/// The amounts of some points, each once and in order, with the mean response at each.
+pub fn levels(points: [[f64; 2]]) -> Vec<[f64; 2]> {
+    let sorted: Vec<[f64; 2]> = Vec.new()
+    for p in points { sorted.push(p) }
+    sorted.sort_by { a, b => iso.maths.total_cmp(a[0], b[0]) }
+    let out: Vec<[f64; 2]> = Vec.new()
+    let count: f64 = 0.0
+    for p in sorted {
+        let n = out.len()
+        if n > 0 && out[n - 1][0] == p[0] {
+            count += 1.0
+            out[n - 1][1] += (p[1] - out[n - 1][1]) / count
+        } else {
+            count = 1.0
+            out.push(p)
+        }
+    }
+    out
+}
+
+/// The mean of response over amount. One standard is enough for no spread to be known.
+priv fn average(points: [[f64; 2]]) -> std.Result<iso.model.Fit, str> {
+    let factors: Vec<f64> = Vec.new()
+    let low: f64 = std.f64.MAX
+    let high: f64 = 0.0
+    for p in points {
+        if !(p[0] > 0.0) { continue }
+        if !(p[1] > 0.0) { return .Err("A standard with an amount above zero gave no response above zero, so it has no response factor") }
+        factors.push(p[1] / p[0])
+        low = iso.maths.min(low, p[0])
+        high = iso.maths.max(high, p[0])
+    }
+    if factors.len() < 2 { return .Err("An average response factor needs at least 2 standards with an amount above zero. For one, choose one point") }
+    let n = factors.len().to_f64()
+    let mean = iso.maths.sum(factors) / n
+    let squares: f64 = 0.0
+    for f in factors { squares += (f - mean) * (f - mean) }
+    let spread = 100.0 * (squares / (n - 1.0)).sqrt() / mean
+    if !(mean > 0.0 && mean.is_finite() && spread.is_finite()) { return .Err("These points do not define a curve") }
+    let fit = fit_of(.Average, [0.0, mean, 0.0], low, high)
+    fit.factor_rsd_percent = .Some(spread)
+    .Ok(fit)
+}
+
+/// An unweighted straight line through some points, and what it is made from.
+@derive(Copy)
+priv struct Straight { intercept: f64, slope: f64, r2: f64, mean_y: f64, spread_x: f64, left: f64 }
+
+priv fn straight(points: [[f64; 2]]) -> Straight {
+    let n = points.len().to_f64()
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    for p in points { mx += p[0] / n; my += p[1] / n }
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    let syy: f64 = 0.0
+    for p in points {
+        sxx += (p[0] - mx) * (p[0] - mx)
+        sxy += (p[0] - mx) * (p[1] - my)
+        syy += (p[1] - my) * (p[1] - my)
+    }
+    let slope = sxy / sxx
+    let left: f64 = 0.0
+    for p in points {
+        let miss = p[1] - my - slope * (p[0] - mx)
+        left += miss * miss
+    }
+    Straight { intercept: my - slope * mx, slope, r2: if syy > 0.0 { 1.0 - left / syy } else { 1.0 }, mean_y: my, spread_x: sxx, left }
+}
+
+/// The line through the logarithm of response against the logarithm of amount.
+priv fn power(points: [[f64; 2]]) -> std.Result<iso.model.Fit, str> {
+    let logs: Vec<[f64; 2]> = Vec.new()
+    for p in points {
+        if !(p[0] > 0.0 && p[1] > 0.0) { return .Err("A power law needs every amount and response above zero") }
+        logs.push([iso.maths.log(p[0]), iso.maths.log(p[1])])
+    }
+    let distinct = levels(points)
+    if distinct.len() < 3 { return .Err("This curve needs at least 3 different amounts") }
+    let t = straight(logs)
+    let b = t.slope
+    if !(b > 0.0) { return .Err("The response does not rise with the amount") }
+    let a = iso.maths.exp(t.intercept)
+    if !(a > 0.0 && a.is_finite() && b.is_finite()) { return .Err("These points do not define a curve") }
+    let fit = fit_of(.Power, [a, b, 0.0], distinct[0][0], distinct[distinct.len() - 1][0])
+    fit.r2 = .Some(t.r2)
+    .Ok(fit)
+}
+
+priv fn point_to_point(points: [[f64; 2]]) -> std.Result<iso.model.Fit, str> {
+    let knots = levels(points)
+    if knots.len() < 2 { return .Err("This curve needs at least 2 different amounts") }
+    for i in 1..knots.len() {
+        if !(knots[i][1] > knots[i - 1][1]) {
+            return .Err("The mean response does not rise from one level to the next, so one response could mean two amounts")
+        }
+    }
+    let fit = fit_of(.PointToPoint, [0.0, 0.0, 0.0], knots[0][0], knots[knots.len() - 1][0])
+    fit.levels = knots
+    .Ok(fit)
+}
+
+/// The curves fitted here, through points whose numbers are all finite.
+pub fn fit(points: [[f64; 2]], curve: iso.model.Curve) -> std.Result<iso.model.Fit, str> {
+    match curve {
+        .Power => power(points),
+        .PointToPoint => point_to_point(points),
+        .Average => average(points),
+        _ => .Err("This curve is fitted with the polynomials"),
+    }
+}
+
+/// Where the value `at` lies between the points around it, with the first and last line carried on.
+priv fn between(knots: [[f64; 2]], at: f64, given: u64) -> f64 {
+    let wanted = 1 - given
+    let i: u64 = 0
+    while i + 2 < knots.len() && at > knots[i + 1][given] { i += 1 }
+    let a = knots[i]
+    let b = knots[i + 1]
+    a[wanted] + (at - a[given]) * (b[wanted] - a[wanted]) / (b[given] - a[given])
+}
+
+priv fn cubed(f: iso.model.Fit, x: f64) -> f64 {
+    let c = f.coefficients
+    let d = f.cubic ?? 0.0
+    c[0] + x * (c[1] + x * (c[2] + x * d))
+}
+
+/// Where the slope of a cubic is zero.
+priv fn flats(c1: f64, c2: f64, c3: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.new()
+    let a = 3.0 * c3
+    let b = 2.0 * c2
+    if a == 0.0 {
+        if b != 0.0 { out.push(-c1 / b) }
+        return out
+    }
+    let disc = b * b - 4.0 * a * c1
+    if disc < 0.0 { return out }
+    let q = -0.5 * (b + if b < 0.0 { -disc.sqrt() } else { disc.sqrt() })
+    out.push(q / a)
+    if q != 0.0 { out.push(c1 / q) }
+    out
+}
+
+priv fn slope(x: f64, c1: f64, c2: f64, c3: f64) -> f64 { c1 + x * (2.0 * c2 + x * 3.0 * c3) }
+
+/// Whether a cubic goes on rising from its lowest standard to its highest.
+pub fn rises(c1: f64, c2: f64, c3: f64, low: f64, high: f64) -> bool {
+    let least = iso.maths.min(slope(low, c1, c2, c3), slope(high, c1, c2, c3))
+    if c3 != 0.0 {
+        let bottom = -c2 / (3.0 * c3)
+        if bottom > low && bottom < high { least = iso.maths.min(least, slope(bottom, c1, c2, c3)) }
+    }
+    least > 0.0
+}
+
+/// The amount that gives `y` on the stretch of a cubic that holds its standards. It ends where the
+/// curve turns, and there is no amount beyond that.
+priv fn root(f: iso.model.Fit, y: f64) -> Option<f64> {
+    let floor = -std.f64.MAX
+    let roof = std.f64.MAX
+    for x in flats(f.coefficients[1], f.coefficients[2], f.cubic ?? 0.0) {
+        if x <= f.low && x > floor { floor = x }
+        if x >= f.high && x < roof { roof = x }
+    }
+    let a = f.low
+    let b = f.high
+    let step = iso.maths.max(b - a, 1.0)
+    let tries: u64 = 0
+    while cubed(f, a) > y && a > floor && tries < 200 {
+        a = iso.maths.max(a - step, floor)
+        step *= 2.0
+        tries += 1
+    }
+    step = iso.maths.max(b - f.low, 1.0)
+    while cubed(f, b) < y && b < roof && tries < 400 {
+        b = iso.maths.min(b + step, roof)
+        step *= 2.0
+        tries += 1
+    }
+    if !(cubed(f, a) <= y && cubed(f, b) >= y) { return .None }
+    for _ in 0..2000 {
+        let mid = a + (b - a) / 2.0
+        if mid == a || mid == b { break }
+        if cubed(f, mid) < y { a = mid } else { b = mid }
+    }
+    .Some(if y - cubed(f, a) <= cubed(f, b) - y { a } else { b })
+}
+
+/// The response of one of these curves at an amount.
+pub fn response(f: iso.model.Fit, x: f64) -> f64 {
+    match f.curve {
+        .Some(.Power) => if x > 0.0 { f.coefficients[0] * iso.maths.pow(x, f.coefficients[1]) } else { 0.0 },
+        .Some(.PointToPoint) => between(f.levels, x, 0),
+        .Some(.Cubic) => cubed(f, x),
+        _ => f.coefficients[0] + f.coefficients[1] * x,
+    }
+}
+
+/// The amount that gives a response on one of these curves.
+pub fn amount(f: iso.model.Fit, y: f64) -> Option<f64> {
+    match f.curve {
+        .Some(.Power) => {
+            if y > 0.0 { return .Some(iso.maths.pow(y / f.coefficients[0], 1.0 / f.coefficients[1])) }
+            if y == 0.0 { .Some(0.0) } else { .None }
+        }
+        .Some(.PointToPoint) => .Some(between(f.levels, y, 1)),
+        .Some(.Cubic) => root(f, y),
+        _ => if f.coefficients[1] != 0.0 { .Some((y - f.coefficients[0]) / f.coefficients[1]) } else { .None },
+    }
+}

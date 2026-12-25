@@ -1,0 +1,199 @@
+namespace iso.series
+
+priv fn sample() -> Run {
+    let t = Vec.from_fn(361) { i => i.to_f64() * 0.01 }
+    let y: Vec<f64> = []
+    for i in 0..t.len() {
+        for j in 0..6u64 {
+            let k = j.to_f64()
+            let a = (t[i] - 1.02) / 0.06
+            let b = (t[i] - 2.68) / 0.055
+            let noise = 0.001 * ((i * 19 + j * 3) % 13).to_f64()
+            y.push(0.5 * t[i] * k + noise + (15.0 + k) * (-0.5 * a * a).exp() + (12.0 - k) * (-0.5 * b * b).exp())
+        }
+    }
+    Run { name: "two", times: t, wavelengths: [220.0, 240.0, 260.0, 280.0, 300.0, 320.0], data: y }
+}
+
+priv fn component(t: f64, area: f64, name: str) -> Component {
+    let p = iso.split.Peak { apex: t, area, lower: 0.99 * area, upper: 1.01 * area, sigma: 0.04, tau: 0.0, spectrum: [0.5, 1.5] }
+    Component { peak: p, start: 0, end: 50, identity: name.clone() }
+}
+
+test "two isolated windows have no duplicates" {
+    let r = sample()
+    let a = analyze(r, Settings {})
+    assert a.windows == 2 && a.components.len() == 2
+    assert a.components[0].end <= a.components[1].start
+    assert (a.components[0].peak.area - 2.632).abs() < 0.03
+    let values = area_percent(a, 2) ?? []
+    assert values.len() == 2 && (values[0] + values[1] - 100.0).abs() < 1.0e-8
+    assert area_percent(a, 8).is_none()
+}
+
+test "blank, nonfinite and mismatched grids" {
+    let r = sample()
+    for x in mut r.data { x = 0.0 }
+    let blank = analyze(r, Settings {})
+    assert blank.components.is_empty() && blank.warning.is_empty()
+    let other = r.clone()
+    other.wavelengths[0] = 219.0
+    assert !process_all([r.clone(), other], [], Settings {}).warning.is_empty()
+    r.data[12] = std.f64.INFINITY
+    assert !analyze(r, Settings {}).warning.is_empty()
+}
+
+test "a shift, competing identities and duplicate observations" {
+    let a = Analysis { name: "late", components: [component(1.1, 8.0, "")] }
+    let c = Compound { name: "x", spectrum: [0.5, 1.5], time: 1.0, width: 0.04 }
+    identify(mut a, [c.clone()], Settings {})
+    assert (a.shift - 0.1).abs() < 1.0e-8 && a.components[0].identity == "x"
+    let b = c.clone()
+    b.name = "y"
+    b.time = 1.1
+    let d = b.clone()
+    d.name = "z"
+    identify(mut a, [b, d], Settings {})
+    assert a.components[0].identity.is_empty()
+    a.components.push(component(1.1, 2.0, ""))
+    identify(mut a, [c], Settings {})
+    assert a.components[0].identity.is_empty() && a.components[1].identity.is_empty()
+}
+
+test "inverse calibration refuses extrapolation and a flat response" {
+    let data = Vec.from_fn(5) { i => Standard { concentration: i.to_f64(), response: 1.0 + 3.0 * i.to_f64(), sd: 0.01 } }
+    let .Some(line) = fit("analyte", "", data) else { assert false
+        return
+    }
+    let .Some(v) = predict(line, 7.0, 0.05) else { assert false
+        return
+    }
+    assert v.lower < 2.0 && v.upper > 2.0 && (v.value - 2.0).abs() < 1.0e-10
+    assert predict(line, 15.0, 0.05).is_none()
+    for p in mut data { p.response = 1.0 }
+    assert fit("analyte", "", data).is_none()
+}
+
+test "internal standard cancels gain and cannot be silently omitted" {
+    let a = Analysis { name: "run", istd: 4.0, components: [component(1.0, 6.0, "x")] }
+    assert response(a, "x", "s").is_none()
+    a.components.push(component(3.0, 8.0, "s"))
+    let (v, sd) = response(a, "x", "s") ?? (0.0, 0.0)
+    assert v == 3.0 && sd > 0.0
+    a.components[1].warning = "clipped"
+    assert response(a, "x", "s").is_none()
+}
+
+test "repeated unknowns keep provisional names, an explicit library takes priority" {
+    let r = sample()
+    let a = process_all([r.clone(), r.clone()], [], Settings {})
+    assert a.compounds.len() == 2
+    for j in 0..2u64 {
+        assert a.runs[0].components[j].identity == a.runs[1].components[j].identity
+        assert !a.runs[1].components[j].identity_warning.is_empty()
+    }
+    let lib = a.compounds.clone()
+    lib[0].learned = false
+    lib[0].name = "First standard"
+    let b = process_all([r.clone()], lib, Settings {})
+    assert b.runs[0].components[0].identity == "First standard"
+    lib[1].name = "First standard"
+    assert !process_all([r], lib, Settings {}).warning.is_empty()
+}
+
+test "overlapping peaks never share one name" {
+    let a = Analysis { name: "run", components: [component(1.0, 2.0, ""), component(1.01, 1.0, "")] }
+    let lib: Vec<Compound> = [Compound { name: "s", time: 1.0, spectrum: [0.5, 1.5], width: 0.03 }]
+    identify(mut a, lib, Settings {})
+    assert a.components[0].identity.is_empty() && !a.components[1].identity_warning.is_empty()
+}
+
+test "a periodic blank produces no peaks" {
+    let r = sample()
+    for i in 0..r.times.len() {
+        for j in 0..r.wavelengths.len() {
+            let t = r.times[i]
+            let e = ((7 * i + 5 * j) % 13).to_f64() * 0.005
+            r.data[i * 6 + j] = e + (4.0 + j.to_f64()) * (t * 4.8).sin() + 0.2 * t * t
+        }
+    }
+    let a = analyze(r, Settings {})
+    assert a.components.is_empty()
+}
+
+test "prediction is invariant to a shared multiplicative injection error" {
+    let s = Series { compounds: [Compound { name: "x", spectrum: [0.5, 1.5], width: 0.05, time: 1.0 }] }
+    for i in 1..=5u64 {
+        let x = i.to_f64()
+        let gain = 0.7 + 0.1 * x
+        s.runs.push(Analysis { name: "point", components: [component(1.0, 3.0 * x * gain, "x"), component(2.0, 4.0 * gain, "s")],
+            istd: 4.0, standards: [Level { name: "x", concentration: x }] })
+    }
+    s.runs.push(Analysis { name: "unknown", components: [component(1.0, 21.0, "x"), component(2.0, 8.0, "s")], istd: 4.0 })
+    calibrate(mut s, Settings { internal_standard: "s" })
+    assert s.curves.len() == 1 && s.curves[0].n == 5
+    assert s.runs[5].components[0].amount is .Some(a) && a.lower < 3.5 && a.upper > 3.5 && (a.value - 3.5).abs() < 1.0e-9
+}
+
+test "preserve insufficient sampling when naming a peak" {
+    let a = Analysis { name: "test", components: [component(1.0, 2.0, "")] }
+    let updated = Analysis { name: "refit", components: [component(1.01, 2.1, "X"), component(1.7, 0.5, "Y")] }
+    a.components[0].warning = "Too few samples cover a peak."
+    protect_edges(a, mut updated, Window { start: 0, end: 50, first: 4, last: 46 })
+    assert !updated.components[0].warning.is_empty() && updated.components[1].warning.is_empty()
+    assert response(updated, "X", "").is_none()
+}
+
+test "check the raw ceiling before drift correction" {
+    let data: Vec<f64> = [0.0, 1.0, 5.0, 5.0, 5.0, 5.0, 2.0, 0.5]
+    assert clipped_scans(data, 2, 0.0) == 2
+    assert clipped_scans(data, 2, 2.0) == 3
+    assert clipped_scans(data, 2, 6.0) == 0
+}
+
+test "targeted measurement finds windows and preserves unassigned signals" {
+    let r = sample()
+    let d = iso.split.Detector { wings: 16, limit: 50.0, profile_scatter: 0.01, transfer_scatter: 0.006 }
+    let lib: Vec<Compound> = [Compound { name: "first", time: 1.03, width: 0.06, spectrum: [15.0,16.0,17.0,18.0,19.0,20.0] }]
+    let q = quantify(r, lib, Settings {}, d) ?? []
+    assert q.len() == 2 && q[0].fit.report.warning.is_empty()
+    assert (q[0].fit.report.peaks[0].area - 2.632).abs() < 0.03
+    assert q[1].names.is_empty() && !q[1].fit.report.warning.is_empty()
+}
+
+test "shared smooth fluctuations affect the noise of the average trace" {
+    let r = sample()
+    let mean = Vec.from_fn(480) { i => (i.to_f64() * 0.23).sin() }
+    r.data = Vec.from_fn(480 * 6) { i => mean[i / 6] }
+    let noise = Vec.from_fn(6) { _ => 0.01f64 }
+    assert dependent_noise(r, mean, mut noise, 0.01) > 0.5
+    assert noise[0] > 0.5
+}
+
+test "a short baseline needs two stable cuts and cannot override clipping" {
+    let r = sample()
+    let d = iso.split.Detector { wings: 16, limit: 50.0, profile_scatter: 0.01, transfer_scatter: 0.006 }
+    let refs: Vec<f64> = [15.0,16.0,17.0,18.0,19.0,20.0]
+    let cut = Window { start: 62, end: 142, first: 72, last: 132 }
+    let a = local_assay(r, cut, refs, d)
+    assert a.report.warning.is_empty() && (a.report.peaks[0].area - 2.632).abs() < 0.03
+    cut.first = 66
+    assert local_assay(r, cut, refs, d).report.peaks.is_empty()
+    cut.first = 72
+    d.limit = 10.0
+    assert local_assay(r, cut, refs, d).report.peaks.is_empty()
+}
+
+test "inverse prediction on unsorted standards with a repeated level" {
+    let data: Vec<Standard> = []
+    for p in [[4.0f64, 9.04], [1.0, 3.01], [3.0, 7.0], [1.0, 2.99], [2.0, 5.0], [0.0, 1.02]] {
+        data.push(Standard { concentration: p[0], response: p[1] })
+    }
+    let .Some(line) = fit("x", "", data) else { assert false; return }
+    assert (line.slope - 2.004615384615385).abs() < 1.0e-12
+    assert (line.residual_sd - 0.01850155918585438).abs() < 1.0e-12
+    let .Some(v) = predict(line, 5.0, 0.0) else { assert false; return }
+    assert (v.value - 1.9946277820414422).abs() < 1.0e-12
+    // Endpoints use the tabulated t for four degrees of freedom.
+    assert (v.lower - 1.96692992).abs() < 1.0e-6 && (v.upper - 2.02234519).abs() < 1.0e-6
+}

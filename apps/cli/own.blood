@@ -1,0 +1,617 @@
+// What this version adds to the commands of 1.0. In every list they stand after 1.0's own.
+namespace iso.cli
+
+/// The calculations by name: every operation of the engine that has no command of its own.
+/// The list is the engine's (iso.all.operations), so a new operation is here as soon as it is there.
+pub fn calculations() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for o in iso.all.calculations() { out.push(o.name.clone()) }
+    out
+}
+
+/// What the parts of the engine are called in the help.
+priv fn part_said(part: str) -> str {
+    match part {
+        "numbers" => "Amounts and their intervals",
+        "calibration" => "Calibration and suitability from measured tables",
+        "moving" => "Moving in from other software",
+        "looks" => "Peaks and spectra looked at closely",
+        "studies" => "Studies over many results",
+        "plan" => "Planning and transfer of methods",
+        "sep" => "Size exclusion, distillation, indices and fractions",
+        "windows" => "Time windows and rules",
+        "traces" => "Traces",
+        "rules" => "Rules with their record",
+        other => other.clone(),
+    }
+}
+
+/// Every calculation with its line, part by part, for the help.
+pub fn calculations_said() -> str {
+    let t = ""
+    let part = ""
+    for o in iso.all.calculations() {
+        if o.part != part {
+            part = o.part.clone()
+            t.push("\n${part_said(part)}\n")
+        }
+        t.push("  ${padded(o.name, 20)} ${o.about}\n")
+    }
+    t.push("\nisocratic calculate <calculation> --about says what one takes, with a request to start from.\n")
+    t
+}
+
+/// What a calculation needs beside its request, in words. "" for nothing.
+priv fn needs_said(o: iso.all.Operation, agent: bool) -> str {
+    let runs = if agent { "Give them as project or project_file" } else { "Give them with --project" }
+    let file = if agent { "Give its path as file" } else { "Give it with --file" }
+    if o.needs == "runs" { return "It looks at runs. $runs: run 1 of the project is run 1 in the request" }
+    if o.needs == "file" { return "It reads a file. $file" }
+    if o.batch_at == "saved" { return "It reads a saved project. ${if agent { "Give it as project_file or project" } else { "Give it with --project" }}: its method, runs and trail go into the request as the file holds them, when the request leaves them out" }
+    if o.batch_at != "" { return "It can read from runs. $runs: run 1 of the project is run 1 in the request" }
+    ""
+}
+
+/// One calculation described: for `--about`, for `isocratic schema calculate:<name>` and for an agent.
+pub fn calculation_described(o: iso.all.Operation, agent: bool) -> iso.json.Value {
+    let v = j().s("name", o.name).s("part", o.part).s("about", o.about).s("doc", o.doc).k("example", js(o.example)).done()
+    let needs: Vec<iso.json.Value> = Vec.new()
+    for n in std.text.split(o.needs, " ") { if n != "" { needs.push(st(n)) } }
+    set(mut v, "needs", .Array(needs))
+    if needs_said(o, agent) != "" { set(mut v, "how", st(needs_said(o, agent))) }
+    if o.batch_at != "" { set(mut v, "sequence_at", st(if o.batch_at == "." { "method and runs at the top of the request" } else if o.batch_at == "saved" { "method, runs and trail at the top of the request, as the saved project holds them" } else { o.batch_at.clone() })) }
+    if o.ready != "" { set(mut v, "note", st(o.ready)) }
+    v
+}
+
+priv fn calculation_said(o: iso.all.Operation) -> str {
+    let t = "${o.name}\n\n${o.about}.\n"
+    if needs_said(o, false) != "" { t.push("${needs_said(o, false)}.\n") }
+    if o.batch_at != "" && o.batch_at != "saved" { t.push("With a project, its method and runs are put ${if o.batch_at == "." { "into the request" } else { "under ${o.batch_at}" }} when the request leaves them out.\n") }
+    if o.ready != "" { t.push("${o.ready}${if o.ready.ends_with(".") { "" } else { "." }}\n") }
+    t.push("${o.doc} says everything about it.\n\nA request it answers\n  ${o.example}\n")
+    t
+}
+
+/// The calculation of this name, or the refusal that names them all.
+pub fn calculation(name: str) -> iso.all.Operation fails { Stop } {
+    if iso.all.operation(name) is .Some(o) { if o.part != "wire" { return o.clone() } }
+    let known = calculations()
+    fail wrong("there is no calculation called \"${tidy(name)}\".${meant(name, known)} There are: ${std.text.join(known, ", ")}")
+}
+
+/// The commands that are new in this version.
+priv fn add_own(mut all: Vec<Command>) {
+    all.push(Command {
+        name: "calculate", usage: "<calculation> [request.json]", part: "More", least: 1, most: 2,
+        about: "Any calculation of the engine by name: intervals, validation, method transfer and more",
+        needs: "the name of a calculation",
+        more: "The request is JSON: in a file, as the word itself, or on standard input with a dash. A request that does not fit is refused in words that say what is expected.",
+        options: options([opt("about", .Nothing, "", "What this calculation gives and takes, with a request to start from, in place of the answer"), opt("project", .Text, "<project>", "For a calculation that looks at runs: a project, whose runs are opened first. Run 1 of the project is run 1 in the request"), opt("file", .Text, "<file>", "For a calculation that reads a file: the file")]),
+        examples: list(["isocratic calculate interval --about", "isocratic calculate correct_times '{\"references\":[[1,2],[3,5],[7,7]],\"times\":[1,2,3,5,7]}'", "isocratic calculate windows request.json --json", "isocratic calculate intervals --project seq.isocratic", "isocratic calculate read_compounds --file compounds.csv"]),
+    })
+    all.push(Command {
+        name: "figure", usage: "<file> [up to five more] [new.svg]", part: "More", least: 1, most: 7,
+        about: "A figure for a paper: runs over each other on one scale, with a magnified part",
+        needs: "a file",
+        more: "One to six runs with the same axis and detector units. Without a name for the figure it gets the name of the first run with -figure.svg, in the folder you are in. A range that is left out fits the traces.",
+        options: options([opt("title", .Text, "<text>", "What stands above the figure"), opt("from", .Number, "<n>", "Where the figure starts, on the axis of the runs"), opt("to", .Number, "<n>", "Where it ends"), opt("low", .Number, "<n>", "The lowest signal shown. Give it with --high"), opt("high", .Number, "<n>", "The highest signal shown"), opt("offset", .Number, "<n>", "How far each run stands above the one before, in detector units"), opt("inset-from", .Number, "<n>", "Where a magnified part starts. Give it with --inset-to"), opt("inset-to", .Number, "<n>", "Where the magnified part ends"), opt("inset-low", .Number, "<n>", "The lowest signal in the magnified part. Give it with --inset-high"), opt("inset-high", .Number, "<n>", "The highest signal in the magnified part"), opt("signal", .PlaceOrName, "<n or name>", "Which detector signal, from 0"), opt("time-unit", .Words(list(["minutes", "seconds"])), "<word>", "minutes or seconds, for text that does not say")]),
+        examples: list(["isocratic figure std1.cdf std2.cdf sample.cdf --offset 15 paper.svg", "isocratic figure run.cdf --inset-from 3.8 --inset-to 4.2"]),
+    })
+    all.push(Command {
+        name: "printout", usage: "<project> [new.html]", part: "More", least: 1, most: 2,
+        about: "A report to print, with the columns and the parts you choose",
+        needs: "a project",
+        more: "Rows are by compound, or by peak where no amount was asked for. Runs, checks and notes are always in it. Without a name for the new file the page goes to standard output. Columns: ${std.text.join(list(print_columns()), ", ")}. Sections: ${std.text.join(list(print_sections()), ", ")}. isocratic report gives the full report of every run.",
+        options: options([opt("columns", .Text, "<names>", "The result columns in this order, with commas between. Without it: sample, role, compound, retention, area, amount"), opt("sections", .Text, "<names>", "The parts beside the results, with commas between, or none. Without it: curves, method")]),
+        examples: list(["isocratic printout seq.isocratic page.html", "isocratic printout seq.isocratic page.html --columns sample,compound,amount,content --sections peaks,charts"]),
+    })
+    all.push(Command {
+        name: "reasons", usage: "<project> [new.csv or new.html]", part: "More", least: 1, most: 2,
+        about: "Every change made by hand, with the reason given for it and who gave it",
+        needs: "a project",
+        more: "A reason is kept when the project is saved: isocratic save project.json new.isocratic --reason \"2.1: carryover from the wash\" for change 1 of run 2, --reasons reasons.json for many, and --review \"note\" to record that somebody looked at all of it. An edit made by a rule has the rule as its reason. A reason belongs to the trace and the change: sorting the runs keeps it, altering the edit loses it. A review stands until the method or a run is changed. None of this is an electronic signature: a name is what somebody typed.",
+        options: options([opt("csv", .Nothing, "", "The table as CSV")]),
+        examples: list(["isocratic reasons seq.isocratic", "isocratic reasons seq.isocratic reasons.csv", "isocratic reasons seq.isocratic reasons.html", "isocratic save seq.isocratic new.isocratic --reason \"2.1: carryover from the wash\" --review \"all runs seen\""]),
+    })
+}
+
+/// The tools of 2.0 alone, for agents: each as JSON text, like those of 1.0 in tools_table.blood.
+pub fn own_tools() -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    let lines = ""
+    for o in iso.all.calculations() {
+        names.push("\"${o.name}\"")
+        lines.push(" ${o.name}: ${std.text.replace(std.text.replace(o.about, "\\", ""), "\"", "'")}.")
+    }
+    list(["{\"annotations\":{\"destructiveHint\":false,\"openWorldHint\":false,\"readOnlyHint\":false},\"description\":\"Write a figure for a paper as a new SVG file: one to six runs over each other on one scale, each above the one before by offset, with a magnified part if inset is given. The runs must share their axis and detector units. A range that is left out fits the traces.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"files\":{\"description\":\"Paths to one to six runs, any kind that read_run opens\",\"items\":{\"type\":\"string\"},\"maxItems\":6,\"minItems\":1,\"type\":\"array\"},\"from\":{\"description\":\"Where the figure starts, on the axis of the runs\",\"type\":\"number\"},\"inset\":{\"additionalProperties\":false,\"description\":\"A magnified part\",\"properties\":{\"from\":{\"type\":\"number\"},\"to\":{\"type\":\"number\"},\"vertical\":{\"items\":{\"type\":\"number\"},\"maxItems\":2,\"minItems\":2,\"type\":\"array\"}},\"required\":[\"from\",\"to\"],\"type\":\"object\"},\"offset\":{\"description\":\"How far each run stands above the one before, in detector units\",\"type\":\"number\"},\"save_as\":{\"description\":\"Path of a new .svg file\",\"type\":\"string\"},\"signal\":{\"description\":\"Which detector signal of every run, by number from 0 or by name\",\"type\":[\"integer\",\"string\"]},\"time_unit\":{\"description\":\"Only for text that does not say\",\"enum\":[\"minutes\",\"seconds\"],\"type\":\"string\"},\"title\":{\"description\":\"What stands above the figure\",\"type\":\"string\"},\"to\":{\"description\":\"Where the figure ends\",\"type\":\"number\"},\"vertical\":{\"description\":\"The lowest and the highest signal shown\",\"items\":{\"type\":\"number\"},\"maxItems\":2,\"minItems\":2,\"type\":\"array\"}},\"required\":[\"files\",\"save_as\"],\"type\":\"object\"},\"name\":\"export_figure\"}",
+        "{\"annotations\":{\"openWorldHint\":false,\"readOnlyHint\":true},\"description\":\"Any calculation of the engine by name. Call it with about: true to hear what one takes, with a request that it answers and the doc that describes it. A request that does not fit is refused in words that say what is expected.$lines\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"about\":{\"description\":\"true describes the calculation in place of running it\",\"type\":\"boolean\"},\"allow_outside\":{\"description\":\"Let project_file name files outside its folder, also through a link. Only if you trust it\",\"type\":\"boolean\"},\"calculation\":{\"description\":\"Which calculation\",\"enum\":[${std.text.join(names, ",")}],\"type\":\"string\"},\"file\":{\"description\":\"For a calculation that reads a file: its path\",\"type\":\"string\"},\"folder\":{\"description\":\"Where file names in project start\",\"type\":\"string\"},\"project\":{\"description\":\"For a calculation that looks at runs: a sequence as in process_sequence, whose runs are opened first. Run 1 of the project is run 1 in the request\",\"properties\":{\"method\":{\"type\":\"object\"},\"runs\":{\"items\":{\"type\":\"object\"},\"type\":\"array\"}},\"type\":\"object\"},\"project_file\":{\"description\":\"The same from an .isocratic or .json project, or demo\",\"type\":\"string\"},\"request\":{\"description\":\"What the calculation takes\",\"type\":\"object\"}},\"required\":[\"calculation\"],\"type\":\"object\"},\"name\":\"calculate\"}",
+        "{\"annotations\":{\"destructiveHint\":false,\"openWorldHint\":false,\"readOnlyHint\":false},\"description\":\"Write a report to print as a new HTML file, with the result columns and the parts you choose. Rows are by compound, or by peak where no amount was asked for. Runs, checks and notes are always in it. Use export_report for the full report of every run.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"allow_outside\":{\"description\":\"Let project_file name files outside its folder, also through a link. Only if you trust it\",\"type\":\"boolean\"},\"changes\":{\"description\":\"Changes to make first, as in try_changes\",\"items\":{\"type\":\"object\"},\"maxItems\":50,\"minItems\":1,\"type\":\"array\"},\"columns\":{\"description\":\"The result columns, in the order given here. Default sample, role, compound, retention, area, amount\",\"items\":{\"enum\":[\"sample\",\"role\",\"file\",\"compound\",\"retention\",\"area\",\"height\",\"area_percent\",\"amount\",\"error_percent\",\"content\",\"percent_of_label\",\"tailing\",\"plates\",\"resolution\"],\"type\":\"string\"},\"minItems\":1,\"type\":\"array\"},\"folder\":{\"description\":\"Where file names in project start\",\"type\":\"string\"},\"project\":{\"description\":\"As in process_sequence\",\"properties\":{\"method\":{\"type\":\"object\"},\"runs\":{\"items\":{\"type\":\"object\"},\"type\":\"array\"}},\"type\":\"object\"},\"project_file\":{\"description\":\"Path to an .isocratic or .json project, or demo\",\"type\":\"string\"},\"save_as\":{\"description\":\"New file ending in .html\",\"type\":\"string\"},\"sections\":{\"description\":\"The parts beside the results. Default curves, method. An empty list leaves only the results\",\"items\":{\"enum\":[\"peaks\",\"curves\",\"repeats\",\"charts\",\"method\"],\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"save_as\"],\"type\":\"object\"},\"name\":\"print_report\"}"])
+}
+
+/// Sets what stands at the end of a path of keys.
+priv fn set_at(mut v: iso.json.Value, path: [str], move x: iso.json.Value) {
+    if path.len() == 1 {
+        set(mut v, path[0], x)
+        return
+    }
+    let inner = take(mut v, path[0])
+    set_at(mut inner, path[1..], x)
+    set(mut v, path[0], inner)
+}
+
+/// What this version adds to a project, each put where it belongs in the schema of 1.0: the blank
+/// to take off, rules in the method and beside it, four more curves and the limit that goes with
+/// one of them. The engine reads all of these (iso.model, docs/inside/traces.md, docs/inside/rules.md,
+/// docs/inside/curves.md, docs/inside/rules-record.md). The test "a project may hold what the engine reads" in
+/// drift_tests.blood fails when the model reads a setting that is not let through here.
+pub fn with_project_additions(move tool: iso.json.Value) -> iso.json.Value {
+    let project = ["inputSchema", "properties", "project", "properties"]
+    let method = ["inputSchema", "properties", "project", "properties", "method", "properties"]
+    set_at(mut tool, joined_path(method, ["blank"]), js("{\"description\":\"latest takes the blank listed last before each run off its trace before the search. A run may name its own with blank\",\"enum\":[\"latest\"],\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(method, ["rules"]), js("{\"description\":\"Rules for every run, carried out on the peaks after the changes by hand. leave_out with stretches, [start, end] pairs in minutes. flat with start_min, end_min and level, start or end: the baseline is a level line there. smallest_area with area. smallest_share with percent of the largest peak\",\"items\":{\"properties\":{\"area\":{\"description\":\"For smallest_area, in signal units times seconds\",\"minimum\":0,\"type\":\"number\"},\"end_min\":{\"description\":\"For flat: where the level line ends. Left out: to the end\",\"type\":\"number\"},\"kind\":{\"enum\":[\"leave_out\",\"smallest_area\",\"smallest_share\",\"flat\"],\"type\":\"string\"},\"level\":{\"description\":\"For flat: where the level is read. Default start\",\"enum\":[\"start\",\"end\"],\"type\":\"string\"},\"percent\":{\"description\":\"For smallest_share: percent of the largest peak\",\"maximum\":100,\"minimum\":0,\"type\":\"number\"},\"start_min\":{\"description\":\"For flat: where the level line starts. Left out: from the start\",\"type\":\"number\"},\"stretches\":{\"description\":\"For leave_out: 1 to 256 [start, end] pairs in minutes\",\"items\":{\"items\":{\"type\":\"number\"},\"maxItems\":2,\"minItems\":2,\"type\":\"array\"},\"maxItems\":256,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"kind\"],\"type\":\"object\"},\"maxItems\":128,\"type\":\"array\"}"))
+    set_at(mut tool, joined_path(method, ["limits", "properties", "max_factor_rsd_percent"]), js("{\"description\":\"For average_factor: the widest spread of the response factors\",\"type\":\"number\"}"))
+    set_at(mut tool, joined_path(method, ["calibration", "properties", "curve"]), js("{\"enum\":[\"linear\",\"linear_zero\",\"quadratic\",\"one_point\",\"cubic\",\"power\",\"point_to_point\",\"average_factor\"],\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(project, ["runs", "items", "properties", "blank"]), js("{\"description\":\"The run to take off this one as its blank before the search, by its number in runs from 1, whatever the method says. 0 takes nothing off\",\"minimum\":0,\"type\":\"integer\"}"))
+    set_at(mut tool, joined_path(project, ["rules"]), js("{\"description\":\"Changes by rule, worked out in every run before it is measured: set and remove with start_min and end_min, split with at_min, only with start_min and end_min. A time may follow a compound: {\\\"marker\\\": name, \\\"offset_min\\\": n}. Saving writes the changes into the runs and what each rule did into the audit trail\",\"items\":{\"properties\":{\"area\":{\"description\":\"For smallest_area, in signal units times seconds\",\"minimum\":0,\"type\":\"number\"},\"at_min\":{\"description\":\"Minutes, or {\\\"marker\\\": name, \\\"offset_min\\\": n} to follow a compound\",\"type\":[\"number\",\"object\"]},\"end_min\":{\"description\":\"Minutes, or {\\\"marker\\\": name, \\\"offset_min\\\": n} to follow a compound\",\"type\":[\"number\",\"object\"]},\"kind\":{\"enum\":[\"set\",\"split\",\"remove\",\"only\",\"leave_out\",\"smallest_area\",\"smallest_share\",\"flat\"],\"type\":\"string\"},\"level\":{\"description\":\"For flat: where the level is read. Default start\",\"enum\":[\"start\",\"end\"],\"type\":\"string\"},\"percent\":{\"description\":\"For smallest_share: percent of the largest peak\",\"maximum\":100,\"minimum\":0,\"type\":\"number\"},\"start_min\":{\"description\":\"Minutes, or {\\\"marker\\\": name, \\\"offset_min\\\": n} to follow a compound\",\"type\":[\"number\",\"object\"]},\"stretches\":{\"description\":\"For leave_out: 1 to 256 [start, end] pairs in minutes\",\"items\":{\"items\":{\"type\":\"number\"},\"maxItems\":2,\"minItems\":2,\"type\":\"array\"},\"maxItems\":256,\"minItems\":1,\"type\":\"array\"}},\"required\":[\"kind\"],\"type\":\"object\"},\"type\":\"array\"}"))
+    with_integrate(mut tool, joined_path(project, ["runs", "items", "properties", "edits", "items"]))
+    // Calculations saved in a method (iso.model, docs/inside/method-fields.md). The engine's reader holds
+    // each to its limits and says what is wrong in its own words.
+    set_at(mut tool, joined_path(method, ["tests"]), js("{\"description\":\"Checks of your own on a peak, each with name, peak, metric, statistic and min or max. docs/inside/method-fields.md has the metrics\",\"items\":{\"type\":\"object\"},\"maxItems\":128,\"minItems\":1,\"type\":\"array\"}"))
+    set_at(mut tool, joined_path(method, ["columns"]), js("{\"description\":\"Result columns of your own, each with name, formula and unit if wanted, with min or max to make it a check\",\"items\":{\"type\":\"object\"},\"maxItems\":128,\"minItems\":1,\"type\":\"array\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "qualifiers"]), js("{\"description\":\"Other signals that must show the peak at the expected ratio of areas: signal, ratio, and absolute or relative_percent\",\"items\":{\"type\":\"object\"},\"maxItems\":32,\"minItems\":1,\"type\":\"array\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "internal"]), js("{\"description\":\"The compound that is this one's internal standard. Give its amount in every run\",\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "curve"]), js("{\"description\":\"Read the amount off the curve of this other compound. Needs factor\",\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "factor"]), js("{\"description\":\"Response against the owner of the borrowed curve at the same amount\",\"exclusiveMinimum\":0,\"type\":\"number\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "required"]), js("[\"name\"]"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "group"]), js("{\"description\":\"In place of retention_min: several peaks counted as one, by members (names of compounds) and windows ({start_min, end_min})\",\"type\":\"object\"}"))
+    set_at(mut tool, joined_path(method, ["compounds", "items", "properties", "reference_spectrum"]), js("{\"description\":\"A spectrum the peak must match: name, nm and values, as reference_spectrum answers it\",\"type\":\"object\"}"))
+    set_at(mut tool, joined_path(method, ["calibration", "properties", "basis"]), js("{\"description\":\"area (default) or relative_area, 100 times the area over the sum of all peaks\",\"enum\":[\"area\",\"relative_area\"],\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(method, ["calibration", "properties", "replicates"]), js("{\"description\":\"Fit every injection (default) or the mean of each amount\",\"enum\":[\"injections\",\"means\"],\"type\":\"string\"}"))
+    set_at(mut tool, joined_path(method, ["calibration", "properties", "source"]), js("{\"description\":\"Standards measured elsewhere, in place of those in this sequence: sequence, unit, signal, units and standards, each with compound, amount and area\",\"type\":\"object\"}"))
+    set_at(mut tool, joined_path(method, ["calibration", "properties", "weight", "enum"]), js("[\"none\",\"1/x\",\"1/x2\",\"inverse_variance\",\"inverse_rsd\"]"))
+    tool
+}
+
+/// The hand edit that is new in this version, as the engine reads it (iso.model.Edit,
+/// docs/inside/looks.md): a fourth form beside set, split and remove, and a sentence on it.
+priv const INTEGRATE: str = "{\"additionalProperties\":false,\"properties\":{\"end_min\":{\"type\":\"number\"},\"kind\":{\"const\":\"integrate\"},\"method\":{\"enum\":[\"drop\",\"tangent\",\"exponential\",\"valley\",\"fit\"],\"type\":\"string\"},\"start_min\":{\"type\":\"number\"},\"valley_min\":{\"type\":\"number\"}},\"required\":[\"kind\",\"method\",\"start_min\",\"end_min\"],\"type\":\"object\"}"
+priv const ABOUT_INTEGRATE: str = ". integrate: measure the peaks that touch between two times again by method, with valley_min where two of them part"
+
+priv fn with_integrate(mut tool: iso.json.Value, path: [str]) {
+    let forms = joined_path(path, ["oneOf"])
+    let all = arr(deep(tool, forms))
+    all.push(js(INTEGRATE))
+    set_at(mut tool, forms, .Array(all))
+    let about = joined_path(path, ["description"])
+    set_at(mut tool, about, .Str("${word_at(deep(tool, path), "description")}$ABOUT_INTEGRATE"))
+}
+
+/// What stands at the end of a path of keys.
+priv fn deep(v: iso.json.Value, path: [str]) -> iso.json.Value {
+    let now = v.clone()
+    for key in path { now = at(now, key) }
+    now
+}
+
+/// The same edit where a change is tried: `{run, edit}` of try_changes, which find_peaks holds its
+/// edits to as well.
+/// What `save` and `save_project` take to keep the reason for a change made by hand
+/// (docs/inside/reasons.md): which run, which change of it, and why.
+pub fn reasons_schema() -> iso.json.Value {
+    js("{\"description\":\"Why a change was made by hand: one reason for each, kept in the audit trail. run and change count from 1, as the calculation hand_changes lists them. A newer reason stands in place of an older one, and both stay in the trail. The trail says that an agent gave it\",\"items\":{\"additionalProperties\":false,\"properties\":{\"change\":{\"description\":\"Which change of that run, from 1: its edits in their order, then the compounds it leaves out\",\"minimum\":1,\"type\":\"integer\"},\"reason\":{\"description\":\"The reason in words, 2000 bytes at most\",\"maxLength\":2000,\"minLength\":1,\"type\":\"string\"},\"run\":{\"description\":\"Which run of the project, from 1\",\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"run\",\"change\",\"reason\"],\"type\":\"object\"},\"maxItems\":1000,\"minItems\":1,\"type\":\"array\"}")
+}
+
+/// The tool `save_project` with reasons and a review.
+pub fn with_reason_additions(move tool: iso.json.Value) -> iso.json.Value {
+    set_at(mut tool, ["inputSchema", "properties", "reasons"], reasons_schema())
+    set_at(mut tool, ["inputSchema", "properties", "review"], js("{\"description\":\"Record that the method, the runs and every change made by hand were looked at, with this note (it may be empty). Refused while a change made by hand has no reason. The trail says that an agent recorded it, never a person, and a change made afterwards shows that the review no longer stands. It is not an electronic signature\",\"maxLength\":2000,\"type\":\"string\"}"))
+    tool
+}
+
+/// The rows of `reasons` as a table: a head, then one row for every change.
+priv fn reasons_rows(changes: [iso.json.Value]) -> Vec<Vec<iso.json.Value>> {
+    let rows: Vec<Vec<iso.json.Value>> = Vec.new()
+    let head: Vec<iso.json.Value> = Vec.new()
+    for h in ["run", "change", "file", "what", "rule", "reason", "by", "by_agent", "when", "entry"] { head.push(st(h)) }
+    rows.push(head)
+    let (run, k) = (0u64, 0u64)
+    for c in changes {
+        let r = c.u64_at("run") ?? 0
+        if r != run { run = r; k = 0 }
+        k += 1
+        let by_agent: iso.json.Value = match c.get("by_agent") { .Some(.Bool(b)) => st(if b { "yes" } else { "no" }), _ => .Null }
+        let row: Vec<iso.json.Value> = Vec.new()
+        for cell in [iso.json.Value.Uint(run), iso.json.Value.Uint(k), at(c, "file"), at(c, "in_words"), at(c, "rule"), at(c, "reason"), at(c, "who"), by_agent, at(c, "when"), at(c, "entry")] { row.push(cell.clone()) }
+        rows.push(row)
+    }
+    rows
+}
+
+/// The same for a person: each change with what it did, why, and who said so.
+priv fn reasons_said(v: iso.json.Value, short: iso.json.Value, name: str) -> str {
+    let out = ""
+    wrap("", if short is .Object(_) { word_at(short, "in_words") } else { word_at(v, "in_words") }, mut out)
+    if at(v, "review").str_at("detail") is .Some(note) { wrap("Note of the review: ", note, mut out) }
+    let (run, k, missing) = (0u64, 0u64, "")
+    for c in list_at(v, "changes") {
+        let r = c.u64_at("run") ?? 0
+        if r != run { run = r; k = 0 }
+        k += 1
+        let file = word_at(c, "file")
+        wrap("\n", "Run $run, change $k${if file == "" { "" } else { " ($file)" }}: ${word_at(c, "in_words")}", mut out)
+        if c.u64_at("rule") is .Some(n) {
+            wrap("  ", "Made by rule $n, which is its reason", mut out)
+        } else if c.str_at("reason") is .Some(why) {
+            wrap("  Reason: ", why, mut out)
+            wrap("  ", "Given by ${word_at(c, "who")} on ${word_at(c, "when")}", mut out)
+        } else {
+            wrap("  ", "No reason yet", mut out)
+            if missing == "" { missing = "$run.$k" }
+        }
+    }
+    if missing != "" { out.push("\nTo give one:   isocratic save $name new.isocratic --reason \"$missing: why\"\n") }
+    out
+}
+
+/// A text for a page: nothing in it is markup, nothing steers, and its lines stay lines.
+priv fn in_page(text: str) -> str {
+    let lines: Vec<str> = Vec.new()
+    for line in std.text.split(text, "\n") { lines.push(std.text.replace(escaped(line), "'", "&#39;")) }
+    std.text.join(lines, "<br>")
+}
+
+/// The same as a page to print or to pass on. It loads nothing and runs nothing.
+priv fn reasons_page(v: iso.json.Value, short: iso.json.Value, name: str) -> str {
+    let t = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Changes made by hand: ${in_page(name)}</title>\n"
+    t.push("<style>body{font:15px/1.45 system-ui,sans-serif;margin:2rem;color:#1a1a1a}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #ccc;padding:.4rem .6rem;text-align:left;vertical-align:top}td.none{color:#a40000}p.note{color:#555;max-width:60rem}@media print{body{margin:0}}</style></head><body>\n")
+    t.push("<h1>Changes made by hand</h1>\n<p>${in_page(name)}</p>\n<p>${in_page(if short is .Object(_) { word_at(short, "in_words") } else { word_at(v, "in_words") })}</p>\n")
+    if at(v, "review").str_at("detail") is .Some(note) { t.push("<p>Note of the review: ${in_page(note)}</p>\n") }
+    t.push("<table><thead><tr><th>Run</th><th>Change</th><th>File</th><th>What</th><th>Reason</th><th>By</th><th>When</th></tr></thead><tbody>\n")
+    let (run, k) = (0u64, 0u64)
+    for c in list_at(v, "changes") {
+        let r = c.u64_at("run") ?? 0
+        if r != run { run = r; k = 0 }
+        k += 1
+        let (why, by) = if c.u64_at("rule") is .Some(n) {
+            ("<td>Made by rule $n, which is its reason</td>", "")
+        } else if c.str_at("reason") is .Some(text) {
+            ("<td>${in_page(text)}</td>", "${in_page(word_at(c, "who"))}${if c.get("by_agent") is .Some(.Bool(true)) { " (an agent)" } else { "" }}")
+        } else {
+            ("<td class=\"none\">No reason yet</td>", "")
+        }
+        t.push("<tr><td>$run</td><td>$k</td><td>${in_page(word_at(c, "file"))}</td><td>${in_page(word_at(c, "in_words"))}</td>$why<td>$by</td><td>${in_page(word_at(c, "when"))}</td></tr>\n")
+    }
+    t.push("</tbody></table>\n<p class=\"note\">A name here is what somebody typed. This is not an electronic signature. Written by Isocratic ${iso.engine.VERSION}.</p>\n</body></html>\n")
+    t
+}
+
+/// The command `reasons`: every change made by hand with its reason, in words, as a table or a
+/// page in a new file, as CSV, or as the engine answers `hand_changes`.
+pub fn reasons_command(mut s: Session, a: Asked) -> (str, u8) needs { std.sys.Host } fails { Stop } {
+    let file = a.words[0].clone()
+    let to = if a.words.len() > 1 && a.words[1] != "-" { a.words[1].clone() } else { "" }
+    if to != "" { may_write(to, ["csv", "tsv", "html"])? }
+    let p = s.project(file)?
+    let v = s.changes_by_hand(p)?
+    let rows = reasons_rows(list_at(v, "changes"))
+    if std.text.ascii_lower_str(to).ends_with(".html") {
+        write_new(to, ["html"], reasons_page(v, s.reasons_in_short(p), file))?
+        if a.json { return (for_programs(j().s("saved", to).n("rows", rows.len() - 1).done()), 0) }
+        return (safe("Saved $to with ${rows.len() - 1} rows\n"), 0)
+    }
+    if to != "" {
+        let lines = table_lines(rows, std.text.ascii_lower_str(to).ends_with(".tsv"))
+        write_new(to, table_endings(), "\u{feff}${std.text.join(lines, "\r\n")}")?
+        if a.json { return (for_programs(j().s("saved", to).n("rows", rows.len() - 1).done()), 0) }
+        return (safe("Saved $to with ${rows.len() - 1} rows\n"), 0)
+    }
+    if a.json { return (for_programs(v), 0) }
+    if yes_at(a.flags, "csv") { return (safe("${std.text.join(table_lines(rows, false), "\n")}\n"), 0) }
+    (safe(reasons_said(v, s.reasons_in_short(p), quoted(file))), 0)
+}
+
+/// `--reason "2.1: why"`: run 2, its change 1.
+pub fn short_reason(text: str) -> iso.json.Value fails { Stop } {
+    let how = "--reason is written run.change: why, as in --reason \"2.1: carryover from the wash\""
+    let colon = std.text.find(text, ":") catch { std.NotFound { .. } => fail no(how) }
+    let place = std.text.trim(text[0..colon])
+    let dot = std.text.find(place, ".") catch { std.NotFound { .. } => fail no(how) }
+    let (run, change) = (digits_as_count(place[0..dot]), digits_as_count(place[dot + 1..place.len()]))
+    let .Some(r) = run else { fail no(how) }
+    let .Some(k) = change else { fail no(how) }
+    if r == 0 || k == 0 { fail no("$how. Runs and changes count from 1") }
+    j().n("run", r).n("change", k).s("reason", std.text.trim(text[colon + 1..text.len()])).done()
+}
+
+priv fn digits_as_count(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 9 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+pub fn with_edit_additions(move tool: iso.json.Value) -> iso.json.Value {
+    with_integrate(mut tool, ["inputSchema", "properties", "changes", "items", "properties", "edit"])
+    tool
+}
+
+priv fn joined_path(a: [str], b: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in a { out.push(x.clone()) }
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+/// What `help project` says of a project, with the settings this version adds. Whole lines are
+/// put in and none of 1.0's is changed, so that the rest can be held to 1.0 letter for letter
+/// (tools/cli/additions.json has the same lines).
+pub fn about_project_now() -> str {
+    let method = ""
+    method.push("  method.calibration   curve can also be cubic, power, point_to_point or average_factor\n")
+    method.push("  method.limits        max_factor_rsd_percent: the widest spread of the factors of an\n")
+    method.push("                       average_factor curve\n")
+    method.push("  method.blank         latest takes the blank listed last before a run off its trace before\n")
+    method.push("                       the search\n")
+    method.push("  method.rules         for every run, after the edits: { kind: leave_out, stretches: [[0,\n")
+    method.push("                       1.5]] }, { kind: flat, start_min, end_min, level: start or end },\n")
+    method.push("                       { kind: smallest_area, area } or { kind: smallest_share, percent }\n")
+    method.push("  method.calibration   weight can also be inverse_variance or inverse_rsd. replicates: means fits
+")
+    method.push("                       one mean for each amount. basis: relative_area. source: standards measured
+")
+    method.push("                       elsewhere
+")
+    method.push("  a compound           qualifiers: other signals that must show it at the expected ratio.
+")
+    method.push("                       internal: its own internal standard. curve and factor: read it off the
+")
+    method.push("                       curve of another compound. group: several peaks counted as one.
+")
+    method.push("                       reference_spectrum: a spectrum it must match
+")
+    method.push("  method.tests         checks of your own: { name, peak, metric, statistic, min, max }
+")
+    method.push("  method.columns       result columns of your own: { name, formula, unit }. docs/inside/method-fields.md
+")
+    method.push("                       says everything about these
+")
+    method.push("  rules                beside method and runs: changes by rule in every run. { kind: set,\n")
+    method.push("                       start_min, end_min }, split, remove or only. A time can follow a\n")
+    method.push("                       compound: { marker: name, offset_min }. Saving writes the changes\n")
+    method.push("                       into the runs and what each rule did into the audit trail\n")
+    let run = "                       or { kind: integrate, method: drop, tangent, exponential, valley or\n                       fit, start_min, end_min, valley_min }: the peaks that touch there are\n                       measured again that way\n                       blank: the number of the run to take off this one, from 1. 0 for none\n"
+    let first = "  a run                amounts:"
+    let last = "                       or { kind: remove, start_min, end_min }\n"
+    let text = about_project()
+    text = std.text.replace(text, first, "$method$first")
+    std.text.replace(text, last, "$last$run")
+}
+
+/// Every command: those of 1.0 in their order, then the new ones.
+pub fn commands() -> Vec<Command> {
+    let all = first_commands()
+    add_own(mut all)
+    all
+}
+
+/// The request of a calculation: JSON in a file, as the word itself, or on standard input.
+priv fn request_from(word: str) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if word == "" { return object() }
+    if std.text.trim(word).starts_with("{") { return iso.json.read(word) catch { b => fail no("the request is not JSON: ${b.text()}") } }
+    if word == "-" {
+        let bytes = stdin_bytes()?
+        return iso.json.read(bytes) catch { b => fail no("standard input: expected JSON for the request: ${b.text()}") }
+    }
+    if is_dir(word) { fail no("$word: this is a folder, not a request. A request is a .json file") }
+    let bytes = load_file(word, .None)?
+    iso.json.read(bytes) catch { b => fail no("$word: this is not a request, because it is not JSON: ${b.text()}") }
+}
+
+/// One calculation by name. `with` may hold project_file or project (with folder and
+/// allow_outside, as in every tool) for the runs to open first, and file for the file to read.
+/// Nothing but a calculation is reached this way: the commands keep what is theirs.
+pub fn calculated(mut s: Session, name: str, move request: iso.json.Value, with: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    if !has(with, "file") && !has(with, "project_file") && !has(with, "project") { return calculated_alone(name, request, s.agent is .Some(_))? }
+    let o = calculation(name)?
+    let data: Vec<u8> = Vec.new()
+    if with.str_at("file") is .Some(f) { data = load_file(f, .None)? }
+    if has(with, "project_file") || has(with, "project") {
+        let given = object()
+        for k in ["project_file", "project", "folder", "allow_outside"] { if has(with, k) { set(mut given, k, at(with, k)) } }
+        let (p, home) = sequence_of(mut s, given)?
+        if o.batch_at == "saved" {
+            // The project as its file holds it, trail and all. Nothing is opened: these name a
+            // trace by what is written there.
+            for k in ["method", "runs", "trail"] { if !has(request, k) && has(p, k) { set(mut request, k, at(p, k)) } }
+            return s.ask(name, request, data)?
+        }
+        let (ask, _read) = s.prepare(p, home)?
+        // The request names runs by number, and those are the engine's. They are the places in
+        // the project as long as every run is a file of its own, opened in its turn.
+        let runs = list_at(ask, "runs")
+        for n in 0..runs.len() {
+            if runs[n].u64_at("id") != .Some(n + 1) { fail no("run ${n + 1} of this project is a file that an earlier run holds too. For $name every run must be a file of its own, so that run 1 of the project is run 1 in the request") }
+        }
+        if o.batch_at == "." {
+            for k in ["method", "runs"] { if !has(request, k) { set(mut request, k, at(ask, k)) } }
+        } else if o.batch_at != "" && !has(request, o.batch_at) {
+            set(mut request, o.batch_at, j().k("method", at(ask, "method")).k("runs", at(ask, "runs")).done())
+        }
+    }
+    s.ask(name, request, data)?
+}
+
+/// The same with nothing opened and no file read: from the request alone.
+pub fn calculated_alone(name: str, move request: iso.json.Value, agent: bool) -> iso.json.Value fails { Stop } {
+    let o = calculation(name)?
+    if o.needs.contains("file") { fail no("$name reads a file. ${if agent { "Give its path as file" } else { "Give it: isocratic calculate $name --file <file>" }}") }
+    let e = iso.all.engine()
+    iso.all.call(mut e, name, request, []) catch { iso.engine.Refused { why } => fail no(why) }
+}
+
+/// The command: the answer in words, or as JSON for programs.
+pub fn calculate(a: Asked) -> (str, u8) needs { std.sys.Host } fails { Stop } {
+    let name = a.words[0].clone()
+    let o = calculation(name)?
+    if yes_at(a.flags, "about") {
+        if a.json { return (for_programs(calculation_described(o, false)), 0) }
+        return (calculation_said(o), 0)
+    }
+    let with = object()
+    if a.flags.str_at("file") is .Some(f) { set(mut with, "file", st(f)) }
+    if a.flags.str_at("project") is .Some(p) {
+        if std.text.trim(p).starts_with("{") {
+            set(mut with, "project", iso.json.read(p) catch { b => fail no("--project: this is not a project, because it is not JSON: ${b.text()}") })
+        } else {
+            set(mut with, "project_file", st(p))
+        }
+        set(mut with, "allow_outside", .Bool(true))
+    }
+    let s = session(.Null, .Null)
+    let answer = calculated(mut s, name, request_from(if a.words.len() > 1 { a.words[1].clone() } else { "" })?, with)?
+    if a.json { return ("${quiet(iso.json.write(answer))}\n", 0) }
+    (folded(plain(answer)), 0)
+}
+
+/// A figure for a paper, written to a new file: what `figure` of the engine draws from open runs.
+pub fn figure_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let to = word_at(a, "save_as")
+    may_write(to, ["svg"])?
+    let files = words_at(a, "files")
+    if files.len() == 0 || files.len() > 6 { fail no("give one to six runs for a figure") }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for f in files {
+        let row = j().n("id", id_of(s.raw(f)?)).done()
+        if has(a, "signal") { set(mut row, "signal", at(a, "signal")) }
+        runs.push(row)
+    }
+    let ask = j().k("runs", .Array(runs)).done()
+    for k in ["title", "from", "to", "vertical", "offset", "inset"] { if has(a, k) { set(mut ask, k, at(a, k)) } }
+    let v = s.ask("figure", ask, [])?
+    write_new(to, ["svg"], word_at(v, "svg"))?
+    j().s("saved", to).n("runs", files.len()).k("axis", at(v, "axis")).k("units", at(v, "units")).k("vertical", at(v, "vertical")).done()
+}
+
+pub fn print_columns() -> [str; 15] { ["sample", "role", "file", "compound", "retention", "area", "height", "area_percent", "amount", "error_percent", "content", "percent_of_label", "tailing", "plates", "resolution"] }
+pub fn print_sections() -> [str; 5] { ["peaks", "curves", "repeats", "charts", "method"] }
+
+/// The page of `print_report` of the engine for a sequence, and how many runs it holds. The engine
+/// measures here as `process` does, so the page says what every other answer says.
+pub fn print_html(mut s: Session, a: iso.json.Value) -> (str, iso.json.Value) needs { std.sys.Host } fails { Stop } {
+    let (p, home) = sequence_of(mut s, a)?
+    if list_is(a, "changes") {
+        s.sealed(p)?
+        let _made = apply(mut p, at(a, "changes"))?
+        if p is .Object(_) { let _trail = take(mut p, "trail") }
+    }
+    let (ask, _read) = s.prepare(p, home)?
+    for k in ["columns", "sections"] { if has(a, k) { set(mut ask, k, at(a, k)) } }
+    if list_is(p, "trail") { set(mut ask, "project", j().k("method", at(p, "method")).k("runs", at(p, "runs")).k("trail", at(p, "trail")).done()) }
+    let runs = list_at(ask, "runs").len()
+    let v = s.ask("print_report", ask, [])?
+    (word_at(v, "html"), j().n("runs", runs).done())
+}
+
+pub fn print_tool(mut s: Session, a: iso.json.Value) -> iso.json.Value needs { std.sys.Host } fails { Stop } {
+    let to = word_at(a, "save_as")
+    may_write(to, ["html"])?
+    let (html, result) = print_html(mut s, a)?
+    write_new(to, ["html"], html)?
+    set(mut result, "saved", st(to))
+    result
+}
+
+/// Names with commas between, as a list. "none" and an empty word are the empty list.
+priv fn names_of(text: str) -> iso.json.Value {
+    let out: Vec<str> = Vec.new()
+    if std.text.trim(text) == "none" { return texts(out) }
+    for part in std.text.split(text, ",") {
+        let name = std.text.trim(part)
+        if name != "" { out.push(name.clone()) }
+    }
+    texts(out)
+}
+
+/// The command: the project, then a name for the page if it is to be saved.
+pub fn print_command(mut s: Session, a: Asked) -> (str, u8) needs { std.sys.Host } fails { Stop } {
+    let o = j().s("project_file", a.words[0]).k("allow_outside", .Bool(true)).done()
+    for k in ["columns", "sections"] { if a.flags.str_at(k) is .Some(text) { set(mut o, k, names_of(text)) } }
+    if a.words.len() == 1 || a.words[1] == "-" {
+        if a.json { fail wrong("give a new .html file with --json, or omit --json to print the page") }
+        let (html, _result) = print_html(mut s, o)?
+        return ("$html\n", 0)
+    }
+    set(mut o, "save_as", .Str(a.words[1].clone()))
+    let v = print_tool(mut s, o)?
+    if a.json { return (for_programs(v), 0) }
+    (safe("Saved ${a.words[1]}\n"), 0)
+}
+
+/// Two options that only mean something together, as one pair of numbers.
+priv fn both_of(o: iso.json.Value, low: str, high: str) -> Option<iso.json.Value> fails { Stop } {
+    if !has(o, low) && !has(o, high) { return .None }
+    if !has(o, low) || !has(o, high) { fail wrong("give --${std.text.replace(low, "_", "-")} and --${std.text.replace(high, "_", "-")} together") }
+    .Some(pair_of(at(o, low), at(o, high)))
+}
+
+/// The command: the runs, then a name for the figure if one is wanted.
+pub fn figure_command(mut s: Session, a: Asked) -> (str, u8) needs { std.sys.Host } fails { Stop } {
+    let n = a.words.len()
+    let named = n > 1 && std.text.lower(a.words[n - 1]).ends_with(".svg")
+    // A name for another kind of picture is not a run, and saying so beats looking for the file.
+    if n > 1 && !named {
+        let last = std.text.lower(a.words[n - 1])
+        for e in [".png", ".pdf", ".jpg", ".jpeg", ".tif", ".tiff", ".eps"] {
+            if last.ends_with(e) { fail wrong("a figure is saved as SVG. Name it ${quoted("${file_stem(a.words[n - 1]) ?? "figure"}.svg")}") }
+        }
+    }
+    let files = if named { a.words[0..n - 1].to_vec() } else { a.words.clone() }
+    if files.len() > 6 { fail wrong("a figure takes six runs at most") }
+    let to = if named { a.words[n - 1].clone() } else { "${file_stem(files[0]) ?? "run"}-figure.svg" }
+    let o = j().k("files", texts(files)).s("save_as", to).done()
+    for k in ["title", "from", "to", "offset", "signal"] { if has(a.flags, k) { set(mut o, k, at(a.flags, k)) } }
+    if both_of(a.flags, "low", "high")? is .Some(pair) { set(mut o, "vertical", pair) }
+    if both_of(a.flags, "inset_from", "inset_to")? is .Some(pair) {
+        let inset = j().k("from", idx(pair, 0)).k("to", idx(pair, 1)).done()
+        if both_of(a.flags, "inset_low", "inset_high")? is .Some(v) { set(mut inset, "vertical", v) }
+        set(mut o, "inset", inset)
+    } else if has(a.flags, "inset_low") || has(a.flags, "inset_high") {
+        fail wrong("a magnified part needs --inset-from and --inset-to")
+    }
+    let v = figure_tool(mut s, o) catch { Stop { why, .. } => fail no(if !named && why.contains("already exists") { "$to already exists. Name another: isocratic figure ${quoted(files[0])} new.svg" } else { why.clone() }) }
+    if a.json { return (for_programs(v), 0) }
+    (safe("Saved $to\n"), 0)
+}
+
+test "a calculation is reached by name and nothing else is" {
+    let .Ok(v) = try calculated_alone("correct_times", js("{\"references\":[[1,2],[3,5],[7,7]],\"times\":[1,2,3,5,7]}"), false) else { assert false; return }
+    assert iso.json.write(at(v, "old_new_min")) == "[[1.0,2.0],[2.0,3.5],[3.0,5.0],[5.0,6.0],[7.0,7.0]]"
+    assert (try calculated_alone("open", object(), false)) is .Err(s) && s.code == 2 && s.why.starts_with("there is no calculation called \"open\". There are: interval, ")
+    assert (try calculated_alone("window", object(), false)) is .Err(s) && s.why.starts_with("there is no calculation called \"window\". Did you mean \"windows\"? There are: ")
+    assert (try calculated_alone("windows", js("{\"nonsense\":1}"), false)) is .Err(s) && s.code == 1
+    assert (try calculated_alone("read_compounds", object(), false)) is .Err(s) && s.why == "read_compounds reads a file. Give it: isocratic calculate read_compounds --file <file>"
+}
+
+test "every operation of the engine that is no command of its own is a calculation, with its help" {
+    // The list is the engine's own, so nothing can be missing from it here. What is held is that
+    // each one is described well enough to be asked for: by the command, the schema and the tool.
+    let names = calculations()
+    assert names.len() == iso.all.calculations().len() && names.len() >= 50
+    let said = calculations_said()
+    let tool = js(own_tools()[1])
+    let offered = words_at(at(at2(tool, "inputSchema", "properties"), "calculation"), "enum")
+    assert offered.len() == names.len()
+    for o in iso.all.calculations() {
+        assert said.contains("  ${padded(o.name, 20)} ${o.about}\n")
+        assert one_of_words(o.name, offered) && word_at(tool, "description").contains(" ${o.name}: ")
+        let d = calculation_described(o, true)
+        assert word_at(d, "name") == o.name && word_at(d, "doc").starts_with("docs/") && (at(d, "example") is .Object(_))
+        assert (try calculation(o.name)) is .Ok(_)
+    }
+    for w in ["open", "process", "two", "plan", "figure", "no_such"] { assert (try calculation(w)) is .Err(_) }
+}

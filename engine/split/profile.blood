@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.split
+
+@derive(Copy)
+priv struct Shape {
+    centre: f64
+    width: f64
+    tail: f64 = 0.0
+    slow: f64 = 0.0
+    fraction: f64 = 0.0
+    load: f64 = 0.0
+    skew: f64 = 0.0
+}
+
+priv struct Design {
+    profiles: Vec<Vec<f64>>
+    derivatives: Vec<Vec<f64>>
+    owner: Vec<u64>
+    apex: Vec<f64>
+}
+
+// EMG on either side of the Gaussian. Negative lag reverses time.
+// The derivatives are with respect to centre, sigma and absolute lag.
+priv fn release(u: f64, width: f64, lag: f64, g: f64) -> (f64, f64, f64, f64) {
+    let side = if lag < 0.0 { -1.0f64 } else { 1.0f64 }
+    let z = u * side / width
+    if lag == 0.0 { return (g, z * g / width, (z * z - 1.0) * g / width, 0.0) }
+    let t = lag.abs()
+    if z < -10.0 || u * side > 10.0 * width + 32.0 * t { return (0.0, 0.0, 0.0, 0.0) }
+    let h = width / t
+    let x = (h - z) * 0.7071067811865476
+    let f = 0.5 / t * (h * (0.5 * h - z)).exp() * x.erfc()
+    let dc = (f - g) / t
+    let ds = h * (dc - z * g / width)
+    let dt = (f * (u * side / t - 1.0 - h * h) + g * h * h) / t
+    (f, side * dc, ds, dt)
+}
+
+// Integrate the flattened bell and its load derivative. Opposite width
+// changes on the two sides cancel in the area normalization.
+priv fn flattened_integral(load: f64) -> (f64, f64) {
+    let area = 0.0f64
+    let derivative = 0.0f64
+    for i in 0..64u64 {
+        let z = (i.to_f64() + 0.5) * 0.15625
+        let g = (-0.5 * z * z).exp()
+        let v = g / (1.0 + load * g)
+        area += 0.3125 * v
+        derivative -= 0.3125 * v * v
+    }
+    (area, derivative)
+}
+
+priv fn design(win: Window, shapes: Vec<Shape>) -> Design {
+    let out = Design { profiles: [], derivatives: [], owner: [], apex: [] }
+    for k in 0..shapes.len() {
+        let q = shapes[k]
+        let f = iso.matrix.zeros(win.n)
+        let dc = iso.matrix.zeros(win.n)
+        let ds = iso.matrix.zeros(win.n)
+        let dt = iso.matrix.zeros(win.n)
+        let second = iso.matrix.zeros(if q.slow > 0.0 || q.load > 0.0 { win.n } else { 0 })
+        let integral = if q.load > 0.0 { flattened_integral(q.load) } else { (1.0f64, 0.0f64) }
+        let weight = iso.matrix.zeros(second.len())
+        let best = 0.0f64
+        let apex = q.centre
+        for i in 0..win.n {
+            let u = win.t[i] - q.centre
+            let z = u / q.width
+            let reach = 10.0 * q.width + 32.0 * std.num.max(q.tail.abs(), q.slow)
+            if (q.tail >= 0.0 && z < -10.0) || (q.tail < 0.0 && z > 10.0) || u.abs() > reach { continue }
+            if q.load > 0.0 {
+                let side = if u < 0.0 { -1.0f64 } else { 1.0f64 }
+                let ratio = 1.0 + side * q.skew
+                let r = z / ratio
+                let g = (-0.5 * r * r).exp()
+                let den = 1.0 + q.load * g
+                f[i] = g / (den * q.width * integral.0)
+                dc[i] = f[i] * r / (den * q.width * ratio)
+                ds[i] = f[i] * (r * r / den - 1.0) / q.width
+                second[i] = f[i] * (-g / den - integral.1 / integral.0)
+                weight[i] = f[i] * r * r * side / (den * ratio)
+            } else {
+                let g = 0.3989422804014327 / q.width * (-0.5 * z * z).exp()
+                let a = release(u, q.width, q.tail, g)
+                let v = q.fraction
+                f[i] = (1.0 - v) * a.0
+                dc[i] = (1.0 - v) * a.1
+                ds[i] = (1.0 - v) * a.2
+                dt[i] = (1.0 - v) * a.3
+                if q.slow > 0.0 {
+                    let b = release(u, q.width, q.slow, g)
+                    f[i] += v * b.0
+                    dc[i] += v * b.1
+                    ds[i] += v * b.2
+                    second[i] = v * b.3
+                    weight[i] = b.0 - a.0
+                }
+            }
+            if f[i] > best {
+                best = f[i]
+                apex = win.t[i]
+            }
+            if !win.keep[i] {
+                f[i] = 0.0
+                dc[i] = 0.0
+                ds[i] = 0.0
+                dt[i] = 0.0
+                if !second.is_empty() {
+                    second[i] = 0.0
+                    weight[i] = 0.0
+                }
+            }
+        }
+        remove(mut f, win.basis)
+        remove(mut dc, win.basis)
+        remove(mut ds, win.basis)
+        out.profiles.push(move f)
+        out.derivatives.push(move dc)
+        out.derivatives.push(move ds)
+        out.owner.push(k)
+        out.owner.push(k)
+        if q.tail != 0.0 {
+            remove(mut dt, win.basis)
+            out.derivatives.push(move dt)
+            out.owner.push(k)
+        }
+        if !second.is_empty() {
+            remove(mut second, win.basis)
+            remove(mut weight, win.basis)
+            out.derivatives.push(move second)
+            out.derivatives.push(move weight)
+            out.owner.push(k)
+            out.owner.push(k)
+        }
+        out.apex.push(apex)
+    }
+    out
+}
+
+priv fn inverse(a: iso.matrix.Matrix) -> Option<iso.matrix.Matrix> {
+    let l = iso.matrix.cholesky(a)?
+    let n = a.cols
+    let result = iso.matrix.dense(n, n)
+    for i in 0..n {
+        let unit = iso.matrix.zeros(n)
+        unit[i] = 1.0
+        let x = iso.matrix.solve_factor(l, unit)?
+        for j in 0..n { result.data[i * n + j] = x[j] }
+    }
+    .Some(move result)
+}
+
+priv fn times_vector(a: iso.matrix.Matrix, b: [f64]) -> Vec<f64> {
+    Vec.from_fn(a.rows) { i => iso.matrix.dot(a.data[i * a.cols..(i + 1) * a.cols], b) }
+}
+
+// At most four columns. Check each face until the inactive gradients are feasible.
+priv fn positive(gram: iso.matrix.Matrix, inv: iso.matrix.Matrix, rhs: [f64]) -> Option<Vec<f64>> {
+    let full = times_vector(inv, rhs)
+    let ok = true
+    for v in full { if v < 0.0 { ok = false } }
+    if ok { return .Some(move full) }
+    let k = rhs.len()
+    for mask in 1u64..(1u64 << k) {
+        let reduced = gram.clone()
+        let b = iso.matrix.zeros(k)
+        for i in 0..k {
+            if (mask & (1u64 << i)) == 0 {
+                b[i] = rhs[i]
+                continue
+            }
+            for j in 0..k {
+                reduced.data[i * k + j] = 0.0
+                reduced.data[j * k + i] = 0.0
+            }
+            reduced.data[i * k + i] = 1.0
+        }
+        let x = iso.matrix.solve_factor(iso.matrix.cholesky(reduced)?, b)?
+        let feasible = true
+        for i in 0..k {
+            if x[i] < 0.0 { feasible = false }
+            if (mask & (1u64 << i)) != 0 && iso.matrix.dot(gram.data[i * k..(i + 1) * k], x) < rhs[i] { feasible = false }
+        }
+        if feasible { return .Some(move x) }
+    }
+    .None
+}
+
+priv fn spectral(win: Window, a: [f64], b: [f64]) -> f64 {
+    let s = 0.0f64
+    for w in 0..win.m { s += win.weight[w] * a[w] * b[w] }
+    s
+}
+
+priv struct Fit {
+    shapes: Vec<Shape>
+    apex: Vec<f64>
+    area: Vec<f64>
+    spectra: Vec<Vec<f64>>
+    residual: Vec<Vec<f64>>
+    loss: f64
+    h: iso.matrix.Matrix
+    gradient: Vec<f64>
+    sensitivity: iso.matrix.Matrix
+    variance: Vec<f64>
+}
+
+// Eliminate the linear parameters, retaining their covariance and sensitivity.
+priv fn evaluate(win: Window, shapes: Vec<Shape>) -> Option<Fit> {
+    let d = design(win, shapes)
+    let k = shapes.len()
+    let p = d.owner.len()
+    let known = !win.refs.is_empty()
+    let gram = iso.matrix.dense(k, k)
+    for i in 0..k {
+        for j in 0..k {
+            let s = if known { spectral(win, win.refs[i], win.refs[j]) } else { 1.0 }
+            gram.data[i * k + j] = iso.matrix.dot(d.profiles[i], d.profiles[j]) * s
+        }
+    }
+    let inv = inverse(gram)?
+    let coeff = Vec.from_fn(k) { _ => iso.matrix.zeros(win.m) }
+    let rhs = iso.matrix.zeros(k)
+    for w in 0..win.m {
+        for j in 0..k {
+            let v = iso.matrix.dot(win.y[w], d.profiles[j])
+            if known { rhs[j] += win.weight[w] * win.refs[j][w] * v } else { rhs[j] = v }
+        }
+        if !known {
+            let x = positive(gram, inv, rhs)?
+            for j in 0..k { coeff[j][w] = x[j] }
+        }
+    }
+    if known {
+        let x = positive(gram, inv, rhs)?
+        for j in 0..k {
+            for w in 0..win.m { coeff[j][w] = x[j] * win.refs[j][w] }
+        }
+    }
+    let residual = win.y.clone()
+    let loss = 0.0f64
+    let mean_var = 0.0f64
+    for w in 0..win.m {
+        for j in 0..k {
+            let c = coeff[j][w]
+            for i in 0..win.n { residual[w][i] -= c * d.profiles[j][i] }
+        }
+        loss += win.weight[w] * iso.matrix.dot(residual[w], residual[w])
+        mean_var += 1.0 / win.weight[w] / (win.m * win.m).to_f64()
+    }
+    if !loss.is_finite() { return .None }
+    let area = iso.matrix.zeros(k)
+    let variance = iso.matrix.zeros(k)
+    for j in 0..k {
+        for v in coeff[j] { area[j] += v / win.m.to_f64() }
+        variance[j] = inv.data[j * k + j] * (if known { 1.0 } else { mean_var })
+    }
+    let gradient = iso.matrix.zeros(p)
+    let cross = iso.matrix.dense(k, p)
+    for a in 0..p {
+        let x = d.owner[a]
+        for w in 0..win.m {
+            gradient[a] += win.weight[w] * coeff[x][w] * iso.matrix.dot(residual[w], d.derivatives[a])
+        }
+        for i in 0..k {
+            let s = if known { spectral(win, win.refs[i], coeff[x]) } else { 1.0 }
+            cross.data[i * p + a] = s * iso.matrix.dot(d.profiles[i], d.derivatives[a])
+        }
+    }
+    let sensitivity = iso.matrix.multiply(inv, cross)
+    let h = iso.matrix.dense(p, p)
+    for a in 0..p {
+        for b in 0..=a {
+            let s = spectral(win, coeff[d.owner[a]], coeff[d.owner[b]])
+            let value = iso.matrix.dot(d.derivatives[a], d.derivatives[b])
+            if known { value *= s }
+            for j in 0..k { value -= cross.data[j * p + a] * sensitivity.data[j * p + b] }
+            if !known { value *= s }
+            h.data[a * p + b] = value
+            h.data[b * p + a] = value
+        }
+    }
+    if !known {
+        for j in 0..k {
+            for a in 0..p { sensitivity.data[j * p + a] *= area[d.owner[a]] }
+        }
+    }
+    .Some(Fit { shapes: shapes.clone(), apex: d.apex, area, spectra: coeff, residual, loss, h, gradient, sensitivity, variance })
+}

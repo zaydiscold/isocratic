@@ -1,0 +1,182 @@
+// The types serde reads in ways of its own, written by hand, and the map from names to numbers.
+namespace iso.model
+
+/// One name and its number: an entry of what Rust keeps as a sorted map from names to numbers.
+/// A list of these is sorted by name, as the map was.
+pub struct Named { name: str, value: f64 }
+
+/// The number under a name, if the list has it.
+pub fn number_of(list: Vec<Named>, name: str) -> Option<f64> {
+    for x in list {
+        if x.name == name { return .Some(x.value) }
+    }
+    .None
+}
+
+/// A change made by hand. The raw trace never changes; edits replay on top of it.
+///
+/// In JSON an edit is an object whose `kind` says which it is: `{"kind":"set","start_min":1,"end_min":2}`.
+@derive(Copy)
+pub enum Edit {
+    /// One peak between two times, on a straight baseline. Replaces any peak whose apex is inside.
+    Set { start_min: f64, end_min: f64 },
+    /// Drops every peak whose apex is inside.
+    Remove { start_min: f64, end_min: f64 },
+    /// Cuts the peak that covers this time in two with a drop line.
+    Split { at_min: f64 },
+    Integrate { start_min: f64, end_min: f64, valley_min: Option<f64>, way: u64 },
+}
+
+pub const WAYS: [str; 5] = ["drop", "tangent", "exponential", "valley", "fit"]
+
+priv fn field_number(o: iso.json.Object, key: str) -> f64 fails { iso.json.Bad } {
+    let .Some(v) = o.get(key) else { fail iso.json.missing(key) }
+    iso.json.to_f64(v)?
+}
+
+priv fn integration(o: iso.json.Object) -> Edit fails { iso.json.Bad } {
+    let keys = ["kind", "method", "start_min", "end_min", "valley_min"]
+    for m in o.members {
+        let known = false
+        for key in keys { if key == m.key { known = true } }
+        if !known { fail iso.json.unknown_field(m.key, keys) }
+    }
+    let .Some(v) = o.get("method") else { fail iso.json.missing("method") }
+    let name = iso.json.to_str(v)?
+    for way in 0..WAYS.len() {
+        if WAYS[way] == name {
+            let valley: Option<f64> = if o.has("valley_min") { .Some(field_number(o, "valley_min")?) } else { .None }
+            return .Integrate { start_min: field_number(o, "start_min")?, end_min: field_number(o, "end_min")?, valley_min: valley, way }
+        }
+    }
+    fail iso.json.unknown_variant(name, WAYS)
+}
+
+priv const EDIT_KINDS: [str; 3] = ["set", "remove", "split"]
+priv const SPAN_FIELDS: [str; 2] = ["start_min", "end_min"]
+priv const SPLIT_FIELDS: [str; 1] = ["at_min"]
+
+priv fn edit_kind(v: iso.json.Value) -> u64 fails { iso.json.Bad } {
+    match v {
+        .Str(s) => {
+            for i in 0..3 {
+                if EDIT_KINDS[i] == s { return i }
+            }
+            fail iso.json.unknown_variant(s, EDIT_KINDS)
+        }
+        _ => fail iso.json.wrong_type(v, "variant identifier"),
+    }
+}
+
+priv fn edit_of(kind: u64, a: f64, b: f64) -> Edit {
+    if kind == 0 { .Set { start_min: a, end_min: b } } else if kind == 1 { .Remove { start_min: a, end_min: b } } else { .Split { at_min: a } }
+}
+
+/// Reads an edit the way serde reads an enum that carries its name inside: the `kind` is looked
+/// at first, wherever it stands, then the other keys in sorted order. An array works too, the kind
+/// first: `["split", 3.5]`.
+pub fn Edit.from_json(v: iso.json.Value) -> Edit fails { iso.json.Bad } {
+    match v {
+        .Object(o) => {
+            if v.str_at("kind") is .Some(k) && k == "integrate" { return integration(o)? }
+            let kind = match o.get("kind") {
+                .Some(k) => edit_kind(k)?,
+                .None => { fail iso.json.missing("kind") }
+            }
+            let a: Option<f64> = .None
+            let b: Option<f64> = .None
+            for m in o.members {
+                if m.key == "kind" { continue }
+                if kind == 2 {
+                    if m.key == "at_min" { a = .Some(iso.json.to_f64(m.value)?) }
+                    else { fail iso.json.unknown_field(m.key, SPLIT_FIELDS) }
+                } else if m.key == "start_min" { a = .Some(iso.json.to_f64(m.value)?) }
+                else if m.key == "end_min" { b = .Some(iso.json.to_f64(m.value)?) }
+                else { fail iso.json.unknown_field(m.key, SPAN_FIELDS) }
+            }
+            if kind == 2 {
+                let .Some(at) = a else { fail iso.json.missing("at_min") }
+                return edit_of(kind, at, 0.0)
+            }
+            let .Some(start) = a else { fail iso.json.missing("start_min") }
+            let .Some(end) = b else { fail iso.json.missing("end_min") }
+            edit_of(kind, start, end)
+        }
+        .Array(items) => {
+            if items.len() == 0 { fail iso.json.missing("kind") }
+            let kind = edit_kind(items[0])?
+            let want: u64 = if kind == 2 { 1 } else { 2 }
+            let what = if kind == 0 { "struct variant Edit::Set with 2 elements" } else if kind == 1 { "struct variant Edit::Remove with 2 elements" } else { "struct variant Edit::Split with 1 element" }
+            let got: [f64; 2] = [0.0, 0.0]
+            for i in 0..want {
+                if i + 1 >= items.len() { fail iso.json.wrong_length(i, what) }
+                got[i] = iso.json.to_f64(items[i + 1])?
+            }
+            if items.len() - 1 > want {
+                fail iso.json.wrong_length(items.len() - 1, if want == 1 { "1 element in sequence" } else { "2 elements in sequence" })
+            }
+            edit_of(kind, got[0], got[1])
+        }
+        _ => fail iso.json.wrong_type(v, "internally tagged enum Edit"),
+    }
+}
+
+pub fn Edit.to_json(e: Edit) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    match e {
+        .Integrate { start_min, end_min, valley_min, way } => {
+            o.put("kind", .Str("integrate"))
+            o.put("method", .Str(WAYS[way].clone()))
+            o.put("start_min", iso.json.float(start_min))
+            o.put("end_min", iso.json.float(end_min))
+            if valley_min is .Some(t) { o.put("valley_min", iso.json.float(t)) }
+        }
+        .Set { start_min, end_min } => {
+            o.put("end_min", iso.json.float(end_min))
+            o.put("kind", .Str("set"))
+            o.put("start_min", iso.json.float(start_min))
+        }
+        .Remove { start_min, end_min } => {
+            o.put("end_min", iso.json.float(end_min))
+            o.put("kind", .Str("remove"))
+            o.put("start_min", iso.json.float(start_min))
+        }
+        .Split { at_min } => {
+            o.put("at_min", iso.json.float(at_min))
+            o.put("kind", .Str("split"))
+        }
+    }
+    .Object(o)
+}
+
+/// One step of making a solution up: filled to a volume, or so much of it made up to so much.
+/// In JSON a bare number is a flask and a pair is a dilution: `[50, [5, 50]]`.
+@derive(Copy)
+pub enum Step {
+    Flask(f64),
+    Dilute([f64; 2]),
+}
+
+priv fn is_number(v: iso.json.Value) -> bool { v is .Uint(_) || v is .Int(_) || v is .Float(_) }
+
+/// Reads a step the way serde reads an enum with no name in the JSON: whichever shape fits.
+pub fn Step.from_json(v: iso.json.Value) -> Step fails { iso.json.Bad } {
+    match v {
+        .Array(items) => {
+            if items.len() == 2 && is_number(items[0]) && is_number(items[1]) {
+                return .Dilute([iso.json.to_f64(items[0])?, iso.json.to_f64(items[1])?])
+            }
+        }
+        _ => {
+            if is_number(v) { return .Flask(iso.json.to_f64(v)?) }
+        }
+    }
+    fail iso.json.Bad { why: "data did not match any variant of untagged enum Step", line: 0, column: 0 }
+}
+
+pub fn Step.to_json(s: Step) -> iso.json.Value {
+    match s {
+        .Flask(x) => iso.json.float(x),
+        .Dilute(pair) => .Array([iso.json.float(pair[0]), iso.json.float(pair[1])]),
+    }
+}

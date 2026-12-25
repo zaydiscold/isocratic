@@ -1,0 +1,7 @@
+namespace iso.windows
+
+test "review: component order cannot manufacture a missing peak" {
+    let raw = r#"{"times":[0,1,2,3],"values":[6,6,6,6],"background":[1e18,1e18,1e18,1e18],"components":[[6,6,6,6],[-1e18,-1e18,-1e18,-1e18]],"peaks":[],"noise_sd":1}"#
+    let x = residuals(iso.json.read(raw)?)?
+    assert value(x,"rms")? == 0.0 && list(x,"unpicked",0)?.is_empty()
+}

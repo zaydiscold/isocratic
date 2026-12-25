@@ -1,0 +1,265 @@
+// Peaks of one run or of thousands, and of runs that are still to come. Ported from many.rs.
+// A small set of independent files at a time. Only the caller writes to stdout.
+namespace iso.cli
+
+pub enum Form { Words, Csv, Json, Summary }
+
+/// The columns of the one long table. They never change with the data.
+priv fn long_columns() -> [(str, str); 24] {
+    [("file", ""), ("injection", ""), ("sample", "sample"), ("signal", "signal"), ("peak", ""), ("retention", "retention_min"), ("start", "start_min"), ("end", "end_min"), ("width_half", "width_half_min"), ("height", "height"), ("area", "area"), ("area_percent", "area_percent"),
+     ("resolution", "resolution"), ("tailing", "tailing"), ("asymmetry", "asymmetry"), ("plates", "plates"), ("signal_to_noise", "signal_to_noise"), ("retention_factor", "retention_factor"), ("measured_in", "measured_in"), ("signal_unit", "units"), ("area_unit", "area_unit"), ("warnings", ""), ("note", ""), ("sha256", "sha256")]
+}
+
+/// One run, or why there is none.
+struct Done { file: str, injection: iso.json.Value, run: iso.json.Value, error: Option<str> }
+
+/// Every run in a file. An archive holds several.
+priv fn injections(file: str, o: iso.json.Value) -> Vec<iso.json.Value> needs { std.sys.Host } {
+    let s = session(at(o, "time_unit"), at(o, "injection"))
+    let inside: Option<iso.json.Value> = .None
+    if file != "-" {
+        let found = try s.inside(file)
+        if found is .Ok(.Some(v)) { inside = .Some(v) }
+    }
+    let listed: Vec<iso.json.Value> = match inside {
+        .Some(v) => list_at(v, "injections"),
+        .None => Vec.new(),
+    }
+    let asked = at(o, "injection")
+    let which: Vec<iso.json.Value> = Vec.new()
+    if (asked is .Null) && (inside is .Some(_)) {
+        for i in listed { if i.null_at("note") { which.push(at(i, "injection")) } }
+    } else {
+        // Asked for by name, it still goes by its number, as everywhere else.
+        let one = asked.clone()
+        if asked is .Str(_) {
+            for i in listed {
+                if same(at(i, "name"), asked) {
+                    one = at(i, "injection")
+                    break
+                }
+            }
+        }
+        which.push(one)
+    }
+    which
+}
+
+priv fn measure(file: str, o: iso.json.Value) -> Vec<Done> needs { std.sys.Host } {
+    let s = session(.Null, .Null)
+    let out: Vec<Done> = Vec.new()
+    for injection in injections(file, o) {
+        s.fresh()
+        s.time_unit = at(o, "time_unit")
+        s.injection = injection.clone()
+        let got = try s.peaks(file, o)
+        match got {
+            .Ok(run) => out.push(Done { file: file.clone(), injection: injection.clone(), run: run, error: .None }),
+            .Err(stop) => out.push(Done { file: file.clone(), injection: injection.clone(), run: .Null, error: .Some(stop.why) }),
+        }
+    }
+    out
+}
+
+/// Names come from files, and a table on a screen must not steer it any more than words do.
+priv fn csv_row(cells: [iso.json.Value]) -> str {
+    let out: Vec<str> = Vec.new()
+    for c in cells {
+        match c {
+            .Str(s) => out.push(table_cell(.Str(tidy(s)), false)),
+            other => out.push(table_cell(other, false)),
+        }
+    }
+    "${std.text.join(out, ",")}\n"
+}
+
+priv fn long_head() -> str {
+    let names: Vec<str> = Vec.new()
+    for c in long_columns() { names.push(c.0.clone()) }
+    "${std.text.join(names, ",")}\n"
+}
+
+/// About the peak, then about the whole run: what was measured in it, and what the file left open.
+priv fn said_of(p: iso.json.Value, r: iso.json.Value) -> str {
+    let all: Vec<str> = Vec.new()
+    for round in 0..3 {
+        let from = if round == 0 { words_at(p, "warnings") } else if round == 1 { words_at(r, "notes") } else { words_at(r, "file_notes") }
+        for t in from {
+            let cut = t[..std.text.rskip_bytes(t, t.len(), { b => b == '.' })].clone()
+            if !one_of_words(cut, all) { all.push(cut) }
+        }
+    }
+    std.text.join(all, ". ")
+}
+
+priv fn long_row(d: Done, r: iso.json.Value, p: iso.json.Value, k: iso.json.Value, note: str) -> str {
+    let cells: Vec<iso.json.Value> = Vec.new()
+    for c in long_columns() {
+        let name = c.0
+        let field = c.1
+        if name == "file" { cells.push(.Str(d.file.clone())) } else if name == "injection" { cells.push(d.injection.clone()) } else if name == "peak" { cells.push(k.clone()) } else if name == "warnings" { cells.push(.Str(said_of(p, r))) } else if name == "note" { cells.push(.Str(note.clone())) } else if one_of_words(field, ["sample", "signal", "measured_in", "units", "area_unit", "sha256"]) { cells.push(at(r, field)) } else { cells.push(at(p, field)) }
+    }
+    csv_row(cells)
+}
+
+/// One run as rows. A run without a peak has a row too, or nobody would see that it is missing.
+priv fn long_rows(d: Done) -> str {
+    let note = match d.error {
+        .Some(e) => "could not be read: $e",
+        .None => "no peak stands clear of the noise",
+    }
+    let peaks = list_at(d.run, "peaks")
+    if peaks.len() == 0 { return long_row(d, d.run, .Null, .Null, note) }
+    let out = std.bytes.Bytes.new()
+    for k in 0..peaks.len() { out.push_bytes(long_row(d, d.run, peaks[k], .Uint(k + 1), "")) }
+    std.text.from_utf8_lossy(out.view_range(0, out.len()))
+}
+
+/// Prints one run. Says whether anybody still reads.
+priv fn show(d: Done, form: Form, first: bool) -> bool needs { std.sys.Host } {
+    let name = if d.injection is .Null { d.file.clone() } else { "${d.file} injection ${shown_json(d.injection)}" }
+    if d.error is .Some(e) { beside("isocratic: ${tidy(e)}\n") }
+    if form is .Csv { return say(long_rows(d)) }
+    if form is .Words {
+        if d.error is .Some(_) { return true }
+        return say("${if first { "" } else { "\n\n" }}${safe(peaks_words(d.run, name))}")
+    }
+    if d.error is .Some(e) { return say("${quiet(iso.json.write(j().s("path", d.file).k("injection", d.injection.clone()).s("error", e).done()))}\n") }
+    let run: iso.json.Value = .Null
+    if form is .Summary {
+        run = one_file(d.run)
+        in_its_unit(mut run)
+    } else {
+        // The same last step as for a sequence, which numbers the peaks and names the units.
+        let v = j().k("runs", .Array(list_one(d.run.clone()))).done()
+        outward(mut v)
+        run = idx(at(v, "runs"), 0)
+    }
+    set(mut run, "path", .Str(d.file.clone()))
+    if !(d.injection is .Null) { set(mut run, "injection", d.injection.clone()) }
+    say("${quiet(iso.json.write(run))}\n")
+}
+
+// Opening a file can read stdin or several siblings. Leave I/O on the caller,
+// and let workers operate only on already-opened, independent sessions.
+priv struct Job { held: iso.engine.Held, result: Done }
+
+priv fn flush(mut jobs: [Job], o: iso.json.Value, form: Form, mut first: bool, mut code: u8) -> bool needs { std.sys.Host, std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut jobs, 1, { _, mut group =>
+        for job in mut group {
+            if job.result.error is .None {
+                let s = session(.Null, .Null)
+                let held = iso.engine.Held.none()
+                std.mem.swap(mut held, mut job.held)
+                s.engine.take(move held)
+                let got = try s.open_peaks(job.result.run, o)
+                match got {
+                    .Ok(run) => job.result.run = run,
+                    .Err(stop) => {
+                        job.result.run = .Null
+                        job.result.error = .Some(stop.why)
+                    }
+                }
+            }
+        }
+    })
+    for job in jobs {
+        if job.result.error is .Some(_) { code = 1 }
+        if !show(job.result, form, first) { return false }
+        first = false
+    }
+    true
+}
+
+/// `isocratic peaks`: every file in the order it was named. Gives the exit code.
+pub fn peaks_of_many(from: [str], o: iso.json.Value, form: Form) -> u8 needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let files = expand(from)?
+    let code: u8 = 0
+    let first = true
+    if (form is .Csv) && !say(long_head()) { return 0 }
+    let jobs: Vec<Job> = Vec.new()
+    let points: u64 = 0
+    for file in files {
+        for injection in injections(file, o) {
+            let s = session(at(o, "time_unit"), injection.clone())
+            let result = Done { file: file.clone(), injection: injection.clone(), run: .Null, error: .None }
+            match try s.raw(file) {
+                .Ok(r) => result.run = r,
+                .Err(stop) => result.error = .Some(stop.why),
+            }
+            for run in s.engine.runs { for sig in run.signals { points += sig.values.len() } }
+            jobs.push(Job { held: s.engine.give(), result: move result })
+            if jobs.len() >= 64 || points >= 2000000 || file == "-" {
+                if !flush(mut jobs, o, form, mut first, mut code) { return 0 }
+                jobs.clear()
+                points = 0
+            }
+        }
+    }
+    if jobs.len() > 0 && !flush(mut jobs, o, form, mut first, mut code) { return 0 }
+    code
+}
+
+/// What tells that a file has not changed: its size and its time, with everything in it for a folder.
+/// Inside a folder a link to another folder is not followed, since it can lead back to where it lies.
+priv fn stamp(p: str) -> Option<(u64, i64)> needs { std.sys.Host } {
+    let m = stat_of(p) catch { std.sys.IoError { .. } => { return .None } }
+    if !(m.kind is .Dir) { return .Some((m.len, m.modified.ns)) }
+    let listed = std.sys.Fs.list(p) catch { std.sys.IoError { .. } => { return .None } }
+    let size: u64 = 0
+    let time = m.modified.ns
+    for e in listed {
+        let inner = joined(p, e.name)
+        if is_dir(inner) {
+            let own = std.sys.Fs.lstat(inner) catch { std.sys.IoError { .. } => { continue } }
+            if own.kind is .Symlink { continue }
+        }
+        if stamp(inner) is .Some(s) {
+            size += s.0
+            if s.1 > time { time = s.1 }
+        }
+    }
+    .Some((size, time))
+}
+
+priv fn looked(home: str) -> Vec<(str, u64, i64)> needs { std.sys.Host } {
+    let out: Vec<(str, u64, i64)> = Vec.new()
+    let files = expand([home.clone()]) catch { Stop { .. } => Vec.new() }
+    for f in files { if stamp(f) is .Some(s) { out.push((f.clone(), s.0, s.1)) } }
+    out
+}
+
+priv fn stamped(all: [(str, u64, i64)], f: str, size: u64, time: i64) -> bool {
+    for x in all { if x.0 == f { return x.1 == size && x.2 == time } }
+    false
+}
+
+/// `isocratic watch`: measures each run once its file stands still. Ends only with an error, or when
+/// nobody reads any more.
+pub fn watch(home: str, o: iso.json.Value, form: Form) -> u8 needs { std.sys.Host } fails { Stop } {
+    if !is_dir(home) { fail no("$home: there is no such folder") }
+    let done: Vec<(str, u64, i64)> = if yes_at(o, "all") { Vec.new() } else { looked(home) }
+    let before: Vec<(str, u64, i64)> = Vec.new()
+    // On the other channel, so that a table stays a table.
+    beside("Watching ${tidy(home)}. ${if done.len() == 0 { "No run looked past" } else { "${done.len()} runs" }} there already. Stop with Ctrl and C\n")
+    if (form is .Csv) && !say(long_head()) { return 0 }
+    let first = true
+    loop {
+        if !is_dir(home) { fail no("$home: this folder is gone") }
+        let now = looked(home)
+        for x in now {
+            // Two looks a second apart that find the same: the instrument has let go of it.
+            if x.1 == 0 || stamped(done, x.0, x.1, x.2) || !stamped(before, x.0, x.1, x.2) { continue }
+            let kept: Vec<(str, u64, i64)> = Vec.new()
+            for d in done { if d.0 != x.0 { kept.push((d.0.clone(), d.1, d.2)) } }
+            kept.push((x.0.clone(), x.1, x.2))
+            done = kept
+            for d in measure(x.0, o) {
+                if !show(d, form, first) { return 0 }
+                first = false
+            }
+        }
+        before = now
+        std.sys.Clock.sleep(std.time.Duration { ns: 1000000000 })
+    }
+}

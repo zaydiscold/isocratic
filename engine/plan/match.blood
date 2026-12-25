@@ -1,0 +1,141 @@
+// Which peak is which. Proposes which peaks of different gradients are the same compound: the
+// amount injected is the same, so the share of the area hardly changes, and the order seldom does.
+// A person confirms.
+namespace iso.plan
+
+priv fn read_spots(v: iso.json.Value) -> Vec<Vec<Spot>> fails { iso.json.Bad } {
+    let runs = match v {
+        .Array(a) => a,
+        _ => fail iso.json.wrong_type(v, "a sequence"),
+    }
+    let out: Vec<Vec<Spot>> = Vec.with_capacity(runs.len())
+    for r in runs {
+        match r {
+            .Array(items) => {
+                let run: Vec<Spot> = Vec.with_capacity(items.len())
+                for item in items { run.push(Spot.from_json(item)?) }
+                out.push(run)
+            },
+            _ => fail iso.json.wrong_type(r, "a sequence"),
+        }
+    }
+    out
+}
+
+/// Where each peak of a run stands in the order of its times, from 0 to 1.
+priv fn rank(run: [Spot]) -> Vec<f64> {
+    let order: Vec<u64> = Vec.with_capacity(run.len())
+    for i in 0..run.len() { order.push(i) }
+    iso.maths.stable(mut order) { a, b => total(run[a].at_min, run[b].at_min) }
+    let out: Vec<f64> = Vec.with_capacity(run.len())
+    for _ in 0..run.len() { out.push(0.0) }
+    for k in 0..order.len() { out[order[k]] = (k.to_f64() + 0.5) / order.len().to_f64() }
+    out
+}
+
+@derive(Copy)
+priv struct Choice {
+    cost: f64,
+    i: u64,
+    j: u64,
+}
+
+priv fn apart(a: f64, b: f64, ours: f64, theirs: f64) -> f64 {
+    iso.maths.log(a / b).abs() + 4.0 * (ours - theirs).abs()
+}
+
+/// The place in `rows`, which holds `runs` entries for each peak of the leading run.
+priv fn slot(row: u64, run: u64, runs: u64) -> u64 { row * runs + run }
+
+@derive(Copy)
+priv struct Line {
+    at: f64,
+    row: u64,
+}
+
+priv fn matched(params: iso.json.Value) -> iso.json.Value fails { Refused } {
+    let asked = read_part(params, "runs")
+    let runs = try { read_spots(asked)? } catch { b => fail unread("the peaks", b) }
+    let wrong = runs.len() < 2
+    for r in runs {
+        if r.len() == 0 || r.len() > 500 { wrong = true }
+        for s in r {
+            if !s.at_min.is_finite() || !(s.area.is_finite() && s.area > 0.0) { wrong = true }
+        }
+    }
+    if wrong { fail no("Matching needs two runs or more, each with peaks above zero") }
+    let share: Vec<Vec<f64>> = Vec.with_capacity(runs.len())
+    for r in runs {
+        let all = -0.0
+        for s in r { all += s.area }
+        let v: Vec<f64> = Vec.with_capacity(r.len())
+        for s in r {
+            let part = s.area / all
+            if !(part > 0.0) { fail no("These areas are too large or too far apart to be shares of one sum, so the peaks cannot be matched by them") }
+            v.push(part)
+        }
+        share.push(v)
+    }
+    // The run with the most peaks parts the mixture best, so the others are compared with it.
+    let lead: u64 = 0
+    for i in 1..runs.len() {
+        if runs[i].len() > runs[lead].len() { lead = i }
+    }
+    let ours = rank(runs[lead])
+    let n = runs.len()
+    let height = runs[lead].len()
+    let rows: Vec<Option<u64>> = Vec.with_capacity(height * n)
+    for i in 0..height {
+        for r in 0..n { rows.push(if r == lead { .Some(i) } else { .None }) }
+    }
+    let unsure: Vec<bool> = Vec.with_capacity(height)
+    for _ in 0..height { unsure.push(false) }
+    for r in 0..n {
+        if r == lead { continue }
+        let theirs = rank(runs[r])
+        let pairs: Vec<Choice> = Vec.with_capacity(ours.len() * theirs.len())
+        for i in 0..ours.len() {
+            for j in 0..theirs.len() {
+                pairs.push(Choice { cost: apart(share[lead][i], share[r][j], ours[i], theirs[j]), i, j })
+            }
+        }
+        iso.maths.stable(mut pairs) { a, b => total(a.cost, b.cost) }
+        let taken: Vec<bool> = Vec.with_capacity(theirs.len())
+        for _ in 0..theirs.len() { taken.push(false) }
+        for pick in pairs {
+            let c = pick.cost
+            let i = pick.i
+            let j = pick.j
+            if c > 1.5 || taken[j] || rows[slot(i, r, n)] is .Some(_) { continue }
+            rows[slot(i, r, n)] = .Some(j)
+            taken[j] = true
+            // Another peak would have done nearly as well.
+            let close = c > 0.7
+            for k in 0..theirs.len() {
+                if close { break }
+                if k != j && apart(share[lead][i], share[r][k], ours[i], theirs[k]) < c + 0.25 { close = true }
+            }
+            if close { unsure[i] = true }
+        }
+    }
+    let order: Vec<Line> = Vec.with_capacity(height)
+    for i in 0..height { order.push(Line { at: runs[lead][i].at_min, row: i }) }
+    iso.maths.stable(mut order) { a, b => total(a.at, b.at) }
+    let out: Vec<iso.json.Value> = Vec.with_capacity(height)
+    for line in order {
+        let peaks: Vec<iso.json.Value> = Vec.with_capacity(n)
+        for r in 0..n {
+            peaks.push(match rows[slot(line.row, r, n)] {
+                .Some(j) => count(j),
+                .None => .Null,
+            })
+        }
+        let o = iso.json.Object.new()
+        o.put("peaks", .Array(peaks))
+        o.put("unsure", flag(unsure[line.row]))
+        out.push(.Object(o))
+    }
+    let o = iso.json.Object.new()
+    o.put("rows", .Array(out))
+    .Object(o)
+}

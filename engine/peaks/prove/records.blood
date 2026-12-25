@@ -1,0 +1,191 @@
+// Reads the files the stage recorder writes (tools/finder1/stage.rs). A record is its length, its
+// name, then items: a letter, how many, and the values. F doubles, U whole numbers, B yes or no,
+// S text, G single precision, V the number of a list written earlier under the name "values".
+namespace iso.peaks.prove
+
+/// Where the reader stands in one record.
+struct At { at: u64, end: u64, bad: bool }
+
+/// How one record came out.
+enum Verdict {
+    Same,
+    Differs(str),
+    /// Nothing here plays this stage yet.
+    Unknown,
+}
+
+/// The long lists of a file, by number.
+struct Lists { ids: Map<u64, u64>, all: Vec<Vec<f64>> }
+
+fn Lists.new() -> Lists { Lists { ids: Map.new<u64, u64>(), all: Vec.new() } }
+
+/// How many values the next item holds, after checking that it is of the kind asked for.
+fn count(data: [u8], mut r: At, letter: u8) -> u64 {
+    if r.bad || r.at + 9 > r.end || data[r.at] != letter {
+        r.bad = true
+        return 0
+    }
+    let n = std.bytes.load_u64_le(data, r.at + 1)
+    r.at += 9
+    let wide: u64 = if letter == 'F' || letter == 'U' || letter == 'V' { 8 } else if letter == 'G' { 4 } else { 1 }
+    if n > (r.end - r.at) / wide {
+        r.bad = true
+        return 0
+    }
+    n
+}
+
+fn fs(data: [u8], mut r: At) -> Vec<f64> {
+    let n = count(data, mut r, 'F')
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    for i in 0..n { out.push(std.f64.from_bits(std.bytes.load_u64_le(data, r.at + 8 * i))) }
+    r.at += 8 * n
+    out
+}
+
+fn f(data: [u8], mut r: At) -> f64 {
+    let v = fs(data, mut r)
+    if v.len() != 1 {
+        r.bad = true
+        return 0.0
+    }
+    v[0]
+}
+
+fn us(data: [u8], mut r: At) -> Vec<u64> {
+    let n = count(data, mut r, 'U')
+    let out: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n { out.push(std.bytes.load_u64_le(data, r.at + 8 * i)) }
+    r.at += 8 * n
+    out
+}
+
+fn u(data: [u8], mut r: At) -> u64 {
+    let v = us(data, mut r)
+    if v.len() != 1 {
+        r.bad = true
+        return 0
+    }
+    v[0]
+}
+
+fn bs(data: [u8], mut r: At) -> Vec<bool> {
+    let n = count(data, mut r, 'B')
+    let out: Vec<bool> = Vec.with_capacity<bool>(n)
+    for i in 0..n { out.push(data[r.at + i] != 0) }
+    r.at += n
+    out
+}
+
+fn gs(data: [u8], mut r: At) -> Vec<f32> {
+    let n = count(data, mut r, 'G')
+    let out: Vec<f32> = Vec.with_capacity<f32>(n)
+    for i in 0..n { out.push(std.f32.from_bits(std.bytes.load_u32_le(data, r.at + 4 * i))) }
+    r.at += 4 * n
+    out
+}
+
+/// A text. One that is not UTF-8 spoils the record.
+fn s(data: [u8], mut r: At) -> str {
+    let n = count(data, mut r, 'S')
+    let from = r.at
+    r.at += n
+    std.text.from_utf8_slice(data[from..from + n]) catch {
+        std.Malformed { .. } => {
+            r.bad = true
+            ""
+        }
+    }
+}
+
+/// A list that was written once and is named here by its number.
+fn vals(data: [u8], mut r: At, lists: Lists) -> Vec<f64> {
+    let n = count(data, mut r, 'V')
+    if n != 1 {
+        r.bad = true
+        return Vec.new()
+    }
+    let id = std.bytes.load_u64_le(data, r.at)
+    r.at += 8
+    let .Some(k) = lists.ids.lookup(id) else {
+        r.bad = true
+        return Vec.new()
+    }
+    iso.peaks.copied(lists.all[k])
+}
+
+/// Pairs of doubles written one after the other.
+fn pairs(data: [u8], mut r: At) -> Vec<(f64, f64)> {
+    let flat = fs(data, mut r)
+    let out: Vec<(f64, f64)> = Vec.with_capacity<(f64, f64)>(flat.len() / 2)
+    for i in 0..flat.len() / 2 { out.push((flat[2 * i], flat[2 * i + 1])) }
+    out
+}
+
+/// A trace as `stage_sig` writes it.
+fn sig(data: [u8], mut r: At, lists: Lists) -> iso.model.Signal {
+    let out = iso.model.Signal.default()
+    out.start_min = f(data, mut r)
+    out.step_min = f(data, mut r)
+    out.values = vals(data, mut r, lists)
+    out.units = s(data, mut r)
+    let has = u(data, mut r)
+    let axis = s(data, mut r)
+    if has != 0 { out.axis = .Some(axis) }
+    let gaps = fs(data, mut r)
+    for i in 0..gaps.len() / 2 { out.gaps.push([gaps[2 * i], gaps[2 * i + 1]]) }
+    out
+}
+
+/// What to say about two lists of doubles that should be the same, bit for bit. Empty when they are.
+fn lists_differ(what: str, got: [f64], want: [f64]) -> str {
+    if got.len() != want.len() { return "$what: ${got.len()} values against ${want.len()}" }
+    for i in 0..got.len() {
+        if got[i].to_bits() != want[i].to_bits() {
+            return "$what: value $i is ${iso.peaks.science(got[i])} against ${iso.peaks.science(want[i])}"
+        }
+    }
+    ""
+}
+
+fn wholes_differ(what: str, got: [u64], want: [u64]) -> str {
+    if got.len() != want.len() { return "$what: ${got.len()} numbers against ${want.len()}" }
+    for i in 0..got.len() {
+        if got[i] != want[i] { return "$what: number $i is ${got[i]} against ${want[i]}" }
+    }
+    ""
+}
+
+fn flags_differ(what: str, got: [bool], want: [bool]) -> str {
+    if got.len() != want.len() { return "$what: ${got.len()} flags against ${want.len()}" }
+    for i in 0..got.len() {
+        if got[i] != want[i] { return "$what: flag $i is ${got[i]} against ${want[i]}" }
+    }
+    ""
+}
+
+/// The same for two texts: where they part, and a little of each from there.
+fn texts_differ(what: str, got: str, want: str) -> str {
+    if got == want { return "" }
+    let (a, b) = (std.bytes.of_str(got), std.bytes.of_str(want))
+    let at: u64 = 0
+    while at < a.len() && at < b.len() && a[at] == b[at] { at += 1 }
+    let from = if at > 60 { at - 60 } else { 0 }
+    "$what: differs at byte $at of ${a.len()} against ${b.len()}\n      ours:  ${some(a, from, at + 60)}\n      theirs: ${some(b, from, at + 60)}"
+}
+
+/// A stretch of bytes as text, whatever they are.
+fn some(v: [u8], from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let end = if to < v.len() { to } else { v.len() }
+    for i in from..end { out.push_byte(if v[i] >= 32 && v[i] < 127 { v[i] } else { '?' }) }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// The first of several findings that says anything.
+fn first_of(all: [str]) -> Verdict {
+    for one in all {
+        if one.len() > 0 { return .Differs(one.clone()) }
+    }
+    .Same
+}

@@ -1,0 +1,715 @@
+// The pictures of many runs together: the strips, the chosen run over what is usual, three numbers for every run and
+// the drift over the sequence. Strokes are those of together.js of 1.0. The strips are the one thing a pen of
+// strokes cannot do: Blood says the colour of every point (`tog_strips`) and the page lays them down first.
+// Part: tools
+namespace page
+
+const TOG_FOOT: f64 = 34.0
+const TOG_GROUP: f64 = 22.0
+
+// `room` is the inner size of the window.
+priv fn tog_phone(room: [f64]) -> bool { room[0] <= 720.0 }
+priv fn tog_lens(room: [f64]) -> f64 { if tog_phone(room) { 180.0 } else { 208.0 } }
+
+/// As high as the window allows, and never so low that a run disappears.
+priv fn tog_row(g: Tog, room: [f64]) -> f64 {
+    let phone = tog_phone(room)
+    let n = larger(1.0, g.runs.len().to_f64() - 1.0)
+    let high = larger(300.0, room[1] - (if phone { 420.0 } else { 530.0 }))
+    larger(3.0, smaller(if phone { 18.0 } else { 24.0 }, high / n))
+}
+
+pub fn tog_tall(l: TogLook, g: Tog, room: [f64]) -> f64 {
+    if room.len() < 2 { return 0.0 }
+    let groups: Vec<str> = []
+    if l.group != "" { for r in g.runs { if !groups.contains(r.group) { groups.push(r.group.clone()) } } }
+    spectra_round(TOG_HEAD + TOG_FOOT + tog_lens(room) + tog_row(g, room) * (g.runs.len().to_f64() - 1.0) + TOG_GROUP * groups.len().to_f64())
+}
+
+/// A run in the picture, or the name of a group above the first of it.
+priv struct TogStrip { run: Option<u64>, title: str, y: f64, h: f64 }
+
+/// Where every run goes, and where the last one ends.
+priv fn tog_strips_of(g: Tog, room: [f64]) -> (Vec<TogStrip>, f64) {
+    let out: Vec<TogStrip> = []
+    let y = TOG_HEAD
+    let high = tog_row(g, room)
+    let group = ""
+    for i in g.order {
+        if g.runs[i].group != "" && g.runs[i].group != group {
+            group = g.runs[i].group.clone()
+            y += TOG_GROUP
+            out.push(TogStrip { run: .None, title: group.clone(), y: y - 6.0, h: 0.0 })
+        }
+        let h = if i == g.now { tog_lens(room) } else { high }
+        out.push(TogStrip { run: .Some(i), title: "", y, h })
+        y += h
+    }
+    (out, y)
+}
+
+/// Where the picture stands on a canvas this wide, and the times at its sides.
+priv struct TogFrame { left: f64, right: f64, iw: f64, side: f64, x0: f64, x1: f64 }
+
+priv fn tog_frame(l: TogLook, g: Tog, w: f64) -> TogFrame {
+    let left = if w < 560.0 { 96.0 } else { 138.0 }
+    let side = if w > 760.0 { 236.0 } else { 0.0 }
+    let right = w - side - (if side > 0.0 { 22.0 } else { 2.0 })
+    let (x0, x1) = l.x ?? (g.start, g.start + g.step * (g.points - 1.0))
+    TogFrame { left, right, iw: right - left, side, x0, x1 }
+}
+
+priv fn tog_x(f: TogFrame, t: f64) -> f64 { f.left + ((t - f.x0) / (f.x1 - f.x0)) * f.iw }
+
+/// A row of numbers of the comparison, no number where it has none.
+priv fn tog_row_of(o: iso.json.Value, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if o.get(key) is .Some(x) { if x is .Array(all) { for v in all { out.push(v.as_f64() ?? std.f64.NAN) } } }
+    out
+}
+
+/// The parts of a run outside what is usual, one value for every moment.
+priv fn tog_far(o: iso.json.Value, run: u64, points: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..points.to_u64() { out.push(0.0) }
+    if o.get("runs") is .Some(x) { if x is .Array(all) { if all[run].get("off") is .Some(y) { if y is .Array(parts) { for part in parts { if part is .Array(two) { if two.len() == 2 {
+        let at = (two[0].as_f64() ?? 0.0).to_u64()
+        if two[1] is .Array(list) { for i in 0..list.len() { if at + i < out.len() { out[at + i] = (list[i].as_f64() ?? 0.0).to_f32().to_f64() } } }
+    } } } } } } }
+    out
+}
+
+// The strips ------------------------------------------------------------------
+
+/// A colour of the page as one number, red in the lowest byte.
+priv fn tog_tint(hex: str) -> J {
+    let digits: Vec<f64> = []
+    for c in points(hex) {
+        let d = if digit(c) { c.to_f64() - 48.0 } else if c >= 'a' && c <= 'f' { c.to_f64() - 87.0 } else if c >= 'A' && c <= 'F' { c.to_f64() - 55.0 } else { -1.0 }
+        if d >= 0.0 && digits.len() < 6 { digits.push(d) }
+    }
+    while digits.len() < 6 { digits.push(0.0) }
+    .Num((digits[0] * 16.0 + digits[1]) + (digits[2] * 16.0 + digits[3]) * 256.0 + (digits[4] * 16.0 + digits[5]) * 65536.0)
+}
+
+/// A part of 255 as a canvas keeps it: the nearest whole number, the even one of two as near.
+priv fn tog_byte(v: f64) -> u32 {
+    if !(v > 0.0) { return 0 }
+    if v >= 255.0 { return 255 }
+    let low = std.f64.floor(v)
+    let rest = v - low
+    let up = rest > 0.5 || (rest == 0.5 && low % 2.0 == 1.0)
+    low.to_u32() + (if up { 1u32 } else { 0u32 })
+}
+
+/// Where every strip goes, and, unless the page holds them already (`held`), the points of all strips: one letter
+/// for each, 256 above its colour (signal, more, less, nothing) times 256 and how much it covers.
+pub fn tog_strips(seen: Seen, l: TogLook, g: Tog, w: f64, ratio: f64, room: [f64], c: ComparedInks, held: str) -> J {
+    let f = tog_frame(l, g, w)
+    let cols = larger(1.0, spectra_round(f.iw * smaller(2.0, if ratio > 0.0 { ratio } else { 1.0 })))
+    let key = "${number_text(l.turn)} ${l.lined} ${number_text(cols)} ${number_text(f.x0)} ${number_text(f.x1)} ${c.ink} ${c.more}"
+    let (strips, _) = tog_strips_of(g, room)
+    let rows: Vec<J> = []
+    for q in strips {
+        let .Some(i) = q.run else { continue }
+        if i == g.now { continue }
+        let one: Vec<J> = []
+        put(mut one, .Num(i.to_f64()))
+        put(mut one, .Num(q.y))
+        put(mut one, .Num(q.h - (if q.h > 6.0 { 1.0 } else { 0.0 })))
+        put(mut one, .Num(if g.runs[i].role == "blank" { 0.5 } else { 1.0 }))
+        put(mut one, if tog_hovered(l, g) == .Some(i) { .Num(q.h) } else { .Null })
+        put_list(mut rows, move one)
+    }
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "key", .Str(key.clone()))
+    spectra_put(mut out, "left", .Num(f.left))
+    spectra_put(mut out, "wide", .Num(f.iw))
+    spectra_put(mut out, "cols", .Num(cols))
+    spectra_put(mut out, "runs", .Num(g.runs.len().to_f64()))
+    spectra_put(mut out, "rows", .List(rows))
+    if key != held {
+        let tints: Vec<J> = []
+        for t in [c.ink.clone(), c.more.clone(), c.less.clone()] { tints.push(tog_tint(t)) }
+        tints.push(.Num(0.0))
+        spectra_put(mut out, "tints", .List(tints))
+        spectra_put(mut out, "points", .Str(tog_points(seen, l, g, f, cols)))
+    }
+    .Map(out)
+}
+
+/// Signal above the ground of each run, the highest in each column of the picture, and what departs there.
+priv fn tog_points(seen: Seen, l: TogLook, g: Tog, f: TogFrame, cols: f64) -> str {
+    let o = seen.kept[g.k].answer
+    let usual = tog_row_of(o, "usual")
+    let ground = tog_row_of(o, "ground")
+    let high = 0.0
+    for k in 0..usual.len() { if !std.f64.is_nan(usual[k]) { high = larger(high, usual[k] - tog_or_none(ground, k)) } }
+    if high == 0.0 {
+        high = 1e-9
+        for r in g.runs { for v in tog_peaks(seen, r.id, "height") { high = larger(high, v) } }
+    }
+    let wide = (f.x1 - f.x0) / cols
+    let n = cols.to_u64()
+    let out = std.text.with_capacity(2 * n * g.runs.len())
+    for r in g.runs {
+        let .Some(place) = tog_signal(seen, g, r) else {
+            for c in 0..n { std.text.push_scalar(mut out, 1024) }
+            continue
+        }
+        let s = seen.lent[place.0].signals[place.1]
+        let count = s.values.len().to_f64()
+        let floor = 2.5 * r.noise
+        let most = high
+        if !(r.lined || r.role == "blank" || told(g.shown[r.place], "role") == "blank") {
+            most = larger(1e-9, floor)
+            for v in tog_peaks(seen, r.id, "height") { most = larger(most, v) }
+        }
+        let below = counted(g.facts[r.place], "floor")
+        let far = tog_far(o, r.i, g.points)
+        for c in 0..n {
+            let from = f.x0 + c.to_f64() * wide
+            let to = f.x0 + (c.to_f64() + 1.0) * wide
+            let a = if l.lined && r.lined { tog_own(r, from) } else { from }
+            let b = if l.lined && r.lined { tog_own(r, to) } else { to }
+            let i0 = larger(0.0, std.f64.floor((a - s.start_min) / s.step_min))
+            let i1 = smaller(count, larger(i0 + 1.0, std.f64.floor((b - s.start_min) / s.step_min)))
+            let mid = if r.lined { r.at + r.by * ((a + b) / 2.0) } else { (a + b) / 2.0 }
+            let k = spectra_round((mid - g.start) / g.step)
+            if (b - s.start_min) / s.step_min < 0.0 || i0 >= count {
+                std.text.push_scalar(mut out, 1024)
+                continue
+            }
+            let off = 0.0
+            if r.lined && tog_near(g, r, mid) {
+                let round = larger(1.0, std.f64.ceil((wide * r.by) / g.step / 2.0))
+                let q = larger(0.0, k - round)
+                while q <= smaller(g.points - 1.0, k + round) {
+                    if std.f64.abs(far[q.to_u64()]) > std.f64.abs(off) { off = far[q.to_u64()] }
+                    q += 1.0
+                }
+            }
+            if off != 0.0 {
+                let part = smaller(1.0, 0.45 + 1.1 * std.f64.sqrt(std.f64.abs(off) / high))
+                std.text.push_scalar(mut out, 256 + (if off > 0.0 { 256u32 } else { 512u32 }) + tog_byte(255.0 * part))
+                continue
+            }
+            let top = -std.f64.INFINITY
+            for i in i0.to_u64()..i1.to_u64() { if s.values[i] > top { top = s.values[i] } }
+            let stands = if r.lined { r.level + tog_or_none(ground, spectra_within(k, 0.0, g.points - 1.0).to_u64()) } else { below }
+            let part = spectra_within((top - stands - floor) / most - 0.008, 0.0, 1.0)
+            std.text.push_scalar(mut out, 256 + tog_byte(255.0 * 0.68 * iso.maths.pow(part, 0.55)))
+        }
+    }
+    out
+}
+
+priv fn tog_near(g: Tog, r: TogRun, mid: f64) -> bool {
+    for n in r.notes { if n.from is .Some(from) { if mid >= from - g.step && mid <= n.to + g.step { return true } } }
+    false
+}
+
+priv fn tog_or_none(v: [f64], k: u64) -> f64 { if k >= v.len() || std.f64.is_nan(v[k]) { 0.0 } else { v[k] } }
+
+/// The run the pointer is on, if it was seen there in this comparison.
+priv fn tog_hovered(l: TogLook, g: Tog) -> Option<u64> { if l.hover is .Some(h) { if h.turn == l.turn { tog_find(g, h.id) } else { .None } } else { .None } }
+
+// Letters that have to fit -----------------------------------------------------
+
+priv fn tog_plain(text: str) -> bool {
+    for c in points(text) { if c >= 128 { return false } }
+    true
+}
+
+/// A text shortened until it is no wider than this, from its front with `end`, else from its back. All
+/// it could be shortened to is measured at once, so that a drawing is never asked for more than three times.
+priv fn tog_fit(mut pen: Pen, seen: Seen, text: str, wide: f64, end: bool) -> str {
+    // No letter of the plain alphabet is wider than 12 at this size, so most texts need no measuring.
+    if tog_plain(text) && text.len().to_f64() * 12.0 + 12.0 <= wide { return text.clone() }
+    let before = pen.wants.len()
+    if pen_wide(mut pen, seen, text) <= wide && pen.wants.len() == before { return text.clone() }
+    if pen.wants.len() > before { return text.clone() }
+    let cs = points(text)
+    let n = cs.len()
+    let k = n
+    while k > 2 && pen_wide(mut pen, seen, "…${spelled(if end { cs[n - k..] } else { cs[..k] })}") > wide { k -= 1 }
+    if pen.wants.len() > before {
+        for q in 2..n + 1 {
+            pen_wide(mut pen, seen, "…${spelled(if end { cs[n - q..] } else { cs[..q] })}")
+            if !end { pen_wide(mut pen, seen, "${spelled(cs[..q])}…") }
+        }
+        return text.clone()
+    }
+    if !end { return "${spelled(cs[..k])}…" }
+    // A word that is cut goes whole where enough stays without it.
+    let gap: u64 = 0
+    for i in 0..k { if cs[n - k + i] == ' ' {
+        gap = i + 1
+        break
+    } }
+    let from = n - k
+    if (from == 0 || cs[from - 1] != ' ') && gap > 1 && gap * 2 < k { from += gap }
+    while from < n && space(cs[from]) { from += 1 }
+    "…${spelled(cs[from..])}"
+}
+
+// The picture -------------------------------------------------------------------
+
+/// Draws all but the strips and answers where things stand, for the pointer.
+pub fn tog_picture(mut pen: Pen, seen: Seen, l: TogLook, g: Tog, w: f64, room: [f64], c: ComparedInks) -> J {
+    let f = tog_frame(l, g, w)
+    let (strips, bottom) = tog_strips_of(g, room)
+    let on = tog_hovered(l, g)
+
+    // Legend, or what the pointer is on.
+    if on is .Some(i) { tog_pointed(mut pen, seen, l, g, f, i, c) } else {
+        spectra_font(mut pen, "400 11px")
+        let px = f.left
+        pen_alpha(mut pen, 0.45)
+        pen_ink(mut pen, c.ink)
+        pen_fill_rect(mut pen, px, 6.0, 14.0, 10.0)
+        pen_alpha(mut pen, 1.0)
+        px += 20.0
+        compared_item(mut pen, seen, mut px, c, "", "Signal")
+        compared_item(mut pen, seen, mut px, c, c.more, if w < 560.0 { "More" } else { "More than usual" })
+        compared_item(mut pen, seen, mut px, c, c.less, if w < 560.0 { "Less" } else { "Less than usual" })
+    }
+    tog_names(mut pen, seen, g, f, strips, on, c)
+    for q in strips { if q.run == .Some(g.now) { tog_lens_drawn(mut pen, seen, l, g, f, TogBox { x: f.left, y: q.y + 2.0, w: f.iw, h: q.h - 5.0 }, tog_phone(room), c) } }
+    if f.side > 0.0 { tog_columns(mut pen, g, strips, f.right + 34.0, f.side - 20.0, bottom, c) }
+
+    // Time.
+    spectra_font(mut pen, "400 11px")
+    spectra_say(mut pen, if l.lined { "minutes, lined up" } else { "minutes, as recorded" }, f.right, bottom + 20.0, "right", "top", c.soft)
+    compared_axis(mut pen, c, f.left, f.iw, f.x0, f.x1, bottom)
+    if l.hover is .Some(h) { if h.t >= f.x0 && h.t <= f.x1 { compared_pointer(mut pen, c, tog_x(f, h.t), TOG_HEAD, bottom) } }
+    if l.drag is .Some(d) { if d.b is .Some(b) { compared_stretch(mut pen, c, tog_x(f, smaller(d.a, b)), tog_x(f, larger(d.a, b)), TOG_HEAD, bottom, 0.14) } }
+
+    let rows: Vec<J> = []
+    for q in strips { if q.run is .Some(i) {
+        let one: Vec<J> = []
+        put(mut one, g.runs[i].id.clone())
+        put(mut one, .Num(q.y))
+        put(mut one, .Num(q.h))
+        put_list(mut rows, move one)
+    } }
+    let shape: Vec<J> = []
+    for v in [f.left, f.right, f.x0, f.x1, bottom, l.turn] { put(mut shape, .Num(v)) }
+    put_list(mut shape, move rows)
+    .List(shape)
+}
+
+/// The run and the time under the pointer, in words.
+priv fn tog_pointed(mut pen: Pen, seen: Seen, l: TogLook, g: Tog, f: TogFrame, i: u64, c: ComparedInks) {
+    let .Some(h) = l.hover else { return }
+    let r = g.runs[i]
+    let own = if l.lined && r.lined { tog_own(r, h.t) } else { h.t }
+    let q = if l.lined { h.t } else { r.at + r.by * h.t }
+    let text = "${fixed(h.t, 2)} ${g.along}"
+    if l.lined && r.lined && std.f64.abs(own - h.t) > 0.005 { text.push(", recorded at ${fixed(own, 2)}") }
+    for n in r.notes { if n.from is .Some(from) { if q >= from && q <= n.to {
+        text.push(". ${n.text}")
+        break
+    } } }
+    spectra_font(mut pen, "600 11px")
+    let name = tog_fit(mut pen, seen, r.name, f.iw * 0.4, false)
+    spectra_say(mut pen, name, f.left, 11.0, "left", "middle", c.ink)
+    let from = f.left + pen_wide(mut pen, seen, name) + 10.0
+    spectra_font(mut pen, "400 11px")
+    spectra_say(mut pen, tog_fit(mut pen, seen, text, f.right - from, false), from, 11.0, "left", "middle", c.soft)
+}
+
+/// Names of the runs: the chosen one, then the odd ones, then whoever still finds room.
+priv fn tog_names(mut pen: Pen, seen: Seen, g: Tog, f: TogFrame, strips: [TogStrip], hover: Option<u64>, c: ComparedInks) {
+    spectra_font(mut pen, "600 11px")
+    let list: Vec<(u64, f64, f64)> = []
+    for q in strips { if q.run is .Some(i) { list.push((i, q.y, q.h)) } else { spectra_say(mut pen, tog_fit(mut pen, seen, q.title, f.iw, false), f.left, q.y, "left", "middle", c.ink) } }
+    // Digits differ in width, so names that share their first words are all shortened by the same number of letters.
+    let wide = f.left - 18.0
+    let tight = false
+    let long: Option<u64> = .None
+    let even = true
+    for q in list {
+        let name = g.runs[q.0].name
+        if pen_wide(mut pen, seen, name) > wide { tight = true }
+        let n = points(name).len()
+        if long is .Some(m) { if m != n { even = false } } else { long = .Some(n) }
+    }
+    let same: u64 = 0
+    if tight && even {
+        let least: Option<u64> = .None
+        for q in list {
+            let n = points(tog_fit(mut pen, seen, g.runs[q.0].name, wide, true)).len()
+            if least is .Some(m) { if n < m { least = .Some(n) } } else { least = .Some(n) }
+        }
+        same = (least ?? 1) - 1
+    }
+    let keys: Vec<f64> = []
+    for q in list { keys.push((if q.0 == g.now { 0.0 } else { 4e9 }) + (if hover == .Some(q.0) { 0.0 } else { 2e9 }) + (if g.runs[q.0].notes.len() > 0 { 0.0 } else { 1e9 }) + q.1) }
+    let taken: Vec<f64> = []
+    for k in tog_sorted(keys) {
+        let (i, y, h) = list[k]
+        let r = g.runs[i]
+        let mid = y + h / 2.0
+        let odd = r.notes.len() > 0
+        if odd {
+            pen_ink(mut pen, c.warn)
+            pen_begin(mut pen)
+            pen_path(mut pen, [f.left - 10.0, mid - 3.5, f.left - 4.0, mid, f.left - 10.0, mid + 3.5])
+            pen_fill(mut pen)
+        }
+        let full = false
+        for v in taken { if std.f64.abs(v - mid) < 12.0 { full = true } }
+        if full { continue }
+        taken.push(mid)
+        spectra_font(mut pen, if i == g.now || odd { "600 11px" } else { "400 11px" })
+        let cs = points(r.name)
+        let text = if same > 0 && same < cs.len() {
+            let from = cs.len() - same
+            while from < cs.len() && space(cs[from]) { from += 1 }
+            "…${spelled(cs[from..])}"
+        } else { tog_fit(mut pen, seen, r.name, wide, true) }
+        spectra_say(mut pen, text, f.left - 15.0, mid, "right", "middle", if i == g.now { c.focus } else if odd || hover == .Some(i) { c.ink } else { c.soft })
+    }
+}
+
+priv struct TogBox { x: f64, y: f64, w: f64, h: f64 }
+
+/// A signal at a time between its points, no number outside of it.
+priv fn tog_value(s: iso.model.Signal, t: f64) -> f64 {
+    let p = (t - s.start_min) / s.step_min
+    let last = s.values.len().to_f64() - 1.0
+    if s.values.len() < 2 || !(p >= 0.0 && p <= last) { return std.f64.NAN }
+    let i = smaller(std.f64.floor(p), last - 1.0)
+    let k = i.to_u64()
+    s.values[k] + (s.values[k + 1] - s.values[k]) * (p - i)
+}
+
+/// What the lens needs over and over: the box, the scale, and how the run stands on the shared axis.
+priv struct TogLens { f: TogFrame, x: f64, y: f64, room: f64, lo: f64, hi: f64, head: f64, mid: f64, low: f64, most: f64, lined: bool, step: f64 }
+
+priv fn tog_level(b: TogLens, q: f64) -> f64 { b.y + b.room - 6.0 - ((q - b.lo) / (b.hi - b.lo)) * (b.room - 10.0 - b.head) }
+priv fn tog_gap(b: TogLens, q: f64) -> f64 { b.mid - (q / b.most) * (b.low / 2.0 - 4.0) }
+
+/// The chosen run over what is usual, and below it the difference between the two.
+priv fn tog_lens_drawn(mut pen: Pen, seen: Seen, l: TogLook, g: Tog, f: TogFrame, at: TogBox, phone: bool, c: ComparedInks) {
+    let o = seen.kept[g.k].answer
+    let r = g.runs[g.now]
+    let .Some(place) = tog_signal(seen, g, r) else { return }
+    let s = seen.lent[place.0].signals[place.1]
+    let usual = tog_row_of(o, "usual")
+    let ground = tog_row_of(o, "ground")
+    let width = tog_row_of(o, "width")
+    let level = if r.lined { r.level } else { counted(g.facts[r.place], "floor") }
+    let band = false
+    if r.lined { for v in usual { if !std.f64.is_nan(v) { band = true } } }
+    let moved = l.lined && r.lined
+    let low = if band { 46.0 } else { 0.0 }
+    let room = at.h - low
+    pen_ink(mut pen, c.wash)
+    pen_fill_rect(mut pen, at.x, at.y, at.w, at.h)
+    spectra_window(mut pen, at.x, at.y, at.w, at.h)
+    let from = larger(0.0, std.f64.floor((f.x0 - g.start) / g.step)).to_u64()
+    let grid: Vec<u64> = []
+    let k = from
+    while k.to_f64() < g.points && g.start + k.to_f64() * g.step <= f.x1 + g.step {
+        grid.push(k)
+        k += 1
+    }
+    // Lowest and highest value in every pixel column, so a spike never vanishes.
+    let line: Vec<(f64, f64)> = []
+    let lo = std.f64.INFINITY
+    let hi = -std.f64.INFINITY
+    let last = s.values.len().to_f64() - 1.0
+    let p = 0.0
+    while p <= at.w {
+        let ta = f.x0 + ((at.x + p - at.x) / at.w) * (f.x1 - f.x0)
+        let tb = f.x0 + ((at.x + p + 1.0 - at.x) / at.w) * (f.x1 - f.x0)
+        let a = if moved { tog_own(r, ta) } else { ta }
+        let b = if moved { tog_own(r, tb) } else { tb }
+        let m = (std.f64.INFINITY, -std.f64.INFINITY)
+        let first = tog_value(s, a)
+        if !std.f64.is_nan(first) { m = (first - level, first - level) }
+        let i = larger(0.0, std.f64.ceil((a - s.start_min) / s.step_min))
+        let end = smaller(std.f64.floor((b - s.start_min) / s.step_min), last)
+        while i <= end {
+            let v = s.values[i.to_u64()] - level
+            m = (smaller(m.0, v), larger(m.1, v))
+            i += 1.0
+        }
+        line.push(m)
+        lo = smaller(lo, m.0)
+        hi = larger(hi, m.1)
+        p += 1.0
+    }
+    if band { for k in grid { if !std.f64.is_nan(usual[k]) {
+        lo = smaller(lo, tog_or_none(ground, k))
+        hi = larger(hi, usual[k] + tog_or_none(width, k))
+    } } }
+    if !(hi > lo) {
+        lo = 0.0
+        hi = 1.0
+    }
+    let names: Vec<u64> = []
+    for n in 0..r.notes.len() { if r.notes[n].from is .Some(_) { if (l.lined || r.lined) && names.len() < (if phone { 2 } else { 4 }) { names.push(n) } } }
+    let gap: Vec<f64> = []
+    let most = 1e-12
+    if band { for k in grid {
+        let q = tog_value(s, tog_own(r, g.start + k.to_f64() * g.step))
+        let d = if std.f64.is_nan(q) || std.f64.is_nan(usual[k]) { std.f64.NAN } else { q - level - usual[k] }
+        gap.push(d)
+        most = larger(larger(most, std.f64.abs(if std.f64.is_nan(d) { 0.0 } else { d })), tog_or_none(width, k))
+    } }
+    let b = TogLens { f: f.clone(), x: at.x, y: at.y, room, lo, hi, head: if names.len() > 0 || r.notes.len() > 0 { 30.0 } else { 12.0 }, mid: at.y + room + low / 2.0, low, most, lined: l.lined || !r.lined, step: larger(1.0, (g.step / (f.x1 - f.x0)) * at.w + 0.6) }
+    if band {
+        // The band stands where the reference runs stand, whatever this run does.
+        let edge: Vec<f64> = []
+        for way in [1.0f64, -1.0] { for j in 0..grid.len() {
+            let k = if way > 0.0 { grid[j] } else { grid[grid.len() - 1 - j] }
+            if std.f64.is_nan(usual[k]) { continue }
+            edge.push(tog_x(f, g.start + k.to_f64() * g.step))
+            edge.push(tog_level(b, usual[k] + way * tog_or_none(width, k)))
+        } }
+        tog_band(mut pen, edge, c.plain, 0.42)
+    }
+    let outside: Vec<(u64, bool)> = []
+    if band {
+        let far = tog_far(o, r.i, g.points)
+        for k in grid {
+            if far[k] == 0.0 { continue }
+            let t = g.start + k.to_f64() * g.step
+            let within = false
+            for n in r.notes { if n.from is .Some(start) { if t >= start - 1e-9 && t <= n.to + 1e-9 { within = true } } }
+            if within { outside.push((k, far[k] > 0.0)) }
+        }
+        tog_off(mut pen, g, r, b, outside, gap, usual, from, false, c)
+    }
+    pen_begin(mut pen)
+    let path: Vec<f64> = []
+    for i in 0..line.len() {
+        let m = line[i]
+        if m.0 > m.1 {
+            pen_path(mut pen, path)
+            path = []
+            continue
+        }
+        path.push(at.x + i.to_f64())
+        path.push(tog_level(b, m.0))
+        if m.1 > m.0 {
+            path.push(at.x + i.to_f64())
+            path.push(tog_level(b, m.1))
+        }
+    }
+    pen_path(mut pen, path)
+    pen_join(mut pen, "round")
+    spectra_stroke(mut pen, c.ink, 1.3)
+    pen_stroke(mut pen)
+    if band {
+        spectra_stroke(mut pen, c.grid, 1.0)
+        spectra_line(mut pen, at.x, at.y + room + 0.5, at.x + at.w, at.y + room + 0.5)
+        let edge: Vec<f64> = []
+        for way in [1.0f64, -1.0] { for j in 0..grid.len() {
+            let k = if way > 0.0 { grid[j] } else { grid[grid.len() - 1 - j] }
+            edge.push(tog_x(f, g.start + k.to_f64() * g.step))
+            edge.push(tog_gap(b, way * tog_or_none(width, k)))
+        } }
+        tog_band(mut pen, edge, c.plain, 0.28)
+        tog_off(mut pen, g, r, b, outside, gap, usual, from, true, c)
+        pen_begin(mut pen)
+        path = []
+        for j in 0..grid.len() {
+            if std.f64.is_nan(gap[j]) {
+                pen_path(mut pen, path)
+                path = []
+                continue
+            }
+            path.push(tog_spot_of(g, r, b, g.start + grid[j].to_f64() * g.step))
+            path.push(tog_gap(b, gap[j]))
+        }
+        pen_path(mut pen, path)
+        spectra_stroke(mut pen, c.soft, 1.0)
+        pen_stroke(mut pen)
+        spectra_font(mut pen, "400 10.5px")
+        pen_align(mut pen, "left")
+        pen_baseline(mut pen, "top")
+        spectra_stroke(mut pen, c.wash, 3.0)
+        pen_text_rim(mut pen, "Difference from the usual", at.x + 8.0, at.y + room + 3.0)
+        pen_ink(mut pen, c.soft)
+        pen_text(mut pen, "Difference from the usual", at.x + 8.0, at.y + room + 3.0)
+    }
+    // What was found, written where it is.
+    let used: Vec<(f64, f64, f64)> = []
+    let general = ""
+    for n in r.notes { if n.from is .None {
+        if general != "" { general.push(". ") }
+        general.push(n.text)
+    } }
+    if !r.lined && r.role != "blank" { general = "${if general == "" { "Not lined up" } else { general }}. Shown as recorded" }
+    spectra_font(mut pen, "600 11px")
+    if general != "" {
+        let text = tog_fit(mut pen, seen, general, at.w - 20.0, false)
+        spectra_say(mut pen, text, at.x + 10.0, at.y + 13.0, "left", "middle", c.ink)
+        used.push((at.x, at.x + 20.0 + pen_wide(mut pen, seen, text), 13.0))
+    }
+    for i in names {
+        let n = r.notes[i]
+        let t = n.at ?? 0.0
+        let px = tog_spot_of(g, r, b, t)
+        if px < at.x || px > at.x + at.w { continue }
+        let text = tog_fit(mut pen, seen, n.text, at.w - 20.0, false)
+        let half = pen_wide(mut pen, seen, text) / 2.0
+        let mid = larger(at.x + half + 8.0, smaller(at.x + at.w - half - 8.0, px))
+        let row: f64 = 13.0
+        while row < 42.0 && tog_taken(used, mid - half - 6.0, mid + half + 6.0, row) { row += 14.0 }
+        if row >= 42.0 { continue }
+        used.push((mid - half, mid + half, row))
+        let k = spectra_within(spectra_round((t - g.start) / g.step), 0.0, g.points - 1.0).to_u64()
+        let v = tog_value(s, tog_own(r, t))
+        let top = smaller(tog_level(b, tog_or_none(usual, k) + tog_or_none(width, k)), tog_level(b, (if std.f64.is_nan(v) { 0.0 } else { v }) - level)) - 3.0
+        if top > at.y + row + 8.0 {
+            spectra_stroke(mut pen, c.axis, 1.0)
+            spectra_line(mut pen, spectra_round(px) + 0.5, at.y + row + 8.0, spectra_round(px) + 0.5, top)
+        }
+        compared_rimmed(mut pen, c, text, mid, at.y + row, "center", c.ink)
+    }
+    pen_restore(mut pen)
+    spectra_stroke(mut pen, c.focus, 1.0)
+    pen_stroke_rect(mut pen, at.x + 0.5, at.y + 0.5, at.w - 1.0, at.h - 1.0)
+}
+
+priv fn tog_taken(used: [(f64, f64, f64)], from: f64, to: f64, row: f64) -> bool {
+    for u in used { if u.2 == row && u.0 < to && u.1 > from { return true } }
+    false
+}
+
+/// A time of the shared axis where the lens shows it.
+priv fn tog_spot_of(g: Tog, r: TogRun, b: TogLens, t: f64) -> f64 { tog_x(b.f, if b.lined { t } else { tog_own(r, t) }) }
+
+priv fn tog_band(mut pen: Pen, edge: [f64], ink: str, alpha: f64) {
+    pen_begin(mut pen)
+    pen_path(mut pen, edge)
+    pen_close(mut pen)
+    pen_ink(mut pen, ink)
+    pen_alpha(mut pen, alpha)
+    pen_fill(mut pen)
+    pen_alpha(mut pen, 1.0)
+}
+
+/// Fills what lies outside the usual: on the trace, or with `apart` in the strip of differences.
+priv fn tog_off(mut pen: Pen, g: Tog, r: TogRun, b: TogLens, outside: [(u64, bool)], gap: [f64], usual: [f64], from: u64, apart: bool, c: ComparedInks) {
+    for one in outside {
+        let k = one.0
+        let d = gap[k - from]
+        if std.f64.is_nan(d) { continue }
+        let top = if apart { tog_gap(b, d) } else { tog_level(b, d + usual[k]) }
+        let base = if apart { b.mid } else { tog_level(b, usual[k]) }
+        pen_ink(mut pen, if one.1 { c.more } else { c.less })
+        pen_alpha(mut pen, 0.72)
+        pen_fill_rect(mut pen, tog_spot_of(g, r, b, g.start + k.to_f64() * g.step) - b.step / 2.0, smaller(top, base), b.step, std.f64.abs(top - base))
+    }
+    pen_alpha(mut pen, 1.0)
+}
+
+/// Three numbers for every run: when it came, how large it is, and how much of it nobody else has.
+priv fn tog_columns(mut pen: Pen, g: Tog, strips: [TogStrip], left: f64, wide: f64, bottom: f64, c: ComparedInks) {
+    let w = (wide - 36.0) / 3.0
+    let far = 0.02
+    let most = 5.0
+    for r in g.runs {
+        far = larger(far, std.f64.abs(r.late ?? 0.0))
+        most = larger(most, r.outside ?? 0.0)
+    }
+    far *= 1.1
+    for j in 0..3 {
+        let x = left + j.to_f64() * (w + 18.0)
+        spectra_font(mut pen, "600 11px")
+        spectra_say(mut pen, if j == 0 { "Shift" } else if j == 1 { "Size" } else { "Only here" }, x, 11.0, "left", "middle", c.ink)
+        spectra_font(mut pen, "400 10px")
+        spectra_say(mut pen, if j == 0 { "early" } else { "0" }, x, 25.0, "left", "middle", c.soft)
+        spectra_say(mut pen, if j == 0 { "late" } else if j == 1 { "200%" } else { "${fixed(most, 0)}%" }, x + w, 25.0, "right", "middle", c.soft)
+        let zero = spectra_round(x + (if j == 2 { 0.0 } else { 0.5 }) * w) + 0.5
+        spectra_stroke(mut pen, c.grid, 1.0)
+        spectra_line(mut pen, zero, TOG_HEAD, zero, bottom)
+        for q in strips {
+            let .Some(i) = q.run else { continue }
+            let r = g.runs[i]
+            let p = if j == 0 { if r.late is .Some(v) { 0.5 + v / far / 2.0 } else { std.f64.NAN } } else if j == 1 { if r.size is .Some(v) { smaller(1.0, v / 200.0) } else { std.f64.NAN } } else if r.outside is .Some(v) { v / most } else { std.f64.NAN }
+            if !std.f64.is_finite(p) { continue }
+            let mid = q.y + q.h / 2.0
+            let big = if j == 0 { tog_has(r, "time") } else if j == 1 { tog_has(r, "size") } else { tog_has(r, "strange") || tog_has(r, "peak") || tog_has(r, "ground") }
+            pen_ink(mut pen, if big { c.warn } else if i == g.now { c.focus } else { c.soft })
+            if j == 2 {
+                let thick = smaller(6.0, larger(2.0, q.h - 2.0))
+                pen_fill_rect(mut pen, x, mid - thick / 2.0, larger(if (r.outside ?? 0.0) > 0.05 { 1.5 } else { 0.0 }, p * w), thick)
+            } else {
+                pen_begin(mut pen)
+                pen_arc(mut pen, x + p * w, mid, if big { 4.0 } else if i == g.now { 3.4 } else { smaller(2.6, larger(1.4, q.h / 3.0)) }, 0.0, 7.0)
+                pen_fill(mut pen)
+            }
+        }
+    }
+}
+
+/// How late each run came, in their order.
+pub fn tog_drift(mut pen: Pen, seen: Seen, g: Tog, w: f64, h: f64, c: ComparedInks) {
+    let o = seen.kept[g.k].answer
+    let far = 0.01
+    for r in g.runs { if r.lined { far = larger(far, std.f64.abs(r.late ?? 0.0)) } }
+    far *= 1.15
+    let n = g.runs.len().to_f64()
+    let left = 44.0
+    let base = h - 18.0
+    pen_font(mut pen, "10.5px ${FONT}")
+    let yt = ticks(-far, far, 4.0)
+    let words = axis_text(yt)
+    for i in 0..yt.len() {
+        let y = tog_late(yt[i], far, base)
+        spectra_stroke(mut pen, c.grid, 1.0)
+        spectra_line(mut pen, left, spectra_round(y) + 0.5, w, spectra_round(y) + 0.5)
+        let text = if words[i].starts_with("-") { "−${words[i][1..]}" } else { words[i].clone() }
+        spectra_say(mut pen, "${if yt[i] > 0.0 { "+" } else { "" }}$text", left - 6.0, y, "right", "middle", c.soft)
+    }
+    if o.get("drift") is .Some(x) { if x is .Array(all) { for d in all { if word_of(d, "what") == "time" {
+        let start = number_of_key(d, "start")
+        pen_dash(mut pen, [4.0f64, 3.0])
+        pen_line_ink(mut pen, c.axis)
+        spectra_line(mut pen, tog_turnth(0.0, n, left, w), tog_late(start, far, base), tog_turnth(n - 1.0, n, left, w), tog_late(start + number_of_key(d, "per_run") * (n - 1.0), far, base))
+        pen_dash(mut pen, [])
+        break
+    } } } }
+    for r in g.runs {
+        if !r.lined { continue }
+        let late = tog_has(r, "time")
+        pen_begin(mut pen)
+        pen_arc(mut pen, tog_turnth(r.i.to_f64(), n, left, w), tog_late(r.late ?? 0.0, far, base), if r.i == g.now || late { 4.0 } else if n > 80.0 { 1.8 } else { 2.7 }, 0.0, 7.0)
+        pen_ink(mut pen, if late { c.warn } else if r.i == g.now { c.focus } else { c.ink })
+        pen_fill(mut pen)
+    }
+    spectra_say(mut pen, "Run 1, minutes late", left, base + 4.0, "left", "top", c.soft)
+    spectra_say(mut pen, number_text(n), w, base + 4.0, "right", "top", c.soft)
+}
+
+priv fn tog_turnth(i: f64, n: f64, left: f64, w: f64) -> f64 { left + 5.0 + (i / larger(1.0, n - 1.0)) * (w - left - 10.0) }
+priv fn tog_late(v: f64, far: f64, base: f64) -> f64 { 6.0 + (1.0 - (v / far + 1.0) / 2.0) * (base - 10.0) }
+
+test "a point covers as much as a canvas keeps of it" {
+    for (v, kept) in [(0.5f64, 0u32), (1.5, 2), (2.5, 2), (2.51, 3), (-3.0, 0), (255.0, 255), (300.0, 255), (std.f64.NAN, 0)] { assert tog_byte(v) == kept }
+    assert to_number(tog_tint("#AB5809")) == 612523.0
+}
+
+test "a name is cut at its front, at a word where enough stays, and is asked for all at once" {
+    let seen = Seen.none()
+    let pen = Pen.on("")
+    pen_font(mut pen, "x")
+    let name = "Tablet lot 717"
+    assert tog_fit(mut pen, seen, name, 60.0, true) == name && pen.wants.len() == 1
+    // Every letter is ten wide.
+    let known = "[[\"x\",\"$name\",140]"
+    for k in 1..name.len() + 1 { known.push(",[\"x\",\"…${name[name.len() - k..]}\",${10 * (k + 1)}],[\"x\",\"…${name[..k]}\",${10 * (k + 1)}]") }
+    known.push("]")
+    take_widths(mut seen, "", read(known) catch { BadWire { .. } => .Null })
+    pen = Pen.on("")
+    pen_font(mut pen, "x")
+    assert tog_fit(mut pen, seen, name, 60.0, true) == "…717"
+    assert tog_fit(mut pen, seen, name, 60.0, false) == "Table…" && tog_fit(mut pen, seen, name, 200.0, false) == name && pen.wants.len() == 0
+}

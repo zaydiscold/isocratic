@@ -1,0 +1,738 @@
+// What a person reads at the terminal: the trouble first, then the numbers, in eighty columns.
+// Ported from words.rs of 1.0, with `plain` of session.rs.
+namespace iso.cli
+
+const WIDE: u64 = 80
+
+extern service Libm {
+    fn log10(x: f64) -> f64 = "log10"
+}
+
+/// The logarithm that says how many digits a number has before its point. 1.0's command line asks
+/// the system for it. Only its whole part is used, and a test below holds the two to agree on it.
+pub fn log10(x: f64) -> f64 { iso.maths.log10(x) }
+
+/// Letters that are as wide as they are high, as in Chinese, Japanese and Korean.
+/// Ranges from Unicode Standard Annex 11, https://www.unicode.org/reports/tr11/
+pub fn broad(c: u32) -> bool {
+    (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0x303e) || (c >= 0x3041 && c <= 0x33ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe6f) || (c >= 0xff01 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1f64f) || (c >= 0x1f900 && c <= 0x1f9ff) || (c >= 0x20000 && c <= 0x3fffd)
+}
+
+priv fn cell_of(c: u32) -> u64 {
+    if broad(c) { 2 } else if (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200d) || c == 0xfe0f { 0 } else { 1 }
+}
+
+/// How many places a text takes on a terminal. A mark that sits on the letter before it takes none.
+pub fn cells(s: str) -> u64 {
+    let n: u64 = 0
+    for c in points(s) { n += cell_of(c) }
+    n
+}
+
+priv fn spaces(n: u64) -> str { std.text.repeat(" ", n) }
+
+/// The text of a value: nothing for null, the words of a text, JSON for the rest.
+pub fn text_of(v: iso.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Str(s) => s.clone(),
+        other => iso.json.write(other),
+    }
+}
+
+/// The text of what stands under a key.
+pub fn text_at(v: iso.json.Value, key: str) -> str {
+    match v.get(key) {
+        .Some(x) => text_of(x),
+        .None => "",
+    }
+}
+
+priv fn plural(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// One more in the last place of a row of digits. True when it grew by a digit.
+priv fn one_up(mut digits: Vec<u8>) -> bool {
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        if digits[i] < '9' {
+            digits[i] += 1
+            return false
+        }
+        digits[i] = '0'
+    }
+    digits.insert(0, '1') ?? ()
+    true
+}
+
+/// A number as Rust writes it with {:.Ne}: so many places after the first digit, rounded from the
+/// exact value with a half going to the even digit, and the power of ten bare.
+pub fn sci(f: f64, places: u64) -> str {
+    let v = std.f64.abs(f)
+    let digits: Vec<u8> = Vec.new()
+    let power: i64 = 0
+    if v == 0.0 {
+        for _i in 0..places + 1 { digits.push('0') }
+    } else {
+        // The library rounds a half up, so only its power of ten is taken from it.
+        let rough = std.text.fmt_f64_sci(v, places)
+        let e = std.text.find(rough, "e") catch { std.NotFound { .. } => 0 }
+        power = std.num.parse_i64(std.text.replace(rough[e + 1..].clone(), "+", "")) ?? 0
+        if power <= places.to_i64() {
+            // Rounded where it has to be, by the library's own exact rounding to so many places.
+            let exact = std.text.fmt_f64_fixed_ties_even(v, (places.to_i64() - power).to_u64())
+            let leading = true
+            for i in 0..exact.len() {
+                let b = std.text.byte(exact, i)
+                if b == '.' || (leading && b == '0') { continue }
+                leading = false
+                digits.push(b)
+            }
+            if digits.len() > places + 1 {
+                let _last = try digits.pop()
+                power += 1
+            }
+        } else {
+            // A large number: every digit of it, and the rounding by hand.
+            let exact = std.text.fmt_f64_fixed_ties_even(v, 60)
+            let whole: u64 = 0
+            let rest_is_nothing = true
+            let next: u8 = '0'
+            for i in 0..exact.len() {
+                let b = std.text.byte(exact, i)
+                if b == '.' { continue }
+                if digits.len() <= places {
+                    digits.push(b)
+                } else if digits.len() + whole == places + 1 && whole == 0 {
+                    next = b
+                    whole = 1
+                } else if b != '0' {
+                    rest_is_nothing = false
+                }
+            }
+            power = (std.text.find(exact, ".") catch { std.NotFound { .. } => exact.len() }).to_i64() - 1
+            let up = next > '5' || (next == '5' && (!rest_is_nothing || (digits[digits.len() - 1] - '0') % 2 == 1))
+            if up {
+                if one_up(mut digits) {
+                    let _last = try digits.pop()
+                    power += 1
+                }
+            }
+        }
+    }
+    if digits.len() != places + 1 && v != 0.0 {
+        // Past what the exact rounding of the library reaches (numbers below about 1e-300): its
+        // own digits, which round a half up.
+        let rough = std.text.fmt_f64_sci(v, places)
+        let e = std.text.find(rough, "e") catch { std.NotFound { .. } => rough.len() }
+        digits = Vec.new()
+        for i in 0..e { if std.text.byte(rough, i) != '.' { digits.push(std.text.byte(rough, i)) } }
+        power = std.num.parse_i64(std.text.replace(rough[(if e < rough.len() { e + 1 } else { e })..].clone(), "+", "")) ?? 0
+    }
+    let out = if f < 0.0 || (f == 0.0 && (f.to_bits() >> 63) == 1) { "-" } else { "" }
+    out.push(std.text.from_utf8_lossy(digits[0..1]))
+    if places > 0 {
+        out.push(".")
+        out.push(std.text.from_utf8_lossy(digits[1..]))
+    }
+    out.push("e$power")
+    out
+}
+
+/// A number with so many places, as Rust writes it with {:.N}.
+pub fn fixed(f: f64, places: u64) -> str { std.text.fmt_f64_fixed_ties_even(f, places) }
+
+/// A number with so many digits that say something, and no exponent unless it is tiny.
+pub fn digits(v: iso.json.Value, n: i64) -> str {
+    let .Some(f) = v.as_f64() else { return text_of(v) }
+    if f == 0.0 { return "0" }
+    let size = std.f64.abs(f)
+    if size < 1e-4 || size >= 1e12 { return sci(f, (if n > 1 { n - 1 } else { 0 }).to_u64()) }
+    let places = n - 1 - std.f64.floor(log10(size)).to_i64()
+    fixed(f, (if places > 0 { places } else { 0 }).to_u64())
+}
+
+pub fn places(v: iso.json.Value, n: u64) -> str {
+    let .Some(f) = v.as_f64() else { return text_of(v) }
+    let least = 0.5 / iso.maths.powi(10.0, n.to_i32())
+    fixed(if std.f64.abs(f) < least { 0.0 } else { f }, n)
+}
+
+/// The value of a field that is named after its unit once it leaves the program.
+priv fn time_at(v: iso.json.Value, k: str) -> iso.json.Value {
+    for u in ["min", "ml", "cv", "ul"] {
+        let x = at(v, "${k}_$u")
+        if !(x is .Null) { return x }
+    }
+    .Null
+}
+
+/// What a run or a sequence is measured in, as it stands behind a number.
+pub fn along(v: iso.json.Value) -> str { v.str_at("measured_in") ?? "min" }
+
+/// Long text in lines that fit. The first starts after `first`, the others under it.
+pub fn wrap(first: str, words: str, mut out: str) {
+    let gap = cells(first)
+    let line = first.clone()
+    let used = gap
+    for w in std.text.split_whitespace(words) {
+        let n = cells(w)
+        if used > gap && used + 1 + n > WIDE {
+            out.push(std.text.trim_end(line))
+            out.push("\n")
+            line = spaces(gap)
+            used = gap
+        }
+        if used > gap {
+            line.push(" ")
+            used += 1
+        }
+        line.push(w)
+        used += n
+    }
+    out.push(std.text.trim_end(line))
+    out.push("\n")
+}
+
+/// Cuts a name that is too long in the middle, where names differ least.
+pub fn fit(s: str, most: u64) -> str {
+    if cells(s) <= most { return s.clone() }
+    let cs = points(s)
+    let end = most / 3
+    let used: u64 = 0
+    let tail = cs.len()
+    while tail > 0 {
+        used += cell_of(cs[tail - 1])
+        if used > end { break }
+        tail -= 1
+    }
+    let room = most - end - 1
+    used = 0
+    let head: u64 = 0
+    while head < cs.len() {
+        used += cell_of(cs[head])
+        if used > room { break }
+        head += 1
+    }
+    "${spelled(cs[..head])}…${spelled(cs[tail..])}"
+}
+
+/// Whether Rust would read this text as a number.
+priv fn reads_as_number(text: str) -> bool {
+    if number_of(text) is .Some(_) { return true }
+    let t = std.text.ascii_lower_str(text)
+    let bare = if t.starts_with("+") || t.starts_with("-") { t[1..].clone() } else { t }
+    if bare == "inf" || bare == "infinity" || bare == "nan" { return true }
+    // A number too large to hold is still a number to Rust: it reads as infinite.
+    let n = text.len()
+    let i: u64 = 0
+    if i < n && (std.text.byte(text, i) == '+' || std.text.byte(text, i) == '-') { i += 1 }
+    let seen: u64 = 0
+    while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; seen += 1 }
+    if i < n && std.text.byte(text, i) == '.' {
+        i += 1
+        while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; seen += 1 }
+    }
+    if seen == 0 { return false }
+    if i < n && (std.text.byte(text, i) == 'e' || std.text.byte(text, i) == 'E') {
+        i += 1
+        if i < n && (std.text.byte(text, i) == '+' || std.text.byte(text, i) == '-') { i += 1 }
+        let power: u64 = 0
+        while i < n && std.text.is_ascii_digit(std.text.byte(text, i)) { i += 1; power += 1 }
+        if power == 0 { return false }
+    }
+    i == n
+}
+
+/// A table. The first `keys` columns name the row. When the others do not fit beside each other
+/// they go on below, with the names again. A column with nothing in it is left out.
+pub fn table(heads: [str], keys: u64, rows: [Vec<str>], mut out: str) {
+    let n = heads.len()
+    let number: Vec<bool> = Vec.new()
+    let size: Vec<u64> = Vec.new()
+    let names: Vec<u64> = Vec.new()
+    let rest: Vec<u64> = Vec.new()
+    for i in 0..n {
+        let any = false
+        let all_numbers = true
+        let widest = cells(heads[i])
+        for r in rows {
+            if r[i] != "" { any = true }
+            if !(r[i] == "" || r[i] == "none" || reads_as_number(r[i][..std.text.rskip_bytes(r[i], r[i].len(), { b => b == '*' })])) { all_numbers = false }
+            let w = cells(r[i])
+            if w > widest { widest = w }
+        }
+        number.push(all_numbers)
+        size.push(widest)
+        if i < 1 || any { if i < keys { names.push(i) } else { rest.push(i) } }
+    }
+    let base: u64 = 2
+    for i in names { base += size[i] }
+    if names.len() > 1 { base += 2 * (names.len() - 1) }
+    let parts: Vec<Vec<u64>> = Vec.new()
+    let now: Vec<u64> = Vec.new()
+    let wide = base
+    for i in rest {
+        if wide + 2 + size[i] > WIDE && now.len() > 0 {
+            parts.push(now)
+            now = Vec.new()
+            wide = base
+        }
+        wide += 2 + size[i]
+        now.push(i)
+    }
+    parts.push(now)
+    for k in 0..parts.len() {
+        if k > 0 { out.push("\n") }
+        let columns: Vec<u64> = Vec.new()
+        for i in names { columns.push(i) }
+        for i in parts[k] { columns.push(i) }
+        let cells_of: Vec<str> = Vec.new()
+        for i in columns { cells_of.push(heads[i].clone()) }
+        out.push("  ${std.text.trim_end(row_line(columns, cells_of, size, number))}\n")
+        for r in rows {
+            let these: Vec<str> = Vec.new()
+            for i in columns { these.push(r[i].clone()) }
+            out.push("  ${std.text.trim_end(row_line(columns, these, size, number))}\n")
+        }
+    }
+}
+
+priv fn row_line(columns: [u64], shown: [str], size: [u64], number: [bool]) -> str {
+    let out = ""
+    for k in 0..columns.len() {
+        let i = columns[k]
+        let c = shown[k]
+        let w = cells(c)
+        let gap = spaces(if size[i] > w { size[i] - w } else { 0 })
+        if k > 0 { out.push("  ") }
+        if number[i] { out.push("$gap$c") } else { out.push("$c$gap") }
+    }
+    out
+}
+
+/// Remarks, each once, with the places it holds for.
+pub fn remarks(title: str, all: [iso.json.Value], places: str, mut out: str) {
+    let first = true
+    for r in all {
+        if first {
+            out.push("\n$title\n")
+            first = false
+        }
+        let where = text_at(r, places)
+        let several = where.contains(",") || where.contains(" ")
+        let word = if places == "at" || places == "files" { "" } else if places == "peaks" { if several { "peaks " } else { "peak " } } else if several { "runs " } else { "run " }
+        // The advice of the short answer is for agents. Here everything is on the screen.
+        wrap("  - ", if where == "" { text_at(r, "text") } else { "${text_at(r, "text")} ($word$where)" }, mut out)
+    }
+}
+
+pub fn line_of(items: [str]) -> str {
+    let kept: Vec<str> = Vec.new()
+    for t in items { if t != "" { kept.push(t.clone()) } }
+    std.text.join(kept, "   ")
+}
+
+pub fn notes(v: iso.json.Value, mut out: str) {
+    let first = true
+    for n in list_at(v, "notes") {
+        if first {
+            out.push("\nAbout the file\n")
+            first = false
+        }
+        wrap("  - ", text_of(n), mut out)
+    }
+}
+
+priv fn index(v: iso.json.Value, i: u64) -> iso.json.Value {
+    match v {
+        .Array(a) => if i < a.len() { a[i].clone() } else { .Null },
+        _ => .Null,
+    }
+}
+
+/// What a file holds.
+pub fn read_words(v: iso.json.Value) -> str {
+    let out = ""
+    if v.get("injections") is .Some(.Array(_)) {
+        out.push("${text_at(v, "file")}\nHolds ${text_at(v, "holds")}\n\n")
+        let rows: Vec<Vec<str>> = Vec.new()
+        for i in list_at(v, "injections") { rows.push(list([text_at(i, "injection"), fit(text_at(i, "name"), 50), text_at(i, "note")])) }
+        table(["#", "name", "note"], 2, rows, mut out)
+        return out
+    }
+    let named = [("File", "file"), ("Sample", "sample"), ("Injection", "injection"), ("Kind", "format"), ("Method", "method"), ("Operator", "operator"), ("Acquired", "acquired"), ("SHA-256", "sha256")]
+    for pair in named {
+        if text_at(v, pair.1) != "" { wrap(padded(pair.0, 10), text_at(v, pair.1), mut out) }
+    }
+    for p in list_at(v, "also") { wrap("Also       ", text_at(p, "file"), mut out) }
+    out.push("\nSignals\n")
+    let rows: Vec<Vec<str>> = Vec.new()
+    for s in list_at(v, "signals") {
+        rows.push(list([text_at(s, "signal"), fit(text_at(s, "name"), 34), text_at(s, "units"), text_at(s, "points"), "${places(time_at(s, "start"), 2)} to ${places(time_at(s, "end"), 2)} ${along(s)}", digits(at(s, "highest"), 4)]))
+    }
+    table(["#", "name", "unit", "points", "covers", "highest"], 2, rows, mut out)
+    for pair in [("marks", "Marks"), ("hints", "The file also says")] {
+        let shown = plain(at(v, pair.0))
+        if std.text.trim(shown) != "" {
+            out.push("\n${pair.1}\n")
+            let lines = rust_lines(shown)
+            for k in 0..lines.len() { if k < 60 { out.push("  ${lines[k]}\n") } }
+        }
+    }
+    notes(v, mut out)
+    out
+}
+
+/// The runs in a folder.
+pub fn folder_words(v: iso.json.Value) -> str {
+    let out = "${text_at(v, "folder")}: ${plural(v.u64_at("runs") ?? 0, "run")}\n\n"
+    let rows: Vec<Vec<str>> = Vec.new()
+    for r in list_at(v, "rows") {
+        rows.push(list([fit(text_of(index(r, 0)), 34), text_of(index(r, 8)), fit(text_of(index(r, 1)), 20), std.text.replace(text_of(index(r, 2)), "unknown", "sample"), text_of(index(r, 3)), text_of(index(r, 4)), if index(r, 7) is .Null { "" } else { digits(index(r, 7), 4) }, text_of(index(r, 6))]))
+    }
+    if rows.len() > 0 {
+        table(["file", "injection", "sample", "probably a", "amount", "unit", "minutes", "signals"], 1, rows, mut out)
+        out.push("\nWhat each one is and its amount are guesses from the names. Check them.\n")
+    }
+    for pair in [("units_differ", ""), ("not_opened", "Not opened: "), ("names_not_looked_at", "")] {
+        if v.str_at(pair.0) is .Some(x) { wrap("", "${pair.1}${std.text.replace(x, ". Pass a larger most", "")}.", mut out) }
+    }
+    remarks("To know", list_at(v, "notes"), "files", mut out)
+    let first = true
+    for b in list_at(v, "could_not_read") {
+        if first {
+            out.push("\nCould not be read\n")
+            first = false
+        }
+        wrap("  - ", "${text_of(index(b, 0))}: ${text_of(index(b, 1))}", mut out)
+    }
+    for pair in [("projects", "Projects"), ("folders", "Folders inside, not opened")] {
+        let all: Vec<str> = Vec.new()
+        for x in list_at(v, pair.0) { all.push(text_of(x)) }
+        if all.len() > 0 {
+            out.push("\n")
+            wrap("${pair.1}: ", std.text.join(all, ", "), mut out)
+        }
+    }
+    if v.u64_at("other_files") is .Some(n) { if n > 0 { out.push("\n${plural(n, "file")} of another kind.\n") } }
+    out
+}
+
+/// Long lines of an answer in words, folded under their own beginning.
+pub fn folded(text: str) -> str {
+    let out = ""
+    for l in rust_lines(text) {
+        if cells(l) <= WIDE {
+            out.push(l)
+            out.push("\n")
+            continue
+        }
+        wrap(spaces(std.text.skip_bytes(l, 0, { b => b == ' ' })), l, mut out)
+    }
+    out
+}
+
+// Any answer as plain text ------------------------------------------------
+
+/// What a person wants to see first, in this order. Other fields follow by name.
+priv fn order() -> [str; 55] {
+    ["file", "injection", "holds", "measured_in", "area_unit", "at", "run", "action", "compound", "sample", "format", "method", "signal", "name", "peak", "retention_min", "amount", "content", "label_claim", "percent_of_label", "back", "response", "their_area", "our_area", "area_difference_percent", "on_their_baseline_percent", "height_difference_percent", "area_share_percent",
+    "error_percent", "area", "area_percent", "height", "width_half_min", "kind", "resolution", "tailing", "asymmetry", "plates", "signal_to_noise", "retention_factor", "start_min", "end_min", "check", "value", "limit", "at_least", "pass",
+    "units", "points", "lowest", "highest", "count", "mean", "rsd_percent", "peaks"]
+}
+
+/// Detail for programs. `--json` has all of it.
+priv fn hidden() -> [str; 16] { ["nms", "id", "sha256", "baseline", "baseline_curve", "outline", "noise_span", "noise_widths", "peak_to_valley", "shoulders", "engine", "hints", "also", "gaps", "zero", "bracket"] }
+
+/// Readable text for the terminal: lists of alike objects become tables, with longer remarks below.
+/// The lines of a text as Rust's `lines` gives them: split after each line feed, a carriage
+/// return before it dropped with it, and a last line without a line feed kept as it is, its
+/// carriage return too. The lines of `std.text` would drop that one.
+pub fn rust_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let n = s.len()
+    for i in 0..n {
+        if s.byte(i) == '\n' {
+            let end = if i > start && s.byte(i - 1) == '\r' { i - 1 } else { i }
+            out.push(s[start..end].clone())
+            start = i + 1
+        }
+    }
+    if start < n { out.push(s[start..n].clone()) }
+    out
+}
+
+pub fn plain(v: iso.json.Value) -> str {
+    let out = ""
+    let all = v.clone()
+    // The content belongs in the same row as the amount it comes from.
+    if all.get("runs") is .Some(.Array(_)) {
+        let runs = list_at(all, "runs")
+        for i in 0..runs.len() {
+            // Rust reaches into every run for its amounts, and that makes an empty run of a null.
+            if runs[i] is .Null { runs[i] = object() }
+            if !(runs[i].get("amounts") is .Some(.Array(_))) { continue }
+            let r = runs[i].clone()
+            let amounts = list_at(r, "amounts")
+            for k in 0..amounts.len() {
+                if !(amounts[k] is .Object(_)) { continue }
+                if !(amounts[k].get("prepared") is .Some(_)) { continue }
+                let a = amounts[k].clone()
+                let p = take(mut a, "prepared")
+                if p is .Object(po) {
+                    for m in po.members {
+                        if m.key == "sum" {
+                            let one: Vec<iso.json.Value> = Vec.new()
+                            one.push(m.value.clone())
+                            set(mut a, m.key, .Array(one))
+                        } else {
+                            set(mut a, m.key, m.value.clone())
+                        }
+                    }
+                }
+                amounts[k] = a
+            }
+            set(mut r, "amounts", .Array(amounts))
+            runs[i] = r
+        }
+        set(mut all, "runs", .Array(runs))
+    }
+    write_plain(all, 0, mut out)
+    out
+}
+
+priv fn cell(v: iso.json.Value) -> str {
+    match v {
+        .Null => "",
+        .Str(s) => s.clone(),
+        .Bool(b) => if b { "yes" } else { "no" },
+        .Float(f) => {
+            // Three places suit most numbers here. Small ones keep three digits that say something.
+            let size = std.f64.abs(f)
+            if f == 0.0 { "0" } else if size >= 1000.0 { fixed(f, 0) } else if size >= 0.1 { fixed(f, 3) } else if size >= 1e-5 { fixed(f, (2.0 - std.f64.floor(log10(size))).to_u64()) } else { sci(f, 2) }
+        }
+        .Array(a) => {
+            let all: Vec<str> = Vec.new()
+            for x in a { all.push(cell(x)) }
+            std.text.join(all, " ")
+        }
+        other => iso.json.write(other),
+    }
+}
+
+/// Percentages need no more than two places, however small.
+priv fn named_cell(key: str, v: iso.json.Value) -> str {
+    if key.ends_with("percent") {
+        if v.as_f64() is .Some(f) { return fixed(if std.f64.abs(f) < 0.005 { 0.0 } else { f }, 2) }
+    }
+    cell(v)
+}
+
+priv fn is_table(v: iso.json.Value) -> bool {
+    match v {
+        .Array(a) => a.len() > 0 && (a[0] is .Object(_)),
+        _ => false,
+    }
+}
+
+/// Where a key stands in the order. "retention_ml" stands where "retention_min" would.
+priv fn rank(k: str) -> u64 {
+    let all = order()
+    for i in 0..all.len() {
+        let o = all[i]
+        if o == k { return i }
+        if o.ends_with("_min") {
+            let stem = o[..o.len() - 4]
+            if k.starts_with(stem) {
+                let e = k[stem.len()..]
+                if e == "_ml" || e == "_cv" || e == "_ul" { return i }
+            }
+        }
+    }
+    all.len()
+}
+
+/// The keys to show, in the order people want them. The sort keeps keys of one rank as they came.
+priv fn sorted_keys(keys: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let ranks: Vec<u64> = Vec.new()
+    for k in keys {
+        if one_of_words(k, hidden()) { continue }
+        let r = rank(k)
+        let at_place = out.len()
+        while at_place > 0 && ranks[at_place - 1] > r { at_place -= 1 }
+        out.insert(at_place, k.clone()) ?? ()
+        ranks.insert(at_place, r) ?? ()
+    }
+    let once: Vec<str> = Vec.new()
+    for k in out { if once.len() == 0 || once[once.len() - 1] != k { once.push(k.clone()) } }
+    once
+}
+
+priv fn nested(v: iso.json.Value) -> bool { (v is .Object(_)) || is_table(v) }
+
+priv fn has_text(v: iso.json.Value) -> bool {
+    match v {
+        .Array(a) => {
+            for x in a { if x is .Str(_) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn write_plain(v: iso.json.Value, pad: u64, mut out: str) {
+    let gap = spaces(pad)
+    match v {
+        .Object(o) => {
+            let keys = sorted_keys(keys(v))
+            for k in keys {
+                let x = at(v, k)
+                if nested(x) || (x is .Null) { continue }
+                if has_text(x) {
+                    if x is .Array(items) { for t in items { out.push("$gap$k: ${cell(t)}\n") } }
+                } else if (x is .Array(items)) && items.len() == 0 {
+                } else {
+                    out.push("$gap$k: ${named_cell(k, x)}\n")
+                }
+            }
+            for k in keys {
+                let x = at(v, k)
+                if !nested(x) { continue }
+                out.push("$gap$k\n")
+                write_plain(x, pad + 2, mut out)
+            }
+        }
+        .Array(a) => {
+            let flat = true
+            for x in a {
+                match x {
+                    .Object(xo) => { for m in xo.members { if nested(m.value) { flat = false } } }
+                    _ => { flat = false }
+                }
+            }
+            if !flat {
+                for x in a {
+                    write_plain(x, pad, mut out)
+                    out.push("\n")
+                }
+                return
+            }
+            let all: Vec<str> = Vec.new()
+            for x in a { for k in keys(x) { all.push(k.clone()) } }
+            all.sort()
+            let unique: Vec<str> = Vec.new()
+            for k in all { if unique.len() == 0 || unique[unique.len() - 1] != k { unique.push(k.clone()) } }
+            let long: Vec<str> = Vec.new()
+            let short: Vec<str> = Vec.new()
+            for k in sorted_keys(unique) {
+                let bare = true
+                let wordy = false
+                for x in a {
+                    let y = at(x, k)
+                    let empty = (y is .Null) || ((y is .Array(l)) && l.len() == 0) || (k == "manual" && (y is .Bool(b)) && !b)
+                    if !empty { bare = false }
+                    if has_text(y) { wordy = true }
+                }
+                if bare { continue }
+                if wordy { long.push(k.clone()) } else { short.push(k.clone()) }
+            }
+            let rows: Vec<Vec<str>> = Vec.new()
+            for x in a {
+                let row: Vec<str> = Vec.new()
+                for k in short { row.push(named_cell(k, at(x, k))) }
+                rows.push(row)
+            }
+            let wide: Vec<u64> = Vec.new()
+            for i in 0..short.len() {
+                let w = short[i].len()
+                for r in rows { if cells(r[i]) > w { w = cells(r[i]) } }
+                wide.push(w)
+            }
+            out.push("$gap${std.text.trim_end(plain_line(short, wide))}\n")
+            for r in rows { out.push("$gap${std.text.trim_end(plain_line(r, wide))}\n") }
+            let first = if short.len() > 0 { short[0].clone() } else { "" }
+            for i in 0..a.len() {
+                // Which row a remark belongs to: the name of the first column and what stands in it.
+                let whose = "$gap  $first ${if rows[i].len() > 0 { rows[i][0].clone() } else { "" }}: "
+                for k in long {
+                    if at(a[i], k) is .Array(texts) {
+                        for t in texts { out.push("$whose${cell(t)}\n") }
+                    }
+                }
+            }
+        }
+        x => out.push("$gap${cell(x)}\n"),
+    }
+}
+
+priv fn plain_line(shown: [str], wide: [u64]) -> str {
+    let out = ""
+    for i in 0..shown.len() {
+        if i > 0 { out.push("  ") }
+        let w = cells(shown[i])
+        out.push(spaces(if wide[i] > w { wide[i] - w } else { 0 }))
+        out.push(shown[i])
+    }
+    out
+}
+
+test "numbers keep the digits that say something" {
+    assert digits(.Float(12345.678), 5) == "12346" && digits(.Float(1.23456), 4) == "1.235" && digits(.Float(0.00123456), 3) == "0.00123" && digits(.Float(0.0), 4) == "0"
+    assert digits(.Float(-16.2338), 4) == "-16.23" && digits(.Float(1.5e-7), 2) == "1.5e-7" && digits(.Float(99.996), 4) == "100.00" && digits(.Float(2.5e13), 3) == "2.50e13"
+    assert places(.Float(-0.0004), 2) == "0.00" && places(.Float(0.125), 2) == "0.12" && places(.Str("x"), 2) == "x"
+}
+
+test "long names are cut in the middle and long lines are folded" {
+    assert fit("a-very-long-name-of-a-file.cdf", 12) == "a-very-….cdf" && fit("short", 12) == "short"
+    let out = ""
+    wrap("  - ", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen", mut out)
+    assert out == "  - one two three four five six seven eight nine ten eleven twelve thirteen\n    fourteen fifteen sixteen seventeen\n"
+}
+
+test "a table lines numbers up on the right and words on the left" {
+    let rows: Vec<Vec<str>> = Vec.new()
+    rows.push(list(["1", "Caffeine", "8.470", ""]))
+    rows.push(list(["12", "Tea", "none", ""]))
+    let out = ""
+    table(["#", "name", "time", "empty"], 2, rows, mut out)
+    assert out == "   #  name       time\n   1  Caffeine  8.470\n  12  Tea        none\n"
+}
+
+test "lines are cut as Rust cuts them" {
+    assert rust_lines("a\r\nb\n\nc\r") == list(["a", "b", "", "c\r"]) && rust_lines("").len() == 0 && rust_lines("\n") == list([""]) && rust_lines("\r") == list(["\r"]) && rust_lines("a\rb\n") == list(["a\rb"])
+}
+
+test "any answer can be told plainly" {
+    assert plain(js("{\"runs\":[{\"a\":1},null,{\"a\":2}]}")) == "runs\n  a\n  1\n  \n  2\n"
+    assert plain(js("{\"file\":\"a.cdf\",\"zeta\":1.5,\"area_percent\":0.001,\"sha256\":\"x\",\"peaks\":[{\"peak\":1,\"area\":1234.5,\"notes\":[\"wide\"]},{\"peak\":2,\"area\":0.012345}],\"empty\":[]}")) == "file: a.cdf\narea_percent: 0.00\nzeta: 1.500\npeaks\n  peak    area\n     1    1234\n     2  0.0123\n    peak 1: wide\n"
+}
+
+test "the whole part of the logarithm is the system's" {
+    provide { Libm } {
+        let ten = 1e-7
+        for k in 0..22 {
+            for x in [std.f64.from_bits(ten.to_bits() - 1), ten, std.f64.from_bits(ten.to_bits() + 1), ten * 2.0, ten * 9.999999] {
+                assert std.f64.floor(log10(x)) == std.f64.floor(Libm.log10(x))
+            }
+            ten = ten * 10.0
+        }
+    }
+}
+
+test "the power of ten form rounds as Rust does" {
+    let xs: [f64; 40] = [100000.5, 100001.5, 0.125, 2.5, 1234565.0, 1234575.0, 8.47, 0.000123456789, 1e-300, 5e-324, 1.7976931348623157e308, 9.999995, 999999.5, 99999.5, 9999996.0, 0.1, 1.0, 1e23, 9.5, 0.5, 1.5, 3.5, 1234565.5, 123456500000000000000.0, 6.02214076e23, 1.005, 1.2345650000000001, 0.00012345650, 4.35, 0.045, 65.5, 1e15, 999999999999999.9, 1e16, 2.4999999, 12345.6789, 7e-5, 1.25e-7, 8.5e12, 0.3]
+    let five = ["1.00000e5", "1.00002e5", "1.25000e-1", "2.50000e0", "1.23456e6", "1.23458e6", "8.47000e0", "1.23457e-4", "1.00000e-300", "4.94066e-324", "1.79769e308", "1.00000e1", "1.00000e6", "9.99995e4", "1.00000e7", "1.00000e-1", "1.00000e0", "1.00000e23", "9.50000e0", "5.00000e-1", "1.50000e0", "3.50000e0", "1.23457e6", "1.23456e20", "6.02214e23", "1.00500e0", "1.23457e0", "1.23457e-4", "4.35000e0", "4.50000e-2", "6.55000e1", "1.00000e15", "1.00000e15", "1.00000e16", "2.50000e0", "1.23457e4", "7.00000e-5", "1.25000e-7", "8.50000e12", "3.00000e-1"]
+    let two = ["1.00e5", "1.00e5", "1.25e-1", "2.50e0", "1.23e6", "1.23e6", "8.47e0", "1.23e-4", "1.00e-300", "4.94e-324", "1.80e308", "1.00e1", "1.00e6", "1.00e5", "1.00e7", "1.00e-1", "1.00e0", "1.00e23", "9.50e0", "5.00e-1", "1.50e0", "3.50e0", "1.23e6", "1.23e20", "6.02e23", "1.00e0", "1.23e0", "1.23e-4", "4.35e0", "4.50e-2", "6.55e1", "1.00e15", "1.00e15", "1.00e16", "2.50e0", "1.23e4", "7.00e-5", "1.25e-7", "8.50e12", "3.00e-1"]
+    let none = ["1e5", "1e5", "1e-1", "2e0", "1e6", "1e6", "8e0", "1e-4", "1e-300", "5e-324", "2e308", "1e1", "1e6", "1e5", "1e7", "1e-1", "1e0", "1e23", "1e1", "5e-1", "2e0", "4e0", "1e6", "1e20", "6e23", "1e0", "1e0", "1e-4", "4e0", "4e-2", "7e1", "1e15", "1e15", "1e16", "2e0", "1e4", "7e-5", "1e-7", "8e12", "3e-1"]
+    let one = ["-1.0e5", "-1.0e5", "-1.2e-1", "-2.5e0", "-1.2e6", "-1.2e6", "-8.5e0", "-1.2e-4", "-1.0e-300", "-4.9e-324", "-1.8e308", "-1.0e1", "-1.0e6", "-1.0e5", "-1.0e7", "-1.0e-1", "-1.0e0", "-1.0e23", "-9.5e0", "-5.0e-1", "-1.5e0", "-3.5e0", "-1.2e6", "-1.2e20", "-6.0e23", "-1.0e0", "-1.2e0", "-1.2e-4", "-4.3e0", "-4.5e-2", "-6.6e1", "-1.0e15", "-1.0e15", "-1.0e16", "-2.5e0", "-1.2e4", "-7.0e-5", "-1.2e-7", "-8.5e12", "-3.0e-1"]
+    for i in 0..xs.len() {
+        assert sci(xs[i], 5) == five[i]
+        assert sci(xs[i], 2) == two[i]
+        assert sci(xs[i], 0) == none[i]
+        assert sci(0.0 - xs[i], 1) == one[i]
+    }
+    assert sci(0.0, 2) == "0.00e0"
+}

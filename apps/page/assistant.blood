@@ -1,0 +1,279 @@
+// Questions and answers about the open results.
+// Part: tools
+namespace page
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn assistant_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if name == "heldTo" { return .Some(assistant_held(said_at(args, 0), given(args, 1), given(args, 2))?) }
+    if name == "isKnown" { return .Some(.Bool(assistant_known(said_at(args, 0), given(args, 1)))) }
+    if name == "assistantGuide" { return .Some(assistant_guide()) }
+    if name == "assistantTrace" { return .Some(assistant_trace(args)?) }
+    if name == "assistantPanel" { return .Some(assistant_panel(args)) }
+    if name == "assistantKey" { return .Some(assistant_key(args)) }
+    if name == "assistantSetup" { return .Some(assistant_setup(args)) }
+    if name == "assistantTalk" { return .Some(assistant_talk(seen, args)) }
+    if name == "assistantTurn" { return .Some(assistant_turn(args)) }
+    if name == "askOverview" { return .Some(assistant_overview(seen, args)) }
+    if name == "askReadRun" { return .Some(assistant_read_run(seen, args)?) }
+    if name == "askCurve" { return .Some(assistant_curve(seen, said_at(args, 0))?) }
+    if name == "askSpelled" { return .Some(.Str(assistant_spelled(seen, said_at(args, 0))?)) }
+    if name == "askChecks" { return .Some(assistant_checks(seen, given(args, 0))?) }
+    if name == "askPeak" { return .Some(assistant_peak(seen, args)?) }
+    if name == "askExplanation" { return .Some(assistant_explanation(seen, args)?) }
+    if name == "askCompareReady" {
+        if seen.runs.len() < 3 { fail Refused { why: "comparing needs at least three runs" } }
+        return .Some(.Null)
+    }
+    if name == "askCompared" { return .Some(assistant_compared(seen, given(args, 0))) }
+    if name == "askStop" { return .Some(assistant_stop(args)) }
+    if name == "askNow" { return .Some(.Str(assistant_now(seen, args))) }
+    if name == "askSaid" { return .Some(.Str(assistant_said(args))) }
+    if name == "askOrigin" { return .Some(assistant_origin(args)) }
+    if name == "askSent" { return .Some(assistant_sent(args)) }
+    if name == "askButton" {
+        let busy = given(args, 1).truthy()
+        let label: J = if busy { .Str("Ask. An answer is on its way") } else { .Null }
+        let pulse: J = if busy { fixed_pattern("span.pulse aria-hidden=true") } else { .Null }
+        return .Some(fill("button.btn type=button onclick=toggle id=ask-button aria-expanded=$ aria-label=$ title='Ask a question about these results' ($ 'Ask')", [.Str(given(args, 0).text()), label, pulse]))
+    }
+    if name == "staysHere" {
+        let more = if given(args, 0).truthy() { ". Questions go to ${said_at(args, 1)}" } else { "" }
+        return .Some(.Str("Files stay on this computer$more"))
+    }
+    if name == "askSmall" { return .Some(assistant_small(given(args, 0))) }
+    if name == "askPropose" {
+        if !given(args, 0).truthy() { fail Refused { why: "look at the results first" } }
+        if !alike(given(args, 0), given(args, 1)) { fail Refused { why: "the results have changed since you looked. Look again first" } }
+        return .Some(.Null)
+    }
+    if name == "askProposed" {
+        let reply = merge(assistant_fields("suggestion", [given(args, 0)]), given(args, 1))
+        wire_set(mut reply, "next", .Str("It is on the screen. You learn what became of it with the next question"))
+        return .Some(reply)
+    }
+    if name == "askShow" {
+        if given(args, 0).truthy() || number_at(args, 1) < 3000.0 {
+            return .Some(assistant_fields("shown|why", [.Bool(false), .Str("The person is busy or cannot see the chart now. Mark the place in your answer, so that they can go there")]))
+        }
+        return .Some(assistant_fields("shown|place|?not_found", [.Bool(true), given(args, 2), given(args, 3)]))
+    }
+    if name == "askPlace" { return .Some(assistant_place(seen, args)) }
+    if name == "askGo" { return .Some(assistant_go(seen, given(args, 0))) }
+    if name == "askWritten" { return .Some(assistant_written(given(args, 0))) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn assistant_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn assistant_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+priv fn assistant_held(name: str, takes: J, args: J) -> J fails { Refused } {
+    if !args.truthy() { fail Refused { why: "the arguments were not valid JSON. Try again" } }
+    let properties = under(takes, "properties")
+    let fields: Vec<Pair> = []
+    if args is .Map(pairs) {
+        for pair in pairs {
+            let k = pair.key
+            let v = pair.value.clone()
+            if v is .Null { continue }
+            let .Some(rule) = properties.get(k) else {
+                let names: Vec<str> = []
+                if properties is .Map(all) { for p in all { names.push(p.key.clone()) } }
+                let list = if names.len() == 0 { "nothing" } else { joined_texts(names, ", ") }
+                fail Refused { why: "$name does not take $k. It takes $list" }
+            }
+            let kind = told(rule, "type")
+            if kind == "integer" || kind == "number" {
+                if v is .Str(s) { if trim(s) != "" { v = .Num(to_number(v)) } }
+                let n = agent_number(v, k)?
+                if kind == "integer" && (n < 1.0 || std.f64.floor(n) != n) { fail Refused { why: "$k must be a whole number from 1" } }
+            }
+            if kind == "string" && !(v is .Str(_)) { fail Refused { why: "$k must be text" } }
+            if kind == "array" {
+                let n = if v is .List(all) { all.len() } else { 0 }
+                if n == 0 || n > 20 { fail Refused { why: "$k must be a list of 1 to 20" } }
+            }
+            fields.push(agent_pair(k, v))
+        }
+    }
+    let out: J = .Map(fields)
+    for k in listed(takes, "required") {
+        if out.get(k.text()) is .None { fail Refused { why: "$name needs ${k.text()}" } }
+    }
+    out
+}
+
+test "empty arguments are valid only for a tool that needs nothing" {
+    assert write(assistant_held("overview", .Map([]), .Map([])) ?? .Null) == "{}"
+    assert (assistant_held("overview", .Map([]), .Null) ?? .Null) is .Null
+}
+
+priv fn assistant_known(text: str, known: J) -> bool {
+    let .Some(v) = read_number(text) else { return true }
+    let cs = points(text)
+    let n: u64 = 0
+    let groups: u64 = 0
+    let thousands = true
+    for c in cs {
+        if digit(c) { n += 1; continue }
+        if (c != '.' && c != ',') || n == 0 || n > 3 || (groups > 0 && n != 3) { thousands = false }
+        groups += 1
+        n = 0
+    }
+    let places: u64 = 0
+    if n > 0 && n < cs.len() {
+        let c = cs[cs.len() - n - 1]
+        if (c == '.' || c == ',') && !(thousands && n == 3 && std.f64.floor(v) == v) { places = n }
+    }
+    if places == 0 && std.f64.abs(v) <= 20.0 { return true }
+    let power: f64 = 1.0
+    for i in 0..places { power *= 10.0 }
+    let room = 0.5 / power * (1.0 + 1e-9) + 1e-12
+    if known is .List(all) {
+        for k in all { if std.f64.abs((k.number() ?? std.f64.NAN) - v) <= room { return true } }
+    }
+    false
+}
+
+test "only numbers within half the last place count as known" {
+    assert assistant_known("45.13", .List([.Num(45.125)]))
+    assert !assistant_known("45.14", .List([.Num(45.125)]))
+    assert assistant_known("20", .List([]))
+}
+
+priv fn assistant_point(start: f64, step: f64, values: [J], i: u64) -> J {
+    .List([.Num(start + i.to_f64() * step), values[i].clone()])
+}
+
+priv fn assistant_trace(args: [J]) -> J fails { Refused } {
+    let start = number_at(args, 0)
+    let step = number_at(args, 1)
+    let from = number_at(args, 2)
+    let to = number_at(args, 3)
+    if !(to > from) { fail Refused { why: "to must be later than from" } }
+    let .List(values) = given(args, 4) else { fail Refused { why: "no trace" } }
+    let a = larger(0.0, std.f64.ceil((from - start) / step - 1e-9))
+    let b = smaller(values.len().to_f64() - 1.0, std.f64.floor((to - start) / step + 1e-9))
+    if !(b >= a) {
+        let end = start + step * (values.len().to_f64() - 1.0)
+        fail Refused { why: "the run goes from ${agent_six(.Num(start)).text()} to ${agent_six(.Num(end)).text()}" }
+    }
+    let first = a.to_u64()
+    let n = b.to_u64() + 1 - first
+    let rows: Vec<J> = []
+    let pieces: u64 = if n <= 120 { n } else { 60 }
+    for k in 0..pieces {
+        let lo = first + (k * n) / pieces
+        let hi = lo
+        let end = first + ((k + 1) * n) / pieces
+        for i in lo..end {
+            if to_number(values[i]) < to_number(values[lo]) { lo = i }
+            if to_number(values[i]) > to_number(values[hi]) { hi = i }
+        }
+        if lo > hi { let swap = lo; lo = hi; hi = swap }
+        rows.push(assistant_point(start, step, values, lo))
+        if hi != lo { rows.push(assistant_point(start, step, values, hi)) }
+    }
+    let table = agent_table("time|signal", move rows, 0)
+    .Map([agent_pair("run", given(args, 5)), agent_pair("times_in", given(args, 6)), agent_pair("signal_in", given(args, 7)),
+        agent_pair("points", .Str(if n <= 120 { "every point" } else { "thinned: the lowest and the highest of each short piece" })),
+        agent_pair("noise", given(args, 8)), agent_pair("trace", table)])
+}
+
+priv fn assistant_stop(args: [J]) -> J {
+    let stop = said_at(args, 0)
+    if stop == "cut" { return .List([.Str("cut"), .Str("The answer reached the longest length allowed and was cut short. Ask for less at once.")]) }
+    if stop == "refused" { return .List([.Str("declined"), .Str("The model declined to answer this.")]) }
+    if stop == "end" {
+        if given(args, 1).truthy() { return .List([.Str("tools"), .Str("The model wrote down which tool it wants in place of using it, so it did not see your results. Choose a model that is made for tools.")]) }
+        if !given(args, 2).truthy() { return .List([.Str("empty"), .Str("The model ended without an answer. Ask again, or choose another model.")]) }
+    } else if number_at(args, 3) > number_at(args, 4) {
+        return .List([.Str("rounds"), .Str("The model looked ${given(args, 4).text()} times without coming to an answer, so it was stopped.")])
+    }
+    .Null
+}
+
+test "A full answer on the last round is allowed but another tool request is refused" {
+    assert assistant_stop([.Str("end"), .Bool(false), .Bool(true), .Num(13.0), .Num(12.0)]) is .Null
+    assert agent_at(assistant_stop([.Str("tools"), .Bool(false), .Bool(true), .Num(13.0), .Num(12.0)]), 0).text() == "rounds"
+}
+
+priv fn assistant_now(seen: Seen, args: [J]) -> str {
+    let said: Vec<str> = []
+    let n = seen.runs.len()
+    if n == 0 { said.push("Nothing is open.") } else {
+        let peak = given(args, 2)
+        let extra = if peak is .Null { "" } else { ", peak ${peak.text()}" }
+        said.push("$n runs are open. The person looks at the page ${said_at(args, 0)}, run ${given(args, 1).text()}$extra.")
+    }
+    if !(given(args, 6) is .Null) {
+        if said_at(args, 6) != said_at(args, 4) { said.push("Other runs are open than at the last question. Look again before you use an earlier number.") }
+        else if said_at(args, 5) != said_at(args, 3) { said.push("Results or settings have changed since the last question. Look again before you use an earlier number.") }
+    }
+    if given(args, 7) is .List(ps) {
+        for p in ps {
+            let s = told(p, "status")
+            if s == "waiting" { continue }
+            let word = if s == "accepted" { "was accepted" } else if s == "refused" { "was refused" } else if s == "withdrawn" { "was taken back" } else { "no longer fits, because something else changed" }
+            let note = told(p, "note")
+            let more = if note != "" { ", with the note: “$note”" } else { "" }
+            said.push("Suggestion ${under(p, "id").text()} $word$more.")
+        }
+    }
+    "(Written by Isocratic, not by the person: ${joined_texts(said, " ")})"
+}
+
+priv fn assistant_said(args: [J]) -> str {
+    let tool = said_at(args, 0)
+    let a = given(args, 1)
+    let run = under(a, "run")
+    let n = if run is .Null { given(args, 2).text() } else { run.text() }
+    let c = under(a, "compound")
+    if tool == "overview" { return "the overview" }
+    if tool == "read_run" { return "run $n" }
+    if tool == "read_curve" { return "the curve of ${c.text()}" }
+    if tool == "read_checks" { return if run.truthy() { "the checks of run $n" } else { "the checks" } }
+    if tool == "explain" {
+        let what = if c is .Null { "peak ${under(a, "peak").text()}" } else { c.text() }
+        return "how $what in run $n was worked out"
+    }
+    if tool == "compare_runs" { return "the runs side by side" }
+    if tool == "read_trace" { return "a stretch of the trace of run $n" }
+    if tool == "try_changes" { return "what a change would do" }
+    if tool == "propose" { return "a suggestion" }
+    let page = told(a, "page")
+    if page != "" { "turned to the page $page" } else { "turned to run $n" }
+}
+
+priv fn assistant_small(v: J) -> J {
+    if v is .Str(s) {
+        let out = std.text.with_capacity(s.len())
+        let n: u64 = 0
+        for c: u32 in s.chars() {
+            if c < 9 || (c >= 11 && c <= 31) || (c >= 127 && c <= 159) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c == 0xfeff { continue }
+            n += if c > 0xffff { 2 } else { 1 }
+            if n > 400 { out.push("…"); break }
+            std.text.push_scalar(mut out, c)
+        }
+        return .Str(out)
+    }
+    if v is .List(items) {
+        let list: Vec<J> = []
+        for item in items { list.push(assistant_small(item)) }
+        return .List(list)
+    }
+    if v is .Map(fields) {
+        let result: Vec<Pair> = []
+        for p in fields { result.push(agent_pair(p.key, assistant_small(p.value))) }
+        return .Map(result)
+    }
+    agent_six(v)
+}
+
+test "Tool answers remove directional marks and round numbers inside tables" {
+    let row = assistant_small(.List([.Num(1.234567), .Str("a\u{202e}b")]))
+    assert number_under(assistant_fields("v", [agent_at(row, 0)]), "v") == 1.23457
+    assert agent_at(row, 1).text() == "ab"
+}

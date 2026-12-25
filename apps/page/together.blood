@@ -1,0 +1,776 @@
+// Many runs together (together.js): every run a strip in one picture, and colour only where one departs from the rest.
+//
+// As with two runs (two.blood) the page holds what is looked at (`TogLook`), sends it along with every
+// question and gets it back changed. The engine's answer stays where it stands (kept.blood), and so do
+// the signals of the runs, which are lent for the length of a question.
+//
+// together_page.blood builds the elements, together_draw.blood the pictures.
+// Part: tools
+namespace page
+
+pub struct TogDrag { a: f64, px: f64, b: Option<f64> }
+
+/// What the pointer is on: the run, the time, and the comparison it was seen in.
+pub struct TogHover { id: J, t: f64, turn: f64 }
+
+pub struct TogLook {
+    at: J, lined: bool, part: str, odd: bool, group: str, x: Option<(f64, f64)>, hover: Option<TogHover>, drag: Option<TogDrag>, measure: str, every: bool, problem: J, turn: f64, on: Vec<J>,
+}
+
+priv fn tog_look(v: J) -> TogLook {
+    let d = under(v, "drag")
+    let drag: Option<TogDrag> = .None
+    if d.truthy() { drag = .Some(TogDrag { a: counted(d, "a"), px: counted(d, "px"), b: under(d, "b").number() }) }
+    let h = under(v, "hover")
+    let hover: Option<TogHover> = .None
+    if h.truthy() { hover = .Some(TogHover { id: under(h, "id"), t: counted(h, "t"), turn: counted(h, "turn") }) }
+    TogLook {
+        at: under(v, "at"), lined: under(v, "lined").truthy(), part: told(v, "part"), odd: under(v, "odd").truthy(), group: told(v, "group"), x: stretch(under(v, "x")), hover, drag,
+        measure: told(v, "measure"), every: under(v, "every").truthy(), problem: under(v, "problem"), turn: counted(v, "turn"), on: listed(v, "on"),
+    }
+}
+
+priv fn tog_look_value(l: TogLook) -> J {
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "at", l.at.clone())
+    spectra_put(mut out, "lined", .Bool(l.lined))
+    spectra_put(mut out, "part", .Str(l.part.clone()))
+    spectra_put(mut out, "odd", .Bool(l.odd))
+    spectra_put(mut out, "group", .Str(l.group.clone()))
+    spectra_put(mut out, "x", stretch_value(l.x))
+    let hover: J = .Null
+    if l.hover is .Some(h) {
+        let o: Vec<Pair> = []
+        spectra_put(mut o, "id", h.id.clone())
+        spectra_put(mut o, "t", .Num(h.t))
+        spectra_put(mut o, "turn", .Num(h.turn))
+        hover = .Map(o)
+    }
+    spectra_put(mut out, "hover", hover)
+    let drag: J = .Null
+    if l.drag is .Some(d) {
+        let o: Vec<Pair> = []
+        spectra_put(mut o, "a", .Num(d.a))
+        spectra_put(mut o, "px", .Num(d.px))
+        spectra_put(mut o, "b", maybe(d.b))
+        drag = .Map(o)
+    }
+    spectra_put(mut out, "drag", drag)
+    spectra_put(mut out, "measure", .Str(l.measure.clone()))
+    spectra_put(mut out, "every", .Bool(l.every))
+    spectra_put(mut out, "problem", l.problem.clone())
+    spectra_put(mut out, "turn", .Num(l.turn))
+    spectra_put(mut out, "on", .List(l.on.clone()))
+    .Map(out)
+}
+
+// Which runs, and in which order --------------------------------------------
+
+/// The height above the strips, which the legend fills.
+pub const TOG_HEAD: f64 = 34.0
+
+/// The places of a list in the order of these numbers, from the lowest up. What is the same stays as it was.
+pub fn tog_sorted(keys: [f64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() {
+        out.push(i)
+        let at = i
+        while at > 0 && keys[out[at - 1]] > keys[i] {
+            out.swap(at, at - 1)
+            at -= 1
+        }
+    }
+    out
+}
+
+/// In the built-in demo the drinks and checks differ on purpose. The standards are the runs meant to be usual.
+pub fn tog_demo(runs: [J]) -> bool {
+    for r in runs { if under(r, "demo") is .Null { return false } }
+    runs.len() > 0
+}
+
+/// The places of the runs that are compared, in the order of the list.
+priv fn tog_pool(shown: [J], runs: [J]) -> Vec<u64> {
+    let demo = tog_demo(runs)
+    let out: Vec<u64> = []
+    for i in 0..shown.len() {
+        let role = told(shown[i], "role")
+        if !demo || role == "standard" || role == "blank" { out.push(i) }
+    }
+    out
+}
+
+/// The same in the order in which they were injected, where every file says when. Else in the order of the list.
+pub fn tog_injected(shown: [J], runs: [J]) -> (Vec<u64>, bool) {
+    let pool = tog_pool(shown, runs)
+    let times: Vec<f64> = []
+    for i in pool {
+        let .Some(t) = clock(told(runs[i], "acquired")) else { return (pool, false) }
+        for u in times { if u == t { return (pool, false) } }
+        times.push(t)
+    }
+    let out: Vec<u64> = []
+    for k in tog_sorted(times) { out.push(pool[k]) }
+    (out, true)
+}
+
+priv fn tog_referred(shown: [J], runs: [J]) -> Vec<J> {
+    let out: Vec<J> = []
+    for i in tog_pool(shown, runs) { if under(runs[i], "reference") is .Bool(yes) { if yes { out.push(under(shown[i], "id")) } } }
+    out
+}
+
+/// A name without its numbers, so that replicates and lots fall together.
+pub fn tog_family(name: str) -> str {
+    let cs = points(name)
+    let end = cs.len()
+    // The ending of a file: a point and two to four letters, digits or lines below.
+    let k = cs.len()
+    while k > 0 && cs.len() - k < 5 && (plain_letter(cs[k - 1]) || digit(cs[k - 1]) || cs[k - 1] == '_') { k -= 1 }
+    if k > 0 && cs[k - 1] == '.' && cs.len() - k >= 2 && cs.len() - k <= 4 { end = k - 1 }
+    let out = ""
+    let word: Vec<u32> = []
+    for i in 0..end + 1 {
+        let c = if i < end { cs[i] } else { 32u32 }
+        if !(space(c) || c == '_' || c == '-' || c == '.' || c == ',' || c == '#' || c == '(' || c == ')') {
+            word.push(c)
+            continue
+        }
+        let n = word.len()
+        while n > 0 && digit(word[n - 1]) { n -= 1 }
+        if n > 0 && !digit(word[0]) {
+            if out != "" { out.push(" ") }
+            out.push(spelled(word[..n]))
+        }
+        word = []
+    }
+    if out == "" { "No name" } else { out }
+}
+
+priv fn tog_params(seen: Seen, shown: [J], runs: [J], list: [u64]) -> J {
+    let method: Vec<Pair> = []
+    spectra_put(mut method, "integration", under(under(seen.shown, "method"), "integration"))
+    let all: Vec<J> = []
+    for i in list { all.push(compared_run(shown[i], runs[i], true)) }
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "method", .Map(method))
+    spectra_put(mut out, "runs", .List(all))
+    let chosen = tog_referred(shown, runs)
+    if chosen.len() > 0 { spectra_put(mut out, "reference", .List(chosen)) }
+    .Map(out)
+}
+
+// The comparison as the engine gave it ------------------------------------------
+
+/// Something found in a run. With `from` it has a place in the picture.
+pub struct TogNote { text: str, why: str, kind: str, from: Option<f64>, to: f64, at: Option<f64>, own: Option<f64> }
+
+pub struct TogRun {
+    i: u64, place: u64, id: J, name: str, role: str, lined: bool, at: f64, by: f64, level: f64, noise: f64, late: Option<f64>, size: Option<f64>, outside: Option<f64>, cosine: Option<f64>, correlation: Option<f64>,
+    agrees: bool, reference: bool, notes: Vec<TogNote>, group: str,
+}
+
+/// All a question needs of the comparison: `k` is the place of the engine's answer, `order` how the runs are listed, `now` the chosen one.
+pub struct Tog { k: u64, runs: Vec<TogRun>, order: Vec<u64>, now: u64, start: f64, step: f64, points: f64, along: str, dated: bool, demo: bool, shown: Vec<J>, facts: Vec<J> }
+
+pub fn tog_roled(role: str) -> str { if role == "standard" { "Standard" } else if role == "unknown" { "Sample" } else if role == "check" { "Check" } else if role == "blank" { "Blank" } else { "" } }
+
+priv fn tog_runs(o: iso.json.Value, shown: [J], list: [u64]) -> Vec<TogRun> {
+    let out: Vec<TogRun> = []
+    let .Some(x) = o.get("runs") else { return out }
+    let .Array(all) = x else { return out }
+    for i in 0..all.len() {
+        let r = all[i]
+        let notes: Vec<TogNote> = []
+        if r.get("notes") is .Some(y) { if y is .Array(some) { for n in some {
+            notes.push(TogNote { text: word_of(n, "text"), why: word_of(n, "why"), kind: word_of(n, "kind"), from: kept(n, "from_min").number(), to: number_of_key(n, "to_min"), at: kept(n, "at_min").number(), own: kept(n, "own_min").number() })
+        } } }
+        out.push(TogRun {
+            i, place: if i < list.len() { list[i] } else { 0 }, id: kept(r, "id"), name: word_of(r, "name"), role: word_of(r, "role"), lined: holds(r, "lined_up"), at: number_of_key(r, "at"), by: number_of_key(r, "by"), level: number_of_key(r, "level"),
+            noise: number_of_key(r, "noise"), late: kept(r, "late_min").number(), size: kept(r, "size_percent").number(), outside: kept(r, "outside_percent").number(), cosine: kept(r, "cosine").number(), correlation: kept(r, "correlation").number(),
+            agrees: holds(r, "agrees"), reference: holds(r, "reference"), notes, group: "",
+        })
+    }
+    out
+}
+
+/// How much there is to look at in a run, for putting the odd ones first.
+pub fn tog_weight(r: TogRun) -> f64 { if r.notes.len() == 0 { 0.0 } else if r.lined { 1.0 + r.notes.len().to_f64() + (r.outside ?? 0.0) / 10.0 } else { 1000.0 } }
+
+/// Whether a run has a note of this kind.
+pub fn tog_has(r: TogRun, kind: str) -> bool {
+    for n in r.notes { if n.kind == kind { return true } }
+    false
+}
+
+/// Time on the shared axis in the run's own time.
+pub fn tog_own(r: TogRun, t: f64) -> f64 { (t - r.at) / r.by }
+
+/// Whether grouping by name puts anything together.
+pub fn tog_families(runs: [TogRun]) -> bool {
+    let some: Vec<str> = []
+    for r in runs {
+        let f = tog_family(r.name)
+        if !some.contains(f) { some.push(f) }
+    }
+    some.len() > 1 && some.len() * 2 <= runs.len()
+}
+
+/// The order in which the runs are listed. Each is told its group.
+priv fn tog_order(l: TogLook, mut runs: Vec<TogRun>) -> Vec<u64> {
+    let keys: Vec<f64> = []
+    for r in runs { keys.push(if l.odd { -tog_weight(r) } else { 0.0 }) }
+    let list = tog_sorted(keys)
+    if l.group == "" { return list }
+    let names: Vec<str> = []
+    keys = []
+    for i in list {
+        let g = if l.group == "name" { tog_family(runs[i].name) } else { tog_roled(runs[i].role) }
+        let at = names.len()
+        for k in 0..names.len() { if names[k] == g { at = k } }
+        if at == names.len() { names.push(g.clone()) }
+        runs[i].group = g
+        keys.push(at.to_f64())
+    }
+    let out: Vec<u64> = []
+    for k in tog_sorted(keys) { out.push(list[k]) }
+    out
+}
+
+/// Reads the comparison that belongs to the page as it stands, or nothing where it is not held.
+priv fn tog_scene(seen: Seen, l: TogLook) -> Option<Tog> {
+    let shown = listed(seen.shown, "runs")
+    let facts = spectra_runs(seen)
+    let (list, dated) = tog_injected(shown, facts)
+    let .Some(k) = kept_at(seen, "together", tog_params(seen, shown, facts, list)) else { return .None }
+    tog_made(seen, l, k, shown, facts, list, dated)
+}
+
+priv fn tog_made(seen: Seen, l: TogLook, k: u64, move shown: Vec<J>, move facts: Vec<J>, list: [u64], dated: bool) -> Option<Tog> {
+    let runs = tog_runs(seen.kept[k].answer, shown, list)
+    if runs.len() == 0 { return .None }
+    let order = tog_order(l, mut runs)
+    let now: u64 = 0
+    for r in runs { if alike(r.id, l.at) {
+        now = r.i
+        break
+    } }
+    let demo = tog_demo(facts)
+    .Some(Tog {
+        k, runs, order, now, start: spectra_number_in(seen.kept[k].answer, "grid", "start_min"), step: spectra_number_in(seen.kept[k].answer, "grid", "step_min"), points: spectra_number_in(seen.kept[k].answer, "grid", "points"),
+        along: compared_along(seen.kept[k].answer), dated, demo, shown, facts,
+    })
+}
+
+/// Compares only when something changed that the answer depends on, and builds the page.
+priv fn tog_answer(seen: Seen, mut l: TogLook, memo: J) -> J {
+    let shown = listed(seen.shown, "runs")
+    let facts = spectra_runs(seen)
+    let (list, dated) = tog_injected(shown, facts)
+    let params = tog_params(seen, shown, facts, list)
+    let key = write(params)
+    let fresh = key != told(memo, "key")
+    let wants: Vec<J> = []
+    let refused: Option<str> = .None
+    if fresh || !l.problem.truthy() {
+        refused = compared_refused(memo, params)
+        if refused is .None { need(mut wants, seen, "together", params) }
+    }
+    let keep: Vec<Pair> = []
+    spectra_put(mut keep, "key", if wants.len() == 0 { .Str(key) } else { under(memo, "key") })
+    let out: Vec<Pair> = []
+    spectra_put(mut out, "memo", .Map(keep))
+    if wants.len() > 0 {
+        spectra_put(mut out, "needs", .List(wants))
+        return .Map(out)
+    }
+    if fresh {
+        l.x = .None
+        l.hover = .None
+        l.problem = .Null
+        l.turn += 1.0
+    }
+    if refused is .Some(why) { l.problem = .Str(why.clone()) }
+    let held = if l.problem.truthy() { Option<u64>.None } else { kept_at(seen, "together", params) }
+    if fresh { if held is .Some(k) { tog_choose(seen, mut l, tog_runs(seen.kept[k].answer, shown, list), shown, facts, list) } }
+    let kinds: Vec<str> = []
+    for r in shown { if !kinds.contains(told(r, "role")) { kinds.push(told(r, "role")) } }
+    // A way of grouping that there is no more is let go before the runs are put in order.
+    let groups: Vec<str> = []
+    if held is .Some(k) {
+        if tog_families(tog_runs(seen.kept[k].answer, shown, list)) { groups.push("name") }
+        if kinds.len() > 1 { groups.push("type") }
+    }
+    if !groups.contains(l.group) { l.group = "" }
+    let scene: Option<Tog> = if held is .Some(k) { tog_made(seen, l, k, move shown, move facts, list, dated) } else { .None }
+    spectra_put(mut out, "tree", tog_page(seen, l, scene, groups, memo))
+    spectra_put(mut out, "look", tog_look_value(l))
+    .Map(out)
+}
+
+/// Which run is under the lens after a new comparison: the one looked at before, else the oddest, else the one of the other pages.
+priv fn tog_choose(seen: Seen, mut l: TogLook, runs: [TogRun], shown: [J], facts: [J], list: [u64]) {
+    if runs.len() == 0 || list.len() == 0 { return }
+    let there = false
+    let elsewhere = false
+    let on = under(seen.view, "at")
+    for i in list {
+        if alike(under(shown[i], "id"), l.at) { there = true }
+        if alike(under(shown[i], "id"), on) { elsewhere = true }
+    }
+    if !there {
+        let worst: u64 = 0
+        for r in runs { if tog_weight(r) > tog_weight(runs[worst]) { worst = r.i } }
+        l.at = if tog_weight(runs[worst]) > 0.0 { runs[worst].id.clone() } else if elsewhere { on.clone() } else { under(shown[list[0]], "id") }
+    }
+    if tog_demo(facts) {
+        let first = list[0]
+        for i in list { if told(shown[i], "role") == "standard" {
+            first = i
+            break
+        } }
+        l.at = under(shown[first], "id")
+    }
+}
+
+// What pointer, keys, boxes and buttons do ------------------------------------
+
+/// Where the picture put things: left, right, the times there, the lower edge, and every row with its run, height and place.
+priv struct TogShape { left: f64, right: f64, x0: f64, x1: f64, bottom: f64, turn: f64, rows: Vec<J> }
+
+priv fn tog_shape(v: J) -> Option<TogShape> {
+    let .List(all) = v else { return .None }
+    if all.len() < 7 { return .None }
+    .Some(TogShape { left: to_number(all[0]), right: to_number(all[1]), x0: to_number(all[2]), x1: to_number(all[3]), bottom: to_number(all[4]), turn: to_number(all[5]), rows: if all[6] is .List(rows) { rows.clone() } else { [] } })
+}
+
+priv fn tog_time(m: TogShape, px: f64) -> f64 { m.x0 + ((px - m.left) / (m.right - m.left)) * (m.x1 - m.x0) }
+
+/// What stands under the pointer: the run, the time, and whether it is inside the picture.
+priv struct TogSpot { px: f64, id: J, t: f64, inside: bool }
+
+priv fn tog_spot(shape: Option<TogShape>, px: f64, py: f64) -> TogSpot {
+    let .Some(m) = shape else { return TogSpot { px, id: .Null, t: std.f64.NAN, inside: false } }
+    let id: J = .Null
+    for r in m.rows {
+        let row = if r is .List(three) { three.clone() } else { [] }
+        if row.len() < 3 { continue }
+        let y = to_number(row[1])
+        if py >= y && py < y + to_number(row[2]) {
+            id = row[0].clone()
+            break
+        }
+    }
+    TogSpot { px, id, t: tog_time(m, spectra_within(px, m.left, m.right)), inside: px >= m.left && px <= m.right && py >= TOG_HEAD && py <= m.bottom }
+}
+
+/// The run and the difference under the pointer, with a few pixels to spare.
+priv fn tog_under(g: Tog, l: TogLook, shape: Option<TogShape>, p: TogSpot) -> Option<(u64, u64)> {
+    let .Some(m) = shape else { return .None }
+    if p.id is .Null || !alike(p.id, l.at) { return .None }
+    let slack = 6.0 * (tog_time(m, m.left + 1.0) - tog_time(m, m.left))
+    for r in g.runs { if alike(r.id, p.id) {
+        let t = if l.lined || !r.lined { p.t } else { r.at + r.by * p.t }
+        for n in 0..r.notes.len() { if r.notes[n].from is .Some(from) { if t >= from - slack && t <= r.notes[n].to + slack { return .Some((r.i, n)) } } }
+    } }
+    .None
+}
+
+/// Another run comes under the lens. Only what depends on it is made again.
+priv fn tog_turn(seen: Seen, mut g: Tog, mut l: TogLook, mut out: Vec<Pair>, i: u64) {
+    l.at = g.runs[i].id.clone()
+    l.hover = .None
+    g.now = i
+    spectra_put(mut out, "turn", l.at.clone())
+    spectra_put(mut out, "side", tog_side(seen, l, g))
+    spectra_put(mut out, "say", .Str("${g.runs[i].name}. ${tog_what(g.runs[i])}"))
+}
+
+/// The peaks the engine found in a run, as the page has them.
+priv fn tog_peaks(seen: Seen, id: J, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if seen.out.get("runs") is .Some(x) { if x is .Array(all) { for r in all { if alike(kept(r, "id"), id) {
+        if r.get("peaks") is .Some(y) { if y is .Array(peaks) { for p in peaks { out.push(number_of_key(p, key)) } } }
+        return out
+    } } } }
+    out
+}
+
+/// Goes to the place in Review, in the run's own time.
+priv fn tog_review(seen: Seen, g: Tog, mut out: Vec<Pair>, i: u64, note: u64) {
+    let r = g.runs[i]
+    let n = r.notes[note]
+    let t = n.own ?? tog_own(r, n.at ?? 0.0)
+    let wide = number_of_key(seen.kept[g.k].answer, "peak_width_min")
+    let half = larger(5.0 * wide, if n.from is .Some(from) { (n.to - from) * 0.7 } else { 0.0 })
+    let best: Option<u64> = .None
+    let nearest = 0.0
+    let list = tog_peaks(seen, r.id, "retention_min")
+    for k in 0..list.len() {
+        let d = std.f64.abs(list[k] - t)
+        if d <= wide && (best is .None || d < nearest) {
+            best = .Some(k)
+            nearest = d
+        }
+    }
+    let peak: J = .Null
+    if n.kind != "ground" { if best is .Some(k) { peak = .Num(k.to_f64()) } }
+    let o: Vec<Pair> = []
+    spectra_put(mut o, "at", r.id.clone())
+    spectra_put(mut o, "peak", peak)
+    if tog_signal(seen, g, r) is .Some(at) {
+        let s = seen.lent[at.0].signals[at.1]
+        spectra_put(mut o, "x0", .Num(larger(s.start_min, t - half)))
+        spectra_put(mut o, "x1", .Num(smaller(s.start_min + s.step_min * (s.values.len().to_f64() - 1.0), t + half)))
+    }
+    spectra_put(mut out, "review", .Map(o))
+}
+
+/// Where the signal of a run stands among the engine's runs, which are lent for this question.
+pub fn tog_signal(seen: Seen, g: Tog, r: TogRun) -> Option<(u64, u64)> {
+    let id = to_number(r.id)
+    let which = counted(g.facts[r.place], "trace")
+    for i in 0..seen.lent.len() { if seen.lent[i].id.to_f64() == id { if which >= 0.0 && which < seen.lent[i].signals.len().to_f64() { return .Some((i, which.to_u64())) } } }
+    .None
+}
+
+/// Makes these the runs that show what is usual: one change, with its words for the audit trail.
+priv fn tog_refer(g: Tog, mut out: Vec<Pair>, ids: [J], detail: str) {
+    let marks: Vec<J> = []
+    for r in g.shown {
+        let on = false
+        for id in ids { if alike(id, under(r, "id")) { on = true } }
+        marks.push(if ids.len() == 0 { .Null } else { .Bool(on) })
+    }
+    spectra_put(mut out, "change", .Str("Choose reference runs"))
+    spectra_put(mut out, "detail", .Str(detail.clone()))
+    spectra_put(mut out, "marks", .List(marks))
+}
+
+priv fn tog_find(g: Tog, id: J) -> Option<u64> {
+    for r in g.runs { if alike(r.id, id) { return .Some(r.i) } }
+    .None
+}
+
+/// Answers one use of the page: what is looked at afterwards, and what the page does then. Nothing where there is nothing to do.
+priv fn tog_use(seen: Seen, mut l: TogLook, name: str, args: [J]) -> J {
+    let out: Vec<Pair> = []
+    let what = given(args, 1)
+    let render = true
+    if name == "Part" {
+        if l.part == what.said() { return .Null }
+        l.part = what.said()
+    } else if name == "Lined" {
+        let lined = what.said() == "true"
+        if l.lined == lined { return .Null }
+        l.lined = lined
+    } else if name == "Odd" { l.odd = !l.odd }
+    else if name == "Group" { l.group = what.said() }
+    else if name == "Whole" { l.x = .None }
+    else if name == "Every" { l.every = !l.every }
+    else if name == "Measure" {
+        if l.measure == what.said() { return .Null }
+        l.measure = what.said()
+    } else if name == "Row" {
+        l.at = what.clone()
+        l.part = "Picture"
+        spectra_put(mut out, "at", what)
+    } else if name == "Twice" {
+        if l.x is .None { return .Null }
+        l.x = .None
+    } else if name == "Undo" || name == "Redo" {
+        render = false
+        spectra_put(mut out, "back", .Bool(name == "Undo"))
+    } else if name == "Cancel" || name == "Leave" {
+        if name == "Cancel" { l.drag = .None } else if l.drag is .Some(_) { return .Null } else { l.hover = .None }
+        render = false
+        spectra_on(mut out, "later")
+    } else {
+        if l.problem.truthy() { return .Null }
+        let .Some(g) = tog_scene(seen, l) else { return compared_again() }
+        render = tog_uses(seen, mut l, mut g, name, args, mut out)
+        if out.len() == 0 && !render { return .Null }
+    }
+    if render { spectra_on(mut out, "render") }
+    spectra_put(mut out, "look", tog_look_value(l))
+    .Map(out)
+}
+
+/// The uses that need the comparison itself. Answers whether the page is built anew.
+priv fn tog_uses(seen: Seen, mut l: TogLook, mut g: Tog, name: str, args: [J], mut out: Vec<Pair>) -> bool {
+    let what = given(args, 1)
+    if name == "Down" || name == "Move" || name == "Up" {
+        let shape = tog_shape(given(args, 0))
+        let p = tog_spot(shape, to_number(what), to_number(given(args, 2)))
+        let other = given(args, 3).truthy()
+        if name == "Down" {
+            if other || !p.inside { return false }
+            l.drag = .Some(TogDrag { a: p.t, px: p.px, b: .None })
+            spectra_on(mut out, "held")
+            return false
+        }
+        if name == "Move" {
+            if l.drag is .Some(d) { if std.f64.abs(p.px - d.px) > 6.0 { l.drag = .Some(TogDrag { a: d.a, px: d.px, b: .Some(p.t) }) } }
+            l.hover = .None
+            if p.inside && !(p.id is .Null) { l.hover = .Some(TogHover { id: p.id.clone(), t: p.t, turn: if shape is .Some(m) { m.turn } else { 0.0 } }) }
+            let hand = tog_under(g, l, shape, p) is .Some(_) || (!(p.id is .Null) && !alike(p.id, l.at))
+            spectra_put(mut out, "cursor", .Str(if hand { "pointer" } else { "crosshair" }))
+            spectra_on(mut out, "later")
+            return false
+        }
+        let was = l.drag
+        l.drag = .None
+        if was is .Some(d) { if d.b is .Some(b) {
+            let from = smaller(d.a, b)
+            let to = larger(d.a, b)
+            if to - from > 4.0 * g.step { l.x = .Some((from, to)) }
+            l.hover = .None
+            return true
+        } }
+        spectra_on(mut out, "up")
+        if other || p.id is .Null { return false }
+        if p.inside { if tog_under(g, l, shape, p) is .Some(n) {
+            tog_review(seen, g, mut out, n.0, n.1)
+            return false
+        } }
+        if !alike(p.id, l.at) { if tog_find(g, p.id) is .Some(i) { tog_turn(seen, mut g, mut l, mut out, i) } }
+        return false
+    }
+    if name == "Turn" { if tog_find(g, what) is .Some(i) { tog_turn(seen, mut g, mut l, mut out, i) } }
+    else if name == "Review" { if tog_find(g, what) is .Some(i) { if place_at(args, 2) is .Some(n) { if n < g.runs[i].notes.len() { tog_review(seen, g, mut out, i, n) } } } }
+    else if name == "Key" { return tog_key(seen, mut l, mut g, what.said(), mut out) }
+    else if name == "Size" {
+        spectra_put(mut out, "tall", .Num(tog_tall(l, g, spectra_numbers(what))))
+        spectra_on(mut out, "later")
+    } else if name == "Save" || name == "Copy" {
+        spectra_put(mut out, if name == "Save" { "save" } else { "copy" }, tog_rows(seen, l, g))
+        let (word, _) = tog_measure(l.measure)
+        spectra_put(mut out, "named", .Str("peaks by run, ${lower(word)}"))
+    } else if name == "Refs" { spectra_put(mut out, "menu", tog_menu(g)) }
+    else if name == "Set" {
+        let ids: Vec<J> = []
+        for k in spectra_numbers(what) { if k >= 0.0 && k < g.runs.len().to_f64() { ids.push(g.runs[k.to_u64()].id.clone()) } }
+        tog_refer(g, mut out, ids, given(args, 2).text())
+    }
+    else if name == "Refer" {
+        // One run more or less among those that show what is usual, never none.
+        let ids: Vec<J> = []
+        let word = ""
+        let on = false
+        for r in g.runs {
+            let mine = alike(r.id, what)
+            if mine {
+                word = told(g.shown[r.place], "name")
+                on = r.reference
+            }
+            if (mine && !r.reference) || (!mine && r.reference) { ids.push(r.id.clone()) }
+        }
+        if ids.len() == 0 { return true }
+        tog_refer(g, mut out, ids, "$word ${if on { "taken out" } else { "added" }}")
+    } else if name == "Choose" || name == "Tick" || name == "All" {
+        if name == "Tick" {
+            l.on.retain { id => !alike(id, what) }
+            if given(args, 2).truthy() { l.on.push(what) }
+        } else {
+            l.on = []
+            for r in g.runs { if if name == "Choose" { r.reference } else { what.truthy() && told(g.shown[r.place], "role") != "blank" } { l.on.push(r.id.clone()) } }
+        }
+        spectra_put(mut out, if name == "Choose" { "box" } else { "tell" }, tog_box(l, g))
+    } else if name == "Use" {
+        let ids: Vec<J> = []
+        let names = ""
+        for r in g.runs {
+            if told(g.shown[r.place], "role") == "blank" { continue }
+            for id in l.on { if alike(id, r.id) {
+                if ids.len() > 0 { names.push(", ") }
+                names.push(told(g.shown[r.place], "name"))
+                ids.push(r.id.clone())
+            } }
+        }
+        spectra_on(mut out, "shut")
+        tog_refer(g, mut out, ids, names)
+    }
+    false
+}
+
+/// Up and down go through the runs, left and right from one odd run to the next.
+priv fn tog_key(seen: Seen, mut l: TogLook, mut g: Tog, key: str, mut out: Vec<Pair>) -> bool {
+    let i: i64 = -1
+    let n = g.order.len().to_i64()
+    for k in 0..g.order.len() { if i < 0 && alike(g.runs[g.order[k]].id, l.at) { i = k.to_i64() } }
+    let step: i64 = if key == "ArrowDown" { 1 } else if key == "ArrowUp" { -1 } else if key == "PageDown" { 10 } else if key == "PageUp" { -10 } else if key == "Home" { -1000000000 } else if key == "End" { 1000000000 } else { 0 }
+    if step != 0 {
+        spectra_on(mut out, "stop")
+        let to = i + step
+        let next = if to < 0 { 0i64 } else if to > n - 1 { n - 1 } else { to }
+        let run = g.order[next.to_u64()]
+        tog_turn(seen, mut g, mut l, mut out, run)
+        return false
+    }
+    let way: i64 = if key == "ArrowRight" { 1 } else if key == "ArrowLeft" { -1 } else { 0 }
+    if way != 0 {
+        spectra_on(mut out, "stop")
+        let k = i + way
+        while k >= 0 && k < n {
+            let run = g.order[k.to_u64()]
+            if g.runs[run].notes.len() > 0 {
+                tog_turn(seen, mut g, mut l, mut out, run)
+                break
+            }
+            k += way
+        }
+        return false
+    }
+    if key == "Enter" {
+        for k in 0..g.runs[g.now].notes.len() { if g.runs[g.now].notes[k].from is .Some(_) {
+            spectra_on(mut out, "stop")
+            tog_review(seen, g, mut out, g.now, k)
+            return false
+        } }
+    }
+    if key == "Escape" && l.x is .Some(_) {
+        l.x = .None
+        return true
+    }
+    false
+}
+
+// Questions ----------------------------------------------------------------
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn together_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("together") { return .None }
+    if !compared_shown(seen, given(args, 0)) { return .Some(needs(spectra_wait("", .Null).list.clone())) }
+    let l = tog_look(given(args, 1))
+    if name == "togetherPage" { return .Some(tog_answer(seen, mut l, given(args, 2))) }
+    if name == "togetherStrips" {
+        let .Some(g) = tog_scene(seen, l) else { return .Some(compared_again()) }
+        return .Some(tog_strips(seen, l, g, number_at(args, 2), number_at(args, 3), spectra_numbers(given(args, 4)), compared_inks(given(args, 5)), text_at(args, 6)))
+    }
+    .Some(tog_use(seen, mut l, name[8..], args[2..]))
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn together_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } {
+    if name.starts_with("together") { .Some(compared_do("together", name[8..], args, given)) } else { .None }
+}
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn together_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("together") { return .None }
+    if !compared_shown(seen, given(args, 0)) { return .Some(needs(spectra_wait("", .Null).list.clone())) }
+    let l = tog_look(given(args, 1))
+    let .Some(g) = tog_scene(seen, l) else { return .Some(compared_again()) }
+    let c = compared_inks(given(args, 4))
+    if name == "togetherDrift" {
+        tog_drift(mut pen, seen, g, number_at(args, 2), number_at(args, 3), c)
+        return .Some(.Null)
+    }
+    .Some(tog_picture(mut pen, seen, l, g, number_at(args, 2), spectra_numbers(given(args, 5)), c))
+}
+
+priv fn tog_read(text: str) -> J { read(text) catch { BadWire { .. } => .Null } }
+
+// Four runs: a blank, a usual one, one with a late peak, and one that does not line up.
+const TOG_SAID: str = "{\"grid\":{\"start_min\":0,\"step_min\":0.1,\"points\":101},\"peak_width_min\":0.2,\"reference\":[2],\"of\":3,\"runs\":[{\"id\":1,\"name\":\"Blank 1\",\"role\":\"blank\",\"lined_up\":false,\"notes\":[]},{\"id\":2,\"name\":\"Lot 1\",\"role\":\"unknown\",\"lined_up\":true,\"at\":0,\"by\":1,\"reference\":true,\"agrees\":true,\"notes\":[]},{\"id\":3,\"name\":\"Lot 2\",\"role\":\"unknown\",\"lined_up\":true,\"at\":1,\"by\":2,\"outside_percent\":5,\"notes\":[{\"kind\":\"time\",\"text\":\"Late\",\"why\":\"\"},{\"kind\":\"peak\",\"text\":\"New peak\",\"why\":\"\",\"from_min\":4,\"to_min\":5,\"at_min\":4.5}]},{\"id\":4,\"name\":\"Other\",\"role\":\"check\",\"lined_up\":false,\"notes\":[{\"kind\":\"strange\",\"text\":\"Unlike the rest\",\"why\":\"\"}]}]}"
+
+priv fn tog_example(look: str) -> (Seen, TogLook, Tog) {
+    let seen = Seen.none()
+    seen.kept.push(Kept { op: "together", asked: .Null, answer: iso.json.read(TOG_SAID) catch { iso.json.Bad { .. } => .Null } })
+    let shown: Vec<J> = []
+    let facts: Vec<J> = []
+    for (id, name, role) in [(1i64, "Blank 1", "blank"), (2, "Lot 1", "unknown"), (3, "Lot 2", "unknown"), (4, "Other", "check")] {
+        shown.push(tog_read("{\"id\":$id,\"name\":\"$name\",\"role\":\"$role\"}"))
+        facts.push(tog_read("{\"trace\":0}"))
+    }
+    let l = tog_look(tog_read(look))
+    let g = tog_made(seen, l, 0, move shown, move facts, [0, 1, 2, 3], false) ?? Tog { k: 0, runs: [], order: [], now: 0, start: 0.0, step: 0.0, points: 0.0, along: "", dated: false, demo: false, shown: [], facts: [] }
+    (move seen, move l, move g)
+}
+
+test "names that differ only by their numbers fall together" {
+    for (name, family) in [("17 Tablet lot 717", "Tablet lot"), ("Std_03.cdf", "Std"), ("A.B12.chrom", "A B chrom"), ("12", "No name"), ("x.a", "x a"), ("Café 7 (b2)", "Café b"), ("Lot7a-3", "Lot7a"), ("run.d_1x", "run"), (".txt", "No name"), ("2nd day", "day"), ("a.bcdef", "a bcdef"), ("v1.2345", "v")] {
+        assert tog_family(name) == family
+    }
+}
+
+test "runs stand in the order they were injected only where every file says when" {
+    let shown: Vec<J> = []
+    let facts: Vec<J> = []
+    for (id, when) in [(1i64, "2024-05-02T10:00:00"), (2, "2024-05-02T09:00:00"), (3, "2024-05-01T12:00:00")] {
+        shown.push(tog_read("{\"id\":$id,\"role\":\"unknown\"}"))
+        facts.push(tog_read("{\"acquired\":\"$when\"}"))
+    }
+    assert tog_injected(shown, facts) == ([2, 1, 0], true)
+    facts[1] = facts[0].clone()
+    assert tog_injected(shown, facts) == ([0, 1, 2], false)
+    facts[1] = tog_read("{}")
+    assert tog_injected(shown, facts) == ([0, 1, 2], false)
+}
+
+test "the odd runs come first and groups stay together" {
+    let (_, _, plain) = tog_example("{\"group\":\"\"}")
+    assert plain.order == [0, 1, 2, 3]
+    let (_, _, odd) = tog_example("{\"odd\":true,\"group\":\"\"}")
+    assert odd.order == [3, 2, 0, 1] && tog_weight(odd.runs[2]) == 3.5
+    let (_, _, grouped) = tog_example("{\"odd\":true,\"group\":\"type\"}")
+    assert grouped.order == [3, 2, 1, 0] && grouped.runs[1].group == "Sample"
+}
+
+test "arrows walk through the runs as they are listed, left and right only through the odd ones" {
+    for (from, key, to) in [(2i64, "ArrowDown", 3i64), (1, "ArrowUp", 1), (4, "PageDown", 4), (1, "End", 4), (3, "Home", 1), (1, "ArrowRight", 3), (3, "ArrowRight", 4), (4, "ArrowRight", 4), (4, "ArrowLeft", 3), (3, "ArrowLeft", 3)] {
+        let (seen, l, g) = tog_example("{\"at\":$from,\"group\":\"\"}")
+        let out: Vec<Pair> = []
+        assert !tog_key(seen, mut l, mut g, key, mut out)
+        assert to_number(l.at) == to.to_f64() && out[0].key == "stop"
+    }
+}
+
+test "a stretch is chosen by dragging, and a short slip of the hand is not one" {
+    let shape = "[100,1100,0,10,300,1,[[2,34,20],[3,54,200]]]"
+    let (seen, l, _) = tog_example("{\"at\":3,\"group\":\"\",\"lined\":true}")
+    for (to, near) in [(400.0f64, true), (230.0, false)] {
+        let (_, _, g) = tog_example("{\"at\":3,\"group\":\"\",\"lined\":true}")
+        let out: Vec<Pair> = []
+        tog_uses(seen, mut l, mut g, "Down", [tog_read(shape), .Num(200.0), .Num(60.0), .Num(0.0)], mut out)
+        assert out[0].key == "held"
+        tog_uses(seen, mut l, mut g, "Move", [tog_read(shape), .Num(to), .Num(60.0)], mut out)
+        assert tog_uses(seen, mut l, mut g, "Up", [tog_read(shape), .Num(to), .Num(60.0), .Num(0.0)], mut out)
+        assert (l.x is .Some(_)) == near && l.drag is .None
+        l.x = .None
+    }
+}
+
+test "what was found is under the pointer at its place, on the shared time and as recorded" {
+    let shape = tog_shape(tog_read("[100,1100,0,10,300,1,[[2,34,20],[3,54,200]]]"))
+    let (_, l, g) = tog_example("{\"at\":3,\"group\":\"\",\"lined\":true}")
+    assert tog_under(g, l, shape, tog_spot(shape, 550.0, 60.0)) == .Some((2, 1)) && tog_under(g, l, shape, tog_spot(shape, 275.0, 60.0)) is .None
+    l.lined = false
+    // The run's own 1.75 minutes are 4.5 on the shared time.
+    assert tog_under(g, l, shape, tog_spot(shape, 275.0, 60.0)) == .Some((2, 1)) && tog_under(g, l, shape, tog_spot(shape, 550.0, 60.0)) is .None
+    assert tog_under(g, l, shape, tog_spot(shape, 550.0, 40.0)) is .None && !tog_spot(shape, 550.0, 20.0).inside
+}
+
+test "the last run that shows what is usual cannot be taken out" {
+    let (seen, l, g) = tog_example("{\"at\":2,\"group\":\"\"}")
+    let out: Vec<Pair> = []
+    assert tog_uses(seen, mut l, mut g, "Refer", [.Null, .Num(2.0)], mut out) && out.len() == 0
+    assert !tog_uses(seen, mut l, mut g, "Refer", [.Null, .Num(3.0)], mut out)
+    assert write(.Map(out)) == "{\"change\":\"Choose reference runs\",\"detail\":\"Lot 2 added\",\"marks\":[false,true,true,false]}"
+}
+
+test "the box holds every run but blanks and says how many it would use" {
+    let (seen, l, g) = tog_example("{\"at\":2,\"group\":\"\"}")
+    let out: Vec<Pair> = []
+    tog_uses(seen, mut l, mut g, "All", [.Null, .Bool(true)], mut out)
+    assert l.on.len() == 3 && write(tog_box(l, g)).contains("Use 3 runs")
+    tog_uses(seen, mut l, mut g, "Tick", [.Null, .Num(4.0), .Bool(false)], mut out)
+    out = []
+    tog_uses(seen, mut l, mut g, "Use", [.Null], mut out)
+    assert out[0].key == "shut" && out[2].value.text() == "Lot 1, Lot 2" && write(out[3].value) == "[false,true,true,false]"
+}
+
+test "what is looked at of many runs comes back as it was sent" {
+    let text = "{\"at\":3,\"lined\":true,\"part\":\"Picture\",\"odd\":false,\"group\":\"name\",\"x\":[1,2.5],\"hover\":{\"id\":2,\"t\":1.5,\"turn\":4},\"drag\":{\"a\":1,\"px\":60,\"b\":null},\"measure\":\"area\",\"every\":false,\"problem\":null,\"turn\":4,\"on\":[2,3]}"
+    assert write(tog_look_value(tog_look(tog_read(text)))) == text
+}

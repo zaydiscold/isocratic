@@ -1,0 +1,286 @@
+// The open sequence and what is done to it where it can wait a moment (work.js): opening a project, method files,
+// tables, pasted cells, times read anew, the injections of an archive and the examples. work_first.blood has the rest.
+// Part: tools
+namespace page
+
+// Projects --------------------------------------------------------------------
+
+@inline(never)
+priv fn work_or(v: J, move other: J) -> J { if v is .Null { other } else { v.clone() } }
+
+/// What each run of a project is opened with. The page keeps the bytes, so `data` only says whether there are some.
+/// `trail` says whether every line of the audit trail is one.
+/// Answers for each run which run's bytes are its own, nothing for a run of the demo, what is kept of it besides the file,
+/// and what is said where there are no bytes.
+priv fn work_project(format: str, runs: J, trail: J) -> J fails { Refused } {
+    let .List(all) = runs else { fail Refused { why: "This is not an Isocratic project" } }
+    if format != "isocratic-project" { fail Refused { why: "This is not an Isocratic project" } }
+    if !trail.truthy() { fail Refused { why: "The audit trail in this project is damaged, so it was not opened" } }
+    let out: Vec<J> = []
+    for i in 0..all.len() {
+        let r = all[i].clone()
+        // Injections of one archive share its bytes, which are stored with the first of them.
+        let from = if !(under(r, "demo") is .Null) { J.Null } else if under(r, "data") is .Null { under(r, "data_from") } else { work_num(i) }
+        let role = under(r, "role")
+        let none: Vec<J> = []
+        let more: Vec<Pair> = [Pair { key: "unit", value: under(r, "time_unit") }, Pair { key: "role", value: if role.truthy() && role.text() != "sample" { role } else { .Str("unknown") } }]
+        for k in ["demo", "amount", "dilution", "prep", "sample", "repeat_group", "block", "reference"] { more.push(Pair { key: k.clone(), value: under(r, k) }) }
+        // The blank of a run stands by its place from 1, and 0 for none. The words are those of the command line.
+        let own = under(r, "blank")
+        if !(own is .Null) {
+            let place = own.number() ?? -1.0
+            if place < 0.0 || place > all.len().to_f64() || !alike(own, work_num(place.to_u64())) { fail Refused { why: work_says("run # names run # as its blank, and the project has # runs", [work_num(i + 1), own, work_num(all.len())]) } }
+            if place == (i + 1).to_f64() { fail Refused { why: work_says("run # cannot be its own blank", [own]) } }
+            more.push(Pair { key: "blank", value: own })
+        }
+        for k in ["kept", "amounts"] { more.push(Pair { key: k.clone(), value: work_or(under(r, k), J.Map([])) }) }
+        for k in ["edits", "skip", "bands"] { more.push(Pair { key: k.clone(), value: work_or(under(r, k), J.List(none.clone())) }) }
+        put(mut out, .List([from, .Map(more), .Str(work_says("# is only named in this project, not stored in it. Prepare it with \"isocratic save\" to open it here", [under(r, "file")]))]))
+    }
+    .List(out)
+}
+
+/// What is wrong with a project that opened: what its seals say, and files that are no longer those it was saved with.
+/// `files` holds `[name, seal in the project, seal of the file, whether it must have one]`. For the trail, and to be said.
+priv fn work_sound(problem: J, files: [J]) -> J {
+    let changed: Vec<J> = []
+    for f in files { if f is .List(p) { if (given(p, 1).truthy() || given(p, 3).truthy()) && !alike(given(p, 1), given(p, 2)) { put(mut changed, given(p, 0)) } } }
+    let all: Vec<J> = []
+    if problem.truthy() { put(mut all, problem.clone()) }
+    if changed.len() > 0 { put(mut all, .Str(work_says("these files changed: #", [.Str(work_joined(changed, ", "))]))) }
+    if all.len() == 0 { return .Null }
+    let said: J = .Str(work_joined(all, ". Also, "))
+    .List([said.clone(), .Str(work_says("Careful with this project: #", [said])), .Num(12000.0)])
+}
+
+// Method files ----------------------------------------------------------------
+
+/// The method of a file over the usual one. A reference solution of the related substances that nothing is held against is an old one, and goes.
+priv fn work_method(usual: J, own: J) -> J {
+    let method = merge(usual, own)
+    let related = under(method, "related")
+    if !(related is .Map(_)) || under(related, "against").text() == "reference" { return method }
+    let kept: Vec<Pair> = []
+    if related is .Map(pairs) { for p in pairs { if p.key != "reference" { kept.push(p.clone()) } } }
+    if method is .Map(pairs) {
+        let out: Vec<Pair> = []
+        for p in pairs { if p.key == "related" { out.push(Pair { key: "related", value: .Map(kept.clone()) }) } else { out.push(p.clone()) } }
+        return .Map(out)
+    }
+    method
+}
+
+/// What is said once a method is in use. A method made along another axis does not fit.
+priv fn work_loaded(name: J, axis: J, runs: J, counts: J) -> J {
+    let theirs = work_or(axis, J.Str("min"))
+    if runs.truthy() && !alike(theirs, counts) { return .List([.Str(work_says("Careful: method # was made for runs counted in #, and these count in #. Its places and widths do not fit them", [name.clone(), theirs, counts.clone()])), .Num(12000.0)]) }
+    .List([.Str(work_says("Method # is in use", [name.clone()]))])
+}
+
+/// A method file: its name, and what stands in it before the method.
+priv fn work_method_file(name: J, axis: J) -> J {
+    let head: Vec<Pair> = [Pair { key: "format", value: .Str("isocratic-method") }, Pair { key: "version", value: .Num(1.0) }, Pair { key: "name", value: name.clone() }]
+    if !(axis is .Null) { head.push(Pair { key: "axis", value: axis.clone() }) }
+    .List([.Str(work_says("#.isomethod", [name.clone()])), .Map(head)])
+}
+
+// Times read anew ---------------------------------------------------------------
+
+/// The runs whose times can be read in another unit and are not in it yet: the words for the trail, and their places. `runs` holds `[file, unit, notes]`.
+priv fn work_times(to: J, runs: [J]) -> J {
+    let files: Vec<J> = []
+    let places: Vec<J> = []
+    for i in 0..runs.len() {
+        let .List(r) = runs[i] else { continue }
+        let now = work_loose(given(r, 1), work_list(r, 2))
+        if now is .Null || alike(now, to) { continue }
+        put(mut files, given(r, 0))
+        put(mut places, work_num(i))
+    }
+    .List([.Str("Read times as"), .Str(work_says("#: #", [to.clone(), .Str(work_joined(files, ", "))])), .List(places)])
+}
+
+/// Edits by hand on an axis that is `k` times as long.
+priv fn work_stretched(v: J, k: f64) -> J {
+    match v {
+        .Num(x) => .Num(x * k),
+        .List(all) => {
+            let out: Vec<J> = []
+            for x in all { put(mut out, work_stretched(x, k)) }
+            .List(out)
+        }
+        .Map(pairs) => {
+            let out: Vec<Pair> = []
+            for p in pairs { out.push(Pair { key: p.key.clone(), value: work_stretched(p.value, k) }) }
+            .Map(out)
+        }
+        _ => v.clone(),
+    }
+}
+
+// Pasted cells --------------------------------------------------------------------
+
+/// The cells of a paste, and the words for the trail.
+priv fn work_paste(text: str, row: f64, head: J) -> J {
+    let rows: Vec<J> = []
+    for r in read_cells(text) {
+        let cells: Vec<J> = []
+        for c in r { put_text(mut cells, c) }
+        put(mut rows, .List(cells))
+    }
+    let many = work_num(rows.len())
+    .List([.List(rows), .Str("Paste into sequence"), .Str(work_says("# rows from row #, #", [many, .Num(row + 1.0), head.clone()]))])
+}
+
+/// What came of a paste: how many cells were filled, the first two that were not understood, and rows that had no run to go to.
+priv fn work_pasted(filled: J, bad: [J], over: f64) -> J {
+    let all: Vec<J> = [.Str(work_says("# cells filled", [filled.clone()]))]
+    for i in 0..bad.len() { if i < 2 { if bad[i] is .List(b) { put(mut all, .Str(work_says("Row #: #", b))) } } }
+    if bad.len() > 2 { put(mut all, .Str(work_says("# more were not understood", [work_num(bad.len() - 2)]))) }
+    if over > 0.0 { put(mut all, .Str(work_says("# rows had no run to go to", [.Num(over)]))) }
+    .Str(work_joined(all, ". "))
+}
+
+// Injections of an archive ----------------------------------------------------------
+
+/// Which injections of a file to open: their numbers, or the question with the ones to choose from. `list` holds `[number, name, whether it is empty]`.
+priv fn work_inside(file: J, list: [J]) -> J {
+    let full: Vec<J> = []
+    for x in list { if x is .List(p) { if !given(p, 2).truthy() { put(mut full, x.clone()) } } }
+    if full.len() < 2 {
+        // With none left, asking for the first makes the engine say what is wrong with the file.
+        let only: J = .Num(1.0)
+        if full.len() == 1 { if full[0] is .List(p) { only = work_or(given(p, 0), J.Num(1.0)) } }
+        return work_map("open", [.List([only])])
+    }
+    let gone = list.len() - full.len()
+    let more = if gone == 0 { "" } else if gone == 1 { " 1 more holds no signal and is left out." } else { work_says(" # more hold no signal and are left out.", [work_num(gone)]) }
+    work_map("title said every full ways", [.Str(work_says("# holds # runs", [file.clone(), work_num(full.len())])), .Str("Tick the ones to open.$more"), .Str("All of them"), .List(full), .List([.Str("Open"), .Str("Cancel")])])
+}
+
+// Examples -------------------------------------------------------------------------
+
+/// What an example is called, which run it opens at, on which page, and the words for the trail.
+priv fn work_example(which: str, name: J) -> J {
+    let demo = "Open demo"
+    if which == "thirty" { return work_list_of(["Thirty injections (example)", "", "Together", demo, "Synthetic data, thirty injections with four planted faults"], 1, 0.0) }
+    if which == "two" { return work_list_of([work_says("# (example)", [name.clone()]), "", "Compare", demo, "Synthetic data, two runs with planted differences"], 1, 1.0) }
+    work_list_of(["Scouting runs (example)", "", "Plan", demo, "Synthetic data, three gradients of one example mixture"], 1, 0.0)
+}
+
+/// The plan the scouting runs start with. `runs` holds `[name, SHA-256, program]`.
+priv fn work_scouts(dead: J, dwell: J, runs: [J]) -> J {
+    let all: Vec<J> = []
+    for r in runs { if r is .List(p) { put(mut all, work_map("name from program", p.clone())) } }
+    let none: Vec<J> = []
+    work_map("dead_min dwell_min goal runs compounds", [dead.clone(), dwell.clone(), .Num(1.5), .List(all), .List(none)])
+}
+
+/// A limit changed on its card. Without a text: the question and what stands in its box. With one: why it is refused,
+/// nothing where it says the same, or the change. An empty box means that nothing is tested.
+priv fn work_limit(words: J, was: J, key: J, typed: J) -> J {
+    if typed is .Null { return .List([.Str(work_says("#. Empty means not tested", [words.clone()])), .Str(plain(was))]) }
+    let v: J = .Null
+    if typed.text() != "" {
+        let read = read_number(typed.text())
+        if read is .Some(n) { if n >= 0.0 { v = .Num(n) } }
+        if v is .Null { return .Str(work_says("# needs a number, not “#”", [words.clone(), typed.clone()])) }
+    }
+    if alike(v, was) { return .Null }
+    let now = plain(v)
+    work_change("Change method", work_says("#: #", [words.clone(), .Str(if now == "" { "not tested" } else { now })]), [.List([.List([.Str("method"), .Str("limits"), key.clone()]), v.clone()])])
+}
+
+/// Answers a question of this part, or nothing where the question is not one of its own.
+pub fn work_ask(seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } {
+    if !name.starts_with("work") { return .None }
+    let what = name[4..].clone()
+    let a = given(args, 0)
+    let b = given(args, 1)
+    let c = given(args, 2)
+    let all = work_list(args, 0)
+    if what == "Amounts" { return .Some(work_table(work_amount_rows(seen, all), b, c)) }
+    if what == "Peaks" { return .Some(work_table(work_peak_rows(seen, all), b, c)) }
+    if what == "Table" { return .Some(work_table(a, b, c)) }
+    if what == "Project" { return .Some(work_project(a.text(), b, c)?) }
+    if what == "Sound" { return .Some(work_sound(a, work_list(args, 1))) }
+    if what == "Method" { return .Some(.List([work_method(a, b), .Str("Load method")])) }
+    if what == "Loaded" { return .Some(work_loaded(a, b, c, given(args, 3))) }
+    if what == "MethodFile" { return .Some(work_method_file(a, b)) }
+    if what == "Times" { return .Some(work_times(a, work_list(args, 1))) }
+    if what == "Stretched" { return .Some(work_stretched(a, number_at(args, 1))) }
+    if what == "Paste" { return .Some(work_paste(a.text(), number_at(args, 1), c)) }
+    if what == "Pasted" { return .Some(work_pasted(a, work_list(args, 1), number_at(args, 2))) }
+    if what == "Inside" { return .Some(work_inside(a, work_list(args, 1))) }
+    if what == "Example" { return .Some(work_example(a.text(), b)) }
+    if what == "Limit" { return .Some(work_limit(a, b, c, given(args, 3))) }
+    if what == "Scouts" { return .Some(work_scouts(a, b, work_list(args, 2))) }
+    .None
+}
+
+/// Says what using one of its elements does, or nothing where the deed is not one of its own.
+pub fn work_do(mut seen: Seen, name: str, args: [J], given: J) -> Option<J> fails { Refused } { .None }
+
+/// Makes one of its drawings and gives what the drawing says besides, or nothing where it is not one of its own.
+pub fn work_draw(mut pen: Pen, seen: Seen, name: str, args: [J]) -> Option<J> fails { Refused } { .None }
+
+test "a run of a project gets what it does not say, and shares the bytes of another" {
+    let runs = read("[{\"file\":\"a\",\"data\":true,\"role\":\"sample\",\"edits\":[{\"kind\":\"remove\"}]},{\"file\":\"b\",\"data_from\":0},{\"demo\":3}]")?
+    let said = write(work_project("isocratic-project", runs, .Bool(true))?)
+    assert said.starts_with("[[0,{\"unit\":null,\"role\":\"unknown\",\"demo\":null,") && said.contains("\"edits\":[{\"kind\":\"remove\"}]") && said.contains("[0,{") && said.contains("[null,{") && said.contains("b is only named in this project")
+    match try work_project("isocratic-method", runs, .Bool(true)) {
+        .Err(e) => { assert e.why == "This is not an Isocratic project" }
+        .Ok(_) => { assert false }
+    }
+}
+
+test "a project that changed says so once" {
+    assert work_sound(.Null, [.List([.Str("a"), .Null, .Str("1"), .Null])]) is .Null
+    assert write(work_sound(.Str("x"), [.List([.Str("a"), .Str("2"), .Str("1"), .Null]), .List([.Str("b"), .Null, .Str("1"), .Bool(true)])])) == "[\"x. Also, these files changed: a, b\",\"Careful with this project: x. Also, these files changed: a, b\",12000]"
+}
+
+test "an old reference goes, one that is used stays" {
+    let old = read("{\"related\":{\"against\":\"main\",\"reference\":{\"sample\":\"x\"}}}")?
+    let used = read("{\"related\":{\"against\":\"reference\",\"reference\":{\"sample\":\"x\"}}}")?
+    assert write(work_method(read("{\"related\":null,\"a\":1}")?, old)) == "{\"related\":{\"against\":\"main\"},\"a\":1}" && write(work_method(read("{}")?, used)) == write(used)
+    assert write(work_loaded(.Str("M"), .Str("ml"), .Num(2.0), .Str("min"))).contains("Careful: method M was made for runs counted in ml") && write(work_loaded(.Str("M"), .Null, .Num(2.0), .Str("min"))) == "[\"Method M is in use\"]"
+}
+
+test "a paste says what did not fit" {
+    let bad: Vec<J> = []
+    for i in 0..4 { bad.push(.List([.Num(i.to_f64()), .Str("no")])) }
+    assert work_pasted(.Num(3.0), bad, 2.0).text() == "3 cells filled. Row 0: no. Row 1: no. 2 more were not understood. 2 rows had no run to go to"
+    assert write(work_paste("1\t2\n3", 1.0, .Str("Amount"))) == "[[[\"1\",\"2\"],[\"3\"]],\"Paste into sequence\",\"2 rows from row 2, Amount\"]"
+    assert write(work_stretched(read("[{\"kind\":\"add\",\"start_min\":2}]")?, 0.5)) == "[{\"kind\":\"add\",\"start_min\":1}]"
+}
+
+test "one injection opens at once, several are asked about" {
+    let one = work_list([read("[[4,\"a\",false],[5,\"b\",true]]")?], 0)
+    assert write(work_inside(.Str("f"), one)) == "{\"open\":[4]}" && write(work_inside(.Str("f"), [])) == "{\"open\":[1]}"
+    let two = work_list([read("[[4,\"a\",false],[5,\"b\",true],[6,\"c\",false]]")?], 0)
+    assert write(work_inside(.Str("f"), two)).starts_with("{\"title\":\"f holds 2 runs\",\"said\":\"Tick the ones to open. 1 more holds no signal and is left out.\"")
+}
+
+priv fn work_limit_said(typed: J) -> str { write(work_limit(.Str("Tailing at most"), .Num(2.0), .Str("max_tailing"), typed)) }
+
+test "a word is no limit, and an empty box is none" {
+    assert work_limit_said(.Null) == "[\"Tailing at most. Empty means not tested\",\"2\"]"
+    assert work_limit_said(.Str("abc")) == "\"Tailing at most needs a number, not “abc”\"" && work_limit_said(.Str("2,0")) == "null"
+    assert work_limit_said(.Str("1,5")) == "[\"Change method\",\"Tailing at most: 1.5\",[[[\"method\",\"limits\",\"max_tailing\"],1.5]]]"
+    assert work_limit_said(.Str("")) == "[\"Change method\",\"Tailing at most: not tested\",[[[\"method\",\"limits\",\"max_tailing\"],null]]]"
+}
+
+priv fn work_blank_said(blank: f64) -> str {
+    let one: J = .Map([Pair { key: "file", value: .Str("a") }, Pair { key: "blank", value: .Num(blank) }])
+    let two: J = .Map([Pair { key: "file", value: .Str("b") }])
+    match try work_project("isocratic-project", .List([one, two]), .Bool(true)) {
+        .Err(e) => e.why.clone()
+        .Ok(said) => write(said)
+    }
+}
+
+test "a run names its own blank by a place in the project" {
+    assert work_blank_said(2.0).contains("\"blank\":2") && work_blank_said(0.0).contains("\"blank\":0")
+    assert work_blank_said(3.0) == "run 1 names run 3 as its blank, and the project has 2 runs"
+    assert work_blank_said(1.0) == "run 1 cannot be its own blank" && work_blank_said(1.5).starts_with("run 1 names run 1.5")
+}

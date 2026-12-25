@@ -1,0 +1,509 @@
+// The app on Windows: one window with a menu bar and Microsoft's own web view in it. Windows and
+// the web view are spoken to directly: COM objects are read and made here as the tables of
+// functions they are. The one file that is not ours is Microsoft's small WebView2Loader.dll.
+namespace desktop
+
+/// Where the page lives here. Kept from before 2.0, since the page's memory is filed under it.
+pub const HOME_ON_WINDOWS: str = "http://tauri.localhost"
+
+@target(os: "windows")
+pub extern service Win {
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn module_path(m: u64, mut out: [u16]) -> u32 = "GetModuleFileNameW";
+    fn load(path: u64, file: u64, how: u32) -> u64 = "LoadLibraryExW";
+    fn entry(m: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    fn set_env(name: u64, value: u64) -> i32 = "SetEnvironmentVariableW";
+    fn wide_length(p: u64) -> i32 = "lstrlenW";
+    fn to_utf8(page: u32, how: u32, wide: u64, n: i32, mut out: [u8], none: u64, used: u64) -> i32 = "WideCharToMultiByte";
+    fn to_wide(page: u32, how: u32, text: [u8], out: u64, n: i32) -> i32 = "MultiByteToWideChar";
+
+    fn com_start(none: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn com_new(class: u64, outer: u64, where_: u32, iid: u64, mut out: u64) -> i32 = "CoCreateInstance";
+    fn alloc(n: u64) -> u64 = "CoTaskMemAlloc";
+    fn free(p: u64) = "CoTaskMemFree";
+    fn stream(bytes: [u8]) -> u64 = "SHCreateMemStream";
+
+    fn register(class: u64) -> u16 = "RegisterClassExW";
+    fn create(more: u32, class: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, over: u64, menu: u64, module: u64, about: u64) -> u64 = "CreateWindowExW";
+    fn usual(w: u64, m: u32, a: u64, b: u64) -> i64 = "DefWindowProcW";
+    fn show(w: u64, how: i32) -> i32 = "ShowWindow";
+    fn destroy(w: u64) -> i32 = "DestroyWindow";
+    fn quit(code: i32) = "PostQuitMessage";
+    fn next(m: u64, w: u64, from: u32, to: u32) -> i32 = "GetMessageW";
+    fn translate(m: u64) -> i32 = "TranslateMessage";
+    fn dispatch(m: u64) -> i64 = "DispatchMessageW";
+    fn post(w: u64, m: u32, a: u64, b: u64) -> i32 = "PostMessageW";
+    fn keep(w: u64, which: i32, v: u64) -> u64 = "SetWindowLongPtrW";
+    fn kept(w: u64, which: i32) -> u64 = "GetWindowLongPtrW";
+    fn inside(w: u64, rect: u64) -> i32 = "GetClientRect";
+    fn move_to(w: u64, over: u64, x: i32, y: i32, cx: i32, cy: i32, how: u32) -> i32 = "SetWindowPos";
+    fn is_large(w: u64) -> i32 = "IsZoomed";
+    fn let_go() -> i32 = "ReleaseCapture";
+    fn cursor(m: u64, n: u64) -> u64 = "LoadCursorW";
+    fn icon(m: u64, n: u64) -> u64 = "LoadIconW";
+    fn work_area(what: u32, n: u32, rect: u64, how: u32) -> i32 = "SystemParametersInfoW";
+    fn dots() -> u32 = "GetDpiForSystem";
+    fn dots_of(w: u64) -> u32 = "GetDpiForWindow";
+    fn with_frame(rect: u64, style: u32, menu: i32, more: u32, dots: u32) -> i32 = "AdjustWindowRectExForDpi";
+    fn new_bar() -> u64 = "CreateMenu";
+    fn new_menu() -> u64 = "CreatePopupMenu";
+    fn add_line(m: u64, how: u32, id: u64, text: u64) -> i32 = "AppendMenuW";
+    fn key_down(k: i32) -> i16 = "GetKeyState";
+    fn press(n: u32, keys: u64, size: i32) -> u32 = "SendInput";
+    fn message(w: u64, text: u64, title: u64, how: u32) -> i32 = "MessageBoxW";
+    fn ask(config: u64, mut pressed: i32, radio: u64, tick: u64) -> i32 = "TaskDialogIndirect";
+
+    @c_symbol("win_proc") fn on_window() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>;
+    @c_symbol("win_same") fn on_same() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("win_count") fn on_count() -> std.ffi.CFn<fn(u64) -> u32>;
+    @c_symbol("win_event") fn on_event() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+}
+
+/// A call through a table of functions. Fewer arguments than here are fine on this system.
+pub extern service Com {
+    @indirect fn jump(code: u64, this: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32;
+}
+
+struct WinApp { shell: Shell, window: u64, folder: str, environment: u64, controller: u64, view: u64 }
+
+bundle OnWindows = { Ground, Win, Com, std.Unsafe }
+
+// Memory and texts ------------------------------------------------------------
+
+fn peek(p: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).read() }
+fn poke(p: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).write(v) }
+fn poke4(p: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p).write(v) }
+/// Eight bytes where only four are lined up, as in the dialogs' packed tables.
+fn poke44(p: u64, v: u64) needs { std.Unsafe } { poke4(p, (v & 0xFFFFFFFF).to_u32()); poke4(p + 4, (v >> 32).to_u32()) }
+fn peek4(p: u64) -> i32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<i32>(p).read() }
+
+/// Empty memory. `n` is a multiple of four.
+fn fresh(n: u64) -> u64 needs { Win, std.Unsafe } {
+    let p = Win.alloc(n)
+    for i in 0..n / 4 { poke4(p + 4 * i, 0) }
+    p
+}
+/// Our text as Windows reads it, to be freed by whoever asked.
+fn wide(s: str) -> u64 needs { Win, std.Unsafe } {
+    let p = fresh(2 * s.len() + 4)
+    if s.len() > 0 { let _ = Win.to_wide(65001, 0, std.bytes.of_str(s), p, s.len().to_i32()) }
+    p
+}
+fn narrow(p: u64) -> str needs { Win } {
+    if p == 0 { return "" }
+    let n = Win.wide_length(p)
+    if n <= 0 { return "" }
+    let out = std.Vec.filled(3 * n.to_u64(), 0u8)
+    let used = Win.to_utf8(65001, 0, p, n, mut out, 0, 0)
+    if used <= 0 { return "" }
+    std.text.from_utf8(out[0..used.to_u64()].to_vec()) ?? ""
+}
+/// A text the web view gave us. We have to free it.
+fn given(p: u64) -> str needs { Win } { let s = narrow(p); if p != 0 { Win.free(p) }; s }
+
+// COM ---------------------------------------------------------------------------
+
+fn com(o: u64, slot: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32 needs { Com, std.Unsafe } { Com.jump(peek(peek(o) + 8 * slot), o, a, b, c, d, e) }
+fn com1(o: u64, slot: u64, a: u64) -> i32 needs { Com, std.Unsafe } { com(o, slot, a, 0, 0, 0, 0) }
+/// Asks an object for something it writes to an address.
+fn got(o: u64, slot: u64) -> u64 needs { Win, Com, std.Unsafe } {
+    let p = fresh(8)
+    let _ = com1(o, slot, p)
+    let v = peek(p)
+    Win.free(p)
+    v
+}
+fn release(o: u64) needs { Com, std.Unsafe } { if o != 0 { let _ = com1(o, 2, 0) } }
+
+/// An identifier as its 16 bytes lie in memory: the first three parts and the last eight bytes.
+fn guid(p: u64, a: u32, b: u16, c: u16, last: u64) needs { std.Unsafe } {
+    poke(p, a.to_u64() | b.to_u64() << 32 | c.to_u64() << 48)
+    poke(p + 8, last.swap_bytes())
+}
+
+/// What an object of ours was made for. All of them answer to `win_event`.
+const FOR_ENVIRONMENT: u64 = 0
+const FOR_CONTROLLER: u64 = 1
+const FOR_SCRIPT: u64 = 2
+const FOR_MESSAGE: u64 = 3
+const FOR_FILE: u64 = 4
+const FOR_TRAVEL: u64 = 5
+const FOR_NEW_WINDOW: u64 = 6
+const FOR_PERMISSION: u64 = 7
+const FOR_KEY: u64 = 8
+
+/// An object the web view calls back: its table, the window, its purpose and its name. They live as
+/// long as the app, so nobody counts them.
+fn ear(w: u64, purpose: u64, a: u32, b: u16, c: u16, last: u64) -> u64 needs { Win, std.Unsafe } {
+    let o = fresh(40)
+    let table = fresh(32)
+    poke(table, Win.on_same().raw())
+    poke(table + 8, Win.on_count().raw())
+    poke(table + 16, Win.on_count().raw())
+    poke(table + 24, Win.on_event().raw())
+    poke(o, table)
+    poke(o + 8, w)
+    poke(o + 16, purpose)
+    guid(o + 24, a, b, c, last)
+    o
+}
+
+// Start ---------------------------------------------------------------------------
+
+/// A usual window that does not paint under the web view.
+const STYLE: u32 = 0x02CF0000
+const USER: i32 = -21
+
+pub fn start_windows(files: Vec<str>) needs { OnWindows, std.sys.Env } {
+    let _ = Win.com_start(0, 2)
+    let units = std.Vec.filled(32768, 0u16)
+    let n = Win.module_path(0, mut units)
+    let exe = std.sys.utf16_slice_to_utf8(units[0..n.to_u64()]) ?? ""
+    let cut = exe.len()
+    while cut > 0 && exe.byte(cut - 1) != '\\' { cut -= 1 }
+    let folder = if cut > 0 { exe[0..cut - 1].clone() } else { "." }
+    let shell = Shell.new("", false)
+    if files.len() > 0 { let _ = shell.opened(files) }
+    let at = std.hot.box_new(WinApp { shell: move shell, window: 0, folder: folder.clone(), environment: 0, controller: 0, view: 0 })
+
+    let module = Win.module(0)
+    let name = wide("Isocratic")
+    let class = fresh(80)
+    poke4(class, 80)
+    poke(class + 8, Win.on_window().raw())
+    poke(class + 24, module)
+    poke(class + 32, Win.icon(module, 1))
+    poke(class + 40, Win.cursor(0, 32512))
+    poke(class + 48, 6)
+    poke(class + 64, name)
+    let _ = Win.register(class)
+    // As large as before 2.0, in the screen's own dots, but never larger than the screen.
+    let dots = Win.dots()
+    let r = fresh(16)
+    poke4(r + 8, 1440 * dots / 96)
+    poke4(r + 12, 920 * dots / 96)
+    let _ = Win.with_frame(r, STYLE, 1, 0, dots)
+    let (cx, cy) = (peek4(r + 8) - peek4(r), peek4(r + 12) - peek4(r + 4))
+    let _ = Win.work_area(48, 0, r, 0)
+    let (left, top, wide_, high) = (peek4(r), peek4(r + 4), peek4(r + 8) - peek4(r), peek4(r + 12) - peek4(r + 4))
+    if cx > wide_ { cx = wide_ }
+    if cy > high { cy = high }
+    let w = Win.create(0, name, name, STYLE, left + (wide_ - cx) / 2, top + (high - cy) / 2, cx, cy, 0, win_menus(), module, 0)
+    let _ = Win.keep(w, USER, at)
+    std.hot.with_box_mut(at, |mut a: WinApp| { a.window = w })
+    let _ = Win.show(w, 5)
+    if !open_view(w, folder) { no_view(w) }
+
+    let m = fresh(48)
+    while Win.next(m, 0, 0, 0) > 0 { let _ = Win.translate(m); let _ = Win.dispatch(m) }
+}
+
+/// Asks for the web view. The rest happens in `win_event`, step by step.
+fn open_view(w: u64, folder: str) -> bool needs { OnWindows, std.sys.Env } {
+    // The page needs no opinion from a server on where it goes, and stays in its window.
+    let _ = Win.set_env(wide("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"), wide("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"))
+    let loader = Win.load(wide("$folder\\WebView2Loader.dll"), 0, 8)
+    if loader == 0 { return false }
+    let open = Win.entry(loader, c"CreateCoreWebView2EnvironmentWithOptions")
+    if open == 0 { return false }
+    // The same folder as before 2.0, so what the page remembered is still there.
+    let data = "${std.os.env("LOCALAPPDATA") ?? folder}\\io.github.zaydiscold.isocratic"
+    let done = ear(w, FOR_ENVIRONMENT, 0x4e8a3389, 0xc9d8, 0x4bd2, 0xb6b5124fee6cc14d)
+    Com.jump(open, 0, wide(data), 0, done, 0, 0) >= 0
+}
+fn no_view(w: u64) needs { OnWindows } {
+    let _ = Win.message(w, wide("Isocratic shows its page with Microsoft Edge WebView2, which did not start. It is part of Windows 11 and can be had for Windows 10 from Microsoft: search for “WebView2 Runtime”."), wide("Isocratic"), 16)
+    let _ = Win.destroy(w)
+}
+
+fn win_menu(bar: u64, title: str) -> u64 needs { Win, std.Unsafe } { let m = Win.new_menu(); let _ = Win.add_line(bar, 16, m, wide(title)); m }
+/// One line of a menu, or a gap where the number is 0.
+fn win_line(m: u64, id: u64, title: str) needs { Win, std.Unsafe } { let _ = Win.add_line(m, if id == 0 { 2048 } else { 0 }, id, wide(title)) }
+
+fn win_menus() -> u64 needs { Win, std.Unsafe } {
+    let bar = Win.new_bar()
+    let file = win_menu(bar, "&File")
+    win_line(file, 1, "&Open…\tCtrl+O")
+    win_line(file, 2, "&Save\tCtrl+S")
+    win_line(file, 3, "Save &As…\tCtrl+Shift+S")
+    win_line(file, 4, "&Print Report…\tCtrl+P")
+    win_line(file, 0, "")
+    win_line(file, 6, "E&xit\tAlt+F4")
+    let edit = win_menu(bar, "&Edit")
+    win_line(edit, 10, "Cu&t\tCtrl+X")
+    win_line(edit, 11, "&Copy\tCtrl+C")
+    win_line(edit, 12, "&Paste\tCtrl+V")
+    win_line(edit, 13, "Select &All\tCtrl+A")
+    let win = win_menu(bar, "&Window")
+    win_line(win, 20, "Mi&nimize")
+    win_line(win, 21, "Ma&ximize")
+    let help = win_menu(bar, "&Help")
+    win_line(help, 30, "&About Isocratic")
+    bar
+}
+
+/// Presses Ctrl and a letter for the page, which has the keyboard.
+fn press_with_ctrl(w: u64, key: u32) needs { OnWindows } {
+    let c = std.hot.with_box(Win.kept(w, USER), |a: WinApp| a.controller)
+    if c != 0 { let _ = com1(c, 12, 0) }
+    let p = fresh(160)
+    for i in 0..4u64 {
+        poke4(p + 40 * i, 1)
+        poke4(p + 40 * i + 8, if i == 0 || i == 3 { 17 } else { key })
+        poke4(p + 40 * i + 12, if i > 1 { 2 } else { 0 })
+    }
+    let _ = Win.press(4, p, 40)
+    Win.free(p)
+}
+
+// What the shell wants done ----------------------------------------------------------
+
+fn win_shell(w: u64, f: |mut Shell| -> Vec<Act> from { f }) needs { OnWindows } {
+    let at = Win.kept(w, USER)
+    let app = std.hot.box_take<WinApp>(at)
+    let acts = f(mut app.shell)
+    std.hot.box_put(at, move app)
+    win_perform(w, acts)
+}
+
+fn win_say(w: u64, js: str) needs { OnWindows } {
+    let v = std.hot.with_box(Win.kept(w, USER), |a: WinApp| a.view)
+    if v == 0 { return }
+    let s = wide(js)
+    let _ = com1(v, 29, s)
+    Win.free(s)
+}
+
+fn win_perform(w: u64, acts: Vec<Act>) needs { OnWindows } {
+    for a in acts {
+        match a {
+            .Say(js) => win_say(w, js)
+            .AskPlace { id, name } => {
+                let path = win_place(w, name)
+                win_shell(w, |mut s| s.picked(id, path))
+            }
+            .AskPerson { id, title, text, buttons } => {
+                let i = win_ask(w, title, text, buttons)
+                win_perform(w, [good(id, quoted(buttons[i]))])
+            }
+            .Print { id } => { win_say(w, "window.print()"); win_perform(w, [good(id, "null")]) }
+            // As if the title bar had been taken hold of.
+            .Drag => { let _ = Win.let_go(); let _ = Win.post(w, 161, 2, 0) }
+            .Zoom => { let _ = Win.show(w, if Win.is_large(w) != 0 { 9 } else { 3 }) }
+            .Destroy => { let _ = Win.destroy(w) }
+            .Stay => {}
+            .Full { id } => win_perform(w, [good(id, "false")])
+            // The shell refuses these itself where there is no keychain and no door.
+            .Keep { id, .. } => win_perform(w, [bad(id, "keys can be remembered only on a Mac so far")])
+            .Kept { id, .. } => win_perform(w, [good(id, "null")])
+            .Forget { id, .. } => win_perform(w, [good(id, "null")])
+            .Listen { .. } => {}
+            .Unlisten { .. } => {}
+        }
+    }
+}
+
+/// The system's save dialog.
+fn win_place(w: u64, name: str) -> Option<str> needs { OnWindows } {
+    let ids = fresh(32)
+    guid(ids, 0xC0B4E2F3, 0xBA21, 0x4773, 0x8DBA335EC946EB8B)
+    guid(ids + 16, 0x84BCCD23, 0x5FDE, 0x4CDB, 0xAEA4AF64B83D78AB)
+    let d: u64 = 0
+    let made = Win.com_new(ids, 0, 1, ids + 16, mut d)
+    Win.free(ids)
+    if made < 0 || d == 0 { return .None }
+    let s = wide(name)
+    let _ = com1(d, 15, s)
+    Win.free(s)
+    let path = ""
+    if com1(d, 3, w) >= 0 {
+        let item = got(d, 20)
+        if item != 0 {
+            let out = fresh(8)
+            let _ = com(item, 5, 0x80058000, out, 0, 0, 0)
+            path = given(peek(out))
+            Win.free(out)
+            release(item)
+        }
+    }
+    release(d)
+    if path == "" { .None } else { .Some(path) }
+}
+
+/// Asks with one to three buttons. Closing the question counts as the last, which changes nothing.
+fn win_ask(w: u64, title: str, words: str, buttons: Vec<str>) -> u64 needs { OnWindows } {
+    let texts: Vec<u64> = [wide(title), wide(words), wide("Isocratic")]
+    for b in buttons { texts.push(wide(b)) }
+    // Twelve bytes for each button: its number, then its text.
+    let rows = fresh(12 * buttons.len())
+    for i in 0..buttons.len() {
+        poke4(rows + 12 * i, 100 + i.to_u32())
+        poke44(rows + 12 * i + 4, texts[3 + i])
+    }
+    let c = fresh(160)
+    poke4(c, 160)
+    poke44(c + 4, w)
+    poke4(c + 20, 0x1008)
+    poke44(c + 28, texts[2])
+    poke44(c + 36, 0xFFFF)
+    poke44(c + 44, texts[0])
+    poke44(c + 52, texts[1])
+    poke4(c + 60, buttons.len().to_u32())
+    poke44(c + 64, rows)
+    poke4(c + 72, 100)
+    let pressed: i32 = 0
+    let _ = Win.ask(c, mut pressed, 0, 0)
+    for p in texts { Win.free(p) }
+    Win.free(rows)
+    Win.free(c)
+    if pressed >= 100 && pressed.to_u64() - 100 < buttons.len() { pressed.to_u64() - 100 } else { buttons.len() - 1 }
+}
+
+// The web view, step by step --------------------------------------------------------------
+
+/// The web view stands: its settings, what it tells us, and then the page.
+fn dress(w: u64, controller: u64) needs { OnWindows } {
+    let _ = com1(controller, 1, 0)
+    let v = got(controller, 25)
+    std.hot.with_box_mut(Win.kept(w, USER), |mut a: WinApp| { a.controller = controller; a.view = v })
+    let s = got(v, 3)
+    // No status bar, no developer tools, nothing of ours for scripts to hold.
+    for slot in [10u64, 12, 16] { let _ = com1(s, slot, 0) }
+    release(s)
+    let token = fresh(8)
+    let _ = com(v, 34, ear(w, FOR_MESSAGE, 0x57213f19, 0x00e6, 0x49fa, 0x8e07898ea01ecbd2), token, 0, 0, 0)
+    let _ = com(v, 55, ear(w, FOR_FILE, 0xab00b74c, 0x15f1, 0x4646, 0x80e8e76341d25d71), token, 0, 0, 0)
+    let _ = com(v, 7, ear(w, FOR_TRAVEL, 0x9adbe429, 0xf36d, 0x432b, 0x9ddcf8881fbd76e3), token, 0, 0, 0)
+    let _ = com(v, 44, ear(w, FOR_NEW_WINDOW, 0xd4c185fe, 0xc81c, 0x4989, 0x97af2d3fa7ab5651), token, 0, 0, 0)
+    let _ = com(v, 23, ear(w, FOR_PERMISSION, 0x15e1c6a3, 0xc72a, 0x4df3, 0x91d7d097fbec6bfd), token, 0, 0, 0)
+    let _ = com(controller, 19, ear(w, FOR_KEY, 0xb29c7e28, 0xfa79, 0x41a8, 0x8e4465811c76dcb2), token, 0, 0, 0)
+    let _ = com(v, 57, wide("$HOME_ON_WINDOWS/*"), 0, 0, 0, 0)
+    fit(w)
+    // The page is opened when the script that joins it to us is in place.
+    let _ = com(v, 27, wide(BRIDGE), ear(w, FOR_SCRIPT, 0xb99369f3, 0x9b11, 0x47b5, 0xbc6f8e7895fcea17), 0, 0, 0)
+}
+
+/// The web view fills the window.
+fn fit(w: u64) needs { OnWindows } {
+    let c = std.hot.with_box(Win.kept(w, USER), |a: WinApp| a.controller)
+    if c == 0 { return }
+    let r = fresh(16)
+    let _ = Win.inside(w, r)
+    let _ = com1(c, 6, r)
+    Win.free(r)
+}
+
+/// One of the page's own files.
+fn win_file(w: u64, args: u64) needs { OnWindows } {
+    let (folder, environment) = std.hot.with_box(Win.kept(w, USER), |a: WinApp| (a.folder.clone(), a.environment))
+    let request = got(args, 3)
+    let name = file_of(given(got(request, 3)), HOME_ON_WINDOWS)
+    release(request)
+    let bytes: Vec<u8> = []
+    let there = false
+    if name is .Some(n) {
+        let read = try std.sys.Fs.read("$folder\\page\\$n")
+        if read is .Ok(b) { bytes = b; there = true }
+    }
+    let stream = Win.stream(bytes)
+    let (reason, head, out) = (wide(if there { "OK" } else { "Not Found" }), wide("Content-Type: ${kind(name ?? "")}\r\nContent-Security-Policy: $RULES\r\nX-Content-Type-Options: nosniff"), fresh(8))
+    let _ = com(environment, 4, stream, if there { 200 } else { 404 }, reason, head, out)
+    let answer = peek(out)
+    if answer != 0 { let _ = com1(args, 5, answer) }
+    release(answer); release(stream)
+    for p in [reason, head, out] { Win.free(p) }
+}
+
+/// Keys the page would otherwise keep to itself.
+fn win_key(w: u64, args: u64) needs { OnWindows } {
+    let p = fresh(8)
+    let _ = com1(args, 3, p)
+    let event = peek4(p)
+    let _ = com1(args, 4, p)
+    let key = peek4(p)
+    Win.free(p)
+    let (ctrl, shift, alt) = (Win.key_down(17) < 0, Win.key_down(16) < 0, Win.key_down(18) < 0)
+    let id: u64 = 0
+    if event == 0 && ctrl && !alt {
+        if key == 79 && !shift { id = 1 } else if key == 83 { id = if shift { 3 } else { 2 } } else if key == 80 && !shift { id = 4 }
+    }
+    if event == 2 && key == 115 { id = 6 }
+    if id != 0 { let _ = com1(args, 8, 1); let _ = Win.post(w, 273, id, 0) }
+    // Alt with a letter opens a menu.
+    else if event == 2 && key >= 65 && key <= 90 { let _ = com1(args, 8, 1); let _ = Win.post(w, 274, 0xF100, key.to_u64() + 32) }
+}
+
+@c_fn("win_event") @target(os: "windows")
+pub fn win_event(this: u64, a: u64, b: u64) -> i32 { provide { std.Unsafe } { provide { std.sys.Host, std.os.Libc, Win, Com } {
+    let (w, purpose) = (peek(this + 8), peek(this + 16))
+    if purpose == FOR_ENVIRONMENT {
+        if b == 0 { no_view(w); return 0 }
+        let _ = com1(b, 1, 0)
+        std.hot.with_box_mut(Win.kept(w, USER), |mut x: WinApp| { x.environment = b })
+        let _ = com(b, 3, w, ear(w, FOR_CONTROLLER, 0x6c4819f3, 0xc9b7, 0x4260, 0x8127c9f5bde7f68c), 0, 0, 0)
+    }
+    else if purpose == FOR_CONTROLLER { if b == 0 { no_view(w) } else { dress(w, b) } }
+    else if purpose == FOR_SCRIPT {
+        let (v, c) = std.hot.with_box(Win.kept(w, USER), |x: WinApp| (x.view, x.controller))
+        let _ = com1(v, 5, wide("$HOME_ON_WINDOWS/"))
+        let _ = com1(c, 12, 0)
+    }
+    else if purpose == FOR_MESSAGE {
+        // Only our own page is heard.
+        if !given(got(b, 3)).starts_with("$HOME_ON_WINDOWS/") { return 0 }
+        let words = given(got(b, 5))
+        win_shell(w, |mut s| s.take(words))
+    }
+    else if purpose == FOR_FILE { win_file(w, b) }
+    // The window shows our page and never goes anywhere else, nor opens another.
+    else if purpose == FOR_TRAVEL { if !given(got(b, 3)).starts_with("$HOME_ON_WINDOWS/") { let _ = com1(b, 8, 1) } }
+    else if purpose == FOR_NEW_WINDOW { let _ = com1(b, 6, 1) }
+    // Camera, place, notes: the page needs none of them. Reading the clipboard asks the person.
+    else if purpose == FOR_PERMISSION { if got(b, 4) & 0xFFFFFFFF != 6 { let _ = com1(b, 7, 2) } }
+    else if purpose == FOR_KEY { win_key(w, b) }
+    0
+} } }
+
+/// Whether an object of ours is what the web view takes it for: itself, or the root of all objects.
+@c_fn("win_same") @target(os: "windows")
+pub fn win_same(this: u64, iid: u64, out: u64) -> i32 { provide { std.Unsafe } {
+    let (lo, hi) = (peek(iid), peek(iid + 8))
+    let same = lo == peek(this + 24) && hi == peek(this + 32) || lo == 0 && hi == 0x46000000000000C0
+    poke(out, if same { this } else { 0 })
+    if same { 0 } else { -2147467262 }
+} }
+@c_fn("win_count") @target(os: "windows")
+pub fn win_count(this: u64) -> u32 { 1 }
+
+@c_fn("win_proc") @target(os: "windows")
+pub fn win_proc(w: u64, m: u32, a: u64, b: u64) -> i64 { provide { std.Unsafe } { provide { std.sys.Host, std.os.Libc, Win, Com } {
+    let at = Win.kept(w, USER)
+    if at == 0 { return Win.usual(w, m, a, b) }
+    // Size, focus, moved, smallest size, another screen, a command, close, gone.
+    if m == 5 { fit(w); return 0 }
+    if m == 7 { let c = std.hot.with_box(at, |x: WinApp| x.controller); if c != 0 { let _ = com1(c, 12, 0) }; return 0 }
+    if m == 3 { let c = std.hot.with_box(at, |x: WinApp| x.controller); if c != 0 { let _ = com1(c, 23, 0) }; return 0 }
+    if m == 36 {
+        let dots = Win.dots_of(w)
+        poke4(b + 24, 720 * dots / 96)
+        poke4(b + 28, 520 * dots / 96)
+        return 0
+    }
+    if m == 736 {
+        let _ = Win.move_to(w, 0, peek4(b), peek4(b + 4), peek4(b + 8) - peek4(b), peek4(b + 12) - peek4(b + 4), 20)
+        return 0
+    }
+    if m == 273 {
+        let id = a & 0xFFFF
+        if id >= 1 && id <= 4 { win_perform(w, [chosen(COMMANDS[id - 1])]) }
+        else if id == 6 { win_shell(w, |mut s| s.closing()) }
+        else if id == 10 { press_with_ctrl(w, 88) } else if id == 11 { press_with_ctrl(w, 67) }
+        else if id == 12 { press_with_ctrl(w, 86) } else if id == 13 { press_with_ctrl(w, 65) }
+        else if id == 20 { let _ = Win.show(w, 6) } else if id == 21 { win_perform(w, [.Zoom]) }
+        else if id == 30 { let _ = win_ask(w, "Isocratic $VERSION", COPYRIGHT, ["OK"]) }
+        return 0
+    }
+    if m == 16 { win_shell(w, |mut s| s.closing()); return 0 }
+    if m == 2 { Win.quit(0); return 0 }
+    Win.usual(w, m, a, b)
+} } }

@@ -1,0 +1,5 @@
+Package {
+    name: "iso.curves"
+    version: "2.0.0"
+    deps: [Dep { name: "iso.maths" }, Dep { name: "iso.model" }]
+}

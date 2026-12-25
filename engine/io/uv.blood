@@ -1,0 +1,95 @@
+namespace iso.io
+
+pub fn uv_version(b: [u8]) -> u64 {
+    if (le(b,0,3) ?? 0) == 0x313302 { return 31 }
+    if (le(b,0,4) ?? 0) == 0x31333103 { return 131 }
+    0
+}
+
+priv fn uv_word(b: [u8], at: u64) -> u64 fails { ReadError } {
+    require_bytes(b,at,2)?
+    std.bytes.load_u16_le(b,at).to_u64()
+}
+
+pub fn read_uv(b: [u8], factor: f64) -> Read fails { ReadError } {
+    let version = uv_version(b)
+    if version == 0 { fail unsupported("expected Agilent spectra, version 31 or 131") }
+    let modern = version == 131
+    let block = be32(b,0x108)?
+    let end = be32(b,0x104)?
+    let count = be32(b,0x116)?
+    if block == 0 { fail damaged("impossible data block") }
+    let at = (block-1)*512
+    let scale = be_double(b,if modern { 0xc0d } else { 0x13e })?*factor
+    if !scale.is_finite() || scale == 0.0 { fail damaged("unusable scale factor") }
+    let open = end == 0 && count == 0
+    if open { end = b.len(); count = std.u64.MAX }
+    if end > b.len() || at > end { fail damaged(SHORT) }
+    let times: Vec<f64> = []
+    let values: Vec<f32> = []
+    let grid: [u64;3] = [0;3]
+    while times.len() < count {
+        if open && !fits(b,at,4) { break }
+        let kind = uv_word(b,at)?
+        let size = uv_word(b,at+2)?
+        let next = at+size
+        if open && (size < 22 || next > end || kind != 67 && kind != 70) { break }
+        require_bytes(b,at+4,4)?
+        let time = word(b,at+4).to_f64()/60000.0
+        let now = [uv_word(b,at+8)?,uv_word(b,at+10)?,uv_word(b,at+12)?]
+        if now[2] == 0 || now[1] < now[0] || next > end || size < 22 { fail damaged("the spectrum at byte $at makes no sense") }
+        if times.is_empty() { grid = now }
+        if grid != now {
+            let t = std.text.fmt_f64_fixed_ties_even(time,3)
+            fail unsupported("the wavelengths of these spectra change at $t min, which this version does not read. Export the run as AIA/ANDI (.cdf) or CSV")
+        }
+        if !times.is_empty() && time <= times[times.len()-1] { fail damaged("the times do not keep increasing") }
+        let many = (now[1]-now[0])/now[2]+1
+        let p = at+22
+        let level: i64 = 0
+        for _ in 0..many {
+            let stored = if kind == 67 {
+                require_bytes(b,p,2)?
+                let diff = std.bytes.load_i16_le(b,p)
+                p += 2
+                if diff == std.i16.MIN {
+                    require_bytes(b,p,4)?
+                    level = std.bytes.load_i32_le(b,p).to_i64()
+                    p += 4
+                } else { level += diff.to_i64() }
+                level.to_f64()
+            } else if kind == 70 {
+                require_bytes(b,p,8)?
+                p += 8
+                std.f64.from_bits(std.bytes.load_u64_le(b,p-8))
+            } else {
+                fail unsupported("these spectra are of a kind this version does not read ($kind, at byte $at). Export the run as AIA/ANDI (.cdf) or CSV")
+            }
+            let v = (stored*scale).to_f32()
+            if p > next || !v.is_finite() { fail damaged("the spectrum at byte $at is cut short or holds values that are not numbers") }
+            values.push(v)
+        }
+        if p != next { fail damaged("the spectrum at byte $at is longer than its wavelengths") }
+        times.push(time)
+        at = next
+    }
+    let n = times.len()
+    if n < 2 || grid[1] <= grid[0] { fail unsupported("this file holds $n spectra, and a run needs at least two") }
+    if at != end && !open { fail damaged("the spectra do not end where the file says") }
+    let units = agilent_text(b,modern,0xc15,0x146) ?? ""
+    if units.is_empty() { units = "mAU" }
+    let s = iso.model.Spectra { units: move units, start_nm: grid[0].to_f64()/20.0, step_nm: grid[2].to_f64()/20.0, wavelengths: (grid[1]-grid[0])/grid[2]+1, values: move values,
+        start_min: 0.0, step_min: 0.0, times: 0, at: [], nms: [] }
+    set_times(mut s,move times)
+    let r = Read { format: "Agilent ChemStation", spectra: .Some(move s),
+        sample: agilent_text(b,modern,0x35a,0x18) ?? "", operator: agilent_text(b,modern,0x758,0x94) ?? "",
+        acquired: agilent_text(b,modern,0x957,0xb2) ?? "", method: agilent_text(b,modern,0xa0e,0xe4) ?? "" }
+    if open { r.notes.push("This run was never finished, so its file does not say how much it holds. All $n spectra that were recorded are here.") }
+    r
+}
+
+test "both Agilent spectrum layouts have a checked header" {
+    assert uv_version([2u8,51,49]) == 31 && uv_version([3u8,49,51,49]) == 131
+    let .Err(e) = try read_uv([2u8,51,49],1.0) else { assert false; return }
+    assert e.message == "damaged file: file ends before byte 264"
+}

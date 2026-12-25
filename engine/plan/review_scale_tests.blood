@@ -1,0 +1,7 @@
+namespace iso.plan
+
+test "review: a measured reference at its own limit is kept" {
+    let reference = r#"{"column":{"length_mm":150,"id_mm":4.6,"particle_um":5,"porosity":0.68},"flow_ml_min":1,"solvent":"methanol","temperature_c":25,"organic_pct":40,"bar":77}"#
+    let v = answer("plan_pressure",column_case().replace("\"limit_bar\":100","\"measured\":$reference,\"limit_bar\":77"))?
+    assert number(v,"methods.0.pressure_bar") == 77.0 && shown(v,"kept") == "[0]"
+}

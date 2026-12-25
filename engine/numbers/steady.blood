@@ -1,0 +1,1907 @@
+// How far a result can be trusted, and why it is what it is.
+//
+// Nothing is measured here. Every other answer comes from the engine's `process` with one thing in
+// the batch changed, so what is shown as an alternative is what the app would give if that choice
+// were made.
+namespace iso.numbers.steady
+
+/// Answers the operations of this part, or nothing when `op` is not one of them.
+pub fn call(mut e: iso.engine.Engine, op: str, params: iso.json.Value, _data: [u8]) -> Option<iso.json.Value> fails { iso.numbers.support.Fault } {
+    if op == "steady" { return .Some(steady(mut e, params)?) }
+    if op == "explain" { return .Some(explain(mut e, params)?) }
+    .None
+}
+
+/// Peaks are looked for once more with a peak width this much smaller, and once with one this much larger.
+priv const WIDTHS: [f64; 2] = [0.6, 1.7]
+/// Largest difference between the three answers, in percent, for the first two words.
+priv const STEADY: f64 = 1.0
+priv const MOVES: f64 = 5.0
+/// How many sets of settings keep their peaks. Each set holds the peaks of the runs in use.
+priv const KEPT: u64 = 6
+
+// Values, read the way serde_json reads them ----------------------------
+
+fn refuse(text: str) -> iso.numbers.support.Fault { iso.numbers.support.Fault { text: text.clone() } }
+
+/// `v[key]`: null where there is no such key, or no object.
+fn get(v: iso.json.Value, key: str) -> iso.json.Value { iso.numbers.support.jget(v, key) }
+
+/// The items of a list, and none where it is no list.
+fn items(v: iso.json.Value) -> Vec<iso.json.Value> { iso.numbers.support.jvals(v) }
+
+/// `v[key] == other`.
+fn same_at(v: iso.json.Value, key: str, other: iso.json.Value) -> bool {
+    match v.get(key) {
+        .Some(x) => iso.numbers.support.same_value(x, other),
+        .None => other is .Null,
+    }
+}
+
+/// `v[key] == "text"`.
+fn says(v: iso.json.Value, key: str, text: str) -> bool {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Str(s) => s == text,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+/// `v[key] == true`.
+fn yes(v: iso.json.Value, key: str) -> bool {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Bool(b) => b,
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+/// `v[key] == k` for a count.
+fn counts_as(v: iso.json.Value, key: str, k: u64) -> bool {
+    match v.get(key) {
+        .Some(x) => match x.as_u64() {
+            .Some(n) => n == k,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// `v[key].as_f64()`.
+fn number_at(v: iso.json.Value, key: str) -> Option<f64> {
+    match v.get(key) {
+        .Some(x) => x.as_f64(),
+        .None => .None,
+    }
+}
+
+/// `v[key].is_null()`.
+fn none_at(v: iso.json.Value, key: str) -> bool { v.null_at(key) }
+
+fn among(list: [iso.json.Value], v: iso.json.Value) -> bool {
+    for x in list {
+        if iso.numbers.support.same_value(x, v) { return true }
+    }
+    false
+}
+
+/// `v[key] = value` as serde_json has it: nothing there yet becomes an object.
+fn put(v: iso.json.Value, key: str, move value: iso.json.Value) -> iso.json.Value {
+    let made = match v {
+        .Object(o) => iso.json.Object { members: o.members.clone() },
+        _ => iso.json.Object.new(),
+    }
+    made.put(key.clone(), move value)
+    iso.json.Value.Object(move made)
+}
+
+/// `v[outer][key] = value`.
+fn put_in(v: iso.json.Value, outer: str, key: str, move value: iso.json.Value) -> iso.json.Value {
+    put(v, outer, put(get(v, outer), key, move value))
+}
+
+fn text(s: str) -> iso.json.Value { iso.json.Value.Str(s.clone()) }
+
+fn maybe(x: Option<f64>) -> iso.json.Value {
+    match x {
+        .Some(v) => iso.json.float(v),
+        .None => iso.json.Value.Null,
+    }
+}
+
+fn maybe_text(x: Option<str>) -> iso.json.Value {
+    match x {
+        .Some(s) => iso.json.Value.Str(s.clone()),
+        .None => iso.json.Value.Null,
+    }
+}
+
+fn texts(v: [str]) -> iso.json.Value {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(v.len())
+    for s in v { out.push(text(s)) }
+    iso.json.Value.Array(move out)
+}
+
+/// The strings of a list, leaving out what is no string.
+fn strings(v: iso.json.Value) -> Vec<str> { iso.numbers.support.jstrs(v) }
+
+// The sequence ----------------------------------------------------------
+
+/// A sequence with the settings its peaks were found with written down.
+struct Case {
+    method: iso.json.Value,
+    runs: Vec<iso.json.Value>,
+}
+
+/// What `process` is asked: this method, these runs, as a saved project has them.
+fn asked_of(method: iso.json.Value, runs: Vec<iso.json.Value>) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("method", method.clone())
+    o.put("runs", iso.json.Value.Array(runs.clone()))
+    o.put("saved", iso.json.Value.Bool(true))
+    iso.json.Value.Object(move o)
+}
+
+/// `method["integration"][k]`, or `p[k]` where the method does not say.
+fn given(method: iso.json.Value, p: iso.json.Value, k: str) -> Option<f64> {
+    match number_at(get(method, "integration"), k) {
+        .Some(v) => .Some(v),
+        .None => number_at(p, k),
+    }
+}
+
+/// The runs asked for and the standards their amounts come from. Peak widths are taken from the
+/// result on screen when the caller knows them, and measured from the whole sequence otherwise.
+/// `only` holds the runs in question.
+fn Case.new(mut e: iso.engine.Engine, p: iso.json.Value, only: Option<Vec<iso.json.Value>>) -> Case fails { iso.numbers.support.Fault } {
+    let method = get(p, "method")
+    if method is .Null { method = iso.json.Value.Object(iso.json.Object.new()) }
+    let runs_asked = get(p, "runs")
+    if !(runs_asked is .Array(_)) { fail refuse("which runs?") }
+    let all = items(runs_asked)
+    let integration = get(method, "integration")
+    let is_object = method is .Object(_)
+    let settings_fit = integration is .Null || integration is .Object(_)
+    if !is_object || !settings_fit { fail refuse("the method is not an object") }
+    let width = given(method, p, "peak_width_min")
+    let widening = given(method, p, "widening")
+    if width is .None || widening is .None {
+        let out = iso.numbers.parts.process(mut e, asked_of(method, all))?
+        width = number_at(out, "peak_width_min")
+        widening = number_at(out, "widening")
+    }
+    method = put_in(method, "integration", "peak_width_min", maybe(width))
+    method = put_in(method, "integration", "widening", maybe(widening))
+    // One run between two sets of standards keeps them apart, or a bracket would grow. And one run
+    // that states its internal standard makes the statement count for all.
+    let internal = iso.numbers.support.jstr(get(get(method, "calibration"), "internal"))
+    let apart = false
+    let states = false
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for r in all {
+        let standard = says(r, "role", "standard")
+        let first = !standard && !says(r, "role", "blank") && !apart
+        let stated = match internal {
+            .Some(i) => match number_at(get(r, "amounts"), i) {
+                .Some(a) => a > 0.0,
+                .None => false,
+            },
+            .None => false,
+        }
+        let tells = !states && stated
+        let wanted = match only {
+            .Some(o) => among(o, get(r, "id")),
+            .None => true,
+        }
+        // With blanks taken off by the method, every blank stays, or a run would lose its own.
+        let keep = standard || first || tells || wanted || (says(r, "role", "blank") && !(get(method, "blank") is .Null))
+        apart = !standard && (apart || first)
+        states = states || tells
+        if keep { runs.push(light(r)) }
+    }
+    Case { method: move method, runs: move runs }
+}
+
+/// The keys of `v` that are among `keys` and hold something.
+fn keep(v: iso.json.Value, keys: [str]) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    for k in keys {
+        let x = get(v, k)
+        if !(x is .Null) { o.put(k.clone(), move x) }
+    }
+    iso.json.Value.Object(move o)
+}
+
+/// A run that is measured along another axis than the method, by itself. Nothing in the method
+/// speaks of it but how to part peaks, and whether height counts.
+fn Case.alone(mut e: iso.engine.Engine, p: iso.json.Value, id: iso.json.Value) -> Case fails { iso.numbers.support.Fault } {
+    let run: Option<iso.json.Value> = .None
+    for r in items(get(p, "runs")) {
+        if run is .None && same_at(r, "id", id) { run = .Some(r.clone()) }
+    }
+    let .Some(mine) = run else { fail refuse("that run is not in the sequence") }
+    let method = iso.json.Object.new()
+    method.put("integration", keep(get(get(p, "method"), "integration"), ["overlap", "dips"]))
+    method.put("calibration", keep(get(get(p, "method"), "calibration"), ["height"]))
+    let runs: Vec<iso.json.Value> = Vec.new()
+    runs.push(keep(mine, ["id", "signal", "sample", "role", "edits"]))
+    let asked = iso.json.Object.new()
+    asked.put("method", iso.json.Value.Object(move method))
+    asked.put("runs", iso.json.Value.Array(move runs))
+    Case.new(mut e, iso.json.Value.Object(move asked), .None)?
+}
+
+fn Case.process(c: Case, mut e: iso.engine.Engine) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    iso.numbers.parts.process(mut e, asked_of(c.method, c.runs))?
+}
+
+/// The same with a method that finds other peaks. The peaks the app works with stay in memory,
+/// so the next click costs no more than the last one.
+fn Case.aside(c: Case, mut e: iso.engine.Engine, method: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let key = iso.json.write(get(method, "integration"))
+    let mine: Vec<iso.engine.Kept> = Vec.new()
+    let place: Option<u64> = .None
+    for i in 0..e.aside.len() {
+        if place is .None && e.aside[i].key == key { place = .Some(i) }
+    }
+    if place is .Some(at) {
+        let n = e.aside.len()
+        let j = at
+        while j + 1 < n {
+            e.aside.swap(j, j + 1)
+            j += 1
+        }
+        mine = std.mem.replace(mut e.aside[n - 1].kept, Vec.new())
+        e.aside.truncate(n - 1)
+    }
+    // What belongs to a run that was closed since goes.
+    let k: u64 = 0
+    while k < mine.len() {
+        if e.at(mine[k].run) is .None {
+            mine.swap(k, mine.len() - 1)
+            mine.truncate(mine.len() - 1)
+        } else {
+            k += 1
+        }
+    }
+    std.mem.swap(mut e.found, mut mine)
+    let out = try { iso.numbers.parts.process(mut e, asked_of(method, c.runs))? }
+    std.mem.swap(mut e.found, mut mine)
+    e.aside.push(iso.engine.Aside { key: move key, kept: move mine })
+    if e.aside.len() > KEPT {
+        let n = e.aside.len()
+        let j: u64 = 0
+        while j + 1 < n {
+            e.aside.swap(j, j + 1)
+            j += 1
+        }
+        e.aside.truncate(n - 1)
+    }
+    match out {
+        .Ok(v) => v,
+        .Err(f) => fail f,
+    }
+}
+
+/// One peak width of a method times `by`, and no more than `most`.
+fn widened(m: iso.json.Value, k: str, by: f64, most: f64) -> iso.json.Value {
+    match number_at(get(m, "integration"), k) {
+        .Some(v) => put_in(m, "integration", k, iso.json.float(iso.maths.min(v * by, most))),
+        .None => m.clone(),
+    }
+}
+
+/// The method with every peak width times `by`.
+fn Case.wider(c: Case, by: f64) -> iso.json.Value {
+    let m = widened(c.method, "peak_width_min", by, std.f64.MAX)
+    widened(m, "widening", by, 0.99)
+}
+
+/// A run without the file it came from, since it is copied for every alternative.
+fn light(r: iso.json.Value) -> iso.json.Value {
+    match r {
+        .Object(o) => {
+            let made = iso.json.Object.new()
+            for m in o.members {
+                if m.key != "data" && m.key != "also" && m.key != "vendor" && m.key != "kept" {
+                    made.put(m.key.clone(), m.value.clone())
+                }
+            }
+            iso.json.Value.Object(move made)
+        }
+        _ => r.clone(),
+    }
+}
+
+/// Where the row of a run is in a result: `out["runs"][n]`.
+fn row_at(out: iso.json.Value, id: iso.json.Value) -> Option<u64> {
+    match out {
+        .Object(o) => {
+            for m in o.members {
+                if m.key != "runs" { continue }
+                match m.value {
+                    .Array(all) => {
+                        for i in 0..all.len() {
+                            if same_at(all[i], "id", id) { return .Some(i) }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+fn row(out: iso.json.Value, id: iso.json.Value) -> iso.json.Value {
+    match row_at(out, id) {
+        .Some(i) => iso.numbers.support.jidx(get(out, "runs"), i),
+        .None => iso.json.Value.Null,
+    }
+}
+
+fn peaks(row: iso.json.Value) -> Vec<iso.model.Peak> {
+    match try { iso.model.peaks_from_json(get(row, "peaks"))? } {
+        .Ok(list) => list,
+        .Err(_) => Vec.new(),
+    }
+}
+
+/// How far a peak stands from where `p` stood.
+fn far(q: iso.model.Peak, p: iso.model.Peak) -> f64 { (q.retention_min - p.retention_min).abs() }
+
+/// The width of a peak at half its height, or a quarter of its foot where that was not measured.
+fn width_of(p: iso.model.Peak) -> f64 {
+    match p.width_half_min {
+        .Some(w) => w,
+        .None => (p.end_min - p.start_min) / 4.0,
+    }
+}
+
+/// The peak that stands where this one stood, and not where one of its neighbours (`home`) stood.
+fn same(list: [iso.model.Peak], p: iso.model.Peak, home: [iso.model.Peak]) -> Option<u64> {
+    if list.len() == 0 { return .None }
+    let k: u64 = 0
+    for i in 1..list.len() {
+        if iso.maths.total_cmp(far(list[i], p), far(list[k], p)) is .Less { k = i }
+    }
+    let off = far(list[k], p)
+    if !(off <= width_of(p) / 2.0) { return .None }
+    for h in home {
+        if !((list[k].retention_min - h.retention_min).abs() >= off) { return .None }
+    }
+    .Some(k)
+}
+
+/// The amount this peak was given, if it is a compound and has one.
+fn amount_of(row: iso.json.Value, k: u64) -> Option<f64> {
+    for a in items(get(row, "amounts")) {
+        if counts_as(a, "peak", k) { return number_at(a, "amount") }
+    }
+    .None
+}
+
+/// Whether a remark on a peak speaks against calling its area steady. Standing close to a neighbour
+/// does not: that is what the measuring again is for.
+fn doubtful(warnings: [str]) -> Option<str> {
+    for w in warnings {
+        if !w.starts_with("Not fully separated") { return .Some(w.clone()) }
+    }
+    .None
+}
+
+// Steadiness ------------------------------------------------------------
+
+/// Where the trace of a run of the sequence is: the open run and its signal.
+fn trace(e: iso.engine.Engine, r: iso.json.Value) -> Option<(u64, u64)> {
+    let .Some(n) = get(r, "id").as_u64() else { return .None }
+    let .Some(at) = e.at(iso.engine.as_id(n)) else { return .None }
+    let i = iso.engine.signal_of(e.runs[at], get(r, "signal")) catch { iso.engine.Refused { .. } => return .None }
+    .Some((at, i))
+}
+
+/// Whether the method speaks of this run: whether it is measured along the same axis and in the same
+/// unit as the first standard, or as the first run where there is none.
+fn follows(e: iso.engine.Engine, p: iso.json.Value, id: iso.json.Value) -> bool {
+    let list = items(get(p, "runs"))
+    let lead: Option<u64> = .None
+    let mine: Option<u64> = .None
+    for i in 0..list.len() {
+        if lead is .None && says(list[i], "role", "standard") { lead = .Some(i) }
+        if mine is .None && same_at(list[i], "id", id) { mine = .Some(i) }
+    }
+    if lead is .None && list.len() > 0 { lead = .Some(0) }
+    let .Some(first) = lead else { return true }
+    let .Some(this) = mine else { return true }
+    let .Some(a) = trace(e, list[first]) else { return true }
+    let .Some(b) = trace(e, list[this]) else { return true }
+    iso.numbers.sums.comparable(e.runs[a.0].signals[a.1], e.runs[b.0].signals[b.1])
+}
+
+/// One word for each peak of the runs asked for, from three measurements of it.
+fn steady(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let runs_asked = get(p, "runs")
+    if !(runs_asked is .Array(_)) { fail refuse("which runs?") }
+    let only = get(p, "only")
+    let chosen = only is .Array(_)
+    let among_these = items(only)
+    let asked: Vec<iso.json.Value> = Vec.new()
+    for r in items(runs_asked) {
+        let id = get(r, "id")
+        if !chosen || among(among_these, id) { asked.push(move id) }
+    }
+    let with: Vec<iso.json.Value> = Vec.new()
+    let without: Vec<iso.json.Value> = Vec.new()
+    for id in asked {
+        if follows(e, p, id) { with.push(id.clone()) } else { without.push(id.clone()) }
+    }
+    let case = Case.new(mut e, p, .Some(with.clone()))?
+    let out = each_word(mut e, case, with)?
+    let all = items(get(out, "runs"))
+    for id in without {
+        let one = Case.alone(mut e, p, id)?
+        let only_this: Vec<iso.json.Value> = Vec.new()
+        only_this.push(id.clone())
+        let more = each_word(mut e, one, only_this)?
+        for r in items(get(more, "runs")) { all.push(r.clone()) }
+    }
+    // In the order of the sequence, whichever way each was measured.
+    let placed: Vec<(i64, iso.json.Value)> = Vec.with_capacity(all.len())
+    for r in all {
+        let at: i64 = -1
+        for i in 0..asked.len() {
+            if at < 0 && same_at(r, "id", asked[i]) { at = i.to_i64() }
+        }
+        placed.push((at, r.clone()))
+    }
+    iso.maths.stable(mut placed) { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let sorted: Vec<iso.json.Value> = Vec.with_capacity(placed.len())
+    for x in placed { sorted.push(x.1.clone()) }
+    put(out, "runs", iso.json.Value.Array(move sorted))
+}
+
+fn each_word(mut e: iso.engine.Engine, case: Case, only: [iso.json.Value]) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let now = case.process(mut e)?
+    let narrow = case.aside(mut e, case.wider(WIDTHS[0]))?
+    let wide = case.aside(mut e, case.wider(WIDTHS[1]))?
+    let height = yes(get(case.method, "calibration"), "height")
+    let runs: Vec<iso.json.Value> = Vec.new()
+    for r in items(get(now, "runs")) {
+        let id = get(r, "id")
+        if !among(only, id) { continue }
+        let o = iso.json.Object.new()
+        o.put("peaks", iso.json.Value.Array(words(r, row(narrow, id), row(wide, id), height)))
+        o.put("id", move id)
+        runs.push(iso.json.Value.Object(move o))
+    }
+    let out = iso.json.Object.new()
+    out.put("runs", iso.json.Value.Array(move runs))
+    out.put("peak_width_min", get(now, "peak_width_min"))
+    out.put("widening", get(now, "widening"))
+    iso.json.Value.Object(move out)
+}
+
+fn words(now: iso.json.Value, narrow: iso.json.Value, wide: iso.json.Value, height: bool) -> Vec<iso.json.Value> {
+    let home = peaks(now)
+    let others: Vec<Vec<iso.model.Peak>> = Vec.new()
+    others.push(peaks(narrow))
+    others.push(peaks(wide))
+    let again: Vec<iso.json.Value> = Vec.new()
+    again.push(narrow.clone())
+    again.push(wide.clone())
+    let out: Vec<iso.json.Value> = Vec.with_capacity(home.len())
+    for k in 0..home.len() { out.push(word(now, k, home[k], home, again, others, height)) }
+    out
+}
+
+/// The area of a peak, or its height where the method counts in height.
+fn size(p: iso.model.Peak, height: bool) -> f64 { if height { p.height } else { p.area } }
+
+/// How far three numbers lie apart, in percent of the first.
+fn spread(v: [f64; 3]) -> f64 {
+    let high = -std.f64.MAX
+    let low = std.f64.MAX
+    for i in 0..3 {
+        high = iso.maths.max(high, v[i])
+        low = iso.maths.min(low, v[i])
+    }
+    100.0 * (high - low) / v[0].abs()
+}
+
+fn say(class: str, why: str, of: str, value: f64) -> iso.json.Value {
+    let o = iso.json.Object.new()
+    o.put("steady", text(class))
+    o.put("why", text(why))
+    o.put("of", text(of))
+    o.put("value", iso.json.float(value))
+    iso.json.Value.Object(move o)
+}
+
+fn word(now: iso.json.Value, k: u64, p: iso.model.Peak, home: [iso.model.Peak], again: [iso.json.Value], others: [Vec<iso.model.Peak>], height: bool) -> iso.json.Value {
+    let found = [same(others[0], p, home), same(others[1], p, home)]
+    let of = if height { "height" } else { "area" }
+    for i in 0..2 {
+        if found[i] is .None {
+            let which = if i == 0 { "a narrower" } else { "a wider" }
+            return say("hangs", "With ${which} peak width this peak is not found at all.", of, size(p, height))
+        }
+    }
+    if !(size(p, height) > 0.0) {
+        return say("hangs", "There is nothing above the baseline here.", of, size(p, height))
+    }
+    let at0 = found[0] ?? 0
+    let at1 = found[1] ?? 0
+    let sizes = [size(p, height), size(others[0][at0], height), size(others[1][at1], height)]
+    let values = sizes
+    // An amount also moves with the standards, so the one that moves more counts.
+    if amount_of(now, k) is .Some(a) {
+        let b = amount_of(again[0], at0)
+        let c = amount_of(again[1], at1)
+        if b is .None || c is .None {
+            return say("hangs", "With another peak width this peak gets no amount, or counts as another compound.", of, size(p, height))
+        }
+        let amounts = [a, b ?? 0.0, c ?? 0.0]
+        if a != 0.0 && spread(amounts) >= spread(sizes) {
+            of = "amount"
+            values = amounts
+        }
+    }
+    let part = spread(values)
+    let doubt = doubtful(p.warnings)
+    let class = if !(part < MOVES) { "hangs" } else if part >= STEADY || doubt is .Some(_) { "moves" } else { "steady" }
+    let low = std.f64.MAX
+    let high = -std.f64.MAX
+    for i in 0..3 {
+        low = iso.maths.min(low, values[i])
+        high = iso.maths.max(high, values[i])
+    }
+    let moved = if part < 0.005 {
+        "Looked for with a narrower and a wider peak width, the ${of} stays the same."
+    } else if brief(low) == brief(high) {
+        "Looked for with a narrower and a wider peak width, the ${of} changes by ${two(part)}%."
+    } else {
+        "Looked for with a narrower and a wider peak width, the ${of} runs from ${brief(low)} to ${brief(high)}, ${two(part)}% apart."
+    }
+    let why = moved.clone()
+    if doubt is .Some(w) {
+        if part < STEADY { why = "${moved} But the peak carries a warning: ${lower(w)}." }
+    }
+    let o = iso.json.Object.new()
+    o.put("steady", text(class))
+    o.put("why", text(why))
+    o.put("of", text(of))
+    o.put("value", iso.json.float(values[0]))
+    o.put("spread_percent", iso.json.float(part))
+    o.put("low", iso.json.float(low))
+    o.put("high", iso.json.float(high))
+    iso.json.Value.Object(move o)
+}
+
+/// How many bytes the first character of a text takes.
+fn first_len(s: str) -> u64 {
+    if s.len() == 0 { return 0 }
+    let c = s.byte(0)
+    let n: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+    if n > s.len() { s.len() } else { n }
+}
+
+fn lower(t: str) -> str {
+    // Only the first letter. The rest may be a name.
+    let end = t.len()
+    while end > 0 && t.byte(end - 1) == '.' { end -= 1 }
+    let s = t[..end].clone()
+    let n = first_len(s)
+    "${iso.numbers.support.lower(s[..n].clone())}${s[n..].clone()}"
+}
+
+// What moves it ---------------------------------------------------------
+
+/// Another way to work, and what it gives.
+struct Way {
+    what: str,
+    kind: str,
+    method: iso.json.Value,
+    /// Edits to put in place of this run's own.
+    edits: Option<Vec<iso.json.Value>>,
+    /// A standard to leave out.
+    without: Option<iso.json.Value>,
+    /// Whether it belongs in the range. One that is known to lose area is shown and left out of it.
+    counts: bool,
+}
+
+struct Target {
+    id: iso.json.Value,
+    compound: Option<str>,
+    peak: iso.model.Peak,
+    /// Every peak of its run, itself among them.
+    home: Vec<iso.model.Peak>,
+    /// "amount", "area" or "height": what the number is.
+    of: str,
+    value: f64,
+}
+
+/// A way that changes nothing yet.
+fn plain(case: Case, what: str, kind: str) -> Way {
+    Way { what: what.clone(), kind: kind.clone(), method: case.method.clone(), edits: .None, without: .None, counts: true }
+}
+
+/// A way with another setting for peaks that touch.
+fn overlap(case: Case, to: str, what: str) -> Way {
+    let w = plain(case, what, "overlap")
+    w.method = put_in(case.method, "integration", "overlap", text(to))
+    w
+}
+
+/// A way with one thing about the curve changed.
+fn set(case: Case, key: str, move to: iso.json.Value, what: str, kind: str) -> Way {
+    let w = plain(case, what, kind)
+    w.method = put_in(case.method, "calibration", key, move to)
+    w
+}
+
+/// `method["calibration"][key]` as text, or `other` where it is not said.
+fn used(case: Case, key: str, other: str) -> str {
+    match iso.numbers.support.jstr(get(get(case.method, "calibration"), key)) {
+        .Some(s) => s,
+        .None => other.clone(),
+    }
+}
+
+/// Whether a hand edit reaches into a peak.
+fn reaches(edit: iso.json.Value, p: iso.model.Peak) -> bool {
+    let nan = std.f64.from_bits(0x7ff8000000000000)
+    let from = number_at(edit, "start_min") ?? (number_at(edit, "at_min") ?? nan)
+    let to = number_at(edit, "end_min") ?? (number_at(edit, "at_min") ?? nan)
+    from < p.end_min && to > p.start_min
+}
+
+fn ways(case: Case, now: iso.json.Value, t: Target, along: str) -> Vec<Way> {
+    let p = t.peak.clone()
+    let list = peaks(row(now, t.id))
+    let own: Vec<iso.json.Value> = Vec.new()
+    let seen = false
+    for r in case.runs {
+        if !seen && same_at(r, "id", t.id) {
+            seen = true
+            own = items(get(r, "edits"))
+        }
+    }
+    let out: Vec<Way> = Vec.new()
+    let narrower = plain(case, "Look for narrower peaks", "width")
+    narrower.method = case.wider(WIDTHS[0])
+    out.push(move narrower)
+    let broader = plain(case, "Look for wider peaks", "width")
+    broader.method = case.wider(WIDTHS[1])
+    out.push(move broader)
+    let touches = p.kind.contains("V")
+    if p.kind == "Fit" {
+        out.push(overlap(case, "drop", "Cut at the valley, no fitted curves"))
+    } else if p.kind == "TT" || p.riders > 0.0 {
+        out.push(overlap(case, "drop", "Cut at the valley, with the tail below counted in"))
+    } else if !p.manual && (touches || p.shoulders.len() > 0) {
+        out.push(overlap(case, "fit", "Fit curves, no cut"))
+    }
+    if p.kind != "Fit" {
+        for d in drawn(list, p, along) {
+            let w = plain(case, d.what, d.kind)
+            let edits = own.clone()
+            for x in d.edits { edits.push(x.clone()) }
+            w.edits = .Some(move edits)
+            w.counts = d.counts
+            out.push(move w)
+        }
+    }
+    if p.manual {
+        // Only the edits that reach into this peak go. The others stand.
+        let w = plain(case, "Without the hand edits here", "edits")
+        let stay: Vec<iso.json.Value> = Vec.new()
+        for x in own {
+            if !reaches(x, p) { stay.push(x.clone()) }
+        }
+        w.edits = .Some(move stay)
+        out.push(move w)
+    }
+    if t.of != "amount" { return out }
+    let .Some(compound) = t.compound else { return out }
+    let .Some(curve) = curve_named(now, compound) else { return out }
+    let .Some(mine) = own_curve(now, t.id, compound) else { return out }
+    for q in items(get(curve, "points")) {
+        if yes(q, "skipped") || yes(q, "zero") || !mine.holds(get(q, "run")) { continue }
+        let w = plain(case, "Without ${name(now, get(q, "run"))}", "standard")
+        w.without = .Some(get(q, "run"))
+        out.push(move w)
+    }
+    let curves = [("linear", "Straight line"), ("linear_zero", "Line through zero"), ("quadratic", "Quadratic curve")]
+    for i in 0..3 {
+        if used(case, "curve", "linear") != curves[i].0 { out.push(set(case, "curve", text(curves[i].0), curves[i].1, "curve")) }
+    }
+    // Where standards stand in several places, which of them count is a choice as well.
+    let each = says(get(case.method, "calibration"), "bracketing", "each")
+    let roles: Vec<str> = Vec.with_capacity(case.runs.len())
+    for r in case.runs {
+        roles.push(iso.numbers.support.jstr(get(r, "role")) ?? "unknown")
+    }
+    if each {
+        out.push(set(case, "bracketing", text("none"), "One curve through all standards", "bracketing"))
+    } else if iso.numbers.assay.sets_of(roles).len() > 1 {
+        out.push(set(case, "bracketing", text("each"), "Only the standards before and after it", "bracketing"))
+    }
+    let one = used(case, "curve", "linear") == "one_point"
+    let weights = [("none", "No weighting"), ("1/x", "Weighted 1/x"), ("1/x2", "Weighted 1/x²")]
+    for i in 0..3 {
+        if !one && used(case, "weight", "1/x") != weights[i].0 { out.push(set(case, "weight", text(weights[i].0), weights[i].1, "weight")) }
+    }
+    let height = yes(get(case.method, "calibration"), "height")
+    out.push(set(case, "height", iso.json.Value.Bool(!height), if height { "Area in place of height" } else { "Height in place of area" }, "response"))
+    if get(get(case.method, "calibration"), "internal") is .Str(_) {
+        out.push(set(case, "internal", iso.json.Value.Null, "No internal standard", "internal"))
+    }
+    out
+}
+
+/// One other way to draw a baseline: what to call it, its kind, the edits, and whether it counts.
+struct Drawn {
+    what: str,
+    kind: str,
+    edits: Vec<iso.json.Value>,
+    counts: bool,
+}
+
+/// Whether two peaks next to each other share a baseline.
+fn shares(l: iso.model.Peak, r: iso.model.Peak) -> bool {
+    l.end_min == r.start_min && l.kind.ends_with("V") && r.kind.starts_with("V")
+}
+
+/// The edits that set a baseline from `from` to `to` and cut it at `cuts`.
+fn edits_of(from: f64, to: f64, cuts: [f64]) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.with_capacity(cuts.len() + 1)
+    let o = iso.json.Object.new()
+    o.put("kind", text("set"))
+    o.put("start_min", iso.json.float(from))
+    o.put("end_min", iso.json.float(to))
+    out.push(iso.json.Value.Object(move o))
+    for c in cuts {
+        let s = iso.json.Object.new()
+        s.put("kind", text("split"))
+        s.put("at_min", iso.json.float(c))
+        out.push(iso.json.Value.Object(move s))
+    }
+    out
+}
+
+/// Notes one end or cut moved from `at` to `to_`, when that is allowed and moves it at all.
+fn place(mut out: Vec<Drawn>, side: str, at: f64, to_: f64, move edits: Vec<iso.json.Value>, ok: bool, d: f64, along: str, how: str) {
+    if ok && (to_ - at).abs() > 1e-9 {
+        let by = if d < 0.002 { brief((to_ - at).abs()) } else { iso.numbers.support.fixed((to_ - at).abs(), 3) }
+        let when = if to_ < at { "earlier" } else { "later" }
+        let tail = if side == "Cut" { "" } else { how }
+        out.push(Drawn { what: "${side} ${by} ${along} ${when}${tail}", kind: if side == "Cut" { "cut" } else { "ends" }, edits: move edits, counts: true })
+    }
+}
+
+/// The cuts with the one at `from` moved to `to`.
+fn moved_cut(cuts: [f64], from: f64, to: f64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(cuts.len())
+    for c in cuts { out.push(if c == from { to } else { c }) }
+    out
+}
+
+/// Other ways to draw the baseline of one peak, as the edits a person would make to get them.
+fn drawn(list: [iso.model.Peak], p: iso.model.Peak, along: str) -> Vec<Drawn> {
+    let out: Vec<Drawn> = Vec.new()
+    let spot: Option<u64> = .None
+    for i in 0..list.len() {
+        if spot is .None && list[i].start_min == p.start_min && list[i].retention_min == p.retention_min { spot = .Some(i) }
+    }
+    let .Some(k) = spot else { return out }
+    // The peaks that share its baseline.
+    let a = k
+    let b = k
+    while a > 0 && shares(list[a - 1], list[a]) { a -= 1 }
+    while b + 1 < list.len() && shares(list[b], list[b + 1]) { b += 1 }
+    let from = list[a].start_min
+    let to = list[b].end_min
+    let cuts: Vec<f64> = Vec.new()
+    for i in a..b { cuts.push(list[i].end_min) }
+    let width = width_of(p)
+    let d = width / 4.0
+    let bent = p.baseline_curve is .Some(_)
+    let how = if bent { ", drawn straight" } else { "" }
+    if bent {
+        out.push(Drawn { what: "Baseline drawn straight", kind: "baseline", edits: edits_of(from, to, cuts), counts: true })
+    }
+    // An end never goes past a neighbour or into the peak itself.
+    let left = if a > 0 { list[a - 1].end_min } else { -std.f64.MAX }
+    let right = if b + 1 < list.len() { list[b + 1].start_min } else { std.f64.MAX }
+    let steps = [-d, d]
+    for i in 0..2 {
+        let by = steps[i]
+        if a == k {
+            let x = iso.maths.max(from + by, left)
+            place(mut out, "Start", from, x, edits_of(x, to, cuts), x < p.retention_min - 0.6 * width, d, along, how)
+        } else {
+            let x = p.start_min + by
+            place(mut out, "Cut", p.start_min, x, edits_of(from, to, moved_cut(cuts, p.start_min, x)), x > list[k - 1].retention_min && x < p.retention_min, d, along, how)
+        }
+        if b == k {
+            let x = iso.maths.min(to + by, right)
+            place(mut out, "End", to, x, edits_of(from, x, cuts), x > p.retention_min + 0.6 * width, d, along, how)
+        } else {
+            let x = p.end_min + by
+            place(mut out, "Cut", p.end_min, x, edits_of(from, to, moved_cut(cuts, p.end_min, x)), x > p.retention_min && x < list[k + 1].retention_min, d, along, how)
+        }
+    }
+    if a < k || k < b {
+        let none: Vec<f64> = Vec.new()
+        out.push(Drawn { what: "Baseline up to the valley", kind: "valley", edits: edits_of(p.start_min, p.end_min, none), counts: false })
+    }
+    out
+}
+
+/// The curve one run is read from: through every standard, or through those around it.
+struct Own {
+    fit: iso.model.Fit,
+    /// The standards around it, where only those count.
+    around: Option<Vec<iso.json.Value>>,
+}
+
+fn Own.holds(o: Own, run: iso.json.Value) -> bool {
+    match o.around {
+        .Some(a) => among(a, run),
+        .None => true,
+    }
+}
+
+fn curve_named(out: iso.json.Value, compound: str) -> Option<iso.json.Value> {
+    for c in items(get(out, "curves")) {
+        if says(c, "compound", compound) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// The bracket of a curve that this run lies in, where every bracket has a curve of its own.
+fn bracket(out: iso.json.Value, id: iso.json.Value, compound: str) -> Option<iso.json.Value> {
+    let amounts = get(row(out, id), "amounts")
+    if !(amounts is .Array(_)) { return .None }
+    let mine: Option<iso.json.Value> = .None
+    for a in items(amounts) {
+        if mine is .None && says(a, "compound", compound) { mine = .Some(get(a, "bracket")) }
+    }
+    let .Some(lies) = mine else { return .None }
+    let .Some(curve) = curve_named(out, compound) else { return .None }
+    for b in items(get(curve, "brackets")) {
+        if same_at(b, "before", get(lies, "before")) && same_at(b, "after", get(lies, "after")) { return .Some(b.clone()) }
+    }
+    .None
+}
+
+/// A curve as it stands in a result, or nothing where it does not read as one.
+fn read(f: iso.json.Value) -> Option<iso.model.Fit> {
+    match try { iso.model.Fit.from_json(f)? } {
+        .Ok(fit) => .Some(fit),
+        .Err(_) => .None,
+    }
+}
+
+fn own_curve(out: iso.json.Value, id: iso.json.Value, compound: str) -> Option<Own> {
+    let .Some(curve) = curve_named(out, compound) else { return .None }
+    if none_at(curve, "brackets") {
+        let .Some(fit) = read(get(curve, "fit")) else { return .None }
+        return .Some(Own { fit: move fit, around: .None })
+    }
+    let .Some(b) = bracket(out, id, compound) else { return .None }
+    let .Some(fit) = read(get(b, "fit")) else { return .None }
+    let around = items(get(b, "before"))
+    for x in items(get(b, "after")) { around.push(x.clone()) }
+    .Some(Own { fit: move fit, around: .Some(move around) })
+}
+
+fn curve_of(out: iso.json.Value, compound: str) -> Option<iso.json.Value> {
+    for c in items(get(out, "curves")) {
+        if says(c, "compound", compound) && !none_at(c, "fit") { return .Some(c.clone()) }
+    }
+    .None
+}
+
+fn name(out: iso.json.Value, id: iso.json.Value) -> str {
+    match out {
+        .Object(o) => {
+            for m in o.members {
+                if m.key != "runs" { continue }
+                match m.value {
+                    .Array(all) => {
+                        for r in all {
+                            if same_at(r, "id", id) { return r.str_at("sample") ?? "a run" }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "a run"
+        }
+        _ => "a run",
+    }
+}
+
+/// What a way gave: the number, and the peak it belongs to.
+struct Reading {
+    value: f64,
+    peak: iso.model.Peak,
+}
+
+/// The number this way gives, and the peak it belongs to.
+fn reading(out: iso.json.Value, t: Target) -> Option<Reading> {
+    let r = row(out, t.id)
+    let list = peaks(r)
+    let .Some(k) = same(list, t.peak, t.home) else { return .None }
+    if t.of == "amount" {
+        // The peak has to be the same compound still, or it is another number.
+        let amounts = get(r, "amounts")
+        if !(amounts is .Array(_)) { return .None }
+        for a in items(amounts) {
+            let named = iso.numbers.support.jstr(get(a, "compound"))
+            let this = match t.compound {
+                .Some(c) => match named {
+                    .Some(n) => n == c,
+                    .None => false,
+                },
+                .None => named is .None,
+            }
+            if counts_as(a, "peak", k) && this {
+                let .Some(value) = number_at(a, "amount") else { return .None }
+                return .Some(Reading { value, peak: list[k].clone() })
+            }
+        }
+        return .None
+    }
+    let value = if t.of == "height" { list[k].height } else { list[k].area }
+    .Some(Reading { value, peak: list[k].clone() })
+}
+
+/// Whether a kind of way changes how the peak is drawn.
+fn redraws(kind: str) -> bool {
+    kind == "baseline" || kind == "ends" || kind == "cut" || kind == "valley" || kind == "edits" || kind == "width" || kind == "overlap"
+}
+
+fn moves(mut e: iso.engine.Engine, case: Case, now: iso.json.Value, t: Target, along: str) -> iso.json.Value {
+    let list: Vec<(f64, iso.json.Value)> = Vec.new()
+    for w in ways(case, now, t, along) {
+        let other = Case { method: case.method.clone(), runs: case.runs.clone() }
+        for i in 0..other.runs.len() {
+            if w.edits is .Some(edits) {
+                if same_at(other.runs[i], "id", t.id) { other.runs[i] = put(other.runs[i], "edits", iso.json.Value.Array(edits.clone())) }
+            }
+            if w.without is .Some(gone) {
+                if same_at(other.runs[i], "id", gone) {
+                    let skip = items(get(other.runs[i], "skip"))
+                    skip.push(maybe_text(t.compound))
+                    other.runs[i] = put(other.runs[i], "skip", iso.json.Value.Array(move skip))
+                }
+            }
+        }
+        let tried = if same_at(w.method, "integration", get(case.method, "integration")) {
+            other.method = w.method.clone()
+            try { other.process(mut e)? }
+        } else {
+            try { other.aside(mut e, w.method)? }
+        }
+        // A curve that these standards cannot carry is no choice.
+        let out = match tried {
+            .Ok(v) => v,
+            .Err(_) => continue,
+        }
+        if t.of == "amount" {
+            let carried = match t.compound {
+                .Some(c) => own_curve(out, t.id, c) is .Some(_),
+                .None => false,
+            }
+            if !carried { continue }
+        }
+        let got = reading(out, t)
+        // Curves that do not describe the trace leave the cut as it was.
+        if w.kind == "overlap" {
+            if got is .Some(g) {
+                if g.peak.kind == t.peak.kind { continue }
+            }
+        }
+        let v = iso.json.Object.new()
+        v.put("what", text(w.what))
+        v.put("kind", text(w.kind))
+        v.put("counts", iso.json.Value.Bool(w.counts))
+        let change: Option<f64> = .None
+        match got {
+            .Some(g) => {
+                v.put("value", iso.json.float(g.value))
+                if t.value != 0.0 { change = .Some(100.0 * (g.value / t.value - 1.0)) }
+                v.put("change_percent", maybe(change))
+                if redraws(w.kind) {
+                    // Enough to draw it: the line under the peak, and where it was cut.
+                    let q = g.peak
+                    match q.baseline_curve {
+                        .Some(c) => v.put("baseline", iso.json.pairs(c)),
+                        .None => v.put("baseline", iso.json.pairs([[q.start_min, q.baseline[0]], [q.end_min, q.baseline[1]]])),
+                    }
+                    let cuts: Vec<iso.json.Value> = Vec.new()
+                    if q.kind.starts_with("V") { cuts.push(iso.json.float(q.start_min)) }
+                    if q.kind.ends_with("V") { cuts.push(iso.json.float(q.end_min)) }
+                    v.put("cuts", iso.json.Value.Array(move cuts))
+                    if q.outline is .Some(o) { v.put("outline", iso.json.pairs(o)) }
+                }
+            }
+            .None => {
+                v.put("value", iso.json.Value.Null)
+                v.put("change_percent", iso.json.Value.Null)
+            }
+        }
+        // The largest change comes first. One without a number counts as the largest.
+        let by = match change {
+            .Some(c) => if iso.json.float(c) is .Null { std.f64.MAX } else { c.abs() },
+            .None => std.f64.MAX,
+        }
+        list.push((by, iso.json.Value.Object(move v)))
+    }
+    iso.maths.stable(mut list) { a, b => iso.maths.total_cmp(b.0, a.0) }
+    let low = std.f64.MAX
+    let high = -std.f64.MAX
+    let all: Vec<iso.json.Value> = Vec.with_capacity(list.len())
+    for x in list {
+        if yes(x.1, "counts") {
+            if number_at(x.1, "value") is .Some(v) {
+                low = iso.maths.min(low, v)
+                high = iso.maths.max(high, v)
+            }
+        }
+        all.push(x.1.clone())
+    }
+    low = iso.maths.min(low, t.value)
+    high = iso.maths.max(high, t.value)
+    let out = iso.json.Object.new()
+    out.put("low", iso.json.float(low))
+    out.put("high", iso.json.float(high))
+    out.put("ways", iso.json.Value.Array(move all))
+    iso.json.Value.Object(move out)
+}
+
+/// The word is about measuring the peak. When the curve would move the amount much further, that
+/// has to stand beside it.
+fn curve_moves(out: iso.json.Value) -> Option<str> {
+    let ways = get(get(out, "moves"), "ways")
+    if !(ways is .Array(_)) { return .None }
+    for w in items(ways) {
+        let kind = iso.numbers.support.jstr(get(w, "kind")) ?? ""
+        if kind == "standard" || kind == "curve" || kind == "weight" || kind == "bracketing" {
+            let .Some(by) = number_at(w, "change_percent") else { return .None }
+            if !(by.abs() >= MOVES) { return .None }
+            let .Some(what) = iso.numbers.support.jstr(get(w, "what")) else { return .None }
+            let sign = if by < 0.0 { "−" } else { "+" }
+            return .Some("The curve moves it further than the peak does: ${lower(what)} would change the amount by ${sign}${two(by.abs())}%.")
+        }
+    }
+    .None
+}
+
+// Why it is what it is --------------------------------------------------
+
+/// The power of ten a number begins at.
+fn size_of(v: f64) -> i64 { iso.maths.log10(v.abs()).floor().to_i64() }
+
+/// A number as it is written in the sums. Nine digits, so that working from what is printed gives
+/// the same result.
+fn full(v: f64) -> str {
+    if v == 0.0 || !v.is_finite() { return "0" }
+    let size = size_of(v)
+    if size < -6 || size >= 12 { return iso.numbers.support.sci(v, 8) }
+    let places: u64 = if 8 - size > 0 { (8 - size).to_u64() } else { 0 }
+    let t = iso.numbers.support.fixed(v, places)
+    if !t.contains(".") { return t }
+    let end = t.len()
+    while end > 0 && t.byte(end - 1) == '0' { end -= 1 }
+    while end > 0 && t.byte(end - 1) == '.' { end -= 1 }
+    t[..end].clone()
+}
+
+/// Four digits, for a sentence.
+fn brief(v: f64) -> str {
+    if v == 0.0 || !v.is_finite() { return "0" }
+    let size = size_of(v)
+    if size < -5 { return iso.numbers.support.sci(v, 3) }
+    let places: u64 = if 3 - size > 0 { (3 - size).to_u64() } else { 0 }
+    iso.numbers.support.fixed(v, places)
+}
+
+fn two(v: f64) -> str {
+    if v < 0.005 { "under 0.01" } else if v < 0.1 { iso.numbers.support.fixed(v, 2) } else { iso.numbers.support.fixed(v, 1) }
+}
+
+/// The value as printed. The sums go on from here, so what is on paper is what was worked with.
+fn printed(v: f64) -> f64 { iso.numbers.support.parse_f64_or(full(v), v) }
+
+fn signed(v: f64) -> str {
+    let sign = if v < 0.0 { "−" } else { "+" }
+    "${sign} ${full(v.abs())}"
+}
+
+/// The same with a real minus sign, for a sentence.
+fn said(v: f64) -> str {
+    if v < 0.0 { "−${full(-v)}" } else { full(v) }
+}
+
+fn paren(v: f64) -> str {
+    if v < 0.0 { "(−${full(-v)})" } else { full(v) }
+}
+
+fn explain(mut e: iso.engine.Engine, p: iso.json.Value) -> iso.json.Value fails { iso.numbers.support.Fault } {
+    let id = get(p, "run")
+    let opened = e.place(id) catch { iso.engine.Refused { why } => fail refuse(why) }
+    let run_id = e.runs[opened].id
+    let file = e.runs[opened].file.clone()
+    let sha256 = e.runs[opened].sha256.clone()
+    let run_notes = e.runs[opened].notes.clone()
+    let listed = false
+    for r in items(get(p, "runs")) {
+        if same_at(r, "id", id) { listed = true }
+    }
+    if !listed { fail refuse("that run is not in the sequence") }
+    let case = if follows(e, p, id) {
+        let only: Vec<iso.json.Value> = Vec.new()
+        only.push(id.clone())
+        Case.new(mut e, p, .Some(move only))?
+    } else if get(p, "compound") is .Str(_) {
+        fail refuse("${file} is not measured along the same axis and in the same unit as the method, so no compound is looked for in it. Give the place of a peak instead")
+    } else {
+        Case.alone(mut e, p, id)?
+    }
+    if none_at(case.method, "calibration") { case.method = put(case.method, "calibration", iso.json.Value.Object(iso.json.Object.new())) }
+    let now = case.process(mut e)?
+    let r = row(now, id)
+    let list = peaks(r)
+    let amounts = items(get(r, "amounts"))
+    let k: u64 = 0
+    match iso.numbers.support.jstr(get(p, "compound")) {
+        .Some(c) => {
+            let entry: Option<iso.json.Value> = .None
+            for a in amounts {
+                if entry is .None && says(a, "compound", c) { entry = .Some(a.clone()) }
+            }
+            let .Some(a) = entry else {
+                let names: Vec<str> = Vec.new()
+                for x in amounts {
+                    if iso.numbers.support.jstr(get(x, "compound")) is .Some(n) { names.push(n) }
+                }
+                fail refuse("the method has no compound called \"${c}\". It has: ${std.text.join(names, ", ")}")
+            }
+            let .Some(at) = get(a, "peak").as_u64() else {
+                fail refuse("${c} was not found in ${r.str_at("sample") ?? "this run"}")
+            }
+            k = at
+        }
+        .None => {
+            let .Some(at) = get(p, "peak").as_u64() else { fail refuse("which compound, or which peak?") }
+            k = at
+        }
+    }
+    if k >= list.len() { fail refuse("there is no peak ${k}. Peaks count from 0, and this run has ${list.len()}") }
+    let peak = list[k].clone()
+    let entry = iso.json.Value.Null
+    let have = false
+    for a in amounts {
+        if !have && counts_as(a, "peak", k) {
+            have = true
+            entry = a.clone()
+        }
+    }
+    let compound = iso.numbers.support.jstr(get(entry, "compound"))
+    let cal = get(case.method, "calibration")
+    let height = yes(cal, "height")
+    let of = "area"
+    let value = peak.area
+    match number_at(entry, "amount") {
+        .Some(a) => {
+            of = "amount"
+            value = a
+        }
+        .None => {
+            if height {
+                of = "height"
+                value = peak.height
+            }
+        }
+    }
+    let t = Target { id: id.clone(), compound: compound.clone(), peak: peak.clone(), home: list.clone(), of: of.clone(), value }
+    let narrow = case.aside(mut e, case.wider(WIDTHS[0]))?
+    let wide = case.aside(mut e, case.wider(WIDTHS[1]))?
+    let again: Vec<iso.json.Value> = Vec.new()
+    again.push(row(narrow, id))
+    again.push(row(wide, id))
+    let others: Vec<Vec<iso.model.Peak>> = Vec.new()
+    others.push(peaks(again[0]))
+    others.push(peaks(again[1]))
+    let steadiness = word(r, k, peak, list, again, others, height)
+    let item = iso.json.Value.Null
+    let got = false
+    for x in case.runs {
+        if !got && same_at(x, "id", id) {
+            got = true
+            item = x.clone()
+        }
+    }
+    let which = e.which(run_id, get(item, "signal")) catch { iso.engine.Refused { why } => fail refuse(why) }
+    let .Some(still) = e.at(run_id) else { fail refuse("no such run") }
+    let signal = e.runs[still].signals[which].clone()
+    let along = signal.axis ?? "min"
+    let worked = sums(case, now, item, signal, peak, entry)
+    let warnings: Vec<str> = match get(entry, "flags") {
+        .Array(f) => strings(iso.json.Value.Array(f.clone())),
+        _ => peak.warnings.clone(),
+    }
+    for n in run_notes { warnings.push(n.clone()) }
+    for n in strings(get(r, "notes")) { warnings.push(n.clone()) }
+    let curve: Option<iso.json.Value> = .None
+    if compound is .Some(c) {
+        for q in items(get(now, "curves")) {
+            if curve is .None && says(q, "compound", c) { curve = .Some(q.clone()) }
+        }
+    }
+    if curve is .Some(c) {
+        for n in strings(get(c, "notes")) { warnings.push(n.clone()) }
+    }
+    let around: Option<Vec<iso.json.Value>> = .None
+    if compound is .Some(c) {
+        if own_curve(now, id, c) is .Some(o) { around = o.around.clone() }
+    }
+    let checks: Vec<iso.json.Value> = Vec.new()
+    if compound is .Some(c) {
+        for x in items(get(r, "checks")) {
+            if says(x, "compound", c) { checks.push(x.clone()) }
+        }
+    }
+    let label = iso.json.Value.Null
+    if compound is .Some(c) {
+        if suspect(case, now, c) is .Some(s) { label = s }
+    }
+    let unit = if of == "amount" {
+        iso.numbers.support.jstr(get(cal, "unit")) ?? ""
+    } else if of == "area" {
+        if signal.axis is .Some(_) { "${signal.units}·${along}" } else { "${signal.units}·s" }
+    } else {
+        signal.units.clone()
+    }
+    let out = iso.json.Object.new()
+    out.put("run", id.clone())
+    out.put("sample", get(r, "sample"))
+    out.put("role", get(r, "role"))
+    out.put("file", text(file))
+    out.put("sha256", text(sha256))
+    out.put("signal", text(signal.name))
+    out.put("compound", maybe_text(compound))
+    out.put("peak", iso.json.Value.Uint(k))
+    out.put("retention_min", iso.json.float(peak.retention_min))
+    out.put("of", text(of))
+    out.put("value", iso.json.float(value))
+    out.put("unit", text(unit))
+    out.put("note", get(entry, "note"))
+    out.put("steadiness", move steadiness)
+    out.put("steps", iso.json.Value.Array(worked.0.clone()))
+    out.put("agrees", iso.json.Value.Bool(worked.1))
+    out.put("standards", iso.json.Value.Array(standards(now, curve, around)))
+    out.put("warnings", texts(warnings))
+    out.put("checks", iso.json.Value.Array(move checks))
+    out.put("label", move label)
+    out.put("curve_moves", iso.json.Value.Null)
+    out.put("limits_of_this", text("Steady means that reasonable ways of measuring give the same number. It does not rule out a hidden peak, a bad injection or a wrong label, and it is not an error bar."))
+    if signal.axis is .Some(_) { out.put("measured_in", text(along)) }
+    if !(get(p, "moves") is .Bool(false)) {
+        out.put("moves", moves(mut e, case, now, t, along))
+        let so_far = iso.json.Value.Object(iso.json.Object { members: out.members.clone() })
+        out.put("curve_moves", maybe_text(curve_moves(so_far)))
+    }
+    if get(p, "points") is .Bool(true) {
+        let ends = under(signal, peak)
+        let points: Vec<iso.json.Value> = Vec.new()
+        let i = ends.0
+        while i <= ends.1 {
+            let at = signal.time(i)
+            let one: Vec<iso.json.Value> = Vec.with_capacity(3)
+            one.push(iso.json.float(at))
+            one.push(iso.json.float(signal.values[i]))
+            one.push(iso.json.float(line(peak, at)))
+            points.push(iso.json.Value.Array(move one))
+            i += 1
+        }
+        out.put("points", iso.json.Value.Array(move points))
+    }
+    iso.json.Value.Object(move out)
+}
+
+/// The point of a trace nearest to a time.
+fn point_at(s: iso.model.Signal, t: f64) -> u64 {
+    let last = if s.values.len() > 0 { s.values.len() - 1 } else { 0 }
+    let x = iso.maths.max(((t - s.start_min) / s.step_min).round(), 0.0)
+    if x >= last.to_f64() { last } else { x.to_u64() }
+}
+
+/// How many points at the front of a bend lie before `t`: Rust's `partition_point` with the same steps.
+fn before(c: [[f64; 2]], t: f64) -> u64 {
+    let size = c.len()
+    if size == 0 { return 0 }
+    let base: u64 = 0
+    while size > 1 {
+        let half = size / 2
+        let mid = base + half
+        if c[mid][0] < t { base = mid }
+        size -= half
+    }
+    if c[base][0] < t { base + 1 } else { base }
+}
+
+/// The level of a line through `c` at the time `t`.
+fn level(c: [[f64; 2]], t: f64) -> f64 {
+    let k = before(c, t)
+    if k < 1 { k = 1 }
+    if k > c.len() - 1 { k = c.len() - 1 }
+    if c[k][0] <= c[k - 1][0] { return c[k][1] }
+    c[k - 1][1] + (c[k][1] - c[k - 1][1]) * (t - c[k - 1][0]) / (c[k][0] - c[k - 1][0])
+}
+
+/// The level of the baseline of a peak at any time.
+fn line(p: iso.model.Peak, t: f64) -> f64 {
+    if p.baseline_curve is .Some(c) {
+        if c.len() > 1 { return level(c, t) }
+    }
+    level([[p.start_min, p.baseline[0]], [p.end_min, p.baseline[1]]], t)
+}
+
+/// The points under a peak: the first and the last. `line` gives the level of its baseline.
+fn under(s: iso.model.Signal, p: iso.model.Peak) -> (u64, u64) {
+    let a = point_at(s, p.start_min)
+    let b = point_at(s, p.end_min)
+    (a, if b > a { b } else { a })
+}
+
+/// What is left of a point above the baseline.
+fn net(s: iso.model.Signal, p: iso.model.Peak, i: u64) -> f64 { s.values[i] - line(p, s.time(i)) }
+
+/// One step of the way, as it is shown.
+fn step(mut steps: Vec<iso.json.Value>, title: str, words: str, sum: Option<str>, value: Option<f64>) {
+    let o = iso.json.Object.new()
+    o.put("title", text(title))
+    o.put("text", text(words))
+    o.put("sum", maybe_text(sum))
+    o.put("value", maybe(value))
+    steps.push(iso.json.Value.Object(move o))
+}
+
+/// The way from the trace to the number, one step at a time, and whether going it again on the
+/// printed numbers arrives at the engine's own answer.
+fn sums(case: Case, now: iso.json.Value, item: iso.json.Value, s: iso.model.Signal, p: iso.model.Peak, entry: iso.json.Value) -> (Vec<iso.json.Value>, bool) {
+    let cal = get(case.method, "calibration")
+    let steps: Vec<iso.json.Value> = Vec.new()
+    // Minutes are counted as seconds, a volume as it is.
+    let along = s.axis ?? "min"
+    let times = s.axis ?? "s"
+    let by = if s.axis is .Some(_) { 1.0 } else { 60.0 }
+    let units = if s.units.len() == 0 { "units" } else { s.units.clone() }
+    let ends_at = under(s, p)
+    let a = ends_at.0
+    let b = ends_at.1
+    let sound = true
+    if p.kind == "Fit" {
+        let wide = match p.width_half_min {
+            .Some(w) => "${brief(w)} ${along}",
+            .None => "not measurably",
+        }
+        step(mut steps, "Area", "This peak shares the trace with a neighbour, so a curve was fitted to each. The area is the area under this peak's own curve, which is ${wide} wide at half its height and stands on the baseline. It cannot be added up from the trace alone.", .Some("area = ${full(p.area)} ${units}·${times}"), .Some(p.area))
+    } else {
+        let count = b - a + 1
+        let sum = -0.0
+        let i = a
+        while i <= b {
+            sum = sum + net(s, p, i)
+            i += 1
+        }
+        let ends = (net(s, p, a) + net(s, p, b)) / 2.0
+        step(mut steps, "The points", "${count} points of ${s.name}, from ${said(s.time(a))} to ${said(s.time(b))} ${along}, one every ${full(s.step_min)} ${along}.", .None, .Some(count.to_f64()))
+        let drawn_as = match p.baseline_curve {
+            .Some(c) => if p.kind == "TT" {
+                "It is the tail of the larger peak this one rides on, drawn on below it as the trace on both sides shows it: from ${said(p.baseline[0])} at the start to ${said(p.baseline[1])} ${units} at the end, through ${c.len()} points."
+            } else {
+                "It follows a bend through ${c.len()} points, from ${said(p.baseline[0])} at the start to ${said(p.baseline[1])} ${units} at the end. Between them it is straight."
+            },
+            .None => "A straight line from ${said(p.baseline[0])} ${units} at the start to ${said(p.baseline[1])} ${units} at the end${if p.manual { ", set by hand" } else { "" }}.",
+        }
+        step(mut steps, "The baseline", drawn_as, .None, .None)
+        let area = printed(sum - ends) * printed(s.step_min) * by - printed(p.riders)
+        let exact = close(area, p.area, 1e-6)
+        // Between the points kept of a bend the line is straight, so there the sum can only come near.
+        let near = p.baseline_curve is .Some(_) && close(area, p.area, 1e-2)
+        sound = sound && (exact || near)
+        let seconds = if by == 1.0 { "" } else { ", times 60 seconds" }
+        let riding = if p.riders > 0.0 { " Smaller peaks ride on its tail. They hold ${full(p.riders)}, and that goes off." } else { "" }
+        let bend = if exact { "" } else { " The program follows the bend at every point and gets ${full(p.area)}. That is the number used from here." }
+        let sixty = if by == 1.0 { "" } else { " × 60" }
+        let less = if p.riders > 0.0 { " − ${full(p.riders)}" } else { "" }
+        let shown = full(if exact { p.area } else { area })
+        step(mut steps, "Area", "Take the baseline from every point and add up what is left: ${said(sum)}. The first and the last point count half, so take off ${said(ends)}. Times the step${seconds}.${riding}${bend}", .Some("area = ${full(sum - ends)} × ${full(s.step_min)}${sixty}${less} = ${shown} ${units}·${times}"), .Some(p.area))
+    }
+    let height = yes(cal, "height")
+    let y = if height { p.height } else { p.area }
+    if height {
+        step(mut steps, "Height", "The method uses height in place of area: the highest point above the baseline, placed by a parabola through the top three points.", .Some("height = ${full(y)} ${units}"), .Some(y))
+    }
+    let .Some(compound) = iso.numbers.support.jstr(get(entry, "compound")) else { return (steps, sound) }
+    let internal = iso.numbers.support.jstr(get(cal, "internal"))
+    if internal is .Some(i) {
+        if i == compound {
+            step(mut steps, "Response", "This is the internal standard. The others are divided by it, and it gets no amount of its own.", .None, .None)
+            return (steps, sound)
+        }
+        let r = row(now, get(item, "id"))
+        let place: Option<u64> = .None
+        let seen = false
+        for x in items(get(r, "amounts")) {
+            if !seen && says(x, "compound", i) {
+                seen = true
+                place = get(x, "peak").as_u64()
+            }
+        }
+        let beside_peaks = peaks(r)
+        let there = match place {
+            .Some(n) => n < beside_peaks.len(),
+            .None => false,
+        }
+        if !there {
+            step(mut steps, "Response", "The internal standard ${i} was not found in this run, so there is no amount.", .None, .None)
+            return (steps, sound)
+        }
+        let q = beside_peaks[place ?? 0].clone()
+        if says(entry, "note", "internal standard amount missing") {
+            step(mut steps, "Response", "Other runs state how much of the internal standard ${i} went in and this one does not. It cannot be guessed, so there is no amount.", .None, .None)
+            return (steps, sound)
+        }
+        let beside = if height { q.height } else { q.area }
+        let added: Option<f64> = match number_at(get(item, "amounts"), i) {
+            .Some(v) => if v > 0.0 { .Some(v) } else { .None },
+            .None => .None,
+        }
+        let ratio = printed(y) / printed(beside) * (added ?? 1.0)
+        let times_what = match added {
+            .Some(v) => "the ${full(v)} added of it",
+            .None => "1, because no run states its amount",
+        }
+        step(mut steps, "Response", "Divided by the ${if height { "height" } else { "area" }} of the internal standard ${i} in the same run, times ${times_what}.", .Some("response = ${full(y)} ÷ ${full(beside)} × ${full(added ?? 1.0)} = ${full(ratio)}"), .Some(ratio))
+        y = ratio
+    }
+    let curve: Option<iso.json.Value> = .None
+    for c in items(get(now, "curves")) {
+        if curve is .None && says(c, "compound", compound) { curve = .Some(c.clone()) }
+    }
+    let .Some(own) = own_curve(now, get(item, "id"), compound) else {
+        let from: Option<iso.json.Value> = match bracket(now, get(item, "id"), compound) {
+            .Some(b) => .Some(b),
+            .None => curve,
+        }
+        let problem: Option<str> = match from {
+            .Some(c) => iso.numbers.support.jstr(get(c, "problem")),
+            .None => .None,
+        }
+        let why = match problem {
+            .Some(t) => ": ${lower(t)}",
+            .None => "",
+        }
+        step(mut steps, "Calibration", "There is no curve for ${compound}${why}.", .None, .None)
+        return (steps, sound)
+    }
+    let used: u64 = 0
+    if curve is .Some(c) {
+        for q in items(get(c, "points")) {
+            if !yes(q, "skipped") && !yes(q, "zero") && own.holds(get(q, "run")) { used += 1 }
+        }
+    }
+    let f = own.fit.clone()
+    let c0 = printed(f.coefficients[0])
+    let c1 = printed(f.coefficients[1])
+    let c2 = printed(f.coefficients[2])
+    let weight = iso.numbers.support.jstr(get(cal, "weight")) ?? "1/x"
+    let first = if c0 != 0.0 { "${paren(c0)} ${signed(c1)} × amount" } else { "${paren(c1)} × amount" }
+    let second = if c2 != 0.0 { " ${signed(c2)} × amount²" } else { "" }
+    let equation = iso.numbers.calibrate.in_words(f) ?? "response = ${first}${second}"
+    let which = if own.around is .Some(_) { "the ${used} standards before and after this run" } else { "${used} standards" }
+    let good = match f.r2 {
+        .Some(r) => " R² ${iso.numbers.support.fixed(r, 6)}.",
+        .None => "",
+    }
+    if says(cal, "curve", "one_point") {
+        step(mut steps, "Calibration", "One level: the mean of response over amount, from ${which}.", .Some(equation), .None)
+    } else if f.curve is .Some(kind) {
+        let weighted = if !iso.curves.takes_weight(kind) { "" } else if weight == "none" { ", not weighted" } else { ", each weighted by ${if weight == "1/x2" { "1/x²" } else { weight }}" }
+        let shape = match kind {
+            .Power => "A power law, least squares on the logarithms of amount and response, through ${which}",
+            .PointToPoint => "Straight lines from the mean response of one level to the next, through ${which}",
+            .Average => "The mean of response over amount, from ${which}",
+            _ => "A cubic, least squares through ${which}",
+        }
+        step(mut steps, "Calibration curve", "${shape}${weighted}.${good}", .Some(equation), .None)
+    } else {
+        let shape = if says(cal, "curve", "linear_zero") { "A line through zero" } else if says(cal, "curve", "quadratic") { "A quadratic curve" } else { "A straight line" }
+        let weighted = if weight == "none" { "not weighted" } else { "each weighted by ${if weight == "1/x2" { "1/x²" } else { weight }}" }
+        step(mut steps, "Calibration curve", "${shape}, least squares through ${which}, ${weighted}.${good}", .Some(equation), .None)
+    }
+    let y = printed(y)
+    let root = c1 * c1 - 4.0 * c2 * (c0 - y)
+    let sum = ""
+    let on_curve = 0.0
+    if f.curve is .Some(kind) {
+        on_curve = iso.numbers.calibrate.amount(f, y) ?? 0.0
+        sum = match kind {
+            .Power => "amount = (${full(y)} ÷ ${paren(c0)}) ^ (1 ÷ ${paren(c1)})",
+            .Average => "amount = ${full(y)} ÷ ${paren(c1)}",
+            .PointToPoint => between_levels(f, y),
+            _ => "amount = where the cubic reaches ${full(y)} as it rises",
+        }
+    } else if c2 == 0.0 {
+        sum = if c0 == 0.0 { "amount = ${full(y)} ÷ ${paren(c1)}" } else { "amount = (${full(y)} − ${paren(c0)}) ÷ ${paren(c1)}" }
+        on_curve = (y - c0) / c1
+    } else if c1 > 0.0 {
+        // The other form of the root takes one near number from another and loses digits.
+        sum = "amount = 2 × (${full(y)} − ${paren(c0)}) ÷ (${full(c1)} + √(${full(c1)}² − 4 × ${paren(c2)} × (${paren(c0)} − ${full(y)})))"
+        on_curve = 2.0 * (y - c0) / (c1 + root.sqrt())
+    } else {
+        sum = "amount = (√(${paren(c1)}² − 4 × ${paren(c2)} × (${paren(c0)} − ${full(y)})) − ${paren(c1)}) ÷ (2 × ${paren(c2)})"
+        on_curve = (root.sqrt() - c1) / (2.0 * c2)
+    }
+    let .Some(value) = number_at(entry, "amount") else {
+        step(mut steps, "Amount", "No amount on this curve gives a response of ${full(y)}: ${iso.numbers.support.jstr(get(entry, "note")) ?? "it lies outside it"}.", .None, .None)
+        return (steps, sound)
+    }
+    let how = if f.curve is .Some(.PointToPoint) { "Read off the line between the two levels around this response." }
+        else if f.curve is .Some(.Cubic) { "The curve, solved for the amount where it rises." }
+        else if c2 == 0.0 { "The same equation, turned round." }
+        else { "The same equation, solved for the amount on its rising side." }
+    step(mut steps, "Amount", how, .Some("${sum} = ${full(on_curve)}"), .Some(on_curve))
+    let last = on_curve
+    let dilution: Option<f64> = match number_at(item, "dilution") {
+        .Some(d) => if d != 1.0 { .Some(d) } else { .None },
+        .None => .None,
+    }
+    if dilution is .Some(d) {
+        if !says(item, "role", "standard") {
+            last = printed(on_curve) * d
+            step(mut steps, "Dilution", "The sample was diluted ${full(d)} times.", .Some("amount = ${full(on_curve)} × ${full(d)} = ${full(last)}"), .Some(last))
+        }
+    }
+    sound = sound && close(last, value, 1e-5)
+    let prepared = get(entry, "prepared")
+    if iso.numbers.support.jstr(get(prepared, "sum")) is .Some(written) {
+        if number_at(prepared, "content") is .Some(v) {
+            let to = if says(prepared, "of", "unit") { "to what one unit holds" } else if says(prepared, "of", "weight") { "to a part of what was weighed" } else if says(prepared, "of", "flask") { "to what was in the flask" } else { "to the solution it came from" }
+            step(mut steps, "Back to the sample", "With the weights and volumes of the preparation, the amount is worked back ${to}.", .Some(written), .Some(v))
+        }
+    }
+    if !close(last, value, 1e-5) {
+        step(mut steps, "This does not add up", "The steps above lead to ${full(last)}, but the result is ${full(value)}. Please report this.", .None, .Some(value))
+    }
+    (steps, sound)
+}
+
+fn close(a: f64, b: f64, part: f64) -> bool {
+    (a - b).abs() <= part * iso.maths.max(a.abs(), b.abs())
+}
+
+/// The sum that reads an amount off a point to point curve.
+fn between_levels(f: iso.model.Fit, y: f64) -> str {
+    let i: u64 = 0
+    while i + 2 < f.levels.len() && y > f.levels[i + 1][1] { i += 1 }
+    if i + 1 >= f.levels.len() { return "amount" }
+    let a = f.levels[i]
+    let b = f.levels[i + 1]
+    "amount = ${full(printed(a[0]))} + (${full(y)} − ${full(printed(a[1]))}) × (${full(printed(b[0]))} − ${full(printed(a[0]))}) ÷ (${full(printed(b[1]))} − ${full(printed(a[1]))})"
+}
+
+/// The standards behind an amount, with what the curve makes of each.
+fn standards(now: iso.json.Value, curve: Option<iso.json.Value>, around: Option<Vec<iso.json.Value>>) -> Vec<iso.json.Value> {
+    let out: Vec<iso.json.Value> = Vec.new()
+    let .Some(c) = curve else { return out }
+    for q in items(get(c, "points")) {
+        let run = get(q, "run")
+        let far_off = match around {
+            .Some(a) => !among(a, run),
+            .None => false,
+        }
+        let why: Option<str> = if yes(q, "skipped") { .Some("left out by hand") } else if yes(q, "zero") { .Some("this calculation divides by the amount, which is 0") } else if far_off { .Some("not next to this run") } else { .None }
+        let o = iso.json.Object.new()
+        o.put("sample", text(name(now, run)))
+        o.put("run", move run)
+        o.put("amount", get(q, "amount"))
+        o.put("response", get(q, "response"))
+        o.put("back", get(q, "back"))
+        o.put("error_percent", get(q, "error_percent"))
+        o.put("used", iso.json.Value.Bool(why is .None))
+        o.put("why_not", maybe_text(why))
+        out.push(iso.json.Value.Object(move o))
+    }
+    out
+}
+
+// A wrong label ---------------------------------------------------------
+
+/// What one curve says about its standards when some are left out or trade places.
+struct Odd {
+    runs: Vec<iso.json.Value>,
+    stated: Vec<f64>,
+    implied: Vec<f64>,
+    /// Largest error left among the standards that stay, in percent.
+    left: f64,
+    before: f64,
+    swapped: bool,
+}
+
+/// The curve through some standards, or nothing where they carry none.
+fn fitted(points: [[f64; 2]], curve: iso.model.Curve, weight: iso.model.Weight) -> Option<iso.model.Fit> {
+    match try { iso.numbers.calibrate.fit(points, curve, weight)? } {
+        .Ok(f) => .Some(f),
+        .Err(_) => .None,
+    }
+}
+
+fn squared(x: f64) -> f64 { x * x }
+
+/// Whether a standard lies further off than the others could miss it by. They foretell a standard
+/// between them well and one beyond them badly, so an end of the curve needs more to stand out.
+fn stands_out(rest: [[f64; 2]], f: iso.model.Fit, curve: iso.model.Curve, weight: iso.model.Weight, q: [f64; 2]) -> bool {
+    let .Some(a) = iso.numbers.calibrate.amount(f, q[1]) else { return false }
+    let fixed = match curve {
+        .Linear => 2.0,
+        .LinearZero => 1.0,
+        .OnePoint => 1.0,
+        .Quadratic => 3.0,
+        .Cubic => 4.0,
+        .Power => 2.0,
+        .Average => 1.0,
+        .PointToPoint => return false,
+    }
+    let free = rest.len().to_f64() - fixed
+    if free < 1.0 { return false }
+    let inf = std.f64.from_bits(0x7ff0000000000000)
+    // How far the others scatter around their own curve, as a part of each amount.
+    let total = -0.0
+    for p in rest {
+        let one = match iso.numbers.calibrate.amount(f, p[1]) {
+            .Some(b) => squared(b / p[0] - 1.0),
+            .None => inf,
+        }
+        total = total + one
+    }
+    let scatter = total / free
+    // What the same scatter in each of them does to the answer for this one.
+    let carried = -0.0
+    for j in 0..rest.len() {
+        let moved: Vec<[f64; 2]> = Vec.with_capacity(rest.len())
+        for p in rest { moved.push(p) }
+        moved[j] = [moved[j][0], moved[j][1] * (1.0 + 1e-4)]
+        let one = match fitted(moved, curve, weight) {
+            .Some(g) => match iso.numbers.calibrate.amount(g, q[1]) {
+                .Some(b) => squared((b - a) / q[0] / 1e-4),
+                .None => inf,
+            },
+            .None => inf,
+        }
+        carried = carried + one
+    }
+    // Student's t at 1%, for the number of standards to spare.
+    let table: [f64; 10] = [63.7, 9.92, 5.84, 4.60, 4.03, 3.71, 3.50, 3.36, 3.25, 3.17]
+    let spare = free.to_u64() - 1
+    let t = table[if spare > 9 { 9 } else { spare }]
+    let own = squared(a / q[0])
+    squared(a / q[0] - 1.0) > t * t * scatter * (own + carried)
+}
+
+/// The largest error a curve leaves among some standards, in percent.
+fn worst(f: iso.model.Fit, p: [[f64; 2]]) -> f64 {
+    let most = 0.0
+    for q in p {
+        let off = match iso.numbers.calibrate.amount(f, q[1]) {
+            .Some(a) => 100.0 * (a / q[0] - 1.0).abs(),
+            .None => std.f64.from_bits(0x7ff0000000000000),
+        }
+        most = iso.maths.max(most, off)
+    }
+    most
+}
+
+/// The amounts of some standards, each once, from the smallest up.
+fn levels(p: [[f64; 2]]) -> Vec<f64> {
+    let v: Vec<f64> = Vec.with_capacity(p.len())
+    for q in p { v.push(q[0]) }
+    iso.maths.stable(mut v) { a, b => iso.maths.total_cmp(a, b) }
+    let out: Vec<f64> = Vec.with_capacity(v.len())
+    for x in v {
+        if out.len() == 0 || !(out[out.len() - 1] == x) { out.push(x) }
+    }
+    out
+}
+
+/// Tries the curve without the standards in `gone`, and notes them when the rest agree against them.
+fn leave(mut found: Vec<Odd>, gone: [u64], xy: [[f64; 2]], runs: [iso.json.Value], curve: iso.model.Curve, weight: iso.model.Weight, limit: f64, agree: f64, before: f64) {
+    let rest: Vec<[f64; 2]> = Vec.with_capacity(xy.len())
+    for i in 0..xy.len() {
+        let out = false
+        for g in gone {
+            if g == i { out = true }
+        }
+        if !out { rest.push(xy[i]) }
+    }
+    let .Some(f) = fitted(rest, curve, weight) else { return }
+    let left = worst(f, rest)
+    let implied: Vec<f64> = Vec.with_capacity(gone.len())
+    for i in gone {
+        let .Some(a) = iso.numbers.calibrate.amount(f, xy[i][1]) else { return }
+        implied.push(a)
+    }
+    // Near a limit is no evidence. Its label has to be clearly off, and clearly more than the rest.
+    let off = std.f64.MAX
+    for n in 0..gone.len() {
+        off = iso.maths.min(off, 100.0 * (implied[n] / xy[gone[n]][0] - 1.0).abs())
+    }
+    if !(left <= agree && off > limit && off > 5.0 * left) { return }
+    for i in gone {
+        if !stands_out(rest, f, curve, weight, xy[i]) { return }
+    }
+    let who: Vec<iso.json.Value> = Vec.with_capacity(gone.len())
+    let stated: Vec<f64> = Vec.with_capacity(gone.len())
+    for i in gone {
+        who.push(runs[i].clone())
+        stated.push(xy[i][0])
+    }
+    found.push(Odd { runs: move who, stated: move stated, implied: move implied, left, before, swapped: false })
+}
+
+/// Looks for the one standard, or the one amount, that the rest agree against. Answers only when
+/// exactly one fits, and never when there are too few others to tell.
+fn odd(now: iso.json.Value, compound: str, curve: iso.model.Curve, weight: iso.model.Weight, limit: f64) -> Option<Odd> {
+    let .Some(named) = curve_of(now, compound) else { return .None }
+    let listed = get(named, "points")
+    if !(listed is .Array(_)) { return .None }
+    let runs: Vec<iso.json.Value> = Vec.new()
+    let xy: Vec<[f64; 2]> = Vec.new()
+    for q in items(listed) {
+        if yes(q, "skipped") || yes(q, "zero") { continue }
+        let .Some(amount) = number_at(q, "amount") else { continue }
+        let .Some(response) = number_at(q, "response") else { continue }
+        if !(amount > 0.0) { continue }
+        runs.push(get(q, "run"))
+        xy.push([amount, response])
+    }
+    let need: u64 = match curve {
+        .Linear => 5,
+        .LinearZero => 4,
+        .Quadratic => 6,
+        .Cubic => 7,
+        .Power => 5,
+        .Average => 4,
+        // Point to point passes through every level, so none can disagree with the rest.
+        .OnePoint => return .None,
+        .PointToPoint => return .None,
+    }
+    let all = levels(xy)
+    // Every pair is tried, so a very long list would take too long to be worth it.
+    if all.len() < need || xy.len() > 60 { return .None }
+    let .Some(whole) = fitted(xy, curve, weight) else { return .None }
+    let before = worst(whole, xy)
+    // The limit counts for the whole curve. Where the rest agree they agree far better than that.
+    let agree = limit / 3.0
+    if before <= agree { return .None }
+    let found: Vec<Odd> = Vec.new()
+    for i in 0..xy.len() {
+        leave(mut found, [i], xy, runs, curve, weight, limit, agree, before)
+    }
+    for x in all {
+        let same: Vec<u64> = Vec.new()
+        for i in 0..xy.len() {
+            if xy[i][0] == x { same.push(i) }
+        }
+        if same.len() > 1 { leave(mut found, same, xy, runs, curve, weight, limit, agree, before) }
+    }
+    if found.len() == 0 {
+        for i in 0..xy.len() {
+            for j in i + 1..xy.len() {
+                if xy[i][0] == xy[j][0] { continue }
+                let p = xy.clone()
+                p[i] = [xy[j][0], xy[i][1]]
+                p[j] = [xy[i][0], xy[j][1]]
+                let left = match fitted(p, curve, weight) {
+                    .Some(f) => worst(f, p),
+                    .None => std.f64.from_bits(0x7ff0000000000000),
+                }
+                if left <= agree {
+                    let who: Vec<iso.json.Value> = Vec.new()
+                    who.push(runs[i].clone())
+                    who.push(runs[j].clone())
+                    found.push(Odd { runs: move who, stated: [xy[i][0], xy[j][0]], implied: [xy[j][0], xy[i][0]], left, before, swapped: true })
+                }
+            }
+        }
+    }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+/// How much of what the label says the others read.
+fn part_of(o: Odd) -> f64 { o.implied[0] / o.stated[0] }
+
+fn same_runs(a: [iso.json.Value], b: [iso.json.Value]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if !iso.numbers.support.same_value(a[i], b[i]) { return false }
+    }
+    true
+}
+
+fn suspect(case: Case, now: iso.json.Value, compound: str) -> Option<iso.json.Value> {
+    let cal = get(case.method, "calibration")
+    let curve: iso.model.Curve = match try { iso.model.Curve.from_json(get(cal, "curve"))? } {
+        .Ok(c) => c,
+        .Err(_) => iso.model.Curve.default(),
+    }
+    let weight: iso.model.Weight = match try { iso.model.Weight.from_json(get(cal, "weight"))? } {
+        .Ok(w) => w,
+        .Err(_) => iso.model.Weight.default(),
+    }
+    let limit = match number_at(get(case.method, "limits"), "max_error_percent") {
+        .Some(l) => if l > 0.0 { l } else { 15.0 },
+        .None => 15.0,
+    }
+    let .Some(o) = odd(now, compound, curve, weight, limit) else { return .None }
+    // The same tale from every compound points at the solution, not at a peak.
+    let agree: u64 = 0
+    let curves: u64 = 0
+    for c in items(get(now, "curves")) {
+        if !none_at(c, "fit") { curves += 1 }
+        let .Some(other) = iso.numbers.support.jstr(get(c, "compound")) else { continue }
+        if other == compound { continue }
+        if odd(now, other, curve, weight, limit) is .Some(q) {
+            if same_runs(q.runs, o.runs) && q.swapped == o.swapped && close(part_of(q), part_of(o), 0.02) { agree += 1 }
+        }
+    }
+    let unit = match iso.numbers.support.jstr(get(cal, "unit")) {
+        .Some(u) => if u.len() > 0 { " ${u}" } else { "" },
+        .None => "",
+    }
+    let samples: Vec<str> = Vec.with_capacity(o.runs.len())
+    for r in o.runs { samples.push(name(now, r)) }
+    let names = std.text.join(samples, " and ")
+    let read_as: Vec<str> = Vec.with_capacity(o.implied.len())
+    for v in o.implied { read_as.push(brief(v)) }
+    let implied = std.text.join(read_as, " and ")
+    let first = if o.swapped {
+        "The labels of ${names} may be swapped. With their amounts exchanged, every standard comes within ${two(iso.maths.max(o.left, 0.01))}% of its stated amount. As they are, one is off by ${two(o.before)}%."
+    } else {
+        let them = if o.runs.len() > 1 { "them" } else { "it" }
+        "${names} may not hold what the label says. Without ${them}, every other standard comes within ${two(iso.maths.max(o.left, 0.01))}% of its stated amount. With ${them}, one is off by ${two(o.before)}%. The others read ${them} as ${implied}${unit}, where the label says ${full(o.stated[0])}${unit}."
+    }
+    let all = if agree > 0 {
+        " ${agree + 1} of ${curves} compounds tell the same, which points to how the standard was made, injected or labelled, and not to one peak."
+    } else if curves > 1 {
+        " Only this compound tells so, which points to its peak and not to the label."
+    } else {
+        ""
+    }
+    let out = iso.json.Object.new()
+    out.put("runs", iso.json.Value.Array(o.runs.clone()))
+    out.put("samples", texts(samples))
+    out.put("stated", iso.json.floats(o.stated))
+    out.put("implied", iso.json.floats(o.implied))
+    out.put("swapped", iso.json.Value.Bool(o.swapped))
+    out.put("error_before_percent", iso.json.float(o.before))
+    out.put("error_left_percent", iso.json.float(o.left))
+    out.put("compounds_that_agree", iso.json.Value.Uint(agree + 1))
+    out.put("text", text("${first}${all} Check how it was prepared. Nothing has been changed or left out."))
+    .Some(iso.json.Value.Object(move out))
+}
+
+test "a repeated knot under a short peak has a finite level" {
+    assert level([[0.0, 1.0], [0.0, 2.0], [1.0, 3.0]], 0.0) == 2.0
+}

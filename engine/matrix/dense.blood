@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace iso.matrix
+
+/// Dense, row major. Entry (i,j) is data[i * cols + j].
+pub struct Matrix {
+    pub rows: u64
+    pub cols: u64
+    pub data: Vec<f64>
+}
+
+pub fn zeros(n: u64) -> Vec<f64> {
+    let v = Vec.with_capacity<f64>(n)
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+pub fn dense(m: u64, n: u64) -> Matrix {
+    Matrix { rows: m, cols: n, data: zeros(m * n) }
+}
+
+pub fn Matrix.valid(a: Matrix) -> bool {
+    if a.rows == 0 || a.cols == 0 || a.data.len() / a.rows != a.cols || a.data.len() % a.rows != 0 { return false }
+    for v in a.data { if !v.is_finite() { return false } }
+    true
+}
+
+pub fn transpose(a: Matrix) -> Matrix requires a.rows * a.cols == a.data.len() {
+    let b = dense(a.cols, a.rows)
+    for i in 0..a.rows {
+        for j in 0..a.cols { b.data[j * a.rows + i] = a.data[i * a.cols + j] }
+    }
+    b
+}
+
+pub fn multiply(a: Matrix, b: Matrix) -> Matrix requires a.rows * a.cols == a.data.len() && b.rows * b.cols == b.data.len() && a.cols == b.rows {
+    let c = dense(a.rows, b.cols)
+    for i in 0..a.rows {
+        for k in 0..a.cols {
+            let v = a.data[i * a.cols + k]
+            for j in 0..b.cols { c.data[i * b.cols + j] += v * b.data[k * b.cols + j] }
+        }
+    }
+    c
+}
+
+pub fn dot(a: [f64], b: [f64]) -> f64 requires a.len() == b.len() {
+    let s = 0.0f64
+    for i in 0..a.len() { s += a[i] * b[i] }
+    s
+}
+
+priv fn scale_of(a: [f64]) -> f64 {
+    let s = 0.0f64
+    for v in a { s = std.num.max(s, v.abs()) }
+    if s == 0.0 { 1.0 } else { s }
+}
+
+pub struct QR {
+    pub q: Matrix
+    pub r: Matrix
+}
+
+// Store scale factors separately. Even a column of subnormals may have full rank.
+priv fn normalize_columns(mut a: Matrix) -> Vec<f64> {
+    let scales = zeros(a.cols)
+    for j in 0..a.cols {
+        let d = 0.0f64
+        for i in 0..a.rows { d = std.num.max(d, a.data[i * a.cols + j].abs()) }
+        if d == 0.0 { d = 1.0 }
+        scales[j] = d
+        for i in 0..a.rows { a.data[i * a.cols + j] /= d }
+    }
+    scales
+}
+
+priv fn unscale(value: f64, numerator: f64, denominator: f64) -> f64 {
+    let ratio = numerator / denominator
+    if ratio.is_finite() && ratio >= 2.23e-308 { return value * ratio }
+    if numerator >= denominator { (value * numerator) / denominator } else { (value / denominator) * numerator }
+}
+
+/// Thin Householder QR. A zero column needs no reflector.
+pub fn qr(a: Matrix) -> Option<QR> {
+    if !a.valid() { return .None }
+    let m = a.rows
+    let n = a.cols
+    let k = std.num.min(m, n)
+    let b = a.clone()
+    let scale = normalize_columns(mut b)
+    let v = dense(m, k)
+    for j in 0..k {
+        let span = 0.0f64
+        for i in j..m { span = std.num.max(span, b.data[i * n + j].abs()) }
+        if span == 0.0 { continue }
+        let norm = 0.0f64
+        for i in j..m { norm = norm.hypot(b.data[i * n + j] / span) }
+        let sign = if b.data[j * n + j] < 0.0 { -1.0f64 } else { 1.0f64 }
+        let divisor = (2.0 + 2.0 * b.data[j * n + j].abs() / span / norm).sqrt()
+        for i in j..m { v.data[i * k + j] = b.data[i * n + j] / span / norm / divisor }
+        v.data[j * k + j] += sign / divisor
+        reflect(mut b, v, j)
+    }
+    let q = dense(m, k)
+    let r = dense(k, n)
+    for j in 0..k {
+        q.data[j * k + j] = 1.0
+        for i in j..n { r.data[j * n + i] = b.data[j * n + i] * scale[i] }
+    }
+    for h in 0..k { reflect(mut q, v, k - 1 - h) }
+    if !r.valid() { return .None }
+    .Some(QR { q, r })
+}
+
+priv fn reflect(mut b: Matrix, v: Matrix, j: u64) {
+    for col in j..b.cols {
+        let s = 0.0f64
+        for i in j..b.rows { s += v.data[i * v.cols + j] * b.data[i * b.cols + col] }
+        for i in j..b.rows { b.data[i * b.cols + col] -= 2.0 * s * v.data[i * v.cols + j] }
+    }
+}
+
+/// Full column rank only. For rank loss use svd and an explicit cutoff.
+pub fn least_squares(a: Matrix, b: [f64]) -> Option<Vec<f64>> {
+    if !a.valid() || b.len() != a.rows || a.rows < a.cols { return .None }
+    for y in b { if !y.is_finite() { return .None } }
+    let scaled = a.clone()
+    let columns = normalize_columns(mut scaled)
+    let f = qr(scaled)?
+    let n = a.cols
+    let x = zeros(n)
+    let tol = scale_of(f.r.data) * a.rows.to_f64() * 2.23e-16
+    for h in 0..n {
+        let i = n - 1 - h
+        let d = f.r.data[i * n + i]
+        if d.abs() <= tol { return .None }
+        // Scale the projection for this triangular row. Reweighting the
+        // observations themselves would change the least squares objective.
+        let span = 0.0f64
+        for j in 0..a.rows {
+            if f.q.data[j * n + i] != 0.0 { span = std.num.max(span, b[j].abs()) }
+        }
+        if span == 0.0 { span = 1.0 }
+        let y = 0.0f64
+        for j in 0..a.rows {
+            let q = f.q.data[j * n + i]
+            if q != 0.0 { y += q * (b[j] / span) }
+        }
+        for j in i + 1..n {
+            let r = f.r.data[i * n + j]
+            if r != 0.0 { y -= r * unscale(x[j], columns[j], span) }
+        }
+        x[i] = unscale(y / d, span, columns[i])
+        if !x[i].is_finite() { return .None }
+    }
+    .Some(move x)
+}
