@@ -10,7 +10,7 @@ Isocratic is now written in [Blood](https://github.com/anomalyco/blood), all of 
 - **Blanks:** the method can take the blank before each run off its trace, and a run can name its own.
 - **Moving in from other software:** compounds, levels and sequences out of a Chromeleon backup, results of another program laid beside ours, compound lists read and written. [Details](docs/inside/moving-in.md)
 - **Faster.** 1,000 files on the command line took 4.7 seconds and take 1.8. New amounts after a peak was changed by hand took 162 ms and take 4, on a trace of 300,000 points. [Every number](BLOOD.md)
-- **Smaller.** The Mac app is 2.4 MB, it was 3.1. The first visit to the web page loads 775 KB, it was 826.
+- **Smaller.** The Linux package is 2.1 MB, it was 4.0. The Windows installer is 2.2 MB, it was 3.3. The Mac app is 2.4 MB, it was 3.1. The first visit to the web page loads 775 KB, it was 826.
 - **For agents:** three more tools, `calculate`, `export_figure` and `print_report`, 28 in all.
 - **Python:** the engine as a package, a wheel for each system. [Details](docs/inside/python.md)
 - **Opens mzML:** the chromatograms in it, from a UV detector, the total ion current, single ions and transitions, numpress included. Not the spectra. [What is read](docs/readers.md)

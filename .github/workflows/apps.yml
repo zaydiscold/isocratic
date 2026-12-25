@@ -2,7 +2,6 @@ name: The apps, opened
 # Installs the packed app on a real Windows and a real Linux, opens it, loads the example, opens a saved project, takes pictures, and removes it again.
 # Give it the tag of a release or a draft that holds the installer: gh workflow run apps.yml -f tag=v2.0.0
 on:
-  push: { branches: [blood] }
   workflow_dispatch:
     inputs:
       tag: { description: "Release or draft", required: true }

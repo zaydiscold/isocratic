@@ -35,6 +35,8 @@ Half the work, too: 1,000 files take 88 billion processor instructions where 1.0
 | | 1.0.0 | Now | |
 |---|---:|---:|---:|
 | Mac app, download, Apple chip | 3.14 MB | 2.38 MB | **24% less** |
+| Linux package | 4.04 MB | 2.14 MB | **47% less** |
+| Windows installer | 3.28 MB | 2.24 MB | **32% less** |
 | First visit to the web page | 826 KB | 775 KB | **6% less** |
 | Command line program on disk | 7.12 MB | 6.88 MB | **3% less** |
 

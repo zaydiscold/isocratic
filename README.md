@@ -99,7 +99,7 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 **Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. To work offline, keep [this single file](https://isocratic.zayd.wtf/isocratic.html) and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
 
-**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. The Mac app is for Apple chips: on an Intel Mac, use the browser version or [1.0.0](https://github.com/zaydiscold/isocratic/releases/tag/v1.0.0). The first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
+**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. The Mac app is for Apple chips: on an Intel Mac, use the browser version or [1.0.0](https://github.com/zaydiscold/isocratic/releases/tag/v1.0.0). The first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change. The Windows and Linux apps are installed, opened and used by a script on real machines before a release, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
 
 **Command line.** Ready to run from [Releases](https://github.com/zaydiscold/isocratic/releases/latest) (`isocratic-cli-…`), or built from the source with [Blood](https://github.com/anomalyco/blood).
 
@@ -147,7 +147,7 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 | Waters Empower | text |
 | DataApex Clarity | `.prm` |
 | OpenChrom | text |
-| Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
+| Any other | AIA/ANDI `.cdf`, mzML (the chromatograms in it), CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
 

@@ -35,7 +35,9 @@ from the public site. `pack/windows.nsi` makes the installer where `makensis` is
 ## What it does, against 1.0.0
 
 Tried: M on a Mac (macOS 27, Apple chip), L on Linux (Debian 13, arm64, WebKitGTK, virtual screen).
-Windows was linked and never run.
+On 25 December 2026 the packed apps were also installed, opened, used and removed again by a script on
+Windows Server 2025 and on Ubuntu 24.04, x64 and arm64: the first page, the example, a project opened by a
+double-click, with a space and an umlaut in its name. [How](https://github.com/zaydiscold/isocratic/blob/main/.github/workflows/apps.yml)
 
 | Behaviour | Built | Tried |
 |---|---|---|
@@ -77,20 +79,18 @@ over. That was not tried, since it needs the real app's data.
 
 ## Sizes
 
-In bytes. The two Mac rows hold the Blood engine, both of its parts, 25 December 2026. The Linux and Windows
-rows still hold the page with the Rust engine, 24 December, and grow by about a quarter of a megabyte.
+In bytes. As released, 25 December 2026.
 
 | | 1.0.0 | Now |
 |---|---:|---:|
 | Mac dmg, as published (both chips) | 8,018,052 | |
-| Mac dmg, Apple chip, both packed the same way | 3,137,822 | 1,865,994 |
-| Mac app, Apple chip, on disk | 8,676,681 | 4,266,367 |
-| Linux deb, x64 | 4,038,300 | 1,049,252 |
-| Windows | 3,281,767 (installer) | 1,417,789 (zip) |
+| Mac dmg, Apple chip, both packed the same way | 3,137,822 | 2,383,290 |
+| Mac app, Apple chip, on disk | 8,676,681 | 7,488,306 |
+| Linux deb, x64 | 4,038,300 | 2,139,828 |
+| Windows | 3,281,767 (installer) | 2,237,212 (installer) |
 | AppImage | 82,381,304 | not built |
 
-The Windows folder comes to 1,071,822 bytes in the packing an installer uses, before the installer's
-own code. The programs themselves are 0.44 MB (Mac), 0.46 MB (Linux) and 0.38 MB (Windows).
+The programs themselves are 0.44 MB (Mac), 0.46 MB (Linux) and 0.38 MB (Windows).
 
 ## Time and memory on the Mac
 

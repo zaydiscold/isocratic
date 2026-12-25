@@ -38,5 +38,5 @@ What is known to be wrong or weak in this version, found by our own tests and by
 
 ## Programs
 
-- Only the Mac app has been used by a person. The Windows and Linux apps are built and started by a machine.
+- Only the Mac app has been used by a person. The Windows and Linux apps are installed, opened and used by a script on real machines.
 - The Mac app is not signed with an Apple certificate, so the first start takes a right click and Open.
