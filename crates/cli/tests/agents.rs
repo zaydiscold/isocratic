@@ -445,6 +445,96 @@ fn a_project_from_a_stranger_stays_in_its_folder() {
     s.ok("process_sequence", json!({ "project_file": f.file("sub/p.json"), "allow_outside": true }));
 }
 
+/// One rule for files in every tool. A path in the call is the caller's word and is followed. A
+/// name inside a project file is nobody's word, and stays in the folder of that file.
+#[test]
+fn every_tool_holds_the_names_in_a_project_to_its_folder() {
+    let f = Folder::new("fence");
+    study(&f);
+    fs::create_dir(f.file("sub")).unwrap();
+    fs::write(f.file("sub/p.json"), json!({ "runs": [{ "file": "../std1.csv" }, { "file": "../std2.csv" }] }).to_string()).unwrap();
+    let mut s = Server::hello("t");
+    let tools = s.ask("tools/list", json!({}))["result"]["tools"].clone();
+    let (mut held, mut open) = (0, vec![]);
+    for t in tools.as_array().unwrap() {
+        let (name, fields) = (t["name"].as_str().unwrap(), &t["inputSchema"]["properties"]);
+        if fields["project_file"].is_null() { continue }
+        if fields["allow_outside"].is_null() { open.push(name); continue }
+        // Whatever else the tool needs before it opens a run.
+        let mut a = match name {
+            "read_trace" | "look" | "read_spectra" => json!({ "run": 1 }),
+            "try_changes" => json!({ "changes": [{ "setting": "dips", "value": true }] }),
+            "export_table" => json!({ "what": "peaks" }),
+            "export_report" => json!({ "save_as": f.file("out.html") }),
+            "export_file" => json!({ "save_as": f.file("out.csv") }),
+            "save_project" => json!({ "save_as": f.file("out.isocratic") }),
+            "compare_two_runs" => json!({ "pair": [1, 2] }),
+            _ => json!({}),
+        };
+        a["project_file"] = json!(f.file("sub/p.json"));
+        let said = s.no(name, a.clone());
+        assert!(said.contains("outside its own folder: ../std1.csv") && said.contains("pass allow_outside: true"), "{name}: {said}");
+        a["allow_outside"] = json!(true);
+        assert!(!s.call(name, a)["content"][0]["text"].as_str().unwrap().contains("outside its own folder"), "{name}");
+        held += 1;
+    }
+    // read_project gives back what the project file says and opens no run.
+    assert_eq!((held, open), (13, vec!["read_project"]));
+    let listed = s.ok("read_project", json!({ "project_file": f.file("sub/p.json"), "section": "runs" }));
+    assert_eq!(listed["runs"], json!([{ "file": "../std1.csv" }, { "file": "../std2.csv" }]));
+    // A path in the call itself may lie anywhere, whatever the project beside it says.
+    let pair = concat!(env!("CARGO_MANIFEST_DIR"), "/../core/tests/fixtures/spectra.uv");
+    fs::copy(pair, f.file("sub/spectra.uv")).unwrap();
+    fs::write(f.file("sub/dad.json"), json!({ "runs": [{ "file": "spectra.uv" }] }).to_string()).unwrap();
+    let r = s.call("read_spectra", json!({ "project_file": f.file("sub/dad.json"), "run": 1, "blank": pair, "at": 3.2 }));
+    assert_eq!(r["isError"], false, "{r}");
+    // A saved project whose stored file was swapped for a name elsewhere is not even opened.
+    fs::write(f.file("sub/in.json"), json!({ "runs": [{ "file": "spectra.uv" }] }).to_string()).unwrap();
+    s.ok("save_project", json!({ "project_file": f.file("sub/in.json"), "save_as": f.file("sub/kept.isocratic") }));
+    let mut kept: Value = serde_json::from_slice(&fs::read(f.file("sub/kept.isocratic")).unwrap()).unwrap();
+    kept["runs"][0].as_object_mut().unwrap().remove("data");
+    kept["runs"][0]["path"] = json!("../std1.csv");
+    fs::write(f.file("sub/swapped.isocratic"), kept.to_string()).unwrap();
+    assert!(s.no("verify_project", json!({ "project_file": f.file("sub/swapped.isocratic") })).contains("outside its own folder"));
+    assert!(s.no("verify_project", json!({ "project_file": f.file("sub/swapped.isocratic"), "allow_outside": true })).contains("cannot vouch"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_judged_by_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    let f = Folder::new("links");
+    study(&f);
+    let project = |name: &str, run: &str| { fs::write(f.file(name), json!({ "runs": [{ "file": run }] }).to_string()).unwrap(); json!({ "project_file": f.file(name) }) };
+    let mut s = Server::hello("t");
+    fs::create_dir_all(f.file("sub/run.D")).unwrap();
+    fs::copy(f.file("std1.csv"), f.file("sub/real.csv")).unwrap();
+    // A file inside a run folder that leads out, a whole folder that leads out, and a link to a link.
+    symlink(f.file("std1.csv"), f.file("sub/run.D/a.ch")).unwrap();
+    symlink(&f.0, f.file("sub/up")).unwrap();
+    symlink(f.file("sub/up/std2.csv"), f.file("sub/twice.csv")).unwrap();
+    for run in ["run.D", "up/std1.csv", "twice.csv"] {
+        let a = project("sub/p.json", run);
+        assert!(s.no("process_sequence", a.clone()).contains("outside its own folder"), "{run}");
+        let to = f.file(&format!("sub/{}.isocratic", run.len()));
+        let mut save = a.clone();
+        save["save_as"] = json!(to);
+        assert!(s.no("save_project", save).contains("outside its own folder"), "{run}");
+        assert!(!Path::new(&to).exists(), "nothing was packed up");
+        let mut trusted = a;
+        trusted["allow_outside"] = json!(true);
+        assert_eq!(s.ok("process_sequence", trusted)["rows"][0][3], 2, "{run}");
+    }
+    // A link that stays inside is a file like any other, and so is a project reached through a link.
+    symlink(f.file("sub/real.csv"), f.file("sub/alias.csv")).unwrap();
+    assert_eq!(s.ok("process_sequence", project("sub/p.json", "alias.csv"))["rows"][0][3], 2);
+    symlink(f.file("sub"), f.file("way")).unwrap();
+    assert_eq!(s.ok("process_sequence", project("way/q.json", "real.csv"))["rows"][0][3], 2);
+    // Named in the call itself, a link is followed: the caller could have named where it leads.
+    assert_eq!(s.ok("read_run", json!({ "file": f.file("sub/twice.csv") }))["signals"][0]["points"], 2000);
+    assert_eq!(s.ok("find_peaks", json!({ "file": f.file("sub/run.D") }))["rows"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn nothing_in_a_file_can_steer_a_terminal() {
     let f = Folder::new("steer");

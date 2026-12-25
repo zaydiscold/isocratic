@@ -61,10 +61,13 @@ pub fn read(s: &mut Session, file: &str, o: &Value) -> Result<Value, String> {
     let id = run["id"].clone();
     // The choice belonged to that file. The blank has its own.
     s.injection = o["blank_injection"].clone();
+    // Named in the call itself, so it may lie anywhere, whatever holds for the names in a project.
+    let fence = s.fence.take();
     let blank = match o["blank"].as_str() {
         Some(b) => s.raw(b)?["id"].clone(),
         None => Value::Null,
     };
+    s.fence = fence;
     if !blank.is_null() && blank == id {
         return Err("a run cannot be its own blank".into());
     }

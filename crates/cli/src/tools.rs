@@ -36,7 +36,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "plan_gradient", about: plan::ABOUT, takes: plan::takes, needs: &["dead_min", "dwell_min", "runs"], acts: false, run: plan::tool },
     Tool { name: "compare_with_instrument", about: "Our peaks beside the peak table the instrument software saved with the run. on_their_baseline_percent near zero means the arithmetic agrees, and any other difference is where the baseline goes.", takes: compare_takes, needs: &["file"], acts: false, run: |s, a| { let v = s.compare(word(a, "file"), a)?; Ok(brief::instrument(&v)) } },
     Tool { name: "read_project", about: "Read the method, run settings or audit trail without the embedded files. Use verify_project to check the source files.", takes: || json!({ "project_file": project_file(), "section": one_of(&["method", "runs", "trail"], "Default method"), "start": {"type":"integer","minimum":1,"description":"First run or trail entry, from 1"}, "most": {"type":"integer","minimum":1,"maximum":100,"description":"Page length, default 20"} }), needs: &["project_file"], acts: false, run: read_project },
-    Tool { name: "verify_project", about: "Was a saved project or a file in it changed outside Isocratic? Checks the audit trail, method, amounts, edits and every file's fingerprint.", takes: || json!({ "project_file": text("Path to a saved .isocratic file") }), needs: &["project_file"], acts: false, run: |s, a| s.verify_file(word(a, "project_file")) },
+    Tool { name: "verify_project", about: "Was a saved project or a file in it changed outside Isocratic? Checks the audit trail, method, amounts, edits and every file's fingerprint.", takes: || json!({ "project_file": text("Path to a saved .isocratic file"), "allow_outside": allow_outside() }), needs: &["project_file"], acts: false, run: verify_project },
     Tool { name: "run_demo", about: "Work the built-in example coffee and tea sequence through, to learn the shape of an answer. One check fails on purpose.", takes: || with_detail(json!({ "run": run() }), true), needs: &[], acts: true, run: |s, a| { let v = s.demo()?; answer(&v, a, "mg/L") } },
     // The window a person has open in the Mac app. There is no tool that accepts a proposal.
     Tool { name: "app_status", about: "What is open in the person's Isocratic window: project, run, view, selected peak, checks. Works only while the person lets agents in.", takes: || live::takes(json!({})), needs: &[], acts: false, run: |s, a| live::ask(s, "status", a) },
@@ -146,9 +146,7 @@ pub fn sequence_of(s: &mut Session, a: &Value) -> Result<(Value, PathBuf), Strin
         ["project_file"] => {
             let file = word(a, "project_file");
             let (p, home) = (s.project(file)?, Path::new(file).parent().unwrap_or(Path::new(".")).to_path_buf());
-            if a["allow_outside"] != true {
-                stays_inside(&p, &home)?;
-            }
+            fence(s, &p, &home, a)?;
             Ok((p, home))
         }
         ["project"] => {
@@ -177,6 +175,24 @@ pub fn sequence_of(s: &mut Session, a: &Value) -> Result<(Value, PathBuf), Strin
     }
 }
 
+/// The one rule for files. A path in a call is the caller's own word, and is followed wherever it
+/// leads. A name inside a project file is nobody's word: it is opened only in the folder of that
+/// file, with every link followed, unless the call itself says allow_outside.
+fn fence(s: &mut Session, p: &Value, home: &Path, a: &Value) -> Result<(), String> {
+    if a["allow_outside"] == true { return Ok(()) }
+    stays_inside(p, home)?;
+    let home = if home.as_os_str().is_empty() { Path::new(".") } else { home };
+    s.fence = Some(std::fs::canonicalize(home).map_err(|e| format!("{}: {}", home.display(), crate::session::trouble(&e)))?);
+    Ok(())
+}
+
+fn verify_project(s: &mut Session, a: &Value) -> Result<Value, String> {
+    let file = word(a, "project_file");
+    let p = s.project(file)?;
+    fence(s, &p, Path::new(file).parent().unwrap_or(Path::new(".")), a)?;
+    s.verify(&p, file)
+}
+
 /// A project from a stranger could name any file on this computer, and saving would pack it up.
 fn stays_inside(p: &Value, home: &Path) -> Result<(), String> {
     let root = |p: &Path| std::fs::canonicalize(if p.as_os_str().is_empty() { Path::new(".") } else { p });
@@ -186,7 +202,7 @@ fn stays_inside(p: &Value, home: &Path) -> Result<(), String> {
         let plain = Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) && !name.contains("\\\\");
         let inside = plain && match (root(home), root(&home.join(name))) { (Ok(h), Ok(f)) => f.starts_with(h), _ => true };
         if !inside {
-            return Err(format!("this project names a file outside its own folder: {}. If you trust it, pass allow_outside: true", crate::session::tidy(name)));
+            return Err(crate::session::leads_out(name));
         }
     }
     Ok(())

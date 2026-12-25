@@ -22,6 +22,9 @@ pub struct Session {
     pub watch: Option<Watch>,
     /// What was read from the names of files where a call left it open, to pass on with the answer.
     pub guessed: Value,
+    /// The folder that names from inside a project file must stay in, with every link followed.
+    /// Without one nothing holds them back: then the caller wrote the names, or vouched for them.
+    pub fence: Option<PathBuf>,
 }
 pub type Watch = Box<dyn FnMut(usize, usize) -> bool>;
 
@@ -118,11 +121,27 @@ fn stdin_bytes() -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn load(path: &Path) -> Result<Vec<u8>, String> {
+/// What to say about a name from a project file that leads out of the folder of that file.
+pub fn leads_out(name: &str) -> String {
+    format!("this project names a file outside its own folder: {}. If you trust it, pass allow_outside: true", tidy(name))
+}
+
+/// A file that a project names may be a link, and so may any folder on the way to it. Where it
+/// really lies decides. A file that is not there lies nowhere, and opening it says so.
+fn kept_in(path: &Path, fence: Option<&Path>) -> Result<(), String> {
+    match (fence, fs::canonicalize(path)) {
+        (Some(home), Ok(real)) if !real.starts_with(home) => Err(leads_out(&path.to_string_lossy())),
+        _ => Ok(()),
+    }
+}
+
+/// Reads one file, or the files of a folder that is one run. Every one of them is held to the fence.
+fn load(path: &Path, fence: Option<&Path>) -> Result<Vec<u8>, String> {
+    kept_in(path, fence)?;
     if path.is_dir() {
         let files = masslynx_files(path);
-        let functions = files.iter().find(|f| f.0.eq_ignore_ascii_case("_FUNCTNS.INF")).map(|f| load(&path.join(&f.0))).transpose()?.unwrap_or_default();
-        let parts = masslynx::wanted(&files, &functions).into_iter().map(|i| Ok((files[i].0.clone(), load(&path.join(&files[i].0))?))).collect::<Result<Vec<_>, String>>()?;
+        let functions = files.iter().find(|f| f.0.eq_ignore_ascii_case("_FUNCTNS.INF")).map(|f| load(&path.join(&f.0), fence)).transpose()?.unwrap_or_default();
+        let parts = masslynx::wanted(&files, &functions).into_iter().map(|i| Ok((files[i].0.clone(), load(&path.join(&files[i].0), fence)?))).collect::<Result<Vec<_>, String>>()?;
         return masslynx::pack(parts).map_err(|e| format!("{}: {e}", path.display()));
     }
     let sorry = |e: &std::io::Error| format!("{}: {}", path.display(), if e.kind() == ErrorKind::NotFound { missing(path) } else { trouble(e) });
@@ -366,7 +385,7 @@ pub(crate) fn summary(run: &Value) -> Value {
 impl Session {
     /// Lets every run go again, and keeps who asks and who watches.
     pub fn fresh(&mut self) {
-        *self = Session { agent: self.agent.take(), watch: self.watch.take(), guessed: self.guessed.take(), ..Session::default() };
+        *self = Session { agent: self.agent.take(), watch: self.watch.take(), guessed: self.guessed.take(), fence: self.fence.take(), ..Session::default() };
     }
 
     /// Between two files: says how far the work is, and stops it when nobody waits for it any more.
@@ -384,6 +403,7 @@ impl Session {
     /// detector signal, and sometimes the report its own software made. An OpenLab result is a folder
     /// with one .dx per injection.
     fn parts(&self, file: &Path, injection: &Value) -> Result<Parts, String> {
+        kept_in(file, self.fence.as_deref())?;
         if !file.is_dir() {
             return Ok(Parts { traces: vec![file.to_path_buf()], report: None, beside: vec![], injection: injection.clone() });
         }
@@ -432,7 +452,7 @@ impl Session {
         let list: Vec<Value> = if path.is_dir() {
             Self::runs_in(path).iter().enumerate().map(|(i, p)| json!({ "injection": i + 1, "name": p.file_name().map(|n| n.to_string_lossy()) })).collect()
         } else {
-            let v = self.engine.call("inside", Value::Null, &load(path)?).map_err(|e| format!("{file}: {e}"))?;
+            let v = self.engine.call("inside", Value::Null, &load(path, self.fence.as_deref())?).map_err(|e| format!("{file}: {e}"))?;
             v["injections"].as_array().into_iter().flatten().map(|i| {
                 let mut o = json!({ "injection": i["number"], "name": i["name"] });
                 if i["empty"] == true {
@@ -462,14 +482,14 @@ impl Session {
         let mut run = Value::Null;
         for path in traces {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let bytes = load(&path)?;
+            let bytes = load(&path, self.fence.as_deref())?;
             run = self.engine.call("open", json!({ "name": name, "join": run["id"], "time_unit": unit, "injection": injection, "beside": if run.is_null() { json!(beside) } else { Value::Null } }), &bytes).map_err(|e| format!("{file}: {e}"))?;
             if let Some(note) = unit.as_str().and_then(|u| self.overruled(&name, &bytes, u, &run)) {
                 run["notes"].as_array_mut().into_iter().for_each(|n| n.push(json!(note)));
             }
         }
         if let Some(r) = report {
-            let mut v = self.engine.call("report", json!({ "run": run["id"] }), &load(&r)?)?;
+            let mut v = self.engine.call("report", json!({ "run": run["id"] }), &load(&r, self.fence.as_deref())?)?;
             for (s, peaks) in run["signals"].as_array_mut().into_iter().flatten().zip(v["vendor"].as_array_mut().into_iter().flatten()) {
                 s["vendor"] = peaks.take();
             }
@@ -795,7 +815,7 @@ impl Session {
                 let folder = (file.is_dir() && traces[0] != file).then(|| file.file_name().map(|n| format!("{}/", n.to_string_lossy()))).flatten().unwrap_or_default();
                 let mut parts = vec![];
                 for t in &traces {
-                    let (name, bytes) = (format!("{folder}{}", t.file_name().unwrap_or_default().to_string_lossy()), load(t)?);
+                    let (name, bytes) = (format!("{folder}{}", t.file_name().unwrap_or_default().to_string_lossy()), load(t, self.fence.as_deref())?);
                     let opened = self.engine.call("open", json!({ "name": name, "injection": injection, "beside": beside }), &bytes)?;
                     if parts.is_empty() {
                         for k in ["injection", "beside"] {
@@ -855,18 +875,24 @@ impl Session {
         if path.is_dir() || run && path.exists() {
             return Err(format!("{file}: this is {}, not a {what}. A {what} is a .json file, and isocratic help {what} shows one", if run { "one run" } else { "a folder" }));
         }
-        serde_json::from_slice(&load(path)?).map_err(|e| format!("{file}: this is not a {what}, because it is not JSON: {e}"))
+        // Named in the call itself, so it may lie anywhere.
+        serde_json::from_slice(&load(path, None)?).map_err(|e| format!("{file}: this is not a {what}, because it is not JSON: {e}"))
     }
 
     pub fn verify_file(&mut self, file: &str) -> Result<Value, String> {
         let p = self.project(file)?;
-        if lost_trail(&p) {
+        self.verify(&p, file)
+    }
+
+    /// The same for a project that was read already, so that what is checked is what was read.
+    pub fn verify(&mut self, p: &Value, file: &str) -> Result<Value, String> {
+        if lost_trail(p) {
             return Err("cannot vouch for this project: Isocratic saved it with an audit trail, and that is gone".into());
         }
-        if !has_trail(&p) {
+        if !has_trail(p) {
             return Err(format!("{file}: this project was never saved by Isocratic, so it has no audit trail to check. Nothing speaks against it, and nothing vouches for it"));
         }
-        let (_, changed) = self.gather(&p, Path::new(file).parent().unwrap_or(Path::new(".")))?;
+        let (_, changed) = self.gather(p, Path::new(file).parent().unwrap_or(Path::new(".")))?;
         let sound = self.engine.call("verify", p.clone(), &[])?;
         let mut problems: Vec<String> = sound["problem"].as_str().map(String::from).into_iter().collect();
         if !changed.is_empty() {
