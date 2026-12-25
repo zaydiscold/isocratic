@@ -54,4 +54,6 @@ subprocess.run(["tar", "xzf", glob.glob(f"got/isocratic-cli-linux-{machine}.tar.
 subprocess.run(["./isocratic", "save", "demo", "Kaffee und Tee, Größe 2.isocratic"], check=True)
 app = subprocess.Popen(["/usr/bin/isocratic", os.path.abspath("Kaffee und Tee, Größe 2.isocratic")])
 find(app, "Filter coffee"); time.sleep(3); picture("3-project")
+if any("Careful with" in (n.name or "") for n in walk(pyatspi.Registry.getDesktop(0))):
+    sys.exit("A project nobody changed is called changed")
 print("A saved project opens"); close(app)

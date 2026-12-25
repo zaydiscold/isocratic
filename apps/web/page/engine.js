@@ -110,8 +110,10 @@ function put(bytes) {
   return at;
 }
 
+/** A question whose words are handed on letter by letter: a seal of 1.0 tells 10.0 from 10, and JavaScript does not. */
+export const asWritten = (text) => ({ asWritten: text });
 function engineReply(op, params, data) {
-  const request = new TextEncoder().encode(JSON.stringify({ op, params }));
+  const request = new TextEncoder().encode(params?.asWritten == null ? JSON.stringify({ op, params }) : `{"op":${JSON.stringify(op)},"params":${params.asWritten}}`);
   const a = put(request);
   const b = data.length ? put(data) : 0;
   const packed = BigInt.asUintN(64, wasm.iso_call(a, request.length, b, data.length));

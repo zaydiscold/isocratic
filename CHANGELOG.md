@@ -36,6 +36,7 @@ Isocratic is now written in [Blood](https://github.com/anomalyco/blood), all of 
 - Splitting a short peak on a curved baseline no longer gives an empty area.
 - Renaming a compound to its own name no longer drops its amounts. A word typed for a number no longer empties the cell.
 - A damaged project no longer replaces the one that is open.
+- A project saved on the command line opened in the app with a warning that somebody had changed it, when nobody had. A file 1.0.0 saved opens without it now too.
 - In a folder of 1,000 test files, 58 part from 1.0.0 in the last digits, by at most 8 parts in a million million.
 
 ## 1.0.0, December 2026

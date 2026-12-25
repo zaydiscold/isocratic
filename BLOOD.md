@@ -47,7 +47,7 @@ Two things grew, because the new version does far more. The command line downloa
 - 15,726 calculations were recorded from 1.0 and asked again. Every one came out the same, letter by letter.
 - The page was asked 193,677 questions beside the old one. No difference.
 - In 1,000 test files, 58 differ from 1.0.0 in the last digits, by at most 8 parts in a million million. The command line and the web page used to disagree there. Now they don't.
-- 1.0 had sixteen faults of its own that turned up while it was being ported. They're fixed here. The [changelog](CHANGELOG.md) says which.
+- 1.0 had seventeen faults of its own that turned up while it was being ported. They're fixed here. The [changelog](CHANGELOG.md) says which.
 
 ## Sent to Blood
 

@@ -1,7 +1,7 @@
 // The open sequence and everything that can be done to it. The engine measures, this file remembers.
 import { askRuns, patchState } from './acts.js';
 import { blood } from './blood.js';
-import { NeedsTools, call, ready, prepareFile } from './engine.js';
+import { NeedsTools, asWritten, call, ready, prepareFile } from './engine.js';
 import { merge, toTabs } from './names.js';
 import { $, choose, el, grow, toast, trouble } from './view.js';
 import { home } from './chart.js';
@@ -178,9 +178,9 @@ export async function openFiles(files) {
     try {
       const bytes = packed ? await packedRun(of.map((k) => files[k])) : new Uint8Array(await files[of[0]].arrayBuffer());
       if (what === 'ours') {
-        let p; try { p = JSON.parse(new TextDecoder().decode(bytes)); } catch { bad.push([own, null]); continue; }
+        let p, text; try { p = JSON.parse(text = new TextDecoder().decode(bytes)); } catch { bad.push([own, null]); continue; }
         if (p?.format === 'isocratic-method') { await loadExtra(); method = [p, name]; continue; }
-        if (await settled()) await openProject(p, name);
+        if (await settled()) await openProject(p, name, null, text);
         return;
       }
       if (what === 'result' || (what === 'report' && !reports.has(dir))) reports.set(dir, bytes);
@@ -270,13 +270,13 @@ export async function openScouting() {
 
 const PROBLEM = 'Opened with a problem';
 export const troubles = () => S.trail.filter((t) => t.entry.action === PROBLEM);
-export async function openProject(p, name = p.name ?? 'Project', place = null) {
+export async function openProject(p, name = p.name ?? 'Project', place = null, text = null) {
   const last = S.trail.at(-1);
   await loadExtra();
   const plan = askRuns('workProject', p?.format, Array.isArray(p?.runs) ? p.runs.map(({ data, also, vendor, ...r }) => ({ ...r, data: data == null ? null : true })) : null, Array.isArray(p?.trail ?? []) && (p?.trail ?? []).every((t) => t?.entry && typeof (t.hash ?? '') === 'string'));
   // What was changed while the tools were on their way is not given up without a word.
   if (S.trail.at(-1) !== last && !(await settled())) return;
-  const old = { ...S }, sound = call('verify', p), seals = [], stored = [];
+  const old = { ...S }, read = call('verify', p), sound = read.problem && text ? call('verify', asWritten(text)) : read, seals = [], stored = [];
   let demo, problem, drawn = false;
   // Everything is read, measured and drawn first. A project that fails anywhere leaves the open one as it was.
   S.all = new Map();

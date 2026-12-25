@@ -7,7 +7,11 @@ export const all = (q) => [...document.querySelectorAll(q)];
 
 const BY_HAND = new Set(['list', 'role']);
 // Builds elements. Text from files only ever lands in text nodes.
+// Keys are written as on a Mac. Everywhere else they have names: Ctrl K, Ctrl Shift S.
+const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform);
+const keyHere = (k) => (MAC || typeof k !== 'string' ? k : k.replace('⇧⌘', 'Ctrl Shift ').replace('⌘', 'Ctrl '));
 export function el(tag, props = {}, ...kids) {
+  if (tag === 'kbd') kids = kids.map(keyHere);
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (v == null || v === false) continue;

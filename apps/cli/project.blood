@@ -585,9 +585,10 @@ pub fn Session.save(mut me: Session, p: iso.json.Value, home: str, to: str, for_
             }
             me.add_entry(mut trail, "Open file", std.text.join(said, ", "), person, .Null)?
         }
-        runs.push(r)
+        // The seal has to hold for a browser too, which writes 10.0 as 10.
+        runs.push(plain_numbers(r))
     }
-    let method = if holds(p, "method") { at(p, "method") } else { object() }
+    let method = plain_numbers(if holds(p, "method") { at(p, "method") } else { object() })
     let sealed = me.ask("seal", j().k("method", method.clone()).k("runs", .Array(runs.clone())).done(), [])?
     for text in in_words(made, result) { me.add_entry(mut trail, "Change", text, person, .Null)? }
     // What was done to every run before its numbers were taken, each with its record.

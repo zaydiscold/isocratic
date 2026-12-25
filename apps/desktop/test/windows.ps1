@@ -42,6 +42,7 @@ Start-Process "$PWD\Kaffee und Tee, Größe 2.isocratic"; Start-Sleep 5
 $p = Get-Process Isocratic | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 if (-not $p) { throw 'A double-click on a project opened nothing' }
 [void](Wait-Name $p '*Filter coffee*'); Start-Sleep 3; Picture '3-project'
+if (Names ($A::FromHandle($p.MainWindowHandle)) | Where-Object { $_ -like 'Careful with*' }) { throw 'A project nobody changed is called changed' }
 'A double-click on a project opens it'
 [void]$p.CloseMainWindow(); [void]$p.WaitForExit(15000); Get-Process Isocratic -ErrorAction SilentlyContinue | Stop-Process
 
