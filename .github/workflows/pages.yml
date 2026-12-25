@@ -11,7 +11,7 @@ concurrency:
   group: pages
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/blood
@@ -19,7 +19,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: brew install --quiet lld wabt binaryen brotli
+      - name: The tools for WebAssembly
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet lld wabt binaryen brotli
+          mkdir "$RUNNER_TEMP/web" && for t in wasm-ld wasm-strip wasm-objdump wasm-opt wasm-split brotli; do ln -s "$(command -v $t)" "$RUNNER_TEMP/web/$t"; done
+          echo "$RUNNER_TEMP/web" >> "$GITHUB_PATH"
       - run: npm ci && sh scripts/build-web.sh && sh scripts/site.sh
       # A page opened or kept just before this still asks for the engine it was made with, so that one stays too.
       - run: |
