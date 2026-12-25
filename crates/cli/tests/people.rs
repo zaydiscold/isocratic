@@ -626,3 +626,23 @@ fn comparisons_use_the_runs_in_a_saved_project() {
     assert_eq!(r[1]["structuredContent"], many);
     assert_eq!(r[2]["isError"], true);
 }
+
+#[test]
+fn the_download_includes_a_working_skill() {
+    let p = Place::new("skill");
+    let (code, guide, _) = p.run(&["help", "skill"]);
+    assert_eq!(code, 0);
+    assert!(guide.starts_with("---\nname: isocratic\n"));
+    let commands = guide.split("```sh\n").nth(1).unwrap().split("```").next().unwrap();
+    for line in commands.lines() {
+        let args = line.strip_prefix("isocratic ").unwrap().split_whitespace().collect::<Vec<_>>();
+        let (code, _, err) = p.run(&args);
+        assert_eq!(code, 0, "{line} {err}");
+    }
+    assert!(fs::read_to_string(p.at("review.html")).unwrap().contains("Caffeine"));
+    assert!(fs::read_to_string(p.at("amounts.csv")).unwrap().contains("mg/L"));
+    p.write("a.csv", trace(&[(3.0, 500.0)]));
+    assert_eq!(p.json(&["peaks", "a.csv", "--summary"])["rows"][0][1], 3);
+    assert_eq!(p.run(&["diff", "a.csv", "a.csv", "--demo"]).0, 2);
+    assert!(p.json(&["diff", "--summary"])["peaks"]["rows"].is_array());
+}

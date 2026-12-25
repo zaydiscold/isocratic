@@ -131,7 +131,7 @@ fn first_word(args: &[String]) -> Option<usize> {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         if a == "-" || !a.starts_with('-') { return Some(i) }
-        let value = COMMANDS.iter().flat_map(|c| c.options).any(|o| a.strip_prefix("--") == Some(o.name) && o.takes != Takes::Nothing);
+        let value = ["-o","--out","--output"].contains(&a.as_str()) || COMMANDS.iter().flat_map(|c| c.options).any(|o| a.strip_prefix("--") == Some(o.name) && o.takes != Takes::Nothing);
         i += if value { 2 } else { 1 };
     }
     None
@@ -186,7 +186,7 @@ fn fits(pattern: &str, name: &str) -> bool {
 /// Runs one command. Gives what to print and the exit code.
 fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(String, i32), String> {
     let mut s = Session { time_unit: o["time_unit"].clone(), injection: o["injection"].clone(), ..Session::default() };
-    let form = if json { Form::Json } else if o["csv"] == true { Form::Csv } else { Form::Words };
+    let form = if o["summary"] == true { Form::Summary } else if json { Form::Json } else if o["csv"] == true { Form::Csv } else { Form::Words };
     let word = |i: usize| words.get(i).map_or("", String::as_str);
     let f = word(0);
     if let Some(changes) = o["changes"].as_str() {
@@ -207,6 +207,10 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             let args = if words.len() == 1 { json!({}) } else { s.json(word(1), "tool arguments")? };
             let who = session::Agent { name: "isocratic call".into(), version: isocratic_core::VERSION.into() };
             let mut v = tools::invoke(tool, &args, who, None)?;
+            // A picture is a file here. As base64 it would fill the screen of whoever reads this.
+            if v.as_object_mut().and_then(|o| o.remove("picture")).is_some() && !v["saved"].is_string() {
+                v["picture"] = json!("left out. Pass save_as, ending in .png or .svg, to keep it");
+            }
             // Full tool results have already numbered peaks on the way out.
             session::in_its_unit(&mut v);
             (format!("{}\n", quiet(&v.to_string())), 0)
@@ -327,7 +331,8 @@ fn fail(e: &str, json: bool) -> ! {
 }
 
 fn usage(why: &str) -> ! {
-    if std::env::args_os().take_while(|a| a != "--").any(|a| a == "--json" || a == "--summary") {
+    let args = std::env::args_os().skip(1).take_while(|a| a != "--").collect::<Vec<_>>();
+    if args.iter().any(|a| a == "--json" || a == "--summary") || matches!(args.first().and_then(|a| a.to_str()), Some("schema" | "call" | "try")) {
         say(&format!("{}\n", quiet(&json!({ "error": why }).to_string())));
     }
     eprintln!("isocratic: {}", tidy(why));

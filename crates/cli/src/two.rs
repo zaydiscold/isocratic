@@ -103,7 +103,7 @@ pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, St
     }
     if files.is_empty() && !o["demo"].is_string() { o["demo"] = json!(true) }
     let mut s = Session { time_unit: o["time_unit"].clone(), ..Session::default() };
-    let mut v = compared(&mut s, &o)?;
+    let mut v = if o["summary"] == true { tool(&mut s, &o)? } else { compared(&mut s, &o)? };
     if json_out {
         in_its_unit(&mut v);
         return Ok(format!("{v}\n"));

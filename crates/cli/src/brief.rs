@@ -340,7 +340,7 @@ pub fn sequence(v: &Value, unit: &str) -> Value {
     next.push("detail run with a run number for every peak of that run".into());
     let areas: Vec<&Value> = list(v, "runs").map(|r| &r["area_unit"]).collect();
     let mut o = json!({
-        "measured_in": v["measured_in"], "area_unit": areas.first().filter(|a| areas.iter().all(|b| b == *a)), "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
+        "amount_unit": v["amount_unit"], "measured_in": v["measured_in"].as_str().unwrap_or("min"), "area_unit": areas.first().filter(|a| areas.iter().all(|b| b == *a)), "verdict": verdict(v), "passed": v["passed"], "failed": v["failed"], "failed_checks": failed[..shown],
         "failed_checks_not_listed": (failed.len() > shown).then(|| format!("{} more. export_table with what checks writes them all", failed.len() - shown)),
         "samples": samples(v), "problems": v["problems"], "edits": v["edits"], "drift": v["drift"], "uniformity": v["uniformity"],
         "curve": if bare { Value::Null } else { json!("response = c0 + c1 * amount + c2 * amount^2") }, "curves": curves,

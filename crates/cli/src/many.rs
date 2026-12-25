@@ -10,7 +10,7 @@ const COLUMNS: [(&str, &str); 24] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Form { Words, Csv, Json }
+pub enum Form { Words, Csv, Json, Summary }
 
 /// One run, or why there is none.
 struct Done { file: String, injection: Value, result: Result<Value, String> }
@@ -75,16 +75,22 @@ fn show(d: Done, form: Form, first: bool) -> bool {
     if let Err(e) = &d.result { eprintln!("isocratic: {}", tidy(e)) }
     match (form, d.result) {
         (Form::Csv, result) => say(&rows(&Done { file: d.file, injection: d.injection, result })),
-        (Form::Json, Ok(run)) => {
-            // The same last step as for a sequence, which numbers the peaks and names the units.
-            let mut v = json!({ "runs": [run] });
-            outward(&mut v);
-            let mut run = v["runs"][0].take();
+        (Form::Json | Form::Summary, Ok(run)) => {
+            let mut run = if form == Form::Summary {
+                let mut short = crate::brief::one_file(&run);
+                crate::session::in_its_unit(&mut short);
+                short
+            } else {
+                // The same last step as for a sequence, which numbers the peaks and names the units.
+                let mut v = json!({ "runs": [run] });
+                outward(&mut v);
+                v["runs"][0].take()
+            };
             run["path"] = json!(d.file);
             if !d.injection.is_null() { run["injection"] = d.injection }
             say(&format!("{}\n", quiet(&run.to_string())))
         }
-        (Form::Json, Err(e)) => say(&format!("{}\n", quiet(&json!({ "path": d.file, "injection": d.injection, "error": e }).to_string()))),
+        (Form::Json | Form::Summary, Err(e)) => say(&format!("{}\n", quiet(&json!({ "path": d.file, "injection": d.injection, "error": e }).to_string()))),
         (Form::Words, Ok(run)) => say(&format!("{}{}", if first { "" } else { "\n\n" }, words::safe(&words::peaks(&run, &name)))),
         (Form::Words, Err(_)) => true,
     }

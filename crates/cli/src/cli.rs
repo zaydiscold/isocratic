@@ -50,7 +50,7 @@ const DIPS: Opt = opt("dips", Takes::Nothing, "", "Count what goes below the bas
 const VOID: Opt = opt("void", Takes::Number, "<min>", "Void time, for retention factors");
 const CSV: Opt = opt("csv", Takes::Nothing, "", "One table for all runs, one row per peak");
 const CHANGES: Opt = opt("changes", Takes::Text, "<changes.json>", "Try these changes first. A dash reads the list from stdin");
-const SUMMARY: Opt = opt("summary", Takes::Nothing, "", "Short JSON, with the checks and remarks");
+const SUMMARY: Opt = opt("summary", Takes::Nothing, "", "Short JSON, as the agent tools answer");
 const RUN: Opt = opt("run", Takes::Count, "<n>", "Which run of the project, from 1");
 const COMPOUND: Opt = opt("compound", Takes::Text, "<name>", "Which compound");
 
@@ -80,7 +80,7 @@ const MEASURED: &str = "Settings you leave out are measured from the run itself.
 
 pub const COMMANDS: &[Command] = &[
     Command { name: "peaks", usage: "<files or folders>", about: "Find and measure peaks, in one file or in thousands", part: ONE, words: (1, MANY), needs: "a file or a folder",
-        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV],
+        options: &[SIGNAL, INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, SUMMARY],
         more: MEASURED, examples: &["isocratic peaks run.cdf", "isocratic peaks run.cdf --from 2 --signal 1", "isocratic peaks data/ --csv > peaks.csv", "curl -s https://example.org/run.csv | isocratic peaks -"] },
     Command { name: "look", usage: "<file or project> [new.png or new.svg]", about: "Draw a run or a peak with its baselines", part: ONE, words: (1, 2), needs: "a file",
         options: &[CHANGES, SIGNAL, INJECTION, FROM, TO, RUN, COMPOUND, opt("peak", Takes::Count, "<n>", "Zoom to this peak, from 1"), opt("panels", Takes::Words(&["both", "full", "baseline"]), "<word>", "both, full (whole height) or baseline (the bottom)"), TIME_UNIT],
@@ -97,7 +97,7 @@ pub const COMMANDS: &[Command] = &[
         options: &[SUMMARY, opt("reference", Takes::Texts, "<text>", "Runs that show what is usual: text in their name"), FROM, TO, SIGNAL, TIME_UNIT, opt("no-stretch", Takes::Nothing, "", "Only move runs, never stretch them evenly"), opt("table", Takes::Nothing, "", "Every peak in every run as CSV"), opt("demo", Takes::Nothing, "", "Use the built-in thirty example injections")],
         more: "Lines the runs up in time, in the order of their names. --reference can be given again for more.\nWithout it all samples and checks are the reference. Nothing is judged by fewer than five. Use\n--from to skip the solvent front. In the table an empty cell means not found, not zero.", examples: &["isocratic together data/ --from 1.5", "isocratic together --demo"] },
     Command { name: "diff", usage: "<reference> <run> or <project> --runs <a,b>", about: "One run against another, peak by peak: new, gone, more, less", part: RUNS, words: (0, 2), needs: "two runs",
-        options: &[opt("runs", Takes::Text, "<a,b>", "Two runs of a project, from 1, reference first"), opt("over", Takes::Number, "<percent>", "Smallest change to remark on, 5 if left out"), FROM, TO, SIGNAL, opt("injections", Takes::Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), TIME_UNIT, opt("no-line-up", Takes::Nothing, "", "Compare at the times as recorded"), opt("keep-size", Takes::Nothing, "", "Do not take out a larger or smaller injection"), CSV, opt("demo", Takes::MaybeText, "<name>", "An example pair, such as \"Peptide, heat stress\"")],
+        options: &[SUMMARY, opt("runs", Takes::Text, "<a,b>", "Two runs of a project, from 1, reference first"), opt("over", Takes::Number, "<percent>", "Smallest change to remark on, 5 if left out"), FROM, TO, SIGNAL, opt("injections", Takes::Text, "<a,b>", "Two runs of one archive, by number from 1 or name"), TIME_UNIT, opt("no-line-up", Takes::Nothing, "", "Compare at the times as recorded"), opt("keep-size", Takes::Nothing, "", "Do not take out a larger or smaller injection"), CSV, opt("demo", Takes::MaybeText, "<name>", "An example pair, such as \"Peptide, heat stress\"")],
         more: "The second run is moved, and stretched evenly, until its peaks lie on those of the first.\nA peak that noise or a larger neighbour could hide is called \"not sure\", never \"gone\".\nWithout files it shows an example peptide.", examples: &["isocratic diff fresh.cdf stressed.cdf", "isocratic diff week.cmbx --injections 3,8 --from 1.5", "isocratic diff --demo \"Seized methamphetamine, two bags\""] },
     Command { name: "process", usage: "<project>", about: "A whole sequence: peaks, calibration, amounts, checks", part: RUNS, words: (1, 1), needs: "a project", options: &[RUN, SUMMARY],
         more: "The exit code is 3 when it ran and some checks failed. How to write a project:\nisocratic help project", examples: &["isocratic help project > project.json", "isocratic process project.json", "isocratic process project.json --run 5"] },
@@ -105,7 +105,7 @@ pub const COMMANDS: &[Command] = &[
         options: &[opt("run", Takes::CountOrName, "<n or name>", "Which run: its place from 1, its sample or its file"), COMPOUND, opt("at", Takes::Number, "<min>", "Time of a peak without a name"), SIGNAL, INJECTION, TIME_UNIT],
         more: "Without --run and --compound, a word for every result.", examples: &["isocratic explain project.json --run \"Filter coffee\" --compound Caffeine"] },
     Command { name: "watch", usage: "<folder>", about: "Measure each new run as it lands in a folder", part: RUNS, words: (1, 1), needs: "a folder",
-        options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
+        options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, SUMMARY, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
         more: "A file counts as finished once it has stopped growing. Stop with Ctrl and C.", examples: &["isocratic watch data/", "isocratic watch data/ --csv > peaks.csv"] },
     Command { name: "plan", usage: "<plan.json>", about: "The next gradient, from two or more runs", part: RUNS, words: (1, 1), needs: "a plan", options: &[SUMMARY], more: "", examples: &["isocratic plan demo", "isocratic plan plan.json"] },
     Command { name: "try", usage: "<file or project> <changes.json>", about: "Preview baseline or method changes without saving", part: RUNS, words: (2, 2), needs: "a run or project and a JSON list of changes", options: &[SIGNAL, INJECTION, TIME_UNIT],
@@ -120,7 +120,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "demo", usage: "", about: "Work the built-in example sequence through", part: REST, words: (0, 0), needs: "", options: &[RUN, SUMMARY], more: "\"demo\" also stands for a project: isocratic explain demo", examples: &["isocratic demo", "isocratic demo --run 9"] },
     Command { name: "schema", usage: "[command or tool:name]", about: "Commands, options and exit codes as JSON", part: REST, words: (0, 1), needs: "", options: &[], more: "Use tool:name for one tool and its argument schema.", examples: &["isocratic schema", "isocratic schema tool:process_sequence"] },
     Command { name: "call", usage: "<tool> [arguments.json]", about: "Call one agent tool and print its JSON answer", part: REST, words: (1, 2), needs: "a tool name", options: &[], more: "Omit the file for an empty object. Use - to read JSON from standard input.", examples: &["isocratic call run_demo", "isocratic call process_sequence -"] },
-    Command { name: "mcp", usage: "", about: "Serve the same tools to an agent", part: REST, words: (0, 0), needs: "", options: &[], more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.", examples: &["claude mcp add isocratic -- isocratic mcp"] },
+    Command { name: "mcp", usage: "", about: "Serve the same tools to an agent", part: REST, words: (0, 0), needs: "", options: &[], more: "Speaks the Model Context Protocol over standard input and output. An agent program starts it.\nTyped by hand it only waits.", examples: &["claude mcp add isocratic -- isocratic mcp", "codex mcp add isocratic -- isocratic mcp", "isocratic help skill"] },
     Command { name: "completions", usage: "<bash, zsh, fish or powershell>", about: "Let the Tab key finish commands", part: REST, words: (1, 1), needs: "the name of your shell: bash, zsh, fish or powershell", options: &[], more: "Prints a script. Put it where your shell looks for such scripts, or load it at the start.",
         examples: &["echo 'eval \"$(isocratic completions zsh)\"' >> ~/.zshrc", "echo 'eval \"$(isocratic completions bash)\"' >> ~/.bashrc", "isocratic completions fish > ~/.config/fish/completions/isocratic.fish", "isocratic completions powershell >> $PROFILE"] },
 ];
@@ -172,7 +172,7 @@ pub fn catalog(topic: &str) -> Result<Value, String> {
     Ok(json!({
         "schema_version":1, "version":isocratic_core::VERSION,
         "commands":COMMANDS.iter().map(describe).collect::<Vec<_>>(),
-        "help":{"usage":"help [command | project | files | scripts]","aliases":["--help","-h","-?","/?"]},
+        "help":{"usage":"help [command | project | files | scripts | skill]","aliases":["--help","-h","-?","/?"]},
         "version_command":{"name":"version","aliases":["--version","-V","-v"]},
         "exit_codes":{"0":"success","1":"operation or input failed","2":"usage error","3":"process completed with failed checks"},
         "tools":crate::tools::TOOLS.iter().map(|t| t.name).collect::<Vec<_>>(),
@@ -289,6 +289,12 @@ pub fn parse(c: &Command, args: &[String]) -> Result<Asked, String> {
     if matches!(c.name, "call" | "schema" | "try") { json = true }
     if json && !supports_json(c) { return Err(format!("{} does not take --json", c.name)) }
     if flags.contains_key("summary") { json = true }
+    if flags.contains_key("demo") && !words.is_empty() {
+        return Err("choose example data with --demo or give real files without --demo".into());
+    }
+    if c.name == "diff" && words.is_empty() && (flags.contains_key("injections") || flags.contains_key("runs")) {
+        return Err("give the archive with --injections or the project with --runs".into());
+    }
     if json && (flags.contains_key("csv") || flags.contains_key("table")) {
         return Err("choose one output format, CSV or JSON".into());
     }
@@ -337,7 +343,7 @@ pub fn short() -> String {
         let _ = writeln!(t, "\n{part}");
         for c in COMMANDS.iter().filter(|c| c.part == part) { let _ = writeln!(t, "  {:<12} {}", c.name, c.about); }
     }
-    t + "\nisocratic help peaks     options and examples of a command\nisocratic help files     which files it opens\nisocratic help project   how to describe a sequence, with one to start from\nisocratic help scripts   JSON, CSV, exit codes\n"
+    t + "\nisocratic help peaks     options and examples of a command\nisocratic help files     which files it opens\nisocratic help project   how to describe a sequence, with one to start from\nisocratic help scripts   JSON, CSV, exit codes\nisocratic help skill     for an agent: what to run, in which order\n"
 }
 
 pub fn about(c: &Command) -> String {
@@ -382,7 +388,7 @@ const SCRIPTS: &str = "For scripts
                      always the same. A run without a peak, or that does not open, has a row too
   isocratic table project.json amounts     the same for a sequence
   isocratic trace run.cdf                  every point as it was measured
-  --summary          Short JSON for process, demo, together or plan
+  --summary          Short JSON for peaks, watch, process, demo, diff, together or plan
   -                  Read a run, project or plan from standard input. Paths start here
 
 Exit codes
@@ -403,6 +409,7 @@ No colours, ever. An existing file is never replaced.
 pub fn help(topic: &str, json: bool) -> Result<(String, String), String> {
     let beside = |words: String| if json { String::new() } else { words };
     Ok(match topic {
+        "skill" => (include_str!("../../../docs/skill/SKILL.md").into(), String::new()),
         "project" => (crate::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help project > project.json\n{}", crate::ABOUT_PROJECT))),
         "plan" => (plan::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help plan > plan.json\nFile names in it start from its own folder. \"try\" is one gradient to look at closely.\n\n{}", command("plan").map(about).unwrap_or_default()))),
         "files" | "formats" => (FILES.into(), String::new()),
@@ -420,8 +427,8 @@ pub fn completions(shell: &str) -> Result<String, String> {
     let words = |c: &Command| match c.name { "table" => table::KINDS.join(" "), "completions" => "bash zsh fish powershell".into(), _ => String::new() };
     let each = |line: &dyn Fn(&Command) -> String| COMMANDS.iter().map(line).collect::<Vec<_>>().join("\n");
     Ok(match shell {
-        "bash" => format!("_isocratic() {{\n  local cur=${{COMP_WORDS[COMP_CWORD]}} more=\n  if [ \"$COMP_CWORD\" = 1 ]; then more=\"{}\"\n  else case ${{COMP_WORDS[1]}} in\n{}\n    help) more=\"{} files project scripts\";;\n  esac; fi\n  COMPREPLY=($(compgen -W \"$more\" -- \"$cur\") )\n  [ \"${{cur#-}}\" = \"$cur\" ] && while IFS= read -r f; do COMPREPLY+=(\"$f\"); done < <(compgen -f -- \"$cur\")\n}}\ncomplete -o filenames -F _isocratic isocratic\n", names(), each(&|c| format!("    {}) more=\"{} {}\";;", c.name, options(c).join(" "), words(c))), names()),
-        "zsh" => format!("#compdef isocratic\n_isocratic() {{\n  if (( CURRENT == 2 )); then\n    local -a all=({})\n    _describe command all\n    _files\n    return\n  fi\n  local -a more\n  case $words[2] in\n{}\n    help) compadd {} files project scripts; return;;\n  esac\n  if [[ $PREFIX == -* ]]; then compadd -- $more; else compadd -- ${{more:#-*}}; _files; fi\n}}\n(( $+functions[compdef] )) || {{ autoload -Uz compinit && compinit; }}\ncompdef _isocratic isocratic\n",
+        "bash" => format!("_isocratic() {{\n  local cur=${{COMP_WORDS[COMP_CWORD]}} more=\n  if [ \"$COMP_CWORD\" = 1 ]; then more=\"{}\"\n  else case ${{COMP_WORDS[1]}} in\n{}\n    help) more=\"{} files project scripts skill\";;\n  esac; fi\n  COMPREPLY=($(compgen -W \"$more\" -- \"$cur\") )\n  [ \"${{cur#-}}\" = \"$cur\" ] && while IFS= read -r f; do COMPREPLY+=(\"$f\"); done < <(compgen -f -- \"$cur\")\n}}\ncomplete -o filenames -F _isocratic isocratic\n", names(), each(&|c| format!("    {}) more=\"{} {}\";;", c.name, options(c).join(" "), words(c))), names()),
+        "zsh" => format!("#compdef isocratic\n_isocratic() {{\n  if (( CURRENT == 2 )); then\n    local -a all=({})\n    _describe command all\n    _files\n    return\n  fi\n  local -a more\n  case $words[2] in\n{}\n    help) compadd {} files project scripts skill; return;;\n  esac\n  if [[ $PREFIX == -* ]]; then compadd -- $more; else compadd -- ${{more:#-*}}; _files; fi\n}}\n(( $+functions[compdef] )) || {{ autoload -Uz compinit && compinit; }}\ncompdef _isocratic isocratic\n",
             COMMANDS.iter().map(|c| format!("'{}:{}'", c.name, c.about.replace('\'', "").replace(':', " "))).collect::<Vec<_>>().join(" "), each(&|c| format!("    {}) more=({} {});;", c.name, options(c).join(" "), words(c))), names()),
         "fish" => format!("complete -c isocratic -n __fish_use_subcommand -a help -d 'Help on a command'\n{}\n", each(&|c| {
             let seen = format!("complete -c isocratic -n '__fish_seen_subcommand_from {}'", c.name);
@@ -431,7 +438,7 @@ pub fn completions(shell: &str) -> Result<String, String> {
             if !words(c).is_empty() { let _ = write!(t, "\n{seen} -a '{}'", words(c)); }
             t
         })),
-        "powershell" | "pwsh" => format!("Register-ArgumentCompleter -Native -CommandName isocratic -ScriptBlock {{\n  param($word, $line, $at)\n  $more = @{{\n{}\n    'help' = '{} files project scripts'\n  }}\n  $said = @($line.CommandElements | ForEach-Object {{ \"$_\" }})\n  $list = if ($said.Count -lt 2 -or ($said.Count -eq 2 -and $word)) {{ '{}' }} else {{ $more[$said[1]] }}\n  \"$list\".Split(' ') | Where-Object {{ $_ -and $_ -like \"$word*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}\n}}\n", each(&|c| format!("    '{}' = '{} {}'", c.name, options(c).join(" "), words(c))), names(), names()),
+        "powershell" | "pwsh" => format!("Register-ArgumentCompleter -Native -CommandName isocratic -ScriptBlock {{\n  param($word, $line, $at)\n  $more = @{{\n{}\n    'help' = '{} files project scripts skill'\n  }}\n  $said = @($line.CommandElements | ForEach-Object {{ \"$_\" }})\n  $list = if ($said.Count -lt 2 -or ($said.Count -eq 2 -and $word)) {{ '{}' }} else {{ $more[$said[1]] }}\n  \"$list\".Split(' ') | Where-Object {{ $_ -and $_ -like \"$word*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}\n}}\n", each(&|c| format!("    '{}' = '{} {}'", c.name, options(c).join(" "), words(c))), names(), names()),
         other => return Err(format!("completions are there for bash, zsh, fish and powershell, not \"{}\"", tidy(other))),
     })
 }
