@@ -11,7 +11,7 @@ target/studies-env/bin/python tools/studies.py
 
 ## D3. qualify
 
-With four open runs as in [the test](../../engine/all/studies_tests.blood), triangular peaks one minute wide, height 30 on A and 15, 12, 18 and 0 on B, ask for the first run.
+With four open runs as in [the test](https://github.com/zaydiscold/isocratic/blob/main/engine/all/studies_tests.blood), triangular peaks one minute wide, height 30 on A and 15, 12, 18 and 0 on B, ask for the first run.
 
 ```json
 {"op":"qualify","params":{"run":1,"compound":"X","main":"A","retention_min":1.5,"window_min":0.1,"integration":{"peak_width_min":0.3,"widening":0},"standards":[2,3],"qualifiers":[{"signal":"B","relative_percent":5}]}}

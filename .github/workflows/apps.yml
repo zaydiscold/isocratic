@@ -1,0 +1,35 @@
+name: The apps, opened
+# Installs the packed app on a real Windows and a real Linux, opens it, loads the example, opens a saved project, takes pictures, and removes it again.
+# Give it the tag of a release or a draft that holds the installer: gh workflow run apps.yml -f tag=v2.0.0
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Release or draft", required: true }
+permissions:
+  contents: write # a draft can only be read with this
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh release download ${{ inputs.tag }} -p "*setup.exe" -p "isocratic-cli-windows.zip" -D got
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - shell: powershell
+        run: ./apps/desktop/test/windows.ps1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: pictures, path: "pictures" }
+  linux:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh release download ${{ inputs.tag }} -p "*_$(dpkg --print-architecture).deb" -p "isocratic-cli-linux-*" -D got
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb xdotool imagemagick at-spi2-core python3-pyatspi dbus-x11 ./got/*.deb
+          xvfb-run -a -s "-screen 0 1400x900x24" dbus-run-session -- python3 apps/desktop/test/linux.py
+          sudo apt-get remove -y -q isocratic && [ ! -e /usr/bin/isocratic ]
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "pictures-${{ matrix.os }}", path: "pictures" }

@@ -79,7 +79,7 @@ Building Isocratic meant reading how others do it, and fixing what turned up the
 ```sh
 blood build --release iso.cli.main -o isocratic   # the command line
 sh scripts/build-web.sh                           # the page, in dist/
-blood test                                        # 700 tests of the engine, the command line and the page
+blood test                                        # 751 tests of the engine, the command line and the page
 ```
 
 Blood 0.0.22 is pinned in `workspace.blood`. `scripts/build-web.sh` says what else the page needs.

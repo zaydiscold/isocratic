@@ -97,9 +97,9 @@ Against other free software on 360 runs with known areas, Isocratic without any 
 
 ## Start
 
-**Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. It is a single file that also works offline: save it and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
+**Browser.** Open [the web version](https://isocratic.zayd.wtf/) and choose *Try the demo*. To work offline, keep [this single file](https://isocratic.zayd.wtf/isocratic.html) and double-click it. The site counts how often the page is opened, from which site and which country. It stores no address and no cookie, and a saved copy counts nothing.
 
-**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. On a Mac, the first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
+**Desktop.** Get it from [Releases](https://github.com/zaydiscold/isocratic/releases/latest). The apps are not signed with a paid certificate yet. The Mac app is for Apple chips: on an Intel Mac, use the browser version or [1.0.0](https://github.com/zaydiscold/isocratic/releases/tag/v1.0.0). The first time, go to *System Settings, Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info*, then *Run anyway*. The engine and the command line are tested on Mac, Windows and Linux with every change, but so far only the Mac app has been used by a person. If yours misbehaves, the browser version does the same work.
 
 **Command line.** Ready to run from [Releases](https://github.com/zaydiscold/isocratic/releases/latest) (`isocratic-cli-…`), or built from the source with [Blood](https://github.com/anomalyco/blood).
 

@@ -1,6 +1,6 @@
 # The Calculate page, and how to add a calculation to it
 
-The page opens every calculation that the engine lists in [operations.blood](../../engine/all/operations.blood):
+The page opens every calculation that the engine lists in [operations.blood](https://github.com/zaydiscold/isocratic/blob/main/engine/all/operations.blood):
 a list by job, a form, and the answer beside it, renewed with every keystroke. A calculation is an **entry**,
 a few lines of text in one of `apps/page/calc_list_*.blood`. No screen is written for it.
 

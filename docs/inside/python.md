@@ -6,7 +6,7 @@ It needs no compiler to install, opens no network connection and requires no oth
 NumPy the arrays are NumPy arrays, with pandas the tables are DataFrames.
 
 Python 3.10 or later. Coming from MOCCA, rainbow, Allotropy or hplc-py:
-[apps/python/docs/coming-from-other-tools.md](../../apps/python/docs/coming-from-other-tools.md).
+[apps/python/docs/coming-from-other-tools.md](https://github.com/zaydiscold/isocratic/blob/main/apps/python/docs/coming-from-other-tools.md).
 
 The examples on this page are run as a test (`apps/python/tests/test_docs.py`), so they are what
 the package does.
