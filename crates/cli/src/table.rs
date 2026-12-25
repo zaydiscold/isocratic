@@ -179,6 +179,15 @@ pub fn rows(p: &Value, v: &Value, what: &str) -> Vec<Vec<Value>> {
     out
 }
 
+/// What stands under "Response" in the calibration table: the unit is not in the name of the column,
+/// because a table for a spreadsheet keeps the same names for every method.
+pub fn response(p: &Value, v: &Value) -> String {
+    let c = &p["method"]["calibration"];
+    let of = |k: &str| list(v, "runs").find_map(|r| r[k].as_str()).unwrap_or("signal");
+    let what = if c["height"] == true { format!("height in {}", of("units")) } else { format!("area in {}", of("area_unit")) };
+    if c["internal"].is_string() { format!("{what}, divided by that of the internal standard") } else { what }
+}
+
 /// One table as plain CSV for whatever reads the output of this program.
 pub fn text(p: &Value, v: &Value, what: &str) -> String {
     rows(p, v, what).iter().map(|r| r.iter().map(|c| cell(c, false)).collect::<Vec<_>>().join(",") + "\n").collect()

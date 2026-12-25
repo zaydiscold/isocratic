@@ -90,7 +90,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "spectra", usage: "<file or project>", about: "Does each peak keep one spectrum from front to tail?", part: ONE, words: (1, 1), needs: "a file",
         options: &[RUN, opt("at", Takes::Number, "<min>", "The spectrum at this time, less the background"), opt("nm", Takes::Number, "<nm>", "The peaks as measured at this wavelength"), opt("width", Takes::Number, "<nm>", "How many nm around it to average, 4 if left out"), opt("blank", Takes::Text, "<file>", "A run of the solvent alone, taken away first"), opt("blank-injection", Takes::CountOrName, "<n or name>", "Which injection of the blank, from 1"), FROM, TO, INJECTION],
         more: "For files with diode array spectra.", examples: &["isocratic spectra run.D", "isocratic spectra run.D --nm 280"] },
-    Command { name: "compare", usage: "<file>", about: "Our peaks beside the instrument software's", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, TIME_UNIT],
+    Command { name: "compare", usage: "<file>", about: "Our peaks beside the instrument software's", part: ONE, words: (1, 1), needs: "a file", options: &[INJECTION, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, TIME_UNIT, SUMMARY],
         more: "Works where the instrument software saved a peak table with the run: .D folders, .cdf and\nLabSolutions text.", examples: &["isocratic compare run.D"] },
     Command { name: "folder", usage: "<folder>", about: "The runs in a folder, and what each one probably is", part: RUNS, words: (1, 1), needs: "a folder", options: &[], more: "Standards, checks, blanks and amounts are read from the names. They are guesses.", examples: &["isocratic folder data/"] },
     Command { name: "together", usage: "<files, folders or project>", about: "Which runs differ from the rest, and where", part: RUNS, words: (0, MANY), needs: "files or a folder",
@@ -102,7 +102,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "process", usage: "<project>", about: "A whole sequence: peaks, calibration, amounts, checks", part: RUNS, words: (1, 1), needs: "a project", options: &[RUN, SUMMARY],
         more: "The exit code is 3 when it ran and some checks failed. How to write a project:\nisocratic help project", examples: &["isocratic help project > project.json", "isocratic process project.json", "isocratic process project.json --run 5"] },
     Command { name: "explain", usage: "<project or file>", about: "How one number came about, and what would move it", part: RUNS, words: (1, 1), needs: "a project or a run",
-        options: &[opt("run", Takes::CountOrName, "<n or name>", "Which run: its place from 1, its sample or its file"), COMPOUND, opt("at", Takes::Number, "<min>", "Time of a peak without a name"), SIGNAL, INJECTION, TIME_UNIT],
+        options: &[opt("run", Takes::CountOrName, "<n or name>", "Which run: its place from 1, its sample or its file"), COMPOUND, opt("at", Takes::Number, "<min>", "Time of a peak without a name"), SIGNAL, INJECTION, TIME_UNIT, SUMMARY],
         more: "Without --run and --compound, a word for every result.", examples: &["isocratic explain project.json --run \"Filter coffee\" --compound Caffeine"] },
     Command { name: "watch", usage: "<folder>", about: "Measure each new run as it lands in a folder", part: RUNS, words: (1, 1), needs: "a folder",
         options: &[SIGNAL, FROM, TO, WIDTH, WIDENING, SLOPE, MIN_HEIGHT, OVERLAP, DIPS, VOID, TIME_UNIT, CSV, SUMMARY, opt("all", Takes::Nothing, "", "Also measure the runs that are there already")],
@@ -190,7 +190,7 @@ fn output_option(c: &Command) -> bool {
 /// What to say about a command that does not exist.
 pub fn unknown(name: &str) -> String {
     let also = ALSO.iter().find(|a| a.0.eq_ignore_ascii_case(name)).map(|a| format!(" Did you mean \"{}\"?", a.1));
-    format!("there is no command \"{}\".{}", tidy(name), also.unwrap_or_else(|| meant(name, COMMANDS.iter().map(|c| c.name))))
+    format!("there is no command \"{}\".{} isocratic help lists them all", tidy(name), also.unwrap_or_else(|| meant(name, COMMANDS.iter().map(|c| c.name))))
 }
 
 // Taking the words apart -------------------------------------------------
@@ -343,7 +343,7 @@ pub fn short() -> String {
         let _ = writeln!(t, "\n{part}");
         for c in COMMANDS.iter().filter(|c| c.part == part) { let _ = writeln!(t, "  {:<12} {}", c.name, c.about); }
     }
-    t + "\nisocratic help peaks     options and examples of a command\nisocratic help files     which files it opens\nisocratic help project   how to describe a sequence, with one to start from\nisocratic help scripts   JSON, CSV, exit codes\nisocratic help skill     for an agent: what to run, in which order\n"
+    t + "\nisocratic help peaks     options and examples of a command\nisocratic help files     which files it opens\nisocratic help project   how to describe a sequence, with one to start from\nisocratic help scripts   JSON, CSV, exit codes. Agents: isocratic help skill\n"
 }
 
 pub fn about(c: &Command) -> String {
@@ -358,6 +358,9 @@ pub fn about(c: &Command) -> String {
     if c.name == "peaks" { t += "\nA single dash reads the run from standard input.\n" }
     t
 }
+
+/// What an agent is told to do with this program. A person copies it to where their agent reads.
+pub const SKILL: &str = include_str!("../../../docs/skill/SKILL.md");
 
 const FILES: &str = "Isocratic opens these files. The content decides, not the ending of the name.
 
@@ -388,7 +391,8 @@ const SCRIPTS: &str = "For scripts
                      always the same. A run without a peak, or that does not open, has a row too
   isocratic table project.json amounts     the same for a sequence
   isocratic trace run.cdf                  every point as it was measured
-  --summary          Short JSON for peaks, watch, process, demo, diff, together or plan
+  --summary          Short JSON, as an agent gets it, for peaks, watch, compare, process, demo,
+                     explain, diff, together or plan
   -                  Read a run, project or plan from standard input. Paths start here
 
 Exit codes
@@ -408,12 +412,15 @@ No colours, ever. An existing file is never replaced.
 /// that works.
 pub fn help(topic: &str, json: bool) -> Result<(String, String), String> {
     let beside = |words: String| if json { String::new() } else { words };
+    // For a program the help is data: the same table that `schema` prints, or the text under its name.
+    let told = |text: &str| if json { format!("{}\n", json!({ "topic": topic, "text": text })) } else { text.into() };
     Ok(match topic {
-        "skill" => (include_str!("../../../docs/skill/SKILL.md").into(), String::new()),
+        "skill" => (told(SKILL), String::new()),
         "project" => (crate::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help project > project.json\n{}", crate::ABOUT_PROJECT))),
         "plan" => (plan::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help plan > plan.json\nFile names in it start from its own folder. \"try\" is one gradient to look at closely.\n\n{}", command("plan").map(about).unwrap_or_default()))),
-        "files" | "formats" => (FILES.into(), String::new()),
-        "scripts" | "json" | "csv" => (SCRIPTS.into(), String::new()),
+        "files" | "formats" => (told(FILES), String::new()),
+        "scripts" | "json" | "csv" => (told(SCRIPTS), String::new()),
+        name if json => (format!("{}\n", catalog(name)?), String::new()),
         name => (about(command(name).ok_or_else(|| unknown(name))?), String::new()),
     })
 }

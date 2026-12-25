@@ -97,20 +97,20 @@ fn main() {
     let rest: Vec<String> = args.iter().enumerate().filter(|(i, _)| Some(*i) != at).map(|(_, a)| a.clone()).collect();
     if asks(&["--help", "-h", "-?", "/?"]) || word == "help" {
         let topic = if word == "help" { rest.iter().find(|a| !a.starts_with('-')).map_or("", String::as_str) } else { command(word).map_or("", |c| c.name) };
-        let (text, beside) = if topic.is_empty() { (cli::short(), String::new()) } else { cli::help(topic, json).unwrap_or_else(|e| usage(&e)) };
+        let (text, beside) = if topic.is_empty() && !json { (cli::short(), String::new()) } else { cli::help(topic, json).unwrap_or_else(|e| usage(&e)) };
         say(&text);
         eprint!("{beside}");
         return;
     }
     if word == "version" || word.is_empty() && asks(&["--version", "-V", "-v"]) {
-        say(&format!("isocratic {}\n", isocratic_core::VERSION));
+        say(&if json { format!("{}\n", json!({ "name": "isocratic", "version": isocratic_core::VERSION })) } else { format!("isocratic {}\n", isocratic_core::VERSION) });
         return;
     }
     if let Some(c) = command(word) { return start(c, &rest) }
     if word.is_empty() {
         match args.iter().find(|a| !["--json", "--"].contains(&a.as_str())) {
             Some(a) => usage(&format!("there is no option {a} without a command")),
-            None => { say(&cli::short()); return }
+            None => { say(&if json { cli::help("", true).map_or_else(|e| usage(&e), |h| h.0) } else { cli::short() }); return }
         }
     }
     // No command, but a file or a folder: what most people want to see of it.
@@ -206,6 +206,8 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             };
             let args = if words.len() == 1 { json!({}) } else { s.json(word(1), "tool arguments")? };
             let who = session::Agent { name: "isocratic call".into(), version: isocratic_core::VERSION.into() };
+            // A slip in the arguments is answered with the place to look them up.
+            schema::check_call(&args, &schema::object((tool.takes)(), tool.needs), tool.name).map_err(|e| format!("{e}. isocratic schema tool:{} shows what it takes", tool.name))?;
             let mut v = tools::invoke(tool, &args, who, None)?;
             // A picture is a file here. As base64 it would fill the screen of whoever reads this.
             if v.as_object_mut().and_then(|o| o.remove("picture")).is_some() && !v["saved"].is_string() {
@@ -235,6 +237,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             else if json { shown(s.sketch(file, &o)?, &plainly) }
             else { (s.trace(file, &o)?, 0) }
         }
+        "compare" if o["summary"] == true => shown(brief::instrument(&s.compare(f, &o)?), &plainly),
         "compare" => shown(s.compare(f, &o)?, &words::instrument),
         "folder" => shown(folder::read(&mut s, &json!({ "folder": f, "most": 5000 }))?, &words::folder),
         "together" if words.is_empty() && o["demo"] != true => usage("together needs files or a folder: isocratic together data/"),
@@ -282,7 +285,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             if to.is_empty() && !json { return Ok((table::text(&p, &v, what), 0)) }
             if to.is_empty() {
                 let mut rows = table::rows(&p, &v, what);
-                return Ok(shown(json!({ "columns": rows.remove(0), "rows": rows, "amount_unit":v["amount_unit"], "verdict":brief::verdict(&v) }), &plainly))
+                return Ok(shown(json!({ "columns": rows.remove(0), "rows": rows, "amount_unit":v["amount_unit"], "response":(what == "calibration").then(|| table::response(&p, &v)), "verdict":brief::verdict(&v) }), &plainly))
             }
             shown(table::write(&p, &v, what, to)?, &|v| format!("Saved {} with {} rows\n", to, v["rows"]))
         }

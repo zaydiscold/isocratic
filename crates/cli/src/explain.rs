@@ -168,7 +168,8 @@ pub fn command(file: &str, o: &Value, as_json: bool) -> Result<String, String> {
     // A person who types the name of a project trusts it.
     a["allow_outside"] = json!(true);
     let mut s = Session { time_unit: a["time_unit"].clone(), injection: a["injection"].clone(), ..Session::default() };
-    let mut v = answer(&mut s, &a)?;
+    a.as_object_mut().map(|o| o.remove("summary"));
+    let mut v = if o["summary"] == true { tool(&mut s, &a)? } else { answer(&mut s, &a)? };
     if !as_json && v["steps"].is_array() { return Ok(written(&v)) }
     in_its_unit(&mut v);
     Ok(if as_json { format!("{v}\n") } else { everything(&v) })

@@ -170,7 +170,9 @@ pub fn takes() -> Value {
 pub fn tool(s: &mut Session, a: &Value) -> Result<Value, String> {
     let v = compared(s, a)?;
     let round = |x: &Value, k: f64| x.as_f64().map_or(Value::Null, |x| json!((x * k).round() / k + 0.0));
-    let side = |k: &str| json!({ "name": v[k]["name"], "file": v[k]["file"], "peaks": v[k]["count"], "area_unit": v[k]["units"], "notes": v[k]["notes"] });
+    // Areas are signal times seconds, or signal times volume where the runs count in volume.
+    let per = match along(&v) { "min" => "s", other => other };
+    let side = |k: &str| json!({ "name": v[k]["name"], "file": v[k]["file"], "peaks": v[k]["count"], "area_unit": format!("{} x {per}", v[k]["units"].as_str().filter(|u| !u.is_empty()).unwrap_or("signal")), "notes": v[k]["notes"] });
     let table: Vec<Value> = v["peaks"].as_array().into_iter().flatten().map(|p| json!([p["name"], round(&p["at_min"], 1e3), word(&p["kind"]), round(&p["reference"]["area"], 1e3), round(&p["run"]["area"], 1e3), round(&p[if v["size_taken_out"] == true { "sized_percent" } else { "change_percent" }], 10.0), round(&p["reference"]["share_percent"], 1e3), round(&p["run"]["share_percent"], 1e3), p["why"]])).collect();
     Ok(json!({
         "verdict": v["verdict"], "differ": v["differ"], "uncertain": v["uncertain"], "facts": v["facts"], "notes": v["notes"], "reference": side("reference"), "run": side("run"), "measured_in": v["measured_in"],

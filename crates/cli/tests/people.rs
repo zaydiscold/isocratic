@@ -646,3 +646,86 @@ fn the_download_includes_a_working_skill() {
     assert_eq!(p.run(&["diff", "a.csv", "a.csv", "--demo"]).0, 2);
     assert!(p.json(&["diff", "--summary"])["peaks"]["rows"].is_array());
 }
+
+/// Whatever a program asks for with --json or --summary, standard output holds JSON and nothing
+/// else, the error stands on standard error with what to do next, and the exit code says which.
+#[test]
+fn a_program_always_gets_json_and_a_next_step() {
+    let p = Place::new("json");
+    assay(&p, "data");
+    p.write("data/p.json", json!({ "method": method(), "runs": [{ "file": "02_STD1_5ugmL.csv", "role": "standard", "amount": 5 }, { "file": "05_STD4_50ugmL.csv", "role": "standard", "amount": 50 }, { "file": "08_Lot B.csv" }] }).to_string());
+    p.write("changes.json", json!([{ "run": 3, "edit": { "kind": "remove", "start_min": 6.5, "end_min": 7.5 } }]).to_string());
+    let instrument = format!("{FILES}agilent_hplc.cdf");
+    // One value, or one on each line where there is a line for each run.
+    let lines = |out: &str| serde_json::from_str::<Value>(out).map(|v| vec![v]).unwrap_or_else(|_| out.lines().map(|l| serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect());
+    // Each with the exit code it must end on.
+    for (args, code) in [
+        (vec!["--json"], 0), (vec!["help", "--json"], 0), (vec!["help", "peaks", "--json"], 0), (vec!["help", "scripts", "--json"], 0), (vec!["help", "files", "--json"], 0), (vec!["help", "skill", "--json"], 0), (vec!["help", "project", "--json"], 0), (vec!["help", "plan", "--json"], 0), (vec!["version", "--json"], 0), (vec!["schema"], 0), (vec!["schema", "tool:look"], 0),
+        (vec!["read", "data/08_Lot B.csv", "--json"], 0), (vec!["folder", "data", "--json"], 0), (vec!["data", "--json"], 0), (vec!["peaks", "data", "--summary"], 0), (vec!["peaks", "data", "gone.csv", "--json"], 1), (vec!["data/08_Lot B.csv", "--summary"], 0),
+        (vec!["trace", "data/08_Lot B.csv", "--json"], 0), (vec!["look", "data/08_Lot B.csv", "--peak", "3", "three.png", "--json"], 0), (vec!["look", "data/08_Lot B.csv", "three.png", "--json"], 1), (vec!["compare", &instrument, "--summary"], 0), (vec!["compare", "data/08_Lot B.csv", "--json"], 1),
+        (vec!["process", "data/p.json", "--summary"], 3), (vec!["process", "data/p.json", "--json"], 3), (vec!["process", "data/p.json", "--run", "3", "--summary"], 3), (vec!["process", "data/p.json", "--run", "9", "--summary"], 1), (vec!["explain", "data/p.json", "--summary"], 0), (vec!["explain", "data/p.json", "--run", "3", "--compound", "A", "--summary"], 0),
+        (vec!["try", "data/p.json", "changes.json"], 0), (vec!["try", "data/p.json", "gone.json"], 1), (vec!["try", "data/p.json"], 2), (vec!["table", "data/p.json", "calibration", "--json"], 0), (vec!["table", "data/p.json", "sums", "--json"], 2),
+        (vec!["diff", "data/07_Lot A.csv", "data/08_Lot B.csv", "--summary"], 0), (vec!["diff", "data/p.json", "--runs", "1,3", "--summary"], 0), (vec!["diff", "data/07_Lot A.csv", "--json"], 2), (vec!["together", "data", "--summary"], 0), (vec!["together", "--json"], 2),
+        (vec!["report", "data/p.json", "r.html", "--json"], 0), (vec!["report", "data/p.json", "r.html", "--json"], 1), (vec!["report", "data/p.json", "--json"], 2), (vec!["save", "data/p.json", "s.isocratic", "--changes", "changes.json", "--json"], 0), (vec!["verify", "s.isocratic", "--json"], 0), (vec!["verify", "data/p.json", "--json"], 1),
+        (vec!["export", "data/p.json", "out.xlsx", "--json"], 0), (vec!["plan", "demo", "--summary"], 0), (vec!["demo", "--summary"], 0), (vec!["call", "run_demo"], 0), (vec!["call", "read_run"], 1), (vec!["call", "nothing"], 2), (vec!["frobnicate", "--json"], 2), (vec!["peaks", "--nope", "--json"], 2), (vec!["mcp", "--json"], 2),
+    ] {
+        let (got, out, err) = p.run(&args);
+        assert_eq!(got, code, "{args:?}: {out} {err}");
+        let all = lines(&out);
+        assert!(!all.is_empty(), "{args:?} printed nothing");
+        // An error is said twice: as JSON for the program, in words for whoever reads the log.
+        if code == 1 || code == 2 {
+            assert!(all.iter().any(|v| v["error"].is_string()) && err.starts_with("isocratic: "), "{args:?}: {out} {err}");
+        } else {
+            assert!(all.iter().all(|v| v["error"].is_null()), "{args:?}: {out}");
+        }
+    }
+    // The help for a program is the same table that schema prints.
+    assert_eq!(p.json(&["help", "peaks", "--json"]), p.json(&["schema", "peaks"]));
+    assert_eq!(p.json(&["--json"]), p.json(&["schema"]));
+    assert_eq!(p.json(&["version", "--json"])["version"], env!("CARGO_PKG_VERSION"));
+    assert!(p.json(&["help", "scripts", "--json"])["text"].as_str().unwrap().contains("Exit codes"));
+    // What to do next.
+    for (args, next) in [(vec!["frobnicate"], "isocratic help lists them all"), (vec!["call", "read_run"], "isocratic schema tool:read_run shows what it takes"), (vec!["call", "nothing"], "isocratic schema for the list"), (vec!["peaks", "--nope"], "isocratic help peaks says more"),
+        (vec!["read", "data/08_Lot B"], "Did you mean \"08_Lot B.csv\"?"), (vec!["look", "data/08_Lot B.csv", "three.png"], "Choose another name"), (vec!["verify", "data/p.json"], "never saved by Isocratic"), (vec!["process", "data/p.json", "--run", "9"], "The sequence has 3")] {
+        let err = p.run(&args).2;
+        assert!(err.contains(next), "{args:?}: {err}");
+    }
+    // The short answers are those of the agent tools.
+    let one = json!({ "project_file": "data/p.json", "run": 3, "compound": "A" });
+    assert_eq!(p.json(&["explain", "data/p.json", "--run", "3", "--compound", "A", "--summary"]), pipe(&p, &["call", "explain_result", "-"], &one).1);
+    assert_eq!(p.json(&["compare", &instrument, "--summary"]), pipe(&p, &["call", "compare_with_instrument", "-"], &json!({ "file": instrument })).1);
+    // A picture is a file here, never a screen full of letters.
+    let seen = pipe(&p, &["call", "look", "-"], &json!({ "file": "data/08_Lot B.csv" })).1;
+    assert!(seen["picture"].as_str().unwrap().contains("save_as") && seen.to_string().len() < 2000, "{seen}");
+}
+
+/// A number without its unit is half a number. Short answers say what times, areas and amounts are in.
+#[test]
+fn short_answers_name_their_units() {
+    let p = Place::new("units");
+    assay(&p, "data");
+    p.write("data/p.json", json!({ "method": { "compounds": method()["compounds"], "calibration": { "unit": "µg/mL" } }, "runs": [{ "file": "02_STD1_5ugmL.csv", "role": "standard", "amount": 5 }, { "file": "05_STD4_50ugmL.csv", "role": "standard", "amount": 50 }, { "file": "08_Lot B.csv" }] }).to_string());
+    p.write("changes.json", json!([{ "run": 3, "edit": { "kind": "remove", "start_min": 6.5, "end_min": 7.5 } }]).to_string());
+    let peaks = p.json(&["peaks", "data/08_Lot B.csv", "--summary"]);
+    assert_eq!((&peaks["measured_in"], &peaks["area_unit"], &peaks["units"]), (&json!("min"), &json!("mAU x s"), &json!("mAU")));
+    let seen = p.json(&["look", "data/08_Lot B.csv", "--json", "seen.png"]);
+    assert_eq!((&seen["measured_in"], &seen["area_unit"], &seen["units"]), (&json!("min"), &json!("mAU x s"), &json!("mAU")), "{seen}");
+    let two = p.json(&["diff", "data/07_Lot A.csv", "data/08_Lot B.csv", "--summary"]);
+    assert_eq!((&two["measured_in"], &two["reference"]["area_unit"], &two["run"]["area_unit"]), (&json!("min"), &json!("mAU x s"), &json!("mAU x s")), "{two}");
+    let tried = p.json(&["try", "data/p.json", "changes.json"]);
+    assert_eq!((&tried["measured_in"], &tried["area_unit"], &tried["amount_unit"]), (&json!("min"), &json!("mAU x s"), &json!("µg/mL")), "{tried}");
+    assert_eq!(tried["unnamed_peaks"]["rows"][0][3], "gone");
+    let curve = p.json(&["table", "data/p.json", "calibration", "--json"]);
+    assert_eq!((&curve["response"], &curve["amount_unit"]), (&json!("area in mAU x s"), &json!("µg/mL")));
+    let short = p.json(&["process", "data/p.json", "--summary"]);
+    assert_eq!((&short["measured_in"], &short["area_unit"], &short["amount_unit"]), (&json!("min"), &json!("mAU x s"), &json!("µg/mL")));
+    let page = p.ask(&[("export_table", json!({ "project_file": "data/p.json", "what": "calibration" })), ("export_table", json!({ "project_file": "data/p.json", "what": "peaks" }))]);
+    assert_eq!(page[0]["structuredContent"]["response"], "area in mAU x s");
+    assert!(page[1]["structuredContent"]["response"].is_null() && page[1]["structuredContent"]["columns"].to_string().contains("Area (mAU x s)"));
+    // Volumes in place of times change the names of the fields and the unit of the areas with them.
+    let ml = p.json(&["diff", &format!("{FILES}unicorn.zip"), &format!("{FILES}unicorn.zip"), "--injections", "1,1", "--summary"]);
+    assert!(ml["error"].is_string(), "the same run twice is refused: {ml}");
+    let volume = p.json(&["look", &format!("{FILES}unicorn.zip"), "--json", "ml.png"]);
+    assert_eq!((&volume["measured_in"], &volume["area_unit"]), (&json!("ml"), &json!("mAU x ml")), "{volume}");
+}

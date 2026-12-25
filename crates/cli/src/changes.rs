@@ -265,8 +265,8 @@ pub fn compare(before: &Value, after: &Value, wanted: &[String]) -> Value {
     }
     let nothing = amounts.is_empty() && peaks.is_empty() && checks.is_empty() && curves.is_empty();
     let mut v = json!({
-        "measured_in": after["measured_in"], "tried": wanted, "saved": false, "verdict_before": verdict(before), "verdict_after": verdict(after),
-        "amount_unit": after["amount_unit"],
+        "measured_in": crate::brief::along(after), "tried": wanted, "saved": false, "verdict_before": verdict(before), "verdict_after": verdict(after),
+        "amount_unit": after["amount_unit"], "area_unit": crate::brief::area_unit(after),
         "amounts": { "columns": heads, "rows": amounts },
         "unnamed_peaks": { "columns": ["run", "retention_min", "area_before", "area_after"], "rows": peaks }, "checks": { "columns": ["run", "compound", "check", "before", "after"], "rows": checks },
         "curves": curves, "edits": after["edits"], "new_warnings": only(&mb, &ma), "warnings_gone": only(&ma, &mb),

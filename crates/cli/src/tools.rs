@@ -303,7 +303,8 @@ fn export_table(s: &mut Session, a: &Value) -> Result<Value, String> {
     if start > (rows.len() - 1).max(1) { return Err(format!("{} rows. Start at 1", rows.len() - 1)) }
     let end = (start + most).min(rows.len());
     Ok(json!({"columns":rows[0],"rows":rows[start..end],"start":start,"total":rows.len()-1,
-        "next":(end < rows.len()).then_some(end),"verdict":brief::verdict(&v),"amount_unit":v["amount_unit"]}))
+        "next":(end < rows.len()).then_some(end),"verdict":brief::verdict(&v),"amount_unit":v["amount_unit"],
+        "response":(what == "calibration").then(|| table::response(&p, &v))}))
 }
 
 fn export_file(s: &mut Session, a: &Value) -> Result<Value, String> {
