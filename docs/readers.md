@@ -17,6 +17,7 @@ Three rules hold for all of them. A file that cannot be read with certainty is r
 | ChemStation `.D`, `.uv` | Every `.ch` trace, diode array spectra (`.uv`), and the peaks in its text or XML report. A run that was stopped or is still going opens as far as it got | Mass spectra |
 | DataApex Clarity `.prm` | Every detector trace as recorded, with its unit and wavelength, diode array spectra, sample, date | Clarity's own peaks, and traces changed afterwards in Clarity. Pressure and the like are named in a note |
 | AIA/ANDI `.cdf` | The trace and the peak table. From a mass spectrometer's file, the sum of all masses over time | Mass spectra |
+| mzML | Every chromatogram: UV detector first, then total ion current, base peak, single ions and transitions. Where a file lists none, the total ion current is put together from its spectra | Spectra, mass or UV. Pressure and flow are named in a note. |
 | Excel `.xlsx`, `.xlsm` | One run for each sheet with columns of time and signal | Hidden sheets, formulas that were never worked out, charts |
 | OpenChrom text, `.csv` | The signal. Several masses or wavelengths are added up, and a note says so | Its column of retention indices |
 | EZChrom text, `.asc` | Every channel | |
@@ -57,8 +58,9 @@ The numbers on the right come from the instrument's own software or from a separ
 | Clarity spectra, one run | The two traces Clarity recorded at 220 and 254 nm in the same file, by how closely they follow each other | Correlation 0.9995 and 0.9994 |
 | `.lcd` from an older LabSolutions and `.lcd` from a Greek computer, 424 and 7,502 spectra | The highest value of each spectrum, which LabSolutions stores in the same file | none |
 | Excel, seven sheets of a published workbook | The same cells read with openpyxl | none in the signal, 0.0017 min in the times, from moving points to even steps |
+| mzML from Agilent, SCIEX, Shimadzu, Thermo and Waters instruments, 9 published files, 81 traces | Count, ends, highest and lowest value of the same arrays, unpacked with Python's own library | none in the 55 with even times. The 26 with uneven ones are drawn again at even steps, and a note says so |
 
-**Not checked yet.** The Empower text reader has not been checked against a real export yet.
+**Not checked yet.** The Empower text reader has not been checked against a real export yet. Of the mzML files, none had a UV trace: that part is tested on a file we wrote ourselves.
 
 On its own baselines, UNICORN's largest peak in that result comes out the same to 0.01%. With ours it is 3.360 instead of 3.392 mAU × ml, because we start the baseline a little higher.
 
@@ -82,7 +84,7 @@ The `.cmbx` with 97 injections has one that never ran and one damaged pressure t
 ## What it cannot do
 
 - **Read masses, or the spectra inside a `.cmbx`.** They are named in a note. The spectra of Agilent, Shimadzu and Waters MassLynx open, see [spectra.md](spectra.md).
-- **Read** UNICORN 5 and older and ÄKTA start (`.res`), older Clarity files, EZChrom `.dat`, Thermo Xcalibur `.raw`, SCIEX `.wiff`, PerkinElmer TotalChrom `.raw`, Varian Saturn `.SMS`, Hitachi D-7000, mass spectra of Agilent (`data.ms`), mzML, mzXML, GAML, Allotrope, and the spreadsheets `.xls`, `.xlsb` and `.ods`. Each of these is recognised and refused by name, with the way to export it. Older Shimadzu programs and Empower projects do not open either, and are not told apart from any other unknown file.
+- **Read** UNICORN 5 and older and ÄKTA start (`.res`), older Clarity files, EZChrom `.dat`, Thermo Xcalibur `.raw`, SCIEX `.wiff`, PerkinElmer TotalChrom `.raw`, Varian Saturn `.SMS`, Hitachi D-7000, mass spectra of Agilent (`data.ms`), mzXML, GAML, Allotrope, and the spreadsheets `.xls`, `.xlsb` and `.ods`. Each of these is recognised and refused by name, with the way to export it. Older Shimadzu programs and Empower projects do not open either, and are not told apart from any other unknown file.
 - **Take a trace out of a picture or a PDF.** Both are refused in words.
 - **Say how high a light scattering peak from MassLynx is.** Beside such a trace the file gives a scale of 1,000, and we have nothing to check it against. The numbers are shown as they stand, with a note. Amounts from a calibration do not depend on it.
 - **Tell the unit of a Chromeleon archive.** Heights are given in plain "units". The text and AIA exports do have it.

@@ -279,6 +279,7 @@ const FILES: &str = "Isocratic opens these files. The content decides, not the e
   Waters MassLynx                      .raw folder, also zipped
   Waters Empower                       text
   DataApex Clarity                     .prm
+  Mass spectrometers                   .mzML, its chromatograms only
   Any other program                    AIA/ANDI .cdf, CSV, Excel (.xlsx)
 
 A text table has the time in the first column and the signal in the second. If it does not say

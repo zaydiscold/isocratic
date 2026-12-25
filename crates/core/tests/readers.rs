@@ -820,7 +820,8 @@ fn a_refusal_names_the_file_and_calls_nothing_damaged_that_is_whole() {
         ("Hitachi", head(0, b"\x09\0D7000DAD\0\x01"), "Hitachi"), ("AKTA start", [&[0; 0x26][..], b"00000000000002002131Result05", &[0; 90]].concat(), "KTA start"),
         ("its list", head(0, b"GEHCELLC"), "list of results"), ("TotalChrom", head(0, b"PENX\0\0\0\x01"), "TotalChrom"), ("Saturn", head(0, b"\x1C\0\x09\x03\0\0\x28\0SATURNWS"), "Saturn"),
         ("Agilent masses", head(0, b"\x012\0\0\x11GC / MS Data File\0"), "mass spectra"), ("rar", head(0, b"Rar!\x1A\x07\x01\0"), "Unpack"), ("7z", head(0, b"7z\xBC\xAF\x27\x1C"), "Unpack"), ("gzip", head(0, &[0x1F, 0x8B, 8, 0]), "Unpack"),
-        ("GAML", text(format!("<?xml version=\"1.0\"?>\n<GAML version=\"1.00\">{}", "<x/>".repeat(200))), "GAML"), ("mzML", text(format!("<?xml version=\"1.0\"?><mzML id=\"a\">{}", "<x/>".repeat(200))), "mzML"),
+        ("GAML", text(format!("<?xml version=\"1.0\"?>\n<GAML version=\"1.00\">{}", "<x/>".repeat(200))), "GAML"), ("mzXML", text(format!("<?xml version=\"1.0\"?><mzXML xmlns=\"a\">{}", "<x/>".repeat(200))), "mzXML"),
+        ("mzML without a trace", text(format!("<?xml version=\"1.0\"?><mzML id=\"a\"><run id=\"b\">{}</run></mzML>", "<x/>".repeat(200))), "no chromatogram"),
         ("Allotrope", text(format!("{{\"$asm.manifest\":\"http://purl.allotrope.org/manifests/x\",\"peak area\":[{}1]}}", "1,".repeat(300))), "Allotrope"), ("an older Clarity", head(0, &[0x5A, 0xA5, 0, 2]), "Clarity"),
         ("masses in a folder", pack(&[("a.D/data.ms".into(), b"x".to_vec()), ("a.D/acqmeth.txt".into(), b"x".to_vec())], true).unwrap(), "only mass spectra"),
     ] {
@@ -831,6 +832,120 @@ fn a_refusal_names_the_file_and_calls_nothing_damaged_that_is_whole() {
     for (name, b) in [("a.prm", clarity(1)), ("a.zip", pack(&[("a.D/DAD1A.ch".into(), include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())], true).unwrap()), ("a.ch", include_bytes!("fixtures/chemstation/DAD1A.ch").to_vec())] {
         assert!(open(name, &b[..b.len() / 2], json!({})).unwrap_err().contains("damaged"), "{name}");
     }
+}
+
+// mzML ------------------------------------------------------------------------------------------
+
+fn base64(b: &[u8]) -> String {
+    let letters: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').chain(['+', '/']).collect();
+    b.chunks(3).map(|c| {
+        let n = c.iter().fold(0u32, |n, v| n << 8 | *v as u32) << (8 * (3 - c.len()));
+        (0..4).map(|i| if i > c.len() { '=' } else { letters[(n >> (18 - 6 * i)) as usize & 63] }).collect::<String>()
+    }).collect()
+}
+
+/// One array as msconvert writes it. `how` is the numbers, then the packing.
+fn array(v: &[f64], how: (&str, &str), what: &str) -> String {
+    let raw: Vec<u8> = v.iter().flat_map(|v| match how.0 { "MS:1000523" => v.to_le_bytes().to_vec(), "MS:1000521" => (*v as f32).to_le_bytes().to_vec(), "MS:1000522" => (*v as i64).to_le_bytes().to_vec(), _ => (*v as i32).to_le_bytes().to_vec() }).collect();
+    let packed = if how.1 == "MS:1000574" { miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6) } else { raw };
+    format!("<binaryDataArray encodedLength=\"0\"><cvParam accession=\"{}\"/><cvParam accession=\"{}\"/><cvParam {what}/><binary>{}</binary></binaryDataArray>", how.0, how.1, base64(&packed))
+}
+const MINUTES: &str = "accession=\"MS:1000595\" unitAccession=\"UO:0000031\"";
+const SECONDS: &str = "accession=\"MS:1000595\" unitAccession=\"UO:0000010\"";
+const COUNTS: &str = "accession=\"MS:1000515\" unitName=\"number of detector counts\"";
+fn chromatogram(id: &str, kind: &str, arrays: &[String]) -> String {
+    format!("<chromatogram index=\"0\" id=\"{id}\" defaultArrayLength=\"1201\"><cvParam accession=\"{kind}\"/><binaryDataArrayList count=\"2\">{}</binaryDataArrayList></chromatogram>", arrays.concat())
+}
+fn mzml(spectra: &str, traces: &[String]) -> Vec<u8> {
+    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<indexedmzML><mzML id=\"a\"><referenceableParamGroupList count=\"1\"><referenceableParamGroup id=\"scan\"><cvParam accession=\"MS:1000511\" value=\"1\"/></referenceableParamGroup></referenceableParamGroupList><sampleList count=\"1\"><sample id=\"s\" name=\"Tablet &amp; 3\"/></sampleList><run id=\"r\" startTimeStamp=\"2026-12-24T10:00:00Z\">{spectra}<chromatogramList count=\"9\">{}</chromatogramList></run></mzML></indexedmzML>", traces.concat()).into_bytes()
+}
+
+#[test]
+fn the_chromatograms_of_an_mzml_file_open_and_the_rest_is_named() {
+    let (t, y): (Vec<f64>, Vec<f64>) = (0..1201).map(|i| (i as f64 / 60.0, known(i))).unzip();
+    let late: Vec<f64> = t.iter().map(|t| t * 60.0).collect();
+    let (wide, small, zip, none) = ("MS:1000523", "MS:1000521", "MS:1000574", "MS:1000576");
+    let b = mzml("<spectrumList count=\"7\"></spectrumList>", &[
+        chromatogram("TIC", "MS:1000235", &[array(&t, (wide, zip), MINUTES), array(&y, (small, zip), COUNTS)]),
+        chromatogram("SRM SIC Q1=269.0 Q3=195.9 start=0.1 end=4", "MS:1001473", &[array(&t, (wide, none), MINUTES), array(&y, ("MS:1000519", none), COUNTS)]),
+        chromatogram("Pump A", "MS:1003019", &[array(&t, (wide, none), MINUTES), array(&y, (wide, none), COUNTS)]),
+        chromatogram("odd", "MS:1000627", &[array(&t, (wide, "MS:1003088"), MINUTES), array(&y, (wide, none), COUNTS)]),
+        chromatogram("DAD 254 nm", "MS:1000812", &[array(&late, (wide, zip), SECONDS), array(&y, (wide, zip), "accession=\"MS:1000515\" unitName=\"absorbance unit\"")]),
+    ]);
+    // The detector comes first, wherever it stands in the file.
+    let r = is_known("mzML", &b, 0, "DAD 254 nm", "AU");
+    is_known("its ions", &b, 1, "TIC", "counts");
+    assert_eq!((r.format.as_str(), r.sample.as_str(), r.acquired.as_str(), r.signals.len()), ("mzML", "Tablet & 3", "2026-12-24T10:00:00Z", 3));
+    assert_eq!(r.signals[2].name, "SRM SIC Q1=269.0 Q3=195.9");
+    assert!(r.signals[2].values.iter().enumerate().all(|(i, v)| *v == known(i).trunc()));
+    let notes = r.notes.join(" ");
+    assert!(notes.contains("7 spectra") && notes.contains("Pump A") && notes.contains("odd is compressed in a way"), "{notes}");
+    endures("a.mzML", &b);
+    // Scans that keep no even pace are drawn again, and that is said.
+    let odd: Vec<f64> = t.iter().map(|t| t + 0.3 * (t * 0.7).sin()).collect();
+    let r = open("a.mzML", &mzml("", &[chromatogram("TIC", "MS:1000235", &[array(&odd, (wide, zip), MINUTES), array(&y, (wide, zip), COUNTS)])]), json!({})).unwrap();
+    assert!(r.notes[0].contains("uneven times") && r.notes[0].contains("TIC"), "{:?}", r.notes);
+    // An array that says it is short unpacks to no more than that.
+    let bomb = String::from_utf8(b).unwrap().replace("defaultArrayLength=\"1201\"", "defaultArrayLength=\"40\"");
+    assert!(open("a.mzML", bomb.as_bytes(), json!({})).unwrap_err().contains("does not unpack"));
+    let vast = bomb.replace("defaultArrayLength=\"40\"", "defaultArrayLength=\"99999999999999\"");
+    assert!(open("a.mzML", vast.as_bytes(), json!({})).is_err());
+}
+
+/// One whole number in half bytes, as MS-Numpress writes it.
+fn halves(v: u32) -> Vec<u8> {
+    let (zeros, ones) = (v.leading_zeros() / 4, v.leading_ones().min(31) / 4);
+    let (head, out) = if ones > 0 { (ones + 8, ones) } else { (zeros, zeros) };
+    std::iter::once(head as u8).chain((0..8 - out).map(|i| (v >> (4 * i) & 15) as u8)).collect()
+}
+fn bytes(h: Vec<u8>) -> Vec<u8> {
+    h.chunks(2).map(|c| c[0] << 4 | c.get(1).unwrap_or(&0)).collect()
+}
+
+#[test]
+fn numbers_packed_by_numpress_unpack() {
+    // Worked out by hand: 5 is 7 zeros and a 5, 0 is 8 zeros, minus 2 is 7 ones and an e.
+    assert_eq!((halves(5), halves(0), halves(-2i32 as u32), halves(0x8000_0001)), (vec![7, 5], vec![8], vec![15, 14], vec![0, 1, 0, 0, 0, 0, 0, 0, 8]));
+    // What packs this way counts ions, and there are none below zero.
+    let ions = |i: usize| known(i).max(0.0);
+    let (scale, high) = (60_000.0f64, 1000.0f64);
+    let t: Vec<i64> = (0..1201).map(|i| i as i64 * 1000).collect();
+    let mut line = [scale.to_be_bytes().to_vec(), (t[0] as u32).to_le_bytes().to_vec(), (t[1] as u32).to_le_bytes().to_vec()].concat();
+    line.extend(bytes((2..t.len()).flat_map(|i| halves((t[i] - 2 * t[i - 1] + t[i - 2]) as i32 as u32)).collect()));
+    let whole = bytes((0..1201).flat_map(|i| halves(ions(i).round() as u32)).collect());
+    let log = [high.to_be_bytes().to_vec(), (0..1201).flat_map(|i| (((ions(i) + 1.0).ln() * high).round() as u16).to_le_bytes()).collect()].concat();
+    let packed = |b: &[u8], way: &str, what: &str| format!("<binaryDataArray><cvParam accession=\"MS:1000523\"/><cvParam accession=\"{way}\"/><cvParam {what}/><binary>{}</binary></binaryDataArray>", base64(b));
+    let zip = |b: &[u8]| miniz_oxide::deflate::compress_to_vec_zlib(b, 6);
+    let file = |time: String, level: String| mzml("", &[chromatogram("TIC", "MS:1000235", &[time, level])]);
+    for (time, level, off) in [
+        (packed(&line, "MS:1002312", MINUTES), packed(&whole, "MS:1002313", COUNTS), 0.5),
+        (packed(&zip(&line), "MS:1002746", MINUTES), packed(&zip(&whole), "MS:1002747", COUNTS), 0.5),
+        (packed(&line, "MS:1002312", MINUTES), packed(&log, "MS:1002314", COUNTS), 0.2),
+        (packed(&zip(&line), "MS:1002746", MINUTES), packed(&zip(&log), "MS:1002748", COUNTS), 0.2),
+    ] {
+        let b = file(time, level);
+        let r = open("a.mzML", &b, json!({})).unwrap();
+        let s = &r.signals[0];
+        assert_eq!(s.values.len(), 1201);
+        assert!((s.start_min.abs() < 1e-12) && (s.step_min - 1.0 / 60.0).abs() < 1e-12, "{} {}", s.start_min, s.step_min);
+        assert!(s.values.iter().enumerate().all(|(i, v)| (v - ions(i)).abs() <= off + ions(i) * 6e-4));
+        endures("a.mzML", &b);
+    }
+    // Cut short, or with a scale that is no number.
+    for bad in [&line[..line.len() / 2], &line[..7], &[&[0u8; 8], &line[8..]].concat()[..]] {
+        let b = file(packed(bad, "MS:1002312", MINUTES), packed(&whole, "MS:1002313", COUNTS));
+        assert!(open("a.mzML", &b, json!({})).unwrap_err().contains("does not unpack"));
+    }
+}
+
+#[test]
+fn an_mzml_file_without_chromatograms_gives_the_sum_of_its_scans() {
+    let scans: String = (0..1201).map(|i| {
+        let scan = |level: &str, y: f64| format!("<spectrum id=\"{i}\">{level}<cvParam accession=\"MS:1000285\" value=\"{y}\"/><scanList><scan><cvParam accession=\"MS:1000016\" value=\"{}\" unitAccession=\"UO:0000010\"/></scan></scanList></spectrum>", i as f64);
+        scan("<referenceableParamGroupRef ref=\"scan\"/>", known(i)) + &if i % 3 == 0 { scan("<cvParam accession=\"MS:1000511\" value=\"2\"/>", 5e6) } else { String::new() }
+    }).collect();
+    let r = is_known("scans", &mzml(&format!("<spectrumList count=\"1602\">{scans}</spectrumList>"), &[]), 0, "TIC", "counts");
+    assert!(r.notes[0].contains("put together from its spectra"));
 }
 
 // Excel workbooks -------------------------------------------------------------------------------

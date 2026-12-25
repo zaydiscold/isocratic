@@ -26,7 +26,7 @@ pub struct Session {
 pub type Watch = Box<dyn FnMut(usize, usize) -> bool>;
 
 /// Endings of files and folders that hold runs. A folder that is a run or holds them stands here too.
-pub const RUNS: [&str; 14] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "prm", "csv", "tsv", "txt", "asc", "arw", "zip"];
+pub const RUNS: [&str; 15] = ["cdf", "ch", "uv", "dx", "lcd", "gcd", "cmbx", "prm", "mzml", "csv", "tsv", "txt", "asc", "arw", "zip"];
 pub const RUN_FOLDERS: [&str; 4] = ["d", "raw", "rslt", "sirslt"];
 
 /// The files that make up one run.

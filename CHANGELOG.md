@@ -2,6 +2,8 @@
 
 ## After 1.0.0
 
+- **Opens mzML:** the chromatograms in it, from a UV detector, the total ion current, single ions and transitions, numpress included. Not the spectra. [What is read](docs/readers.md)
+- **The website speaks to programs:** [robots.txt](https://isocratic.zayd.wtf/robots.txt), [llms.txt](https://isocratic.zayd.wtf/llms.txt) and every page of the documentation as plain text.
 - **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
 
 ## 1.0.0, December 2026

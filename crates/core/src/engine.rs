@@ -193,8 +193,8 @@ fn unreadable(b: &[u8]) -> Option<&'static str> {
     if head.contains("<GAML ") {
         return Some("This is a GAML file, which this version does not read. Export the run as AIA/ANDI (.cdf) or as text, time and signal");
     }
-    if head.contains("<mzML") || head.contains("<indexedmzML") || head.contains("<mzXML") {
-        return Some("This is a file of mass spectra (mzML or mzXML), which this version does not read. Export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal");
+    if head.contains("<mzXML") {
+        return Some("This is an mzXML file, which this version does not read. Convert the run to mzML, or export the chromatogram as AIA/ANDI (.cdf) or as text, time and signal");
     }
     if head.trim_start().starts_with('{') && head.contains("allotrope") {
         return Some("This is an Allotrope (ASM) file, which this version does not read. Export the run itself as AIA/ANDI (.cdf) or as text, time and signal");
@@ -415,6 +415,8 @@ impl Engine {
             run.take(io::clarity::read(b).map_err(|e| e.to_string())?);
         } else if io::ole::Ole::is(b) {
             run.take(io::shimadzu::read(b).map_err(|e| e.to_string())?);
+        } else if io::mzml::is(b) {
+            run.take(io::mzml::read(b).map_err(|e| e.to_string())?);
         } else if let Some(what) = unreadable(b) {
             return Err(what.into());
         } else {

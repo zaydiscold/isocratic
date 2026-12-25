@@ -32,6 +32,8 @@ You get one `.cdf` for each channel. ([Waters, WKB65425](https://support.waters.
 
 **Thermo Chromeleon 7.** In the Console, right click the sequence and choose *Export*. Take `.cmbx` if it is offered, or AIA. We found the Export command in [Thermo's release notes](https://knowledge1.thermofisher.com/@api/deki/files/100713/Release_Notes_-_Chromeleon_7.3.2_MUf_v2.pdf?revision=1) and AIA in [a user's answer](https://chromforum.org/viewtopic.php?p=147671), but no public page with the exact words for `.cmbx`. If you have it open, tell us.
 
+**Thermo Xcalibur, SCIEX and other mass spectrometers.** Convert the run to `.mzML` with [msconvert](https://proteowizard.sourceforge.io/). Its settings can stay as they are. Isocratic opens its chromatograms, not the spectra.
+
 ## When the file itself does not open
 
 Nearly every program writes AIA, also called ANDI or `.cdf`. It holds one trace and its times, and sometimes the peak table.

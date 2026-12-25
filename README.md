@@ -16,7 +16,7 @@
 
   <p><strong>What it does.</strong> Open a run, check the baseline under each peak and follow the sums from peak area to amount. Compare runs, measure again at another wavelength or plan the next gradient.</p>
   <p><strong>Agent friendly.</strong> Everything works from the command line, and Claude, Codex, Cursor or any other agent can drive it end to end: read a folder of runs, find the peaks, build the calibration, work out the amounts, check them, and write the Excel file or a project for you to open. <a href="docs/agents.md">23 tools, set up with one line</a>.</p>
-  <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
+  <p><strong>What it opens.</strong> Files from Agilent ChemStation and OpenLab, Shimadzu LabSolutions, Waters MassLynx, Thermo Chromeleon 7, Cytiva UNICORN, DataApex Clarity, Waters Empower text, OpenChrom, EZChrom, mzML, AIA/ANDI <code>.cdf</code>, CSV and Excel. <a href="#what-it-opens">The full list</a> is below.</p>
   <p><strong>Start in one minute.</strong> On the web, open <a href="https://isocratic.zayd.wtf/">the web version</a> and choose <em>Try the demo</em>. On Mac, Windows or Linux, download the app from <a href="https://github.com/zaydiscold/isocratic/releases/latest">Releases</a> and open it. On the command line, install with <code>cargo install --git https://github.com/zaydiscold/isocratic isocratic</code> or download <code>isocratic-cli</code> from Releases, then run <code>isocratic demo</code>.</p>
   <p><strong>What it does not do.</strong> It does not control instruments. It is not validated for GMP release work or other regulated use. It does not read native Empower files or Thermo Xcalibur <code>.raw</code> files.</p>
 
@@ -145,6 +145,7 @@ Add `--json` to any of them. For Claude, Codex, Cursor and other agents, `isocra
 | Waters Empower | text |
 | DataApex Clarity | `.prm` |
 | OpenChrom | text |
+| Mass spectrometers | `.mzML`, its chromatograms only |
 | Any other | AIA/ANDI `.cdf`, CSV, Excel (`.xlsx`) |
 
 How each one is read, checked against what, and what is left out: [docs/readers.md](docs/readers.md).
@@ -158,7 +159,7 @@ How each one is read, checked against what, and what is left out: [docs/readers.
 - It does not read the native files of Empower, Thermo Xcalibur `.raw`, UNICORN 5 and older `.res`, or old Shimadzu programs. Export AIA/ANDI `.cdf` or text from those. A file it cannot read gets a clear refusal, never a guess.
 - It does not follow a baseline that several merged peaks share over a long stretch. It draws one straight line under them, with a warning, and the areas can be far too large. Draw the baseline by hand there.
 - It does not turn a picture of a chromatogram into data, and its gradient planner has not been tried on a real mixture yet.
-- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra, and it has no library to search.
+- It reads the diode array spectra of Agilent, Shimadzu, Waters MassLynx and Clarity ([how](docs/spectra.md)), but no mass spectra (of an mzML file you get the chromatograms), and it has no library to search.
 
 Other programs do some of these. [Which, and when to use them instead](docs/compare.md).
 

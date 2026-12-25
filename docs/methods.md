@@ -141,6 +141,7 @@ A project that fails is still opened, with a warning, and the problem goes into 
 | UNICORN 6 and 7 result `.zip` and text | Every curve, fractions, injection, UNICORN's own peaks | Counted in ml from the injection |
 | LabSolutions, Chromeleon, Empower and EZChrom text | Traces, sample details, and the peak table where LabSolutions prints one | Decimal point or comma |
 | DataApex Clarity `.prm` | Every detector trace, the spectra of a diode array, sample details | Older layouts are refused by name. Pressure and the like are named in a note |
+| mzML | Every chromatogram, or the total ion current put together from the spectra | Spectra are not shown |
 | Excel `.xlsx`, `.xlsm` | One run for each sheet with columns of time and signal | Hidden sheets are not read |
 | CSV and text | Time, then one or more signals | Commas, semicolons or tabs. A file that does not say whether its times are minutes or seconds gets a note |
 

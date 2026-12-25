@@ -7,6 +7,7 @@ pub mod clarity;
 pub mod ezchrom;
 pub mod lzma;
 pub mod masslynx;
+pub mod mzml;
 pub mod netcdf;
 pub mod ole;
 pub mod openlab;
