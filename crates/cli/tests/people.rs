@@ -350,6 +350,12 @@ fn a_folder_is_enough_for_a_sequence() {
     p.write("mixed/std 5 ugmL.csv", trace(&[(3.0, 100.0)]));
     let r = p.ask(&[("process_sequence", json!({ "folder": "mixed", "project": { "method": method() } }))]);
     assert!(r[0]["isError"] == true && r[0]["content"][0]["text"].as_str().unwrap().contains("different units"));
+    // A standard whose name states no amount gets none, and the answer says what to do about it.
+    assert!(g["no_amount"].is_null());
+    for name in ["std-1", "std-10", "check-10"] { p.write(&format!("bare/{name}.csv"), trace(&[(3.0, 100.0)])) }
+    let r = p.ask(&[("process_sequence", json!({ "folder": "bare", "project": { "method": method() } }))]);
+    let said = r[0]["structuredContent"]["runs_from_names"]["no_amount"].as_str().unwrap_or("");
+    assert!(said.starts_with("3 of the standards and checks state no amount") && said.contains("project.runs"), "{}", r[0]);
 }
 
 #[test]
@@ -633,6 +639,7 @@ fn the_download_includes_a_working_skill() {
     let (code, guide, _) = p.run(&["help", "skill"]);
     assert_eq!(code, 0);
     assert!(guide.starts_with("---\nname: isocratic\n"));
+    assert_eq!(p.run(&["help", "agents"]).1, guide, "an agent that guesses the word finds the same page");
     let commands = guide.split("```sh\n").nth(1).unwrap().split("```").next().unwrap();
     for line in commands.lines() {
         let args = line.strip_prefix("isocratic ").unwrap().split_whitespace().collect::<Vec<_>>();
@@ -645,6 +652,32 @@ fn the_download_includes_a_working_skill() {
     assert_eq!(p.json(&["peaks", "a.csv", "--summary"])["rows"][0][1], 3);
     assert_eq!(p.run(&["diff", "a.csv", "a.csv", "--demo"]).0, 2);
     assert!(p.json(&["diff", "--summary"])["peaks"]["rows"].is_array());
+}
+
+/// The chromatogram in an mzML file is a run like any other, on the command line and for an agent.
+#[test]
+fn an_mzml_file_is_a_run_like_any_other() {
+    let p = Place::new("mzml");
+    let letters: Vec<char> = ('A'..='Z').chain('a'..='z').chain('0'..='9').chain(['+', '/']).collect();
+    let packed = |v: &[f64]| -> String {
+        let bytes: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
+        bytes.chunks(3).map(|c| {
+            let n = c.iter().fold(0u32, |n, v| n << 8 | *v as u32) << (8 * (3 - c.len()));
+            (0..4).map(|i| if i > c.len() { '=' } else { letters[(n >> (18 - 6 * i)) as usize & 63] }).collect::<String>()
+        }).collect()
+    };
+    let array = |v: &[f64], what: &str| format!("<binaryDataArray><cvParam accession=\"MS:1000523\"/><cvParam accession=\"MS:1000576\"/><cvParam {what}/><binary>{}</binary></binaryDataArray>", packed(v));
+    let (t, y): (Vec<f64>, Vec<f64>) = (0..600).map(|i| i as f64 / 100.0).map(|t| (t, 1.0 + 400.0 * (-0.5 * ((t - 3.0) / 0.06).powi(2)).exp())).unzip();
+    p.write("run.mzML", format!("<?xml version=\"1.0\"?><mzML><run id=\"r\"><chromatogramList count=\"1\"><chromatogram index=\"0\" id=\"TIC\" defaultArrayLength=\"600\"><cvParam accession=\"MS:1000235\"/><binaryDataArrayList count=\"2\">{}{}</binaryDataArrayList></chromatogram></chromatogramList></run></mzML>",
+        array(&t, "accession=\"MS:1000595\" unitAccession=\"UO:0000031\""), array(&y, "accession=\"MS:1000515\" unitName=\"number of detector counts\"")));
+    let v = p.json(&["read", "run.mzML", "--json"]);
+    assert_eq!((v["format"].as_str(), v["signals"][0]["units"].as_str(), v["signals"][0]["points"].as_u64()), (Some("mzML"), Some("counts"), Some(600)), "{v}");
+    let short = p.json(&["peaks", "run.mzML", "--summary"]);
+    assert_eq!((short["rows"][0][1].as_f64(), short["area_unit"].as_str(), short["measured_in"].as_str()), (Some(3.0), Some("counts x s"), Some("min")), "{short}");
+    let r = p.ask(&[("read_run", json!({ "file": "run.mzML" })), ("find_peaks", json!({ "file": "run.mzML" })), ("read_folder", json!({ "folder": "." }))]);
+    assert_eq!(r[0]["structuredContent"]["format"], "mzML", "{}", r[0]);
+    assert_eq!(r[1]["structuredContent"]["rows"], short["rows"]);
+    assert_eq!(r[2]["structuredContent"]["rows"][0][0], "run.mzML", "{}", r[2]);
 }
 
 /// Whatever a program asks for with --json or --summary, standard output holds JSON and nothing

@@ -270,7 +270,7 @@ pub fn compare(before: &Value, after: &Value, wanted: &[String]) -> Value {
         "amounts": { "columns": heads, "rows": amounts },
         "unnamed_peaks": { "columns": ["run", "retention_min", "area_before", "area_after"], "rows": peaks }, "checks": { "columns": ["run", "compound", "check", "before", "after"], "rows": checks },
         "curves": curves, "edits": after["edits"], "new_warnings": only(&mb, &ma), "warnings_gone": only(&ma, &mb),
-        "same": format!("{same_amounts} amounts and {same_peaks} unnamed peaks stay as they were"),
+        "same": format!("{same_amounts} amount{} and {same_peaks} unnamed peak{} stay as they were", if same_amounts == 1 { "" } else { "s" }, if same_peaks == 1 { "" } else { "s" }),
     });
     if nothing { v["nothing_changed"] = json!(true) }
     crate::brief::round_edits(&mut v);

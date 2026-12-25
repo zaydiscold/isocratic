@@ -45,7 +45,7 @@ pub fn project_file() -> Value {
     text("Path to an .isocratic or .json project, or demo")
 }
 pub fn allow_outside() -> Value {
-    yes("Let project_file name files outside its folder. Only if you trust it")
+    yes("Let project_file name files outside its folder, also through a link. Only if you trust it")
 }
 
 /// A change made by hand, as the engine takes it.

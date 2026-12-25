@@ -415,7 +415,7 @@ pub fn help(topic: &str, json: bool) -> Result<(String, String), String> {
     // For a program the help is data: the same table that `schema` prints, or the text under its name.
     let told = |text: &str| if json { format!("{}\n", json!({ "topic": topic, "text": text })) } else { text.into() };
     Ok(match topic {
-        "skill" => (told(SKILL), String::new()),
+        "skill" | "agents" => (told(SKILL), String::new()),
         "project" => (crate::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help project > project.json\n{}", crate::ABOUT_PROJECT))),
         "plan" => (plan::EXAMPLE.into(), beside(format!("\nTo start from this example: isocratic help plan > plan.json\nFile names in it start from its own folder. \"try\" is one gradient to look at closely.\n\n{}", command("plan").map(about).unwrap_or_default()))),
         "files" | "formats" => (told(FILES), String::new()),

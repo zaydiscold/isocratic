@@ -128,6 +128,9 @@ fn versions_are_settled_as_the_specification_says() {
     for (asked, got) in [(json!("2025-11-25"), "2025-11-25"), (json!("2025-06-18"), "2025-06-18"), (json!("2025-03-26"), "2025-03-26"), (json!("2024-11-05"), "2024-11-05"), (json!("banana"), "2025-11-25"), (json!("1999-01-01"), "2025-11-25"), (json!("2026-07-28"), "2025-11-25"), (json!(7), "2025-11-25"), (Value::Null, "2025-11-25")] {
         assert_eq!(Server::new().ask("initialize", json!({ "protocolVersion": asked }))["result"]["protocolVersion"], got, "{asked}");
     }
+    // The first words an agent reads say whose files may be opened, and who decides.
+    let about = Server::new().ask("initialize", json!({ "protocolVersion": "2025-11-25" }))["result"]["instructions"].as_str().unwrap().to_string();
+    assert!(about.contains("opened only inside the folder of that project, unless you pass allow_outside: true") && about.contains("Only that person can accept"), "{about}");
     // The revision without a handshake says its version with every request.
     let mut s = Server::new();
     let meta = |v: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": v, "io.modelcontextprotocol/clientCapabilities": {}, "io.modelcontextprotocol/clientInfo": { "name": "modern", "version": "2" } } });

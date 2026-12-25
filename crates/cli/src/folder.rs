@@ -215,7 +215,10 @@ pub fn as_runs(s: &mut Session, p: &mut Value, folder: &str) -> Result<(), Strin
         let all: Vec<String> = rows().filter(|r| r[2] == role).map(|r| format!("{}{}{}", r[0].as_str().unwrap_or(""), r[8].as_u64().map_or(String::new(), |i| format!(" injection {i}")), if r[3].is_null() { String::new() } else { format!(" = {}", r[3]) })).collect();
         if all.len() > 40 { format!("{} and {} more", all[..40].join(", "), all.len() - 40) } else { all.join(", ") }
     };
-    s.guessed = json!({ "note": "Roles and amounts are guesses from the names. Check them and pass them on as guesses. Where a name misleads, list the runs in project.runs", "standards": named("standard"), "checks": named("check"), "blanks": named("blank"), "could_not_read": v["could_not_read"] });
+    // A standard whose name states no amount enters no curve. That is said, with what to do about it.
+    let bare = rows().filter(|r| (r[2] == "standard" || r[2] == "check") && r[3].is_null()).count();
+    let no_amount = (bare > 0).then(|| format!("{bare} of the standards and checks state no amount with a unit in their name, such as 10 mg per L. List the runs in project.runs, each with its amount"));
+    s.guessed = json!({ "note": "Roles and amounts are guesses from the names. Check them and pass them on as guesses. Where a name misleads, list the runs in project.runs", "standards": named("standard"), "checks": named("check"), "blanks": named("blank"), "no_amount": no_amount, "could_not_read": v["could_not_read"] });
     s.guessed.as_object_mut().into_iter().for_each(|o| o.retain(|_, x| !x.is_null() && x != ""));
     Ok(())
 }
