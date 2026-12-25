@@ -60,8 +60,7 @@ priv fn stays_inside(p: iso.json.Value, home: str) needs { std.sys.Host } fails 
         if !(r.null_at("data") && r.null_at("demo")) { continue }
         let name = r.str_at("path") ?? (r.str_at("file") ?? "")
         // Looked at as text first, since only asking about a network path can already reach out.
-        let plain = !name.starts_with("/") && !name.contains("\\\\")
-        for part in std.text.split(name, "/") { if part == ".." { plain = false } }
+        let plain = relative(name) && !name.starts_with("/") && !name.contains("\\\\") && !climbs(name)
         let inside = plain
         if plain {
             if real_place(home) is .Ok(h) {

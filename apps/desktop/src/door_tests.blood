@@ -47,6 +47,7 @@ priv fn heard(c: i32) -> str needs { std.sys.Net } {
 }
 
 test "a program asks, the page answers, and the door shuts" {
+    if std.os.target() is .Windows { return } // The door is there on a Mac and on Linux only.
     provide { std.sys.Host, std.os.Libc } {
         let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
         let folder = std.path.join(dir, "in/live")
@@ -94,6 +95,7 @@ test "a program asks, the page answers, and the door shuts" {
 }
 
 test "a line without an end is not listened to for ever" {
+    if std.os.target() is .Windows { return } // The door is there on a Mac and on Linux only.
     provide { std.sys.Host, std.os.Libc } {
         let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
         let s = Shell.new(dir, true)
@@ -118,13 +120,14 @@ test "a line without an end is not listened to for ever" {
 
 test "a saved file can be read by others, and an old one is replaced whole" {
     provide { std.sys.Host, std.os.Libc } {
-        let dir = std.r#test.TempDir.new_in("/tmp", "door")?.keep()
+        let dir = std.r#test.TempDir.new()?.keep()
         let s = Shell.new("", true)
         let path = std.path.join(dir, "a b.csv")
         std.sys.Fs.write(path, std.bytes.of_str("a much longer text from before"))?
         let _p = s.picked(1, .Some(path.clone()))
         assert js(s.take("{\"id\":2,\"call\":\"save_text\",\"args\":{\"id\":0,\"body\":\"x\"}}"), 0) == "__shell.tell(2,true,null)"
-        assert std.sys.Fs.read_text(path)? == "x" && std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
+        assert std.sys.Fs.read_text(path)? == "x"
+        assert std.os.target() is .Windows || std.sys.Fs.stat(path)?.mode & 0o777 == 0o644
         std.sys.Fs.remove_tree(dir)?
     }
 }

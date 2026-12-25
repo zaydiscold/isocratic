@@ -90,24 +90,62 @@ pub fn beside(text: str) needs { std.sys.Host } {
 }
 
 // Names of files, as Rust's Path takes them apart ------------------------
+//
+// Windows parts them with a backslash as well, and starts a full path with a drive or a server.
+// Each rule takes the system as an argument, so that every system tests both.
 
-/// The parts of a path between the slashes. Empty ones and single dots do not count, but a dot
-/// that stands first does.
-priv fn parts_of(path: str) -> Vec<str> {
+fn on_windows() -> bool { std.os.target() is .Windows }
+
+priv fn slash(b: u8, win: bool) -> bool { b == '/' || (win && b == '\\') }
+
+/// How much of a path says where it starts from: `/`, and on Windows `C:\`, `C:` and
+/// `\\server\share\` too. 0 for a path that starts from here.
+priv fn root_of(path: str, win: bool) -> u64 {
+    let n = path.len()
+    if n == 0 { return 0 }
+    if win && n > 1 && std.text.is_ascii_alpha(path.byte(0)) && path.byte(1) == ':' {
+        return if n > 2 && slash(path.byte(2), win) { 3 } else { 2 }
+    }
+    if !slash(path.byte(0), win) { return 0 }
+    if !(win && n > 1 && slash(path.byte(1), win)) { return 1 }
+    let at: u64 = 2
+    for _ in 0..2 {
+        while at < n && !slash(path.byte(at), win) { at += 1 }
+        if at < n { at += 1 }
+    }
+    at
+}
+
+/// Whether a path starts from here, not from a root, a drive or a server.
+pub fn relative(path: str) -> bool { root_of(path, on_windows()) == 0 }
+
+/// The parts of a path between the slashes, after its root. Empty ones and single dots do not
+/// count, but a dot that stands first does.
+priv fn parts_of(path: str, win: bool) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    let all = std.text.split(path, "/")
-    for i in 0..all.len() {
-        if all[i] == "" { continue }
-        if all[i] == "." && out.len() > 0 { continue }
-        if all[i] == "." && path.starts_with("/") { continue }
-        out.push(all[i].clone())
+    let root = root_of(path, win)
+    let from = root
+    for i in root..path.len() + 1 {
+        if i < path.len() && !slash(path.byte(i), win) { continue }
+        let part = path[from..i].clone()
+        from = i + 1
+        if part == "" || (part == "." && (out.len() > 0 || root > 0)) { continue }
+        out.push(part)
     }
     out
 }
 
+/// Whether a path climbs out through `..` anywhere.
+pub fn climbs(path: str) -> bool {
+    for part in parts_of(path, on_windows()) { if part == ".." { return true } }
+    false
+}
+
 /// The last part of a path: the name of the file or folder. Nothing for "/", "..", or an empty path.
-pub fn file_name(path: str) -> Option<str> {
-    let parts = parts_of(path)
+pub fn file_name(path: str) -> Option<str> { name_in(path, on_windows()) }
+
+priv fn name_in(path: str, win: bool) -> Option<str> {
+    let parts = parts_of(path, win)
     if parts.len() == 0 { return .None }
     let last = parts[parts.len() - 1].clone()
     if last == ".." || (last == "." && parts.len() == 1) { return .None }
@@ -115,16 +153,21 @@ pub fn file_name(path: str) -> Option<str> {
 }
 
 /// What comes before the last part. Nothing for "/" and for an empty path; empty for one name alone.
-pub fn parent(path: str) -> Option<str> {
-    let parts = parts_of(path)
+pub fn parent(path: str) -> Option<str> { parent_in(path, on_windows()) }
+
+priv fn parent_in(path: str, win: bool) -> Option<str> {
+    let parts = parts_of(path, win)
     if parts.len() == 0 { return .None }
-    let out = if path.starts_with("/") { "/" } else { "" }
+    let out = path[..root_of(path, win)].clone()
     for i in 0..parts.len() - 1 {
-        if i > 0 { out.push("/") }
+        if i > 0 { out.push(between(path, win)) }
         out.push(parts[i])
     }
     .Some(out)
 }
+
+/// The slash a path is written with.
+priv fn between(path: str, win: bool) -> str { if win && path.contains("\\") { "\\" } else { "/" } }
 
 /// Where a project's file names start from.
 pub fn folder_of(file: str) -> str { parent(file) ?? "." }
@@ -146,9 +189,20 @@ pub fn file_stem(path: str) -> Option<str> {
 }
 
 /// A name inside a folder.
-pub fn joined(folder: str, name: str) -> str {
-    if name.starts_with("/") || folder == "" { return name.clone() }
-    if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" }
+pub fn joined(folder: str, name: str) -> str { joined_in(folder, name, on_windows()) }
+
+priv fn joined_in(folder: str, name: str, win: bool) -> str {
+    if root_of(name, win) > 0 || folder == "" { return name.clone() }
+    if slash(folder.byte(folder.len() - 1), win) || (win && folder.len() == 2 && folder.byte(1) == ':') { "$folder$name" } else { "$folder${between(folder, win)}$name" }
+}
+
+/// Whether a path lies in a folder, part by part. Both with every link followed.
+pub fn within(real: str, home: str) -> bool { within_in(real, home, on_windows()) }
+
+priv fn within_in(real: str, home: str, win: bool) -> bool {
+    let end = home.len()
+    while end > 0 && slash(home.byte(end - 1), win) { end -= 1 }
+    end == 0 || (real.starts_with(home[..end]) && (real.len() == end || slash(real.byte(end), win)))
 }
 
 /// Whether the ending of a name is one of these, whatever the case.
@@ -180,6 +234,17 @@ pub fn is_dir(path: str) -> bool needs { std.sys.Host } {
 pub fn is_file(path: str) -> bool needs { std.sys.Host } {
     let st = stat_of(path) catch { std.sys.IoError { .. } => { return false } }
     st.kind is .File
+}
+
+test "Windows names come apart at both slashes, drives and servers" {
+    assert (name_in("C:\\data\\run 1.cdf", true) ?? "none") == "run 1.cdf" && (name_in("C:/data/run.D/", true) ?? "none") == "run.D" && (name_in("C:run.cdf", true) ?? "none") == "run.cdf" && (name_in("C:\\", true) ?? "none") == "none"
+    assert (parent_in("C:\\data\\run.cdf", true) ?? "none") == "C:\\data" && (parent_in("C:\\run.cdf", true) ?? "none") == "C:\\" && (parent_in("C:/a/b", true) ?? "none") == "C:/a" && (parent_in("a\\b\\c", true) ?? "none") == "a\\b" && (parent_in("run.cdf", true) ?? "none") == ""
+    assert (parent_in("\\\\lab\\hplc\\day\\1.cdf", true) ?? "none") == "\\\\lab\\hplc\\day" && (parent_in("\\\\lab\\hplc\\1.cdf", true) ?? "none") == "\\\\lab\\hplc\\" && (name_in("\\\\lab\\hplc\\", true) ?? "none") == "none"
+    assert joined_in("C:\\data", "a.cdf", true) == "C:\\data\\a.cdf" && joined_in("C:\\", "a.cdf", true) == "C:\\a.cdf" && joined_in("data", "a.cdf", true) == "data/a.cdf"
+    assert joined_in("data", "D:\\a.cdf", true) == "D:\\a.cdf" && joined_in("data", "\\\\lab\\x\\a", true) == "\\\\lab\\x\\a" && joined_in("C:", "a", true) == "C:a"
+    assert within_in("C:\\a\\b\\c", "C:\\a\\b", true) && within_in("C:\\a", "C:\\", true) && !within_in("C:\\a\\bc", "C:\\a\\b", true) && !within_in("D:\\a", "C:\\", true)
+    // On every other system a backslash and a colon are letters like any other.
+    assert (name_in("a\\b", false) ?? "") == "a\\b" && root_of("C:\\a", false) == 0 && joined_in("x", "C:\\a", false) == "x/C:\\a" && !within_in("/a\\b", "/a", false)
 }
 
 test "names of files come apart as in Rust" {

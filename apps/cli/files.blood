@@ -27,8 +27,6 @@ pub fn trouble(e: std.sys.IoError) -> str {
     }
 }
 
-priv fn relative(path: str) -> bool { !path.starts_with("/") }
-
 /// Why a file is not there, and what may have been meant.
 priv fn missing(path: str) -> str needs { std.sys.Host } {
     let folder = match parent(path) {
@@ -64,12 +62,6 @@ priv fn missing(path: str) -> str needs { std.sys.Host } {
 
 /// What to say about a name from a project file that leads out of the folder of that file.
 pub fn leads_out(name: str) -> str { "this project names a file outside its own folder: ${tidy(name)}. If you trust it, pass allow_outside: true" }
-
-/// Whether a path lies in a folder, part by part.
-pub fn within(real: str, home: str) -> bool {
-    let h = home[..std.text.rskip_bytes(home, home.len(), { b => b == '/' })]
-    h == "" || real == h || real.starts_with("$h/")
-}
 
 /// A file that a project names may be a link, and so may any folder on the way to it. Where it
 /// really lies decides. A file that is not there lies nowhere, and opening it says so.
@@ -133,6 +125,7 @@ test "a path is held to its folder part by part" {
 test "a file that is not there is named with what may have been meant" {
     provide { std.sys.Host } {
         let here = std.sys.Fs.resolve(".") ?? ""
+        assert here != ""
         assert (try load_file("apps/cli/package.bloo", .None)) is .Err(s) && s.why == "apps/cli/package.bloo: there is no such file. Did you mean \"package.blood\"?"
         assert (try load_file("apps/cli/package", .None)) is .Err(s) && s.why == "apps/cli/package: there is no such file. Did you mean \"package.blood\"?"
         assert (try load_file("apps/nothing/x.json", .None)) is .Err(s) && s.why == "apps/nothing/x.json: there is no folder apps/nothing"
