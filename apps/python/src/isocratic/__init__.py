@@ -19,7 +19,7 @@ from .run import Demo, Run, Signal, Spectra
 from .answer import Answer
 from .tables import Table
 
-__version__ = "2.0.0.dev0"
+__version__ = "2.0.0"
 
 __all__ = [
     "Engine", "Run", "Signal", "Spectra", "Demo", "Results", "Files", "Figure", "Report", "Table", "Verdict",

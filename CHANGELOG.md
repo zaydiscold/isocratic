@@ -12,7 +12,7 @@ Isocratic is now written in [Blood](https://github.com/anomalyco/blood), all of 
 - **Faster.** 1,000 files on the command line took 4.7 seconds and take 1.8. New amounts after a peak was changed by hand took 162 ms and take 4, on a trace of 300,000 points. [Every number](BLOOD.md)
 - **Smaller.** The Mac app is 2.4 MB, it was 3.1. The first visit to the web page loads 775 KB, it was 826.
 - **For agents:** three more tools, `calculate`, `export_figure` and `print_report`, 28 in all.
-- **Python:** the engine as a package.
+- **Python:** the engine as a package, a wheel for each system. [Details](docs/inside/python.md)
 - **Opens mzML:** the chromatograms in it, from a UV detector, the total ion current, single ions and transitions, numpress included. Not the spectra. [What is read](docs/readers.md)
 - **Runs that were cut in two:** a page header of four lines or more in the middle of a text file ended the run there, and only the longer part was read. The run now goes on after it. A colon in such a header made the times count as minutes, whatever the heading said. It no longer does.
 - **Excel:** a formula whose result was never saved left a hole in the trace, and a straight line stood in for it. The file is now refused, with the name of the cell. A workbook that holds one sheet twice is refused too. Units and headings written in every way XML allows are read, such as `&#181;AU`.

@@ -13,11 +13,11 @@ the package does.
 
 ## Install
 
-Nothing is published yet. Install a wheel built here:
+Download the wheel for your system from [Releases](https://github.com/zaydiscold/isocratic/releases/latest), then:
 
 ```
-pip install apps/python/dist/isocratic-2.0.0.dev0-py3-none-macosx_11_0_arm64.whl
-pip install "apps/python/dist/isocratic-2.0.0.dev0-py3-none-macosx_11_0_arm64.whl[pandas]"
+pip install isocratic-2.0.0-py3-none-macosx_11_0_arm64.whl
+pip install "isocratic-2.0.0-py3-none-macosx_11_0_arm64.whl[pandas]"
 ```
 
 The second line also brings pandas and NumPy. See [Systems](#systems) for Linux, Windows and Intel.

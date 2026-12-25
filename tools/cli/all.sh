@@ -3,6 +3,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 py=$(command -v python3 || command -v python); program=$1; [ -f "$program.exe" ] && program=$program.exe
+export PYTHONUTF8=1 # Windows' Python reads files in an old encoding otherwise
 mkdir -p target/cli; pids=
 for t in added operations settings reasons paths; do "$py" tools/cli/$t.py --program "$program" > target/cli/$t.log 2>&1 & pids="$pids $!:$t"; done
 bad=0

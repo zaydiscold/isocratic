@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/blood
+      # The older Linux keeps the program running on older systems. Its own Clang is too old for Blood.
+      - if: runner.os == 'Linux'
+        run: curl -fsSL https://apt.llvm.org/llvm.sh | sudo bash -s 18 > /dev/null && echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
       # Any 64-bit processor, not only the kind this machine has.
       - run: BLOOD_CPU=generic MACOSX_DEPLOYMENT_TARGET=11.0 blood build --release iso.cli.main -o bin/isocratic
       - run: sh tools/cli/all.sh bin/isocratic
