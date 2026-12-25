@@ -1,0 +1,16 @@
+/* The dance above the first page. It comes with dance.js, and it only says anything while html has data-disco. */
+.disco { position: fixed; z-index: 40; pointer-events: none; }
+.disco canvas { width: 100%; height: 100%; display: block; }
+.disco-bar { position: absolute; top: 12px; right: 14px; display: flex; align-items: center; gap: 12px; padding: 5px 6px 5px 12px; border-radius: 8px; background: color-mix(in srgb, var(--card) 88%, transparent); font-size: 12px; font-weight: 500; color: var(--soft); }
+.disco-bar b { font-size: 15px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.disco-bar button { pointer-events: auto; height: 26px; padding: 0 10px; border: 1px solid var(--axis); border-radius: 6px; background: var(--card); color: var(--ink); font-weight: 500; }
+.disco-bar button:hover { background: var(--wash); }
+[data-disco] #art { opacity: 0; }
+/* The lights go out once, at the drop, and on again when the key is let go. The page keeps its own colours by name. */
+:root[data-disco="drop"] {
+  --ink: #eef2f4; --soft: #a3b0b6; --faint: #8a98a0; --axis: #46525a; --grid: #1a2126; --plain: #6f7c83;
+  --card: #090c10; --back: #1b2329; --wash: #131a1f; --line: #232d33; --focus: #8fb0ff; --focus-wash: #18223c;
+  --good: #58c98b; --good-wash: #14301f; --bad: #ff8a7d; --bad-wash: #3a1a17; --warn: #f0c062; --warn-wash: #35290f;
+  color-scheme: dark;
+}
+[data-disco-end] body { opacity: .999; }

@@ -18,6 +18,7 @@ import { bracketChoice, comesTo, contentText, curveMore, judged, prepColumns, pr
 import { against, doubts, faultCards, faultIn, faults, forEverybody, isOwn, sizeInDoubt, troubleCount } from './why.js';
 import { takeAway, takeWays } from './take.js';
 import { startTour } from './tour.js';
+import './hold.js';
 import { LOGO } from './mark.js';
 
 // Every page: its name, what it shows, and what stands beside it. A new page is one more line. The tabs

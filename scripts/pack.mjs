@@ -7,20 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants } from 'node:zlib';
 const read = (f) => readFileSync(new URL(`../apps/web/${f}`, import.meta.url), 'utf8');
 const strip = (s) => s.replace(/^import .*$/gm, '').replace(/^export (async function|function|const|let|class)/gm, '$1');
-const code = ['engine', 'names', 'view', 'files', 'plot', 'work', 'mark', 'start', 'chart', 'report', 'spectra', 'together', 'two', 'plan', 'steady', 'figure', 'sums', 'why', 'take', 'agent', 'wire', 'assistant', 'kits', 'tour', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
+const code = ['engine', 'names', 'view', 'files', 'plot', 'work', 'mark', 'start', 'chart', 'report', 'spectra', 'together', 'two', 'plan', 'steady', 'figure', 'sums', 'why', 'take', 'agent', 'wire', 'assistant', 'kits', 'tour', 'hold', 'app'].map((f) => read(`${f}.js`)).map(strip).join('\n').replaceAll('</script', '<\\/script');
 const engine = readFileSync(new URL('../apps/web/isocratic.wasm', import.meta.url));
 // The page may run this one script and nothing else, and may talk to these few places and no other: the
 // companies a person can choose under Ask, programs on this computer, and the Mac app around the page.
 const script = `\n${code}`, allowed = ['https://api.anthropic.com', 'https://api.openai.com', 'https://openrouter.ai', 'http://localhost:*', 'http://127.0.0.1:*', 'ipc:', 'http://ipc.localhost'];
-const policy = (allowed) => ["default-src 'none'", `script-src 'sha256-${createHash('sha256').update(script).digest('base64')}' 'wasm-unsafe-eval'`, "style-src 'unsafe-inline'", 'img-src data: blob:', `connect-src ${allowed.join(' ')}`, "base-uri 'none'", "form-action 'none'"].join('; ');
-const HEAD = '<meta charset="utf-8">', built = (rules, head, before) => read('index.html')
-  .replace(HEAD, () => `${HEAD}\n<meta http-equiv="Content-Security-Policy" content="${policy(rules)}">${head}`)
+const policy = (allowed, scripts) => ["default-src 'none'", `script-src ${scripts.map((s) => `'sha256-${createHash('sha256').update(s).digest('base64')}'`).join(' ')} 'wasm-unsafe-eval'`, "style-src 'unsafe-inline'", 'img-src data: blob:', `connect-src ${allowed.join(' ')}`, "base-uri 'none'", "form-action 'none'"].join('; ');
+const HEAD = '<meta charset="utf-8">', built = (rules, scripts, head, before) => read('index.html')
+  .replace(HEAD, () => `${HEAD}\n<meta http-equiv="Content-Security-Policy" content="${policy(rules, scripts)}">${head}`)
   .replace(/<link rel="stylesheet" href="\.\/(\w+\.css)">/g, (_, f) => `<style>\n${read(f)}</style>`)
   .replace('<script type="module" src="./app.js"></script>', () => `${before}<script type="module">${script}</script>`);
-const page = built(allowed, '', `<script type="text/plain" id="engine-bytes">${engine.toString('base64')}</script>\n`);
-// Named after what is in it, so a kept copy is never an old one. The page may fetch this one file, not all of its site.
-const name = `engine-${createHash('sha256').update(engine).digest('hex').slice(0, 12)}.wasm`, HOMES = ['https://isocratic.zayd.wtf/', 'https://zaydiscold.github.io/isocratic/'];
-const web = built([...HOMES.map((h) => h + name), ...allowed], `\n<link rel="preload" as="fetch" type="application/wasm" crossorigin href="./${name}" data-engine>`, '');
+const page = built(allowed, [script], '', `<script type="text/plain" id="engine-bytes">${engine.toString('base64')}</script>\n`);
+// Named after what is in them, so a kept copy is never an old one. The page may fetch these two files, not all of its site.
+const named = (kind, bytes, end) => `${kind}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}.${end}`, name = named('engine', engine, 'wasm');
+// The surprise on the first page, with its styles. Only the website has it: a file for the laboratory does not dance.
+const dance = `${strip(read('dance.js'))}\ndocument.head.append(Object.assign(document.createElement('style'), { textContent: ${JSON.stringify(read('dance.css'))} }));\ndispatchEvent(new CustomEvent('dance-ready', { detail: play }));\n`, tune = named('dance', dance, 'js');
+const HOMES = ['https://isocratic.zayd.wtf/', 'https://zaydiscold.github.io/isocratic/'];
+const web = built([...HOMES.flatMap((h) => [h + name, h + tune]), ...allowed], [script, dance], `\n<meta name="dance" content="./${tune}">\n<link rel="preload" as="fetch" type="application/wasm" crossorigin href="./${name}" data-engine>`, '');
 mkdirSync(new URL('../dist/', import.meta.url), { recursive: true });
 // All modules end up in one scope, so two of them may not use the same name at the top level.
 const draft = fileURLToPath(new URL('../dist/check.mjs', import.meta.url));
@@ -32,6 +35,7 @@ console.log(`dist/isocratic.html  ${(page.length / 1024).toFixed(0)} KB`);
 
 const out = new URL('../dist/web/', import.meta.url), tight = (b) => brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_LGWIN]: 22, [constants.BROTLI_PARAM_SIZE_HINT]: b.length } });
 rmSync(out, { recursive: true, force: true }); mkdirSync(out);
+writeFileSync(new URL(tune, out), dance);
 for (const [file, bytes] of [['index.html', Buffer.from(web)], [name, engine]]) {
   // GitHub packs with gzip only. The address in front of it hands these out to browsers that can read them.
   const packed = tight(bytes);

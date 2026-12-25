@@ -99,3 +99,13 @@ export function sketch(art) {
 }
 // A file held over the page: the picture shows the way in.
 for (const e of ['dragover', 'dragleave', 'drop']) addEventListener(e, () => { if (document.querySelector('#art')) wakeArt(); });
+
+/** The picture as a run that can be played: hold.js asks for it. */
+export function score(art) {
+  const box = art.getBoundingClientRect(), s = shapeOf(box.width, box.height), N = 1500, values = Array.from({ length: N + 1 }, (_, i) => BANDS.reduce((v, b) => v + elution(i / N, b), 0));
+  return {
+    title: 'Five peaks', signal: { start_min: 0, step_min: 1 / N, values }, view: { x0: 0, x1: 1, y0: 0, y1: 1 }, colour: (i) => colourAt(i),
+    peaks: BANDS.map(([c, w, h]) => ({ retention_min: c, start_min: c - 4 * w, end_min: c + 5 * w, height: h, width_half_min: 2.355 * w, baseline: [0, 0] })),
+    place: { pad: { l: s.x(0), t: s.base - s.high, b: 0 }, iw: s.x(1) - s.x(0), ih: s.high, x: s.x, t: s.t, y: (v) => s.base - v * s.high },
+  };
+}
