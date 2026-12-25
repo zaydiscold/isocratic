@@ -45,6 +45,8 @@ struct Book {
     all: usize,
     cells: usize,
     letters: usize,
+    /// The first cell of the sheet written out last that holds a formula and not what comes out of it.
+    blank: Option<String>,
 }
 
 fn too_much() -> ReadError {
@@ -70,7 +72,7 @@ impl<'a> Iterator for Marks<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let from = self.at + self.x.get(self.at..)?.find('<')?;
-            let to = from + self.x[from..].find('>')? + 1;
+            let to = from + xml::end(&self.x[from..])? + 1;
             self.at = to;
             let mark = &self.x[from..to];
             let name = mark[1..mark.len() - 1].split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("");
@@ -93,7 +95,7 @@ fn text_at(x: &str, at: usize) -> Cow<'_, str> {
 
 fn decode(b: Vec<u8>) -> String {
     match String::from_utf8(b) {
-        Ok(s) => s,
+        Ok(s) => xml::told(s),
         Err(e) => xml::decode(e.as_bytes()),
     }
 }
@@ -105,6 +107,10 @@ impl Book {
         let find = |name: &str| z.parts.iter().position(|p| p.name.trim_start_matches('/').eq_ignore_ascii_case(name));
         if z.parts.iter().any(|p| p.name == "content.xml") {
             return Err(ReadError::NotThisFormat("this is an OpenDocument spreadsheet. Save it as .xlsx or CSV and open that".into()));
+        }
+        let mut names = HashSet::new();
+        if let Some(p) = z.parts.iter().find(|p| !names.insert(p.name.trim_start_matches('/').to_ascii_lowercase())) {
+            return Err(ReadError::Damaged(format!("this workbook holds {} twice, and the two may differ. Open it in Excel, save it again and open that", p.name)));
         }
         let mut part = |name: &str| find(name).map(|i| z.parts[i].unpack(&mut room)).transpose().map(|b| b.map(decode));
         let Some(book) = part("xl/workbook.xml")? else { return Err(ReadError::NotThisFormat("this is a binary Excel workbook (.xlsb). Save it as .xlsx or CSV and open that".into())) };
@@ -136,7 +142,7 @@ impl Book {
         if sheets.is_empty() {
             return Err(ReadError::NotThisFormat("this workbook names no sheet with cells".into()));
         }
-        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, hidden, room, all: ALL, cells: CELLS, letters: SMALL })
+        Ok(Book { sheets: sheets.into_iter().map(|s| s.0).collect(), strings, looks, hidden, room, all: ALL, cells: CELLS, letters: SMALL, blank: None })
     }
 
     /// The first rows of a sheet as text, or all of them.
@@ -149,7 +155,13 @@ impl Book {
         let mut cells = self.cells.saturating_add(x.len() / 16);
         let mut letters = self.letters.saturating_add(x.len().saturating_mul(4));
         let (mut out, mut wide, mut next, mut seen, mut cell) = (String::new(), 0, 0, 0, None);
+        // A cell with a formula, until its result turns up.
+        let (mut formula, mut stands): (Option<String>, &str) = (None, "");
+        self.blank = None;
         for (name, mark, at) in marks(&x) {
+            if matches!(name, "row" | "c") {
+                self.blank = self.blank.take().or(formula.take());
+            }
             match name {
                 "row" => {
                     if seen == rows {
@@ -166,12 +178,17 @@ impl Book {
                         return Err(ReadError::Damaged("a cell of this workbook lies outside its sheet".into()));
                     }
                     let look = xml::attribute(mark, "s").and_then(|s| self.looks.get(s.parse::<usize>().ok()?).copied()).unwrap_or(Look::Number);
+                    stands = mark;
                     cell = Some((here, xml::attribute(mark, "t").unwrap_or_default(), look));
                 }
+                "f" => formula = Some(xml::attribute(stands, "r").unwrap_or_else(|| "?".into())),
                 // The value of a cell, or a piece of text written straight into it.
                 "v" | "t" => {
                     let Some((here, kind, look)) = &cell else { continue };
                     let raw = text_at(&x, at);
+                    if kind == "str" || !raw.trim().is_empty() {
+                        formula = None;
+                    }
                     let shown = match kind.as_str() {
                         "s" => raw.trim().parse::<usize>().ok().and_then(|i| self.strings.get(i)).map_or("", String::as_str).into(),
                         "" | "n" => match (look, raw.trim().parse::<f64>()) {
@@ -195,9 +212,21 @@ impl Book {
                 _ => {}
             }
         }
+        self.blank = self.blank.take().or(formula);
         // What a sheet did not need of its own share does not help the next one.
         (self.cells, self.letters) = (self.cells.min(cells), self.letters.min(letters));
         Ok(out)
+    }
+
+    /// The first rows of a sheet as a run, or all of them.
+    fn run(&mut self, z: &Zip, k: usize, rows: usize, unit: Option<&str>) -> Result<Read, ReadError> {
+        let text = self.text(z, k, rows)?;
+        let run = read_table(text.as_bytes(), unit);
+        match &self.blank {
+            // Programs other than Excel leave the results of formulas out. A trace must not go on without them.
+            Some(cell) if run.as_ref().map_or(true, |r| r.signals.iter().any(|s| !s.gaps.is_empty())) => Err(ReadError::NotThisFormat(format!("the result of the formula in cell {cell} was never saved in this workbook. Open it in Excel or LibreOffice, save it, and open it here again"))),
+            _ => run,
+        }
     }
 }
 
@@ -292,7 +321,7 @@ pub fn sheets(z: &Zip) -> Result<Vec<(String, bool)>, ReadError> {
     let mut why = None;
     let mut out = vec![];
     for k in 0..book.sheets.len() {
-        let read = book.text(z, k, GLANCE).and_then(|t| read_table(t.as_bytes(), None));
+        let read = book.run(z, k, GLANCE, None);
         out.push((book.sheets[k].name.clone(), read.is_err()));
         why = why.or(read.err());
     }
@@ -307,8 +336,7 @@ pub fn read(z: &Zip, k: usize, unit: Option<&str>) -> Result<Read, ReadError> {
     if k >= book.sheets.len() {
         return Err(ReadError::NotThisFormat(format!("this workbook has {} sheets", book.sheets.len())));
     }
-    let text = book.text(z, k, usize::MAX)?;
-    let mut run = read_table(text.as_bytes(), unit)?;
+    let mut run = book.run(z, k, usize::MAX, unit)?;
     run.format = "Excel workbook";
     if run.sample.is_empty() && book.sheets.len() > 1 {
         run.sample = book.sheets[k].name.clone();

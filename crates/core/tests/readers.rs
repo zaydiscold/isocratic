@@ -56,6 +56,35 @@ fn missing_rows_are_bridged_and_named() {
 }
 
 #[test]
+fn the_head_of_a_new_page_does_not_end_the_run() {
+    let page = "# Page 1 of 2\n# Method: test\n# Operator\n# Continued\nTime (min),Signal (mAU)\n";
+    let with = |between: &str, on: f64| {
+        let line = |i: usize| { let t = i as f64 / 300.0; format!("{:.5},{:.4}\n", t + if i < 890 { 0.0 } else { on }, bell(t)) };
+        format!("Time (min),Signal (mAU)\n{}{between}{}", (0..890).map(line).collect::<String>(), (890..1800).map(line).collect::<String>())
+    };
+    let r = read_table(with(page, 0.0).as_bytes(), None).unwrap();
+    assert_eq!((r.signals[0].values.len(), r.signals[0].gaps.len()), (1800, 0));
+    assert!((highest(&r.signals[0].values) - 1000.0).abs() < 1e-3);
+    assert!(r.notes.iter().any(|n| n.starts_with("5 lines in the middle")), "{:?}", r.notes);
+    // A colon up there is no clock time: these are seconds.
+    let seconds = format!("Time (s),Signal (mAU)\n{}", rows(|t, y| format!("{}{:.3},{y:.4}\n", if t == 2.0 { "# Method: test\n" } else { "" }, t * 60.0)));
+    let r = read_table(seconds.as_bytes(), None).unwrap();
+    assert!((r.signals[0].step_min - 1.0 / 300.0).abs() < 1e-6 && r.notes.len() == 1, "{:?}", r.notes);
+    // Time that starts over is another run, and so is what comes much later.
+    for (on, why) in [(-2.0, "its time starts over"), (5.0, "a gap in time")] {
+        let r = read_table(with(page, on).as_bytes(), None).unwrap();
+        assert_eq!(r.signals[0].values.len(), 910);
+        assert!(r.notes.iter().any(|n| n.contains(why)), "{:?}", r.notes);
+    }
+}
+
+#[test]
+fn a_number_no_detector_gives_is_named() {
+    let text = format!("Time (min),Signal (mAU)\n{}", rows(|t, y| format!("{t:.5},{}\n", if t == 3.0 { "1e308".into() } else { format!("{y:.4}") })));
+    assert!(read_table(text.as_bytes(), None).unwrap_err().to_string().contains("1e308"));
+}
+
+#[test]
 fn a_peak_table_alone_is_refused_and_so_is_an_unclear_comma() {
     let table = "RT,Area\n1.2,100\n2.3,200\n3.1,50\n4.4,70\n5.0,80\n5.5,10\n6.0,3\n6.6,9\n7.0,1\n7.7,2\n8.0,3\n8.5,5\n";
     assert!(read_table(table.as_bytes(), None).is_err_and(|e| e.to_string().contains("table of peaks")));
@@ -931,11 +960,32 @@ fn numbers_packed_by_numpress_unpack() {
         assert!(s.values.iter().enumerate().all(|(i, v)| (v - ions(i)).abs() <= off + ions(i) * 6e-4));
         endures("a.mzML", &b);
     }
-    // Cut short, or with a scale that is no number.
-    for bad in [&line[..line.len() / 2], &line[..7], &[&[0u8; 8], &line[8..]].concat()[..]] {
-        let b = file(packed(bad, "MS:1002312", MINUTES), packed(&whole, "MS:1002313", COUNTS));
-        assert!(open("a.mzML", &b, json!({})).unwrap_err().contains("does not unpack"));
+    // Cut short, with a scale that is no number, or with more in it than the file says.
+    let refused = |time: String, level: String| assert!(open("a.mzML", &file(time, level), json!({})).unwrap_err().contains("as many numbers as it says"));
+    for bad in [&line[..line.len() / 2], &line[..7], &[&[0u8; 8], &line[8..]].concat()[..], &[&line[..], &[0x88]].concat()[..]] {
+        refused(packed(bad, "MS:1002312", MINUTES), packed(&whole, "MS:1002313", COUNTS));
     }
+    for (more, way) in [([&whole[..], &[0x88]].concat(), "MS:1002313"), ([&log[..], &[0, 0]].concat(), "MS:1002314")] {
+        refused(packed(&line, "MS:1002312", MINUTES), packed(&more, way, COUNTS));
+    }
+}
+
+#[test]
+fn what_an_mzml_file_says_in_a_comment_is_no_trace() {
+    let (t, y): (Vec<f64>, Vec<f64>) = (0..1201).map(|i| (i as f64 / 60.0, known(i))).unzip();
+    let how = ("MS:1000523", "MS:1000576");
+    let base = mzml("", &[chromatogram("UV", "MS:1000812", &[array(&t, how, MINUTES), array(&y, how, COUNTS)])]);
+    let text = String::from_utf8(base).unwrap();
+    let from = text.find("<chromatogram ").unwrap();
+    let to = text.find("</chromatogram>").unwrap() + "</chromatogram>".len();
+    let fake = text[from..to].replace("\"UV\"", "\"Fake\"");
+    let b = format!("{}<!-- {fake} -->{}", &text[..from], &text[from..]);
+    let r = is_known("a comment", b.as_bytes(), 0, "UV", "counts");
+    assert_eq!(r.signals.len(), 1);
+    // The name of a unit does when its number is missing.
+    let named = text.replace("unitAccession=\"UO:0000031\"", "unitName='minute'");
+    assert!(named != text);
+    is_known("a unit by name", named.as_bytes(), 0, "UV", "counts");
 }
 
 #[test]
@@ -997,6 +1047,31 @@ fn an_excel_sheet_reads_like_the_text_saved_from_it() {
     let dated = sheet(["Time (min)", "FID (pA)"], |i| if i == 1000 { [numbers(i)[0].clone(), cell("D1002", "", 2, "46027")] } else { numbers(i) });
     let r = is_known("a date", &workbook(&[("a", "visible", dated)], &[]), 0, "FID", "pA");
     assert_eq!(r.signals[0].gaps.len(), 1);
+}
+
+#[test]
+fn a_formula_without_its_result_is_named_and_not_bridged() {
+    let numbers = |i: usize| [cell(&format!("B{}", i + 2), "", 0, &format!("{}", i as f64 / 60.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))];
+    let with = |formula: &str| workbook(&[("a", "visible", sheet(["Time (min)", "FID (pA)"], |i| if i == 360 { [numbers(i)[0].clone(), format!("<c r=\"D362\"><f>D361*1</f>{formula}</c>")] } else { numbers(i) }))], &[]);
+    is_known("its result is there", &with(&format!("<v>{}</v>", known(360))), 0, "FID", "pA");
+    for none in ["", "<v></v>", "<v/>"] {
+        let e = open("a.xlsx", &with(none), json!({})).unwrap_err();
+        assert!(e.contains("cell D362") && e.contains("save it"), "{e}");
+    }
+    // Beside the trace it does no harm.
+    let beside = sheet(["Time (min)", "FID (pA)"], numbers) + "<row r=\"1300\"><c r=\"H1300\"><f>SUM(D2:D9)</f></c></row>";
+    is_known("a sum below", &workbook(&[("a", "visible", beside)], &[]), 0, "FID", "pA");
+}
+
+#[test]
+fn words_of_a_workbook_may_be_written_in_every_way_xml_has() {
+    let numbers = |i: usize| [cell(&format!("B{}", i + 2), "", 0, &format!("{}", i as f64 / 60.0)), cell(&format!("D{}", i + 2), "", 0, &format!("{}", known(i)))];
+    let r = is_known("words", &workbook(&[("a", "visible", sheet(["<![CDATA[Time (min)]]>", "UV<!-- not this --> (&#181;AU)"], numbers))], &[]), 0, "UV", "\u{b5}AU");
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    // Two parts of one name: nobody can say which of them is meant.
+    let part = |n: &str| (n.to_string(), b"<x/>".to_vec());
+    let e = open("a.xlsx", &pack(&[part("xl/workbook.xml"), part("xl/worksheets/sheet1.xml"), part("xl/worksheets/Sheet1.xml")], true).unwrap(), json!({})).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
 }
 
 #[test]

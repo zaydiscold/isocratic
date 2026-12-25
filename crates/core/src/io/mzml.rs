@@ -30,12 +30,13 @@ fn about(e: &str, groups: &[(String, &str)]) -> String {
     out
 }
 
-/// How many of this unit make a minute.
+/// How many of this unit make a minute. Some programs give only its name.
 fn per_minute(p: &str) -> Option<f64> {
-    match xml::attribute(p, "unitAccession")?.as_str() {
-        "UO:0000031" | "MS:1000038" => Some(1.0),
-        "UO:0000010" | "MS:1000039" => Some(60.0),
-        "UO:0000028" => Some(60_000.0),
+    match xml::attribute(p, "unitAccession").or_else(|| xml::attribute(p, "unitName"))?.as_str() {
+        "UO:0000031" | "MS:1000038" | "minute" => Some(1.0),
+        "UO:0000010" | "MS:1000039" | "second" => Some(60.0),
+        "UO:0000028" | "millisecond" => Some(60_000.0),
+        "UO:0000032" | "hour" => Some(1.0 / 60.0),
         _ => None,
     }
 }
@@ -73,11 +74,16 @@ impl Halves<'_> {
         }
         Some(v)
     }
+    /// Whether everything was used. Half a byte can be left over.
+    fn done(&self) -> bool {
+        self.at.div_ceil(2) == self.b.len()
+    }
 }
 
+/// Exactly this many numbers. Nothing when there are fewer or more of them.
 fn pressed(b: &[u8], how: Press, count: usize) -> Option<Vec<f64>> {
     if count == 0 {
-        return Some(vec![]);
+        return b.is_empty().then(Vec::new);
     }
     // No number takes less than half a byte.
     if count > b.len().checked_mul(2)? {
@@ -85,7 +91,8 @@ fn pressed(b: &[u8], how: Press, count: usize) -> Option<Vec<f64>> {
     }
     if let Press::Whole = how {
         let mut h = Halves { b, at: 0 };
-        return (0..count).map(|_| h.next().map(f64::from)).collect();
+        let out = (0..count).map(|_| h.next().map(f64::from)).collect();
+        return if h.done() { out } else { None };
     }
     let scale = f64::from_be_bytes(b.get(..8)?.try_into().ok()?);
     if !(scale.is_finite() && scale > 0.0) {
@@ -93,6 +100,9 @@ fn pressed(b: &[u8], how: Press, count: usize) -> Option<Vec<f64>> {
     }
     let b = &b[8..];
     if let Press::Log = how {
+        if b.len() != count.checked_mul(2)? {
+            return None;
+        }
         return (0..count).map(|i| Some((u16::from_le_bytes(b.get(2 * i..2 * i + 2)?.try_into().ok()?) as f64 / scale).exp() - 1.0)).collect();
     }
     // Each time is written as what a straight line through the two before it misses.
@@ -106,6 +116,9 @@ fn pressed(b: &[u8], how: Press, count: usize) -> Option<Vec<f64>> {
             (before, last) = (last, y);
             out.push(y as f64 / scale);
         }
+        if !h.done() {
+            return None;
+        }
     }
     Some(out)
 }
@@ -118,7 +131,7 @@ fn numbers(e: &str, say: &str, count: usize, room: &mut usize) -> Result<Vec<f64
         let size = count.checked_mul(8).filter(|n| n <= room).ok_or("is larger than any trace")?;
         // Half a byte and eight more at the most for each number, and two numbers in front.
         let raw = if has(say, zipped) || has(say, "MS:1000574") { decompress_to_vec_zlib_with_limit(&raw, size + 16).map_err(|_| "does not unpack")? } else { raw };
-        let out = pressed(&raw, *how, count).ok_or("does not unpack")?;
+        let out = pressed(&raw, *how, count).ok_or("does not hold as many numbers as it says")?;
         *room -= size;
         return Ok(out);
     }
@@ -185,7 +198,7 @@ fn total(x: &str, groups: &[(String, &str)]) -> Option<Signal> {
     for e in xml::each(x, "spectrum") {
         let say = about(&e[..e.find("<binaryDataArrayList").unwrap_or(e.len())], groups);
         let value = |p: &str| xml::attribute(p, "value")?.parse::<f64>().ok();
-        if term(&say, "MS:1000511").and_then(value).is_some_and(|l| l > 1.0) {
+        if term(&say, "MS:1000511").and_then(value).is_some_and(|l| l > 1.0) || has(&say, "MS:1000580") {
             continue;
         }
         let at = term(&say, "MS:1000016")?;

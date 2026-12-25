@@ -1307,6 +1307,9 @@ fn apply(sig: &Signal, w: Widths, peaks: &mut Vec<Peak>, own: &[Peak], e: &Edit)
                 let less = if before > 0.0 && p.area < before { format!(", and leaves {:.0}% of the area found without it", 100.0 * (p.area / before).max(0.0)) } else { String::new() };
                 p.warnings.push(format!("This hand baseline cuts through a peak: at {t:.3} {along} it stands at {:.0}% of the height{less}", 100.0 * up));
             }
+            if gone.len() > 1 {
+                p.warnings.push(format!("This hand baseline measures {} as one", count(gone.len())));
+            }
             let done = Done { changed: true, text: format!("Measured one peak from {from:.3} to {to:.3} {along} in place of {}", if gone.is_empty() { "none".into() } else { count(gone.len()) }), area_before: sum(&gone), area_after: p.area };
             peaks.push(p);
             done

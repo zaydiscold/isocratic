@@ -180,21 +180,22 @@ struct Block {
 
 fn blocks(lines: &[&str], sep: char, point: char, at: usize) -> Vec<Block> {
     let mut out = vec![];
-    // Where it began, the line after its last time, that time, and how many lines had none.
-    let mut open: Option<(usize, usize, f64, usize)> = None;
-    let mut close = |o: Option<(usize, usize, f64, usize)>| if let Some((from, to, _, lost)) = o.filter(|o| o.1 - o.0 >= 10) {
+    // Where it began, the line after its last time, its first and last time, and how many lines had none.
+    let mut open: Option<(usize, usize, [f64; 2], usize)> = None;
+    let mut close = |o: Option<(usize, usize, [f64; 2], usize)>| if let Some((from, to, _, lost)) = o.filter(|o| o.1 - o.0 >= 10) {
         out.push(Block { from, to, lost });
     };
     for (i, l) in lines.iter().enumerate() {
         let t = time_in(l, sep, point, at);
         open = match (open, t) {
             (o, None) => o,
-            // A few lines without a time do not end a table whose time goes on after them. Time that
-            // starts over is the next run in the same file.
-            (Some((from, to, last, lost)), Some(t)) if t >= last - last.abs() / 2.0 && (i == to || i - to <= 3 && t > last && i - from >= 10) => Some((from, i + 1, t, lost + i - to)),
+            // A few lines without a time do not end a table whose time goes on after them, nor does the
+            // head of a new page when the time goes on in step. Time that starts over is the next run in
+            // the same file.
+            (Some((from, to, [first, last], lost)), Some(t)) if t >= last - last.abs() / 2.0 && (i == to || t > last && i - from >= 10 && (i - to <= 3 || (t - last) * ((to - from - lost - 1) as f64) <= 3.0 * (last - first))) => Some((from, i + 1, [first, t], lost + i - to)),
             (o, Some(t)) => {
                 close(o);
-                Some((i, i + 1, t, 0))
+                Some((i, i + 1, [t, t], 0))
             }
         };
     }
@@ -391,8 +392,9 @@ impl Grid {
                 let row = cells(l, sep);
                 for (c, all) in columns.iter_mut().enumerate() {
                     let cell = row.get(c).copied().unwrap_or("");
-                    clocked[c] |= cell.contains(':');
-                    all.push(clock(cell, point).unwrap_or(f64::NAN));
+                    let value = clock(cell, point);
+                    clocked[c] |= value.is_some() && cell.contains(':');
+                    all.push(value.unwrap_or(f64::NAN));
                 }
             }
             (columns, clocked)
@@ -570,9 +572,13 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
     } else {
         // Anything shorter beside the trace is a peak table, notes, or another run.
         let longest = *found.iter().rev().max_by_key(|b| b.to - b.from).ok_or_else(|| ReadError::NotThisFormat("no trace found".into()))?;
-        let others = found.iter().filter(|b| b.from != longest.from && b.to - b.from >= 50).count();
-        if others > 0 {
-            notes.push(format!("This file holds {} that {} not read, because {} time starts over. Put each run in a file of its own.", if others == 1 { "a second table".into() } else { format!("{others} more tables") }, if others == 1 { "was" } else { "were" }, if others == 1 { "its" } else { "their" }));
+        let others: Vec<&Block> = found.iter().filter(|b| b.from != longest.from && b.to - b.from >= 50).collect();
+        if let Some(b) = others.first() {
+            let one = others.len() == 1;
+            let edge = |a: &Block, b: &Block| time_in(lines[a.to - 1], sep, point, at) < time_in(lines[b.from], sep, point, at);
+            let on = one && if b.from > longest.from { edge(&longest, b) } else { edge(b, &longest) };
+            let why = if on { "other lines and a gap in time stand between the two".into() } else { format!("{} time starts over", if one { "its" } else { "their" }) };
+            notes.push(format!("This file holds {} that {} not read, because {why}. Put each run in a file of its own.", if one { "a second table".into() } else { format!("{} more tables", others.len()) }, if one { "was" } else { "were" }));
         }
         found = vec![longest];
         // Its headings stand alone on a line, so they are not among the facts.
@@ -646,7 +652,11 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
         // A run beside a shorter first one goes on where the first has ended.
         let goes_on = |l: &&&str| { let c = cells(l, sep); c.get(at).is_some_and(|t| t.is_empty()) && c.iter().skip(at + 2).any(|v| number(v, point).is_some()) };
         let to = b.to + if sep == ' ' { 0 } else { lines[b.to..].iter().take_while(goes_on).count() };
-        let grid = Grid::read(&lines[b.from..to], sep, point)?;
+        // What stands between two pages is no row.
+        let page = |l: &&str| time_in(l, sep, point, at).is_none() && cells(l, sep).iter().all(|c| !c.is_empty() && clock(c, point).is_none());
+        let rows: Vec<&str> = if b.lost > 0 { lines[b.from..to].iter().copied().filter(|l| !page(l)).collect() } else { vec![] };
+        let rows = if b.lost > 0 { &rows[..] } else { &lines[b.from..to] };
+        let grid = Grid::read(rows, sep, point)?;
         let wide = grid.columns.len();
         if sep == ',' && point == '.' && wide == 4 && grid.columns[at].windows(2).filter(|w| w[0] == w[1]).count() * 2 > grid.columns[at].len() && lines[b.from..b.to].iter().take(500).all(|l| !l.contains(['.', '"'])) {
             return Err(ReadError::NotThisFormat("the comma stands both inside the numbers and between the columns here, so they cannot be told apart. Export it again with a tab or a semicolon between the columns".into()));
@@ -670,7 +680,7 @@ pub fn read_table(b: &[u8], unit: Option<&str>) -> Result<Read, ReadError> {
             }
         }
         let own = |c: usize| runs.iter().rev().find(|r| **r < c).copied().unwrap_or(first);
-        if let Some(i) = grid.columns[first][..b.to - b.from].windows(2).position(|w| w[1] < w[0]) {
+        if let Some(i) = grid.columns[first][..rows.len() - (to - b.to)].windows(2).position(|w| w[1] < w[0]) {
             return Err(ReadError::NotThisFormat(format!("the times in this file do not keep increasing. After {} comes {}, which goes back from there. Check its time column, or export the run again", grid.columns[first][i], grid.columns[first][i + 1])));
         }
         if b.lost > 0 {
