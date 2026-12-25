@@ -31,8 +31,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "export_file", about: "Write results for other programs. The ending of save_as says what it becomes: .xlsx (a workbook with live formulas), .csv (one row per run and compound) or .cdf (AIA/ANDI for chromatography software, one numbered file per run).", takes: || with(json!({ "file": file(), "signal": signal(), "time_unit": time_unit(), "injection": injection(), "save_as": to_file("ending in .xlsx, .csv or .cdf") }), &[]), needs: &["save_as"], acts: true, run: export_file },
     Tool { name: "save_project", about: "Write a sequence to a new .isocratic file with every source file inside and a sealed audit trail, for a person to open, check and correct in the app. The trail says that an agent made it.", takes: || with(json!({ "save_as": to_file("ending in .isocratic"), "for_person": { "type": "string", "maxLength": 100, "description": "Who asked for it. Written beside your name, never in place of it" }, "changes": same_changes() }), &[]), needs: &["save_as"], acts: true, run: save_project },
     Tool { name: "explain_result", about: explain::ABOUT, takes: || with(explain::takes(), &[]), needs: &[], acts: false, run: explain::tool },
-    Tool { name: "compare_runs", about: "Many runs of one method side by side: lined up, peaks matched without names, and which runs differ from the rest, and where. A run that agrees shows no difference, which does not prove it is the same sample. Nothing is judged by fewer than five reference runs.", takes: together::takes, needs: &["files"], acts: false, run: together::compare_runs },
-    Tool { name: "compare_two_runs", about: two::ABOUT, takes: two::takes, needs: &["reference", "run"], acts: false, run: two::tool },
+    Tool { name: "compare_runs", about: "Many runs of one method side by side: lined up, peaks matched without names, and which runs differ from the rest, and where. A run that agrees shows no difference, which does not prove it is the same sample. Nothing is judged by fewer than five reference runs.", takes: together::takes, needs: &[], acts: false, run: together::compare_runs },
+    Tool { name: "compare_two_runs", about: two::ABOUT, takes: two::takes, needs: &[], acts: false, run: two::tool },
     Tool { name: "plan_gradient", about: plan::ABOUT, takes: plan::takes, needs: &["dead_min", "dwell_min", "runs"], acts: false, run: plan::tool },
     Tool { name: "compare_with_instrument", about: "Our peaks beside the peak table the instrument software saved with the run. on_their_baseline_percent near zero means the arithmetic agrees, and any other difference is where the baseline goes.", takes: compare_takes, needs: &["file"], acts: false, run: |s, a| { let v = s.compare(word(a, "file"), a)?; Ok(brief::instrument(&v)) } },
     Tool { name: "read_project", about: "Read the method, run settings or audit trail without the embedded files. Use verify_project to check the source files.", takes: || json!({ "project_file": project_file(), "section": one_of(&["method", "runs", "trail"], "Default method"), "start": {"type":"integer","minimum":1,"description":"First run or trail entry, from 1"}, "most": {"type":"integer","minimum":1,"maximum":100,"description":"Page length, default 20"} }), needs: &["project_file"], acts: false, run: read_project },
@@ -190,6 +190,22 @@ fn stays_inside(p: &Value, home: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The Compare and Together pages keep the detector, names and hand edits.
+/// Only those settings and the integration method belong in a comparison.
+pub fn comparison(s: &mut Session, a: &Value) -> Result<Value, String> {
+    if let Some(key) = ["signal", "time_unit", "from", "to", "injections"].into_iter().find(|k| !a[*k].is_null()) {
+        return Err(format!("the project supplies its own settings. Omit {key} or compare raw files"));
+    }
+    let (p, home) = sequence_of(s, a)?;
+    let mut batch = s.ready(&p, &home)?;
+    for run in batch["runs"].as_array_mut().into_iter().flatten() {
+        if let Some(o) = run.as_object_mut() {
+            o.retain(|k, _| matches!(k.as_str(), "id" | "signal" | "role" | "sample" | "edits" | "file" | "reference"));
+        }
+    }
+    Ok(batch)
 }
 
 /// The longest answer to give in full. Programs that run agents hide longer ones.

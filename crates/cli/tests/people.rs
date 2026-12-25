@@ -604,3 +604,25 @@ fn report_uses_the_same_measurements_and_never_interprets_sample_names() {
     assert_eq!(p.run(&["report","p.json","new.html"]).0, 1);
     assert!(!p.run(&["report","p.json","--no-charts"]).1.contains("data:image/"));
 }
+
+#[test]
+fn comparisons_use_the_runs_in_a_saved_project() {
+    let p = Place::new("compare-project");
+    for n in 1..=3 {
+        p.write(&format!("r{n}.csv"), trace(&[(3.0, 100.0 * n as f64),(5.0, 230.0),(7.0, 120.0)]));
+    }
+    p.write("p.json", json!({"runs":[{"file":"r1.csv","reference":true},{"file":"r2.csv"},{"file":"r3.csv","sample":"Last"}]}).to_string());
+    assert_eq!(p.run(&["save","p.json","batch.isocratic"]).0, 0);
+    for n in 1..=3 { fs::remove_file(p.at(&format!("r{n}.csv"))).unwrap(); }
+    let two = p.json(&["diff","batch.isocratic","--runs","1,3","--json"]);
+    assert_eq!(two["run"]["name"], "Last", "{two}");
+    assert_eq!(two["differ"], 1);
+    let many = p.json(&["together","batch.isocratic","--summary"]);
+    assert_eq!(many["reference_runs"], 1, "{many}");
+    let r = p.ask(&[("compare_two_runs",json!({"project_file":"batch.isocratic","pair":[1,3]})),
+                    ("compare_runs",json!({"project_file":"batch.isocratic"})),
+                    ("compare_two_runs",json!({"project_file":"batch.isocratic","pair":[1,1]}))]);
+    assert_eq!(r[0]["structuredContent"]["differ"], 1, "{r:?}");
+    assert_eq!(r[1]["structuredContent"], many);
+    assert_eq!(r[2]["isError"], true);
+}

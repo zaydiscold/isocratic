@@ -7,11 +7,27 @@ fn study(s: &mut Session, o: &Value) -> Result<Value, String> {
     let mut runs = vec![];
     let mut skipped: Vec<String> = vec![];
     let texts = |k: &str| -> Vec<String> { o[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() };
+    if o["project_file"].is_string() {
+        if !o["files"].is_null() || o["demo"] == true || !o["reference"].is_null() {
+            return Err("use the project's own reference flags. Omit files, demo and reference".into());
+        }
+        let batch = crate::tools::comparison(s, o)?;
+        let runs = batch["runs"].as_array().ok_or("project needs runs")?;
+        let chosen: Vec<&Value> = runs.iter().filter(|r| r["reference"] == true).map(|r| &r["id"]).collect();
+        let mut ask = json!({"method":{}, "runs":runs, "stretch":o["stretch"]});
+        if !chosen.is_empty() { ask["reference"] = json!(chosen) }
+        if batch["method"]["integration"].is_object() { ask["method"]["integration"] = batch["method"]["integration"].clone() }
+        let mut v = s.engine.call("together", ask, &[])?;
+        for (row, r) in v["runs"].as_array_mut().into_iter().flatten().zip(runs) { row["file"] = r["file"].clone() }
+        v["not_read"] = json!([]);
+        return Ok(v);
+    }
     if o["demo"] == true {
         for f in s.engine.call("thirty", json!({}), &[])?.as_array().into_iter().flatten() {
             runs.push(s.engine.call("open", json!({ "name": f["name"] }), f["text"].as_str().unwrap_or("").as_bytes())?);
         }
     } else {
+        if o["files"].is_null() { return Err("give files or project_file".into()) }
         let all = folder::expand(&texts("files"))?;
         for (n, f) in all.iter().enumerate() {
             s.step(n, all.len())?;
@@ -105,6 +121,11 @@ pub fn csv(rows: &[Vec<Value>]) -> String {
 pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, String> {
     let mut o = o.clone();
     (o["files"], o["stretch"]) = (json!(files), json!(o["no_stretch"] != true));
+    if files.len() == 1 && crate::export::is_project(&files[0]) {
+        o["project_file"] = json!(files[0]);
+        o["allow_outside"] = json!(true);
+        o["files"] = Value::Null;
+    }
     let mut s = Session { time_unit: o["time_unit"].clone(), ..Session::default() };
     let mut v = study(&mut s, &o)?;
     if o["table"] == true && !json_out {
@@ -136,6 +157,7 @@ pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, St
 /// What the agent tool `compare_runs` takes.
 pub fn takes() -> Value {
     json!({
+        "project_file": project_file(), "allow_outside": allow_outside(),
         "files": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Paths of the runs, or of a folder with runs, in the order they were injected" },
         "reference": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Runs that show what is usual: text that their file or sample name holds. All samples and checks when left out" },
         "signal": signal(), "time_unit": time_unit(), "from": number("Start, in the unit of the runs. Use it to skip the solvent front"), "to": number("End"),

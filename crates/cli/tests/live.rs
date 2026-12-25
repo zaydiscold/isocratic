@@ -133,11 +133,15 @@ fn the_agent_server_speaks_to_the_window() {
     tool(&p, "app_propose", json!({ "state": "abc", "reason": "why", "changes": change }));
     let heard = seen.lock().unwrap().clone();
     assert_eq!(heard[2], json!({ "ask": "propose", "args": { "state": "abc", "reason": "why", "changes": change }, "agent": { "name": "tester", "version": "3" } }));
+    assert_eq!(tool(&p, "app_show", json!({"page":"compare"}))["isError"], false);
+    // The shell uses the same gate and cannot accept a proposal either.
+    let answer = { let _turn = turn(); Command::new(env!("CARGO_BIN_EXE_isocratic")).args(["call","app_status"]).env("ISOCRATIC_LIVE", &p).output().unwrap() };
+    assert_eq!(serde_json::from_slice::<Value>(&answer.stdout).unwrap()["state"], "abc");
     // Slips never reach the window.
     for (name, args) in [("app_propose", json!({ "state": "abc", "reason": "", "changes": change })), ("app_propose", json!({ "state": "abc", "reason": "x", "changes": [{ "run": 1, "edit": { "kind": "accept" } }] })), ("app_show", json!({ "page": "settings" })), ("app_status", json!({ "window": 1 }))] {
         assert_eq!(tool(&p, name, args)["isError"], true);
     }
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(seen.lock().unwrap().len(), 5);
     fs::remove_dir_all(p).unwrap();
 }
 

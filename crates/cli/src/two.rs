@@ -4,6 +4,29 @@ use serde_json::{json, Value};
 
 /// Opens the two and lets the engine compare them.
 fn compared(s: &mut Session, o: &Value) -> Result<Value, String> {
+    if o["project_file"].is_string() {
+        if o["reference"].is_string() || o["run"].is_string() || !o["demo"].is_null() {
+            return Err("give project_file and pair, or two files, not both".into());
+        }
+        let batch = crate::tools::comparison(s, o)?;
+        let runs = batch["runs"].as_array().ok_or("project needs runs")?;
+        let pick = |k: usize| -> Result<&Value, String> {
+            let n = o["pair"][k].as_f64().ok_or("give pair as two run numbers, for example [1,2]")? as usize;
+            runs.get(n.wrapping_sub(1)).ok_or_else(|| format!("choose two different runs from 1 to {}", runs.len()))
+        };
+        let (a, b) = (pick(0)?, pick(1)?);
+        if a["id"] == b["id"] { return Err("choose two different project runs".into()) }
+        let mut method = json!({});
+        for k in ["integration", "compounds"] {
+            if !batch["method"][k].is_null() { method[k] = batch["method"][k].clone() }
+        }
+        let mut v = s.engine.call("two", json!({"method":method, "runs":[a,b],
+            "over_percent":o["over"], "line_up":o["line_up"], "same_size":o["same_size"]}), &[])?;
+        v["reference"]["file"] = a["file"].clone();
+        v["run"]["file"] = b["file"].clone();
+        return Ok(v);
+    }
+    if !o["pair"].is_null() { return Err("pair needs project_file".into()) }
     let mut runs = vec![];
     let mut compounds = json!([]);
     if o["demo"].is_string() || o["demo"] == true {
@@ -26,6 +49,7 @@ fn compared(s: &mut Session, o: &Value) -> Result<Value, String> {
             return Err("injections takes two: the one of the reference, then the one of the run".into());
         }
         let (a, b) = (o["reference"].as_str().unwrap_or(""), o["run"].as_str().unwrap_or(""));
+        if a.is_empty() || b.is_empty() { return Err("give reference and run as file paths, or project_file and pair".into()) }
         if a == b && (which.is_empty() || which[0] == which[1]) {
             return Err(format!("{a} is the reference and the run. Two runs are needed, or two injections of one file"));
         }
@@ -68,6 +92,15 @@ pub fn command(files: &[String], o: &Value, json_out: bool) -> Result<String, St
     let mut o = o.clone();
     (o["reference"], o["run"]) = (json!(files.first()), json!(files.get(1).or(files.first())));
     (o["line_up"], o["same_size"]) = (json!(o["no_line_up"] != true), json!(o["keep_size"] != true));
+    if let Some(pair) = o["runs"].as_str() {
+        if files.len() != 1 { return Err("--runs needs one project and two run numbers, for example diff data.isocratic --runs 2,3".into()) }
+        let pair = pair.split(',').map(|n| n.trim().parse::<usize>()).collect::<Result<Vec<_>, _>>().ok().filter(|v| v.len() == 2 && !v.contains(&0)).ok_or("--runs takes two numbers from 1, for example --runs 2,3")?;
+        o["project_file"] = json!(files[0]);
+        o["pair"] = json!(pair);
+        o["allow_outside"] = json!(true);
+        o["reference"] = Value::Null;
+        o["run"] = Value::Null;
+    }
     if files.is_empty() && !o["demo"].is_string() { o["demo"] = json!(true) }
     let mut s = Session { time_unit: o["time_unit"].clone(), ..Session::default() };
     let mut v = compared(&mut s, &o)?;
@@ -124,6 +157,8 @@ pub const ABOUT: &str = "One run against a reference, peak by peak: which peaks 
 /// What the agent tool `compare_two_runs` takes.
 pub fn takes() -> Value {
     json!({
+        "project_file": project_file(), "allow_outside": allow_outside(),
+        "pair": { "type":"array", "minItems":2, "maxItems":2, "items":run(), "description":"With project_file, two run numbers from 1, reference first. Otherwise give reference and run as paths" },
         "reference": text("Path of the run to compare with"), "run": text("Path of the run to judge. The same path with two injections compares two runs of one archive"),
         "injections": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": ["integer", "string"] }, "description": "For files that hold several runs: which one of the reference, which one of the run, by number from 1 or by name" },
         "signal": signal(), "time_unit": time_unit(), "from": number("Start, in the unit of the runs. Use it to skip the solvent front"), "to": number("End"),
