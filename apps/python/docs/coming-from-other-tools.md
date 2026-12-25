@@ -1,7 +1,7 @@
 # Coming from MOCCA, rainbow, Allotropy or hplc-py
 
 The same jobs, side by side, on the same files. Measured on 24 December 2026 with MOCCA2 0.1.18,
-rainbow-api 1.0.10, allotropy 0.1.152, hplc-py 0.2.8 and isocratic 2.0.0.dev0, Python 3.12,
+rainbow-api 1.0.10, allotropy 0.1.152, hplc-py 0.2.8 and isocratic 2.0.0, Python 3.12,
 NumPy 2.5.5, on an M4 Pro MacBook.
 
 MOCCA2 is the successor of MOCCA, by its own
@@ -213,7 +213,7 @@ peaks. The first peak it fits with a wide curve and gives 204 where isocratic gi
   closed software. isocratic, like hplc-py, is GPL 3 (or later).
 - **Source you can read in Python.** All four are Python all the way (rainbow has an optional
   compiled part). The engine here is compiled: you read it in Blood, not in your debugger.
-- **Age and users.** All four are published and used. isocratic is not published yet, and nobody
+- **Age and users.** All four are published and used. isocratic is new, and nobody
   outside this project has run it.
 
 ## What this package does that they do not

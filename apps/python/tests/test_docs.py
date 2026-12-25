@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-PAGE = Path(__file__).resolve().parents[3] / "docs" / "python.md"
+PAGE = Path(__file__).resolve().parents[3] / "docs" / "inside" / "python.md"
 
 
 def test_the_examples_on_the_page(tmp_path, monkeypatch):
