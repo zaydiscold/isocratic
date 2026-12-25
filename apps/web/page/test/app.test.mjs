@@ -353,8 +353,9 @@ for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768]]) check(`no
   }
 }, { width, height });
 
-for (const width of [1440, 1280, 1024]) check(`every tab is in sight at ${width}`, '#demo', async (page) => {
-  assert.equal(await page.locator('.tabs').evaluate((t) => t.scrollWidth - t.clientWidth), 0);
+for (const width of [1440, 1280, 1024]) check(`every tab is in sight at ${width}, in narrow and wide letters`, '#demo', async (page) => {
+  const hidden = () => page.locator('.tabs').evaluate((t) => t.scrollWidth - t.clientWidth);
+  assert.equal(await hidden(), 0); await page.addStyleTag({ content: WIDE }); await tab(page, 'Results'); assert.equal(await hidden(), 0);
 }, { width, height: 768 });
 
 check('on a small screen the whole chart and the peak table can be seen', '#demo', async (page) => {

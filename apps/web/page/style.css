@@ -198,6 +198,9 @@ code { font: 11px var(--mono); }
 @media (max-width: 1080px) { .mac .top { gap: 6px; } .mac .tabs button { padding: 0 2px; } .mac .tabs button[aria-current]::after { inset: auto 2px 0; } }
 @media (max-width: 1320px) { .top { gap: 10px; } .tabs button { padding: 0 5px; } .tabs button[aria-current]::after { inset: auto 5px 0; } }
 @media (max-width: 1080px) { .brand { font-size: 0; gap: 0; } .top { gap: 6px; padding: 0 10px 0 14px; } .top .btn { padding: 0 8px; } .tabs { gap: 0; } .tabs button { padding: 0 2px; font-size: 12.5px; } .tabs button[aria-current]::after { inset: auto 2px 0; } .tabs .first { margin-left: 7px; } .tabs .first::before { left: -4px; } }
+.top.snug { gap: 7px; } .top.snug .tabs { gap: 0; } .top.snug .tabs button { padding: 0 4px; } .top.snug .tabs button[aria-current]::after { inset: auto 4px 0; } .top.snug .tabs .first { margin-left: 8px; } .top.snug .tabs .first::before { left: -4px; }
+.top.snugger .brand { font-size: 0; gap: 0; } .top.snugger { gap: 5px; } .top.snugger .btn { padding: 0 7px; } .top.snugger .tabs button { padding: 0 2px; font-size: 12px; } .top.snugger .tabs button[aria-current]::after { inset: auto 2px 0; }
+.top.snuggest .find { display: none; } .top.snuggest .tabs button { font-size: 11px; letter-spacing: -.01em; }
 /* On a small screen the map gives way first, then the panel. What still does not fit can be scrolled to. */
 @media (max-width: 1080px), (max-height: 680px) { .map canvas { max-height: 96px; } .main { overflow-y: auto; } }
 @media (max-width: 1080px) { .fit th, .fit td { padding-left: 9px; padding-right: 9px; } .fit th { white-space: normal; } #app { grid-template: "top top" 48px "side main" minmax(0, 1fr) "side info" clamp(150px, 27vh, 270px) "foot foot" 28px / 200px minmax(0, 1fr); } #app.no-side:not(.no-runs) { grid-template-columns: 200px minmax(0, 1fr); } }

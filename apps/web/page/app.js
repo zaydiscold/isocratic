@@ -272,8 +272,12 @@ export function render() {
   paint(); agentCheck();
 }
 /** Fades whichever end of the tab row can be scrolled to. */
+const SNUG = ['snug', 'snugger', 'snuggest'];
 function markTabs() {
   const t = $('.tabs'); if (!t) return;
+  // How wide the letters are is known only here: the tabs move closer together step by step until the last one is in sight.
+  const top = t.closest('.top'); top.classList.remove(...SNUG);
+  if (innerWidth > 720) for (const step of SNUG) { if (t.scrollWidth <= t.clientWidth) break; top.classList.add(step); }
   if (!t.marked) { t.marked = true; t.addEventListener('scroll', markTabs, { passive: true }); }
   t.classList.toggle('more-left', t.scrollLeft > 1);
   t.classList.toggle('more-right', t.scrollWidth - t.scrollLeft - t.clientWidth > 1);
