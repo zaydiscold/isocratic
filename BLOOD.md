@@ -38,7 +38,7 @@ Half the work, too: 1,000 files take 88 billion processor instructions where 1.0
 | First visit to the web page | 826 KB | 775 KB | **6% less** |
 | Command line program on disk | 7.12 MB | 6.88 MB | **3% less** |
 
-Two things grew, because the new version does far more. The command line download went from 3.17 to 3.33 MB. The web page fetches another 1.2 MB of tools once a run is open. Its engine uses about a tenth more memory, 221 MB against 199 on one large file.
+Two things grew, because the new version does far more. The command line download went from 3.17 to 3.42 MB. The web page fetches another 1.2 MB of tools once a run is open. Its engine uses about a tenth more memory, 221 MB against 199 on one large file.
 
 [Every figure with its range](bench/results/release/versus-2026-12-25.md)
 
