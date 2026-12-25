@@ -64,6 +64,13 @@ fn a_project_measures_at_a_wavelength_and_keeps_it() {
     assert_eq!(run(&["save", &path("p.json"), &kept]).0, 0);
     assert_eq!(run(&["verify", &kept]).0, 0);
     assert_eq!(tallest(&json_of(&["process", &kept, "--json"])), first);
+    fs::remove_file(path("a.uv")).unwrap();
+    let spectrum = json_of(&["spectra", &kept, "--run", "1", "--at", "3.2", "--json"]);
+    assert_eq!(spectrum["spectrum"]["values"].as_array().unwrap().len(), 31);
+    let trace = json_of(&["trace", &kept, "--run", "1", "--json"]);
+    assert_eq!(trace["name"], "360 nm, 4 nm wide");
+    fs::write(path("query.json"), json!({"project_file":kept,"run":1,"at":3.2}).to_string()).unwrap();
+    assert_eq!(json_of(&["call", "read_spectra", &path("query.json")]), spectrum);
     // The wavelength changes the result, so changing it by hand is noticed.
     let mut p: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
     p["runs"][0]["bands"][0]["nm"] = json!(270);

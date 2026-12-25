@@ -221,9 +221,16 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
         "peaks" => (String::new(), many::peaks(words, &o, form)?),
         "watch" => (String::new(), many::watch(f, &o, form)?),
         "read" => shown(s.open(f)?, &words::read),
-        "trace" if json => shown(s.sketch(f, &o)?, &plainly),
-        "trace" => (s.trace(f, &o["signal"])?, 0),
-        "spectra" => shown(spectra::read(&mut s, f, &o)?, &|v| words::folded(&spectra::words(v))),
+        "trace" | "spectra" => {
+            let file = if export::is_project(f) {
+                o["project_file"] = json!(f);
+                o["allow_outside"] = json!(true);
+                ""
+            } else { f };
+            if name == "spectra" { shown(spectra::read(&mut s, file, &o)?, &|v| words::folded(&spectra::words(v))) }
+            else if json { shown(s.sketch(file, &o)?, &plainly) }
+            else { (s.trace(file, &o)?, 0) }
+        }
         "compare" => shown(s.compare(f, &o)?, &words::instrument),
         "folder" => shown(folder::read(&mut s, &json!({ "folder": f, "most": 5000 }))?, &words::folder),
         "together" if words.is_empty() && o["demo"] != true => usage("together needs files or a folder: isocratic together data/"),
@@ -271,7 +278,7 @@ fn work(name: &str, words: &[String], mut o: Value, json: bool) -> Result<(Strin
             if to.is_empty() && !json { return Ok((table::text(&p, &v, what), 0)) }
             if to.is_empty() {
                 let mut rows = table::rows(&p, &v, what);
-                return Ok(shown(json!({ "columns": rows.remove(0), "rows": rows }), &plainly))
+                return Ok(shown(json!({ "columns": rows.remove(0), "rows": rows, "amount_unit":v["amount_unit"], "verdict":brief::verdict(&v) }), &plainly))
             }
             shown(table::write(&p, &v, what, to)?, &|v| format!("Saved {} with {} rows\n", to, v["rows"]))
         }

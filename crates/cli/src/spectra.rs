@@ -46,6 +46,7 @@ pub const ABOUT: &str = "Look at the diode-array spectra of a run. For each peak
 pub fn takes() -> Value {
     let archive = json!({ "type": ["integer", "string"], "minimum": 1, "description": "Which run of the blank's file, when that holds several" });
     json!({
+        "project_file": crate::schema::project_file(), "run": crate::schema::run(), "allow_outside": crate::schema::allow_outside(),
         "file": text("Path to a .uv or .dx file, a ChemStation .D folder, or text with one column per wavelength"), "injection": injection(),
         "at": number("Time in minutes to give the spectrum at"), "nm": above_zero("Wavelength in nm to measure the peaks at"), "width": above_zero("How many nm around that wavelength to average. Default 4"),
         "blank": text("Path to a run of the solvent alone, recorded the same way. Its spectra are taken away first, which a gradient run needs for a sound answer"), "blank_injection": archive,
@@ -55,7 +56,8 @@ pub fn takes() -> Value {
 
 /// Short answers: what the run holds, then only what was asked.
 pub fn read(s: &mut Session, file: &str, o: &Value) -> Result<Value, String> {
-    let run = s.raw(file)?;
+    if !o["blank_injection"].is_null() && o["blank"].is_null() { return Err("blank_injection needs a blank file".into()) }
+    let (run, selected) = s.selected(file, o)?;
     let id = run["id"].clone();
     // The choice belonged to that file. The blank has its own.
     s.injection = o["blank_injection"].clone();
@@ -71,7 +73,7 @@ pub fn read(s: &mut Session, file: &str, o: &Value) -> Result<Value, String> {
     if let Some(n) = run["notes"].as_array().filter(|n| !n.is_empty()) {
         out["file_notes"] = json!(n);
     }
-    let mut signal = json!(0);
+    let mut signal = selected;
     if let Some(nm) = o["nm"].as_f64() {
         let width = o["width"].as_f64().unwrap_or(4.0);
         signal = s.engine.call("bands", json!({ "run": id, "bands": [{ "nm": nm, "width": width }] }), &[])?["first"].clone();

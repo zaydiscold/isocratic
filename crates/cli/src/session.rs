@@ -500,9 +500,34 @@ impl Session {
         self.raw(file).map(|r| summary(&r))
     }
 
-    pub fn trace(&mut self, file: &str, signal: &Value) -> Result<String, String> {
-        let r = self.raw(file)?;
-        let s = &r["signals"][self.engine.which(Self::id(&r), signal)?];
+    /// Open one instrument file, or use the selected detector and embedded
+    /// files of a project. Project paths use the same checks as process_sequence.
+    pub fn selected(&mut self, file: &str, o: &Value) -> Result<(Value, Value), String> {
+        if o["project_file"].is_null() {
+            if file.is_empty() || !o["run"].is_null() { return Err("give file for one run, or project_file and run for a sequence".into()) }
+            return Ok((self.raw(file)?, o["signal"].clone()));
+        }
+        if !file.is_empty() || !o["injection"].is_null() || !o["time_unit"].is_null() {
+            return Err("use project_file and run without file, injection or time_unit".into());
+        }
+        let (p, home) = crate::tools::sequence_of(self, o)?;
+        let count = p["runs"].as_array().map_or(0, Vec::len);
+        let n = match o["run"].as_f64() {
+            Some(n) if n >= 1.0 && n <= count as f64 => n as usize,
+            None if count == 1 => 1,
+            _ => return Err(format!("choose a project run from 1 to {count}")),
+        };
+        let (mut batch, mut notes) = self.prepare(&p, &home)?;
+        let mut r = batch["runs"][n - 1].take();
+        let signal = if o["signal"].is_null() { r["signal"].clone() } else { o["signal"].clone() };
+        r["signals"] = self.signals.remove(&Self::id(&r)).ok_or("the run has no detector signals")?;
+        r["notes"] = notes[n - 1].take();
+        Ok((r, signal))
+    }
+
+    pub fn trace(&mut self, file: &str, o: &Value) -> Result<String, String> {
+        let (r, signal) = self.selected(file, o)?;
+        let s = &r["signals"][self.engine.which(Self::id(&r), &signal)?];
         let (a, d) = (s["start_min"].as_f64().unwrap_or(0.0), s["step_min"].as_f64().unwrap_or(0.0));
         let mut t = format!("{},{}\n", s["axis"].as_str().unwrap_or("minutes"), tidy(s["units"].as_str().unwrap_or("signal")));
         for (i, v) in s["values"].as_array().into_iter().flatten().enumerate() {
@@ -514,8 +539,8 @@ impl Session {
     /// Part of a trace in few enough points to read. Every stretch keeps its lowest and highest
     /// point, so a narrow peak cannot vanish.
     pub fn sketch(&mut self, file: &str, o: &Value) -> Result<Value, String> {
-        let r = self.raw(file)?;
-        let i = self.engine.which(Self::id(&r), &o["signal"])?;
+        let (r, signal) = self.selected(file, o)?;
+        let i = self.engine.which(Self::id(&r), &signal)?;
         let s = &r["signals"][i];
         let v: Vec<f64> = s["values"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
         let (start, step) = (s["start_min"].as_f64().unwrap_or(0.0), s["step_min"].as_f64().unwrap_or(1.0));
