@@ -1,4 +1,4 @@
-import { call, start } from './engine.js';
+import { call, ready } from './engine.js';
 import { clock, fixed, plain, readNumber, readRole, short, signed, size, when } from './names.js';
 import { $, all, ask, button, el, heads, menu, morph, overlay, say, segments, select, toast } from './view.js';
 import { colourAt, fitCanvas, ink } from './plot.js';
@@ -78,7 +78,7 @@ function top() {
 }
 function footer() {
   const o = S.out;
-  return el('footer', { className: 'foot' }, el('span', { className: 'links' }, LINKS.map(outsideLink)), S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, staysHere()), el('span', {}, `Isocratic ${S.version}`));
+  return el('footer', { className: 'foot' }, el('span', { className: 'links' }, LINKS.map(outsideLink)), S.runs.length > 0 && el('span', {}, `${S.name}${S.dirty ? ', not saved' : ''}`), o && el('span', { className: o.failed ? 'no' : '' }, o.passed + o.failed ? `${o.passed} checks passed${o.failed ? `, ${o.failed} failed` : ''}` : 'Nothing tested yet'), el('span', { className: 'grow' }), agentSwitch(), el('span', {}, staysHere()), el('span', { className: 'version' }, `Isocratic ${S.version}`));
 }
 
 // A dot has a colour for what is special about its run. What most runs share stands once above the list.
@@ -508,4 +508,7 @@ async function joinDesktop() {
 
 if (native && /Mac/.test(navigator.userAgent)) document.documentElement.classList.add('mac');
 document.documentElement.dataset.theme = localStorage.getItem('isocratic-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-start().then(() => { S.version = call('version').version; render(); if (location.hash === '#demo') openDemo(); return native && joinDesktop(); }).catch((e) => $('#app').replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));
+// The first page needs nothing from the engine, so it stands before the engine has arrived. What a person asks for
+// in that moment waits for it: `ready` is awaited by everything that opens something.
+if (!location.hash.startsWith('#demo')) render();
+ready.then(() => { S.version = call('version').version; if (!$('#app').firstChild) render(); else $('.foot .version')?.replaceChildren(`Isocratic ${S.version}`); if (location.hash === '#demo') openDemo(); return native && joinDesktop(); }).catch((e) => $('#app').replaceChildren(el('p', { style: 'padding:40px' }, `Isocratic could not start. ${e.message}`)));

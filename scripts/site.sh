@@ -5,7 +5,8 @@ set -e
 cd "$(dirname "$0")/.."
 rm -rf dist/site
 mkdir -p dist/site/docs
-cp dist/isocratic.html dist/site/index.html
+# The page with its engine beside it, and the single file to keep for offline use.
+cp dist/web/* dist/isocratic.html dist/site/
 cp docs/images/social.png apps/site/robots.txt llms.txt LICENSE CITATION.cff *.md dist/site/
 for f in crates/cli/font/OFL.txt crates/core/tests/fixtures/README.md; do mkdir -p "dist/site/$(dirname $f)" && cp $f dist/site/$f; done
 cp -R docs/*.md docs/images docs/skill dist/site/docs/

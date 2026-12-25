@@ -23,6 +23,13 @@ jobs:
         with:
           node-version: 22
       - run: ./scripts/build-web.sh && ./scripts/site.sh
+      # A page opened or kept just before this still asks for the engine it was made with, so that one stays too.
+      - run: |
+          live=https://zaydiscold.github.io/isocratic
+          old=$(curl -fsSL "$live/" | grep -oE 'engine-[0-9a-f]{12}\.wasm' | head -1 || true)
+          if [ -n "$old" ] && [ ! -e "dist/site/$old" ]; then
+            for f in "$old" "$old.br"; do curl -fsSL "$live/$f" -o "dist/site/$f" || rm -f "dist/site/$f"; done
+          fi
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

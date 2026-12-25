@@ -1,9 +1,9 @@
 // Two runs against each other: the reference above the line, the other run below it, and one row for every peak.
-import { call } from './engine.js';
+import { awake, call } from './engine.js';
 import { fixed, signed, size } from './names.js';
 import { $, button, el, heads, menu, say, segments, select } from './view.js';
 import { FONT, axisText, colours, fitCanvas, ink, ticks } from './plot.js';
-import { S, copyTable, nameOf, openTwo, saveTable } from './work.js';
+import { S, copyTable, engineHere, nameOf, openTwo, saveTable } from './work.js';
 import { LESS, MORE, themed } from './together.js';
 import { render } from './app.js';
 
@@ -12,9 +12,9 @@ const W = { a: null, b: null, over: 5, lined: true, sized: true, way: 'Mirrored'
 const KIND = { new: ['New', 'up'], more: ['Larger', 'up'], gone: ['Gone', 'down'], less: ['Smaller', 'down'], uncertain: ['Not sure', 'unsure'], same: ['Same', 'even'] };
 const tells = (p) => p.kind === 'new' || p.kind === 'more' || p.kind === 'gone' || p.kind === 'less';
 let pairList = null;
-export const pairNames = () => (pairList ??= call('two_demos'));
+export const pairNames = () => (pairList ??= awake() ? call('two_demos') : null) ?? [];
 export const openPair = (name) => { W.axis.clear(); Object.assign(W, { a: null, b: null, x: null, at: null, high: null, over: 5 }); return openTwo(name); };
-export const pairMenu = (e) => menu(e.currentTarget, pairNames().map((d) => [d.name, () => openPair(d.name)]));
+export const pairMenu = async ({ currentTarget }) => { await engineHere(); menu(currentTarget, pairNames().map((d) => [d.name, () => openPair(d.name)])); };
 
 function compareTwo() {
   const has = (id) => S.runs.some((r) => r.id === id), able = S.runs.filter((r) => r.role !== 'blank'), list = able.length > 1 ? able : S.runs;

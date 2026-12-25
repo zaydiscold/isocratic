@@ -13,6 +13,7 @@
 - **Units and next steps:** short answers name the unit of every area, time and amount. `compare_two_runs` called the unit of the signal the unit of the area. An unknown command, a wrong argument and a standard without an amount in its name now say what to do next.
 - **The website speaks to programs:** [robots.txt](https://isocratic.zayd.wtf/robots.txt), [llms.txt](https://isocratic.zayd.wtf/llms.txt) and every page of the documentation as plain text.
 - **Licence:** the GPL, version 3 or later, in place of the MIT licence. Use stays free for everybody, companies included. Whoever passes on a changed version passes on its source.
+- **The web version opens faster.** The page appears before the engine has arrived, and the browser keeps the engine between visits. The single file for offline use has an address of its own, isocratic.zayd.wtf/isocratic.html.
 
 ## 1.0.0, December 2026
 

@@ -9,19 +9,24 @@ const freshEngine = () => new WebAssembly.Instance(built, {}).exports;
 // One stands ready, because a browser may refuse to start one while it is being waited for.
 const prepareSpare = () => WebAssembly.instantiate(built, {}).then((made) => { spare = made.exports; }, () => {});
 
-export async function start() {
-  const packed = document.getElementById('engine-bytes');
-  let bytes;
-  if (packed) bytes = Uint8Array.from(atob(packed.textContent.trim()), (c) => c.charCodeAt(0));
+/** Starts the engine. It travels inside the page, or stands beside it as a file of its own that the browser keeps. */
+async function start() {
+  const packed = document.getElementById('engine-bytes'), beside = document.querySelector('link[data-engine]')?.href;
+  let made;
+  if (packed) made = await WebAssembly.instantiate(Uint8Array.from(atob(packed.textContent.trim()), (c) => c.charCodeAt(0)), {});
   else {
-    const reply = await fetch(new URL('./isocratic.wasm', import.meta.url));
-    if (!reply.ok) throw new Error('The engine file is missing. Run scripts/build-web.sh first.');
-    bytes = await reply.arrayBuffer();
+    const get = async () => { const r = await fetch(beside ?? new URL('./isocratic.wasm', import.meta.url)).catch(() => ({ ok: false })); if (!r.ok) throw new Error(beside ? location.protocol === 'file:' ? 'This copy was saved without its engine. The one that works offline is https://isocratic.zayd.wtf/isocratic.html: open it and save that' : 'The engine could not be fetched. Load the page again' : 'The engine file is missing. Run scripts/build-web.sh first.'); return r; };
+    const reply = await get();
+    // Made ready while it is still arriving, where the server says what kind of file it is.
+    if (/^application\/wasm/.test(reply.headers.get('content-type') ?? '')) made = await WebAssembly.instantiateStreaming(reply, {});
+    else made = await WebAssembly.instantiate(await reply.arrayBuffer(), {});
   }
-  const made = await WebAssembly.instantiate(bytes, {});
   built = made.module; wasm = made.instance.exports;
-  await prepareSpare();
+  prepareSpare();
 }
+/** Kept once the engine answers. The page is drawn before that. */
+export const ready = start();
+export const awake = () => Boolean(wasm);
 
 function put(bytes) {
   const at = wasm.iso_alloc(bytes.length);

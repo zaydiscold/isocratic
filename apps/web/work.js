@@ -1,5 +1,5 @@
 // The open sequence and everything that can be done to it. The engine measures, this file remembers.
-import { call } from './engine.js';
+import { call, ready } from './engine.js';
 import { convert, guess, inOrder, merge, readCells, toCsv, toTabs } from './names.js';
 import { $, choose, el, toast, trouble } from './view.js';
 import { home } from './chart.js';
@@ -187,6 +187,7 @@ export function removePeak() {
 // Opening ---------------------------------------------------------------
 
 export async function openFiles(files) {
+  await engineHere();
   const pathOf = (f) => f.webkitRelativePath || f.name;
   // Spectra come after the traces they belong to.
   files.sort((a, b) => /\.uv$/i.test(a.name) - /\.uv$/i.test(b.name) || pathOf(a).localeCompare(pathOf(b), 'en'));
@@ -377,8 +378,14 @@ export const saveMethod = () => saveText(`${S.name}.isomethod`, JSON.stringify({
 export const toBase64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
 export const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+/** Waits for the engine, which on a slow line arrives after the page, and says so when that is felt. */
+export async function engineHere() {
+  let note; const slow = setTimeout(() => { toast('The engine is still arriving, one moment', 60000); note = $('.toast'); }, 300);
+  try { await ready; } finally { clearTimeout(slow); note?.remove(); }
+}
 /** True when it is fine to leave the open sequence: nothing to save, saved now, or let go on purpose. */
 export async function settled() {
+  await engineHere();
   if (!S.dirty) return true;
   const title = `Save “${S.name}”?`, text = 'Your latest changes are not in a file yet.', yes = 'Save', no = 'Don’t save', cancel = 'Keep working';
   const answer = native ? await native.dialog.message(text, { title, kind: 'warning', buttons: { yes, no, cancel } }) : await choose(title, text, [yes, no, cancel]);
