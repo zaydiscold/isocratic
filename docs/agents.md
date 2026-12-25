@@ -22,6 +22,8 @@ cargo install --git https://github.com/zaydiscold/isocratic isocratic
 claude mcp add isocratic -- isocratic mcp        # Claude Code
 ```
 
+This builds the newest version, the one this page describes. The ready-made downloads of 1.0.0 have the server and the main commands. `schema`, `call`, `try`, `report`, `help skill` and `--summary` come with the next download.
+
 **Codex**, in `~/.codex/config.toml`
 
 ```toml

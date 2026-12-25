@@ -119,6 +119,8 @@ fn pressed(b: &[u8], how: Press, count: usize) -> Option<Vec<f64>> {
         if !h.done() {
             return None;
         }
+    } else if b.len() != 4 {
+        return None;
     }
     Some(out)
 }
