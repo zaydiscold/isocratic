@@ -19,7 +19,8 @@
 
 import { fixed, short } from './names.js';
 import { choose, el, toast } from './view.js';
-import { S, change, nameOf, openDemo, openPair } from './work.js';
+import { S, change, nameOf, openDemo } from './work.js';
+import { openPair } from './two.js';
 import { openPlanDemo } from './plan.js';
 import { go, render } from './app.js';
 
