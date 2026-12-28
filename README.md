@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/zaydiscold/isocratic.svg)](https://bloodpkg.org/pkg/zaydiscold/isocratic/)
+
 <div align="center">
   <img src="docs/images/icon.svg" alt="" width="88" height="88" />
   <h1>Isocratic</h1>
